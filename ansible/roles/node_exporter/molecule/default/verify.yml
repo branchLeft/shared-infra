@@ -18,6 +18,7 @@
         - /etc/systemd/system/node_exporter.service
         - /var/lib/branchleft/backup-worker-exporter
         - /var/lib/branchleft/support-access-exporter
+        - /var/lib/branchleft/tenant-metrics-exporter
       register: node_exporter_verify_installed
 
     - name: Read the unit in the repository, on the machine that runs the test
@@ -38,6 +39,9 @@
           - node_exporter_verify_installed.results[4].stat.isdir
           - node_exporter_verify_installed.results[4].stat.pw_name == 'root'
           - node_exporter_verify_installed.results[4].stat.mode == '0755'
+          - node_exporter_verify_installed.results[5].stat.isdir
+          - node_exporter_verify_installed.results[5].stat.pw_name == 'root'
+          - node_exporter_verify_installed.results[5].stat.mode == '0755'
         quiet: true
         fail_msg: The binary or the unit is missing, not owned as the role owns it, or differs from its source in the repository.
 
@@ -54,6 +58,7 @@
             == 'NODE_EXPORTER_LISTEN_ADDRESS=' ~ (ansible_all_ipv4_addresses | select('match', '^172[.]') | first)
           - "'--collector.textfile.directory=/var/lib/branchleft/backup-worker-exporter' in lookup('ansible.builtin.file', verify_node_unit_src)"
           - "'--collector.textfile.directory=/var/lib/branchleft/support-access-exporter' in lookup('ansible.builtin.file', verify_node_unit_src)"
+          - "'--collector.textfile.directory=/var/lib/branchleft/tenant-metrics-exporter' in lookup('ansible.builtin.file', verify_node_unit_src)"
         quiet: true
         fail_msg: The exporter is not bound to the container's own address, or its unit does not name the textfile directory.
 
@@ -69,3 +74,36 @@
           - node_exporter_verify_unit.status.UnitFileState == 'enabled'
         quiet: true
         fail_msg: The node_exporter service is not active and enabled.
+
+    # On a host the timer starts this service 30 seconds after the role, while the health gate looks:
+    # a first run that fails there sends the release back. So it is run here as systemd runs it.
+    - name: Run the tenant metrics reader as its timer does
+      ansible.builtin.systemd_service:
+        name: branchleft-tenant-metrics-reader.service
+        state: started
+
+    - name: Ask systemd for the reader's service and timer
+      ansible.builtin.systemd_service:
+        name: '{{ item }}'
+      loop:
+        - branchleft-tenant-metrics-reader.service
+        - branchleft-tenant-metrics-reader.timer
+      register: node_exporter_verify_reader
+
+    - name: Read the reader's heartbeat
+      ansible.builtin.slurp:
+        src: /var/lib/branchleft/tenant-metrics-exporter/reader.prom
+      register: node_exporter_verify_heartbeat
+
+    - name: Assert the reader ran clean with no Docker on the host, and its timer is on
+      ansible.builtin.assert:
+        that:
+          - node_exporter_verify_reader.results[0].status.Result == 'success'
+          - node_exporter_verify_reader.results[0].status.ExecMainStatus == '0'
+          - node_exporter_verify_reader.results[1].status.ActiveState == 'active'
+          - node_exporter_verify_reader.results[1].status.UnitFileState == 'enabled'
+          - >-
+            node_exporter_verify_heartbeat.content | b64decode
+            is search('(?m)^branchleft_tenant_metrics_reader_run_timestamp_seconds [0-9]')
+        quiet: true
+        fail_msg: The tenant metrics reader did not run clean under systemd, or its timer is not active and enabled.

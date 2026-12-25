@@ -7,6 +7,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+from dataclasses import dataclass
 import os
 import re
 import secrets
@@ -15,6 +16,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from typing import Any, Callable
+
+from provision_collector_submission_credential import COLLECTOR_ACCOUNT_DOMAIN
 
 BASE_URL = os.environ.get("STALWART_BASE_URL", "http://127.0.0.1:8080")
 ADMIN_CREDENTIALS_PATH = os.environ.get(
@@ -27,6 +30,16 @@ MAIL_DOMAIN = os.environ.get("MAIL_DOMAIN", "branchleft.co.uk")
 
 # Real mailboxes this script provisions. See provision_mailboxes.comments.md, block 2.
 MAILBOXES = ("rob", "contact", "info", "sales", "complaints", "abuse", "blog", "acme", "alerts", "noreply", "psl", "dmarc")
+
+# The return-path mailbox for delivery-outcome notices. The collector may send only as a domain in
+# COLLECTOR_SENDING_DOMAINS, so the return path must sit on that domain: it is created there, from
+# the same domain the collector's own account uses. It gets no copy-forward (not in ROLE_ADDRESSES).
+RETURN_PATH_MAILBOX = "outcomes"
+RETURN_PATH_DOMAINS = (COLLECTOR_ACCOUNT_DOMAIN, "sites.publicpress.co.uk")
+RETURN_PATH_DOMAIN = RETURN_PATH_DOMAINS[0]
+# A stranger can write to a return path, so its size is bounded: 200 MiB and 20000 messages.
+# Set only on an account this program creates; an existing one is not updated.
+RETURN_PATH_QUOTAS = {"maxDiskQuota": 209715200, "maxEmails": 20000}
 
 # The ones that get a copy-forward to rob@ -- rob@ itself gets no script.
 # Exactly one `redirect` each, never two: a second is dropped at delivery while
@@ -69,25 +82,49 @@ def validate_target(domain: str | None, only: str | None) -> str | None:
     return None
 
 
-def parse_args(argv: list[str]) -> tuple[str, str] | None:
-    """Returns (domain, local) for a targeted run, or None for the default
-    run. A refused pair exits 2 before any credential is read.
-    """
+@dataclass(frozen=True)
+class Run:
+    """What one invocation asks for. A targeted pair and the return-path run never combine."""
+
+    target: tuple[str, str] | None
+    return_path_only: bool
+    read_only: bool
+
+
+def parse_run(argv: list[str]) -> Run:
+    """Parses every flag. A refused combination exits 2 before any credential is read."""
     parser = argparse.ArgumentParser(
         prog="provision_mailboxes.py",
         description="With no flags, provisions branchLeft's own mailboxes. "
-        "With --domain and --only, creates only that one mailbox.",
+        "With --domain and --only, creates only that one mailbox. "
+        "With --return-path-only, makes the delivery report mailboxes and prints one JSON answer.",
     )
     parser.add_argument("--domain", help="one of: " + ", ".join(ALLOWED_DOMAINS))
     parser.add_argument("--only", metavar="LOCALPART", help="the one local part to create")
+    parser.add_argument("--return-path-only", action="store_true", help="make only the return-path mailboxes")
+    parser.add_argument("--read-only", action="store_true", help="with --return-path-only: report, write nothing")
     args = parser.parse_args(argv)
     reason = validate_target(args.domain, args.only)
+    if reason is None and args.return_path_only and (args.domain is not None or args.only is not None):
+        reason = "--return-path-only is not used with --domain or --only"
+    if reason is None and args.read_only and not args.return_path_only:
+        reason = "--read-only is used only with --return-path-only"
     if reason is not None:
         print(f"provision_mailboxes: refused, nothing written: {reason}", file=sys.stderr)
         raise SystemExit(2)
-    if args.domain is None:
-        return None
-    return args.domain, args.only
+    target = None if args.domain is None else (args.domain, args.only)
+    return Run(target, args.return_path_only, args.read_only)
+
+
+def parse_args(argv: list[str]) -> tuple[str, str] | None:
+    """Returns (domain, local) for a targeted run, or None for the default run.
+    The return-path flags are refused here: only parse_run and run_options handle them.
+    """
+    run = parse_run(argv)
+    if run.return_path_only or run.read_only:
+        print("provision_mailboxes: refused, nothing written: the return-path flags are not a targeted run", file=sys.stderr)
+        raise SystemExit(2)
+    return run.target
 
 
 def recorded_secret_key(local: str, domain: str) -> str:
@@ -112,16 +149,26 @@ def missing_mailboxes(mailboxes: tuple[str, ...], existing_names: set[str]) -> l
     return [local for local in mailboxes if local not in existing_names]
 
 
-def build_account_create_args(local: str, domain_id: str, secret: str) -> dict[str, Any]:
+def build_account_create_args(local: str, domain_id: str, secret: str, quotas: dict[str, int] | None = None) -> dict[str, Any]:
     """The x:Account/set create object for one mailbox.
     See provision_mailboxes.comments.md, block 7.
     """
-    return {
+    args: dict[str, Any] = {
         "@type": "User",
         "name": local,
         "domainId": domain_id,
         "credentials": {"0": {"@type": "Password", "secret": secret}},
     }
+    if quotas is not None:
+        args["quotas"] = quotas
+    return args
+
+
+def quotas_for(local: str, domain: str) -> dict[str, int] | None:
+    """The quota a new account gets: only the return path's, on its two domains."""
+    if local == RETURN_PATH_MAILBOX and domain in RETURN_PATH_DOMAINS:
+        return RETURN_PATH_QUOTAS
+    return None
 
 
 def plan_sieve_action(existing: dict[str, Any] | None, target_contents: str) -> str:
@@ -197,12 +244,16 @@ def _record_mailbox_secret(local: str, secret: str) -> None:
     os.chmod(MAILBOX_CREDENTIALS_PATH, 0o600)
 
 
+class DomainAbsent(RuntimeError):
+    """The named domain has no Domain object on the server yet."""
+
+
 def _get_domain_id(auth: tuple[str, str], domain_name: str) -> str:
     domains = _jmap_call(auth, "x:Domain/get", {})["list"]
     for domain in domains:
         if domain["name"] == domain_name:
             return domain["id"]
-    raise RuntimeError(
+    raise DomainAbsent(
         f"no Domain object named {domain_name!r} -- expected configure_stalwart.py's "
         "bootstrap/reconciliation to have already created it"
     )
@@ -318,7 +369,7 @@ def _reconcile_accounts(
         secret = resolve_mailbox_secret(key, recorded_secrets, lambda: secrets.token_urlsafe(32))
         if key not in recorded_secrets:
             _record_mailbox_secret(key, secret)
-        create_args = build_account_create_args(local, domain_id, secret)
+        create_args = build_account_create_args(local, domain_id, secret, quotas_for(local, domain))
         account_id = _create_account(auth, local, create_args)
         account_ids[local] = account_id
         print(f"provision_mailboxes: created mailbox {local}@{domain} (id {account_id})")
@@ -356,6 +407,53 @@ def _reconcile_role_sieve_script(
     return action != "none"
 
 
+def _return_path_statuses(auth: tuple[str, str], read_only: bool) -> dict[str, str]:
+    """One status per return-path address: present, created, would-create or domain-absent.
+    Only a missing address on a present domain is created, and only when not read_only. The
+    secret is recorded before its create, as _reconcile_accounts does, so a rejected create
+    leaves the secret the next run reuses. No role address and no other mailbox is touched.
+    """
+    statuses: dict[str, str] = {}
+    for domain in RETURN_PATH_DOMAINS:
+        address = f"{RETURN_PATH_MAILBOX}@{domain}"
+        try:
+            domain_id = _get_domain_id(auth, domain)
+        except DomainAbsent:
+            statuses[address] = "domain-absent"
+            continue
+        if RETURN_PATH_MAILBOX in _get_existing_account_names(auth, domain_id):
+            statuses[address] = "present"
+            continue
+        if read_only:
+            statuses[address] = "would-create"
+            continue
+        key = recorded_secret_key(RETURN_PATH_MAILBOX, domain)
+        recorded = _load_recorded_secrets()
+        secret = resolve_mailbox_secret(key, recorded, lambda: secrets.token_urlsafe(32))
+        if key not in recorded:
+            _record_mailbox_secret(key, secret)
+        create_args = build_account_create_args(RETURN_PATH_MAILBOX, domain_id, secret, quotas_for(RETURN_PATH_MAILBOX, domain))
+        _create_account(auth, RETURN_PATH_MAILBOX, create_args)
+        statuses[address] = "created"
+    return statuses
+
+
+def main_return_path(read_only: bool) -> int:
+    """--return-path-only: prints one JSON object, address to status, and nothing else on stdout."""
+    auth = _load_admin_credentials()
+    print(json.dumps(_return_path_statuses(auth, read_only), sort_keys=True))
+    return 0
+
+
+def run_options(run: Run) -> int:
+    """The one dispatch: the return-path run alone, or the whole step for a plain run.
+    See provision_mailboxes.comments.md, block 11.
+    """
+    if run.return_path_only:
+        return main_return_path(run.read_only)
+    return main(run.target)
+
+
 def main(target: tuple[str, str] | None = None) -> int:
     """`target` is (domain, local) for a targeted run (already validated by
     parse_args), None for the default run over MAILBOXES.
@@ -366,6 +464,19 @@ def main(target: tuple[str, str] | None = None) -> int:
     domain_id = _get_domain_id(auth, MAIL_DOMAIN)
 
     account_ids = _reconcile_accounts(auth, domain_id)
+
+    # The return path's domain is created by provision_sending_domain.py, which is run by hand.
+    # On a from-scratch host it is absent here: say so, create nothing there, and go on, so the
+    # forwards and the later steps still run. Run this step again once the domain exists.
+    try:
+        return_path_domain_id = _get_domain_id(auth, RETURN_PATH_DOMAIN)
+    except DomainAbsent:
+        print(
+            f"provision_mailboxes: skipped {RETURN_PATH_MAILBOX}@{RETURN_PATH_DOMAIN}: the domain "
+            "does not exist yet (provision_sending_domain.py creates it); run this step again after it"
+        )
+    else:
+        _reconcile_accounts(auth, return_path_domain_id, (RETURN_PATH_MAILBOX,), RETURN_PATH_DOMAIN)
 
     changed = False
     for local in ROLE_ADDRESSES:
@@ -396,9 +507,9 @@ def _main_targeted(domain: str, local: str) -> int:
 
 
 if __name__ == "__main__":
-    target = parse_args(sys.argv[1:])
+    run = parse_run(sys.argv[1:])
     try:
-        sys.exit(main(target))
+        sys.exit(run_options(run))
     except urllib.error.HTTPError as exc:
         # Must come before URLError -- HTTPError is a URLError subclass.
         print(f"provision_mailboxes: HTTP {exc.code} from the Stalwart API: {exc.read().decode(errors='replace')}", file=sys.stderr)

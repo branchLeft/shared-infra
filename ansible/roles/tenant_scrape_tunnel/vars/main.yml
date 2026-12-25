@@ -18,6 +18,9 @@ tenant_scrape_tunnel_key_dir: /etc/branchleft/tenant-scrape
 tenant_scrape_tunnel_key_file: '{{ tenant_scrape_tunnel_key_dir }}/id_ed25519'
 tenant_scrape_tunnel_key_pub_file: '{{ tenant_scrape_tunnel_key_file }}.pub'
 tenant_scrape_tunnel_key_comment: tenant-scrape-tunnel
+# The public half alone, copied under a plain name so the look can read it without a secret-name
+# exception: its two fields and one newline, nothing else (tasks/_edge1_install.yml).
+tenant_scrape_tunnel_public_copy_file: '{{ tenant_scrape_tunnel_key_dir }}/tunnel-public-key'
 tenant_scrape_tunnel_known_hosts_file: '{{ tenant_scrape_tunnel_key_dir }}/known_hosts'
 tenant_scrape_tunnel_target_env_file: '{{ tenant_scrape_tunnel_key_dir }}/target.env'
 tenant_scrape_tunnel_target_env_name: TENANT_SCRAPE_EDGET_ENDPOINT
@@ -106,6 +109,7 @@ tenant_scrape_tunnel_scraper_files:
   - '{{ tenant_scrape_tunnel_known_hosts_file }}'
   - '{{ tenant_scrape_tunnel_key_file }}'
   - '{{ tenant_scrape_tunnel_key_pub_file }}'
+  - '{{ tenant_scrape_tunnel_public_copy_file }}'
 # Each of these must be in the unit file's text. The forwards are held to the destinations apart
 # from this list, one by one, and the options that open any other forward are refused by name.
 tenant_scrape_tunnel_unit_required_options:

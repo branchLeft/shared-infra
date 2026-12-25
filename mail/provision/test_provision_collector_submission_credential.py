@@ -8,6 +8,7 @@ import io
 import os
 import pathlib
 import re
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -274,14 +275,131 @@ class PlanCredentialTests(unittest.TestCase):
             pc.plan_credential(True, False, True)
 
 
+class PlatformDomainTests(unittest.TestCase):
+    def test_the_platform_domain_is_refused_as_a_sending_domain(self):
+        with self.assertRaises(pc.Refused):
+            pc.validate_sending_domains(("publicpress.co.uk",))
+
+    def test_a_name_under_the_platform_domain_is_refused_as_a_sending_domain(self):
+        with self.assertRaises(pc.Refused):
+            pc.validate_sending_domains(("sites.publicpress.co.uk",))
+
+    def test_a_lookalike_under_the_platform_name_is_allowed_as_a_sending_domain(self):
+        pc.validate_sending_domains(("notpublicpress.co.uk",))
+
+    def test_the_parent_is_accepted_exactly(self):
+        self.assertEqual(pc.validate_parent_domain("sites.publicpress.co.uk"), "sites.publicpress.co.uk")
+
+    def test_the_parent_refuses_everything_else(self):
+        for name in (
+            "publicpress.co.uk",
+            "a.sites.publicpress.co.uk",
+            "sites.publicpress.co.uk.evil.test",
+            "sites.publicpress.co.uk.invalid",
+            "trypublicpress.co.uk",
+        ):
+            with self.subTest(name=name), self.assertRaises(pc.Refused):
+                pc.validate_parent_domain(name)
+
+    def test_sender_rule_with_the_parent_has_the_three_terms(self):
+        expression = pc.build_is_sender_allowed(
+            ADDRESS, pc.COLLECTOR_SENDING_DOMAINS, (pc.COLLECTOR_PARENT_DOMAIN,)
+        )
+
+        self.assertEqual(
+            expression["match"]["0"]["then"],
+            "sender_domain == 'trypublicpress.co.uk' || sender_domain == 'sites.publicpress.co.uk' "
+            "|| ends_with(sender_domain, '.sites.publicpress.co.uk')",
+        )
+
+    def test_signing_rule_is_the_collector_under_the_parent_signed_as_the_parent(self):
+        expression = pc.build_dkim_sign_domain(ADDRESS)
+
+        self.assertEqual(
+            expression["match"]["0"],
+            {
+                "if": f"authenticated_as == '{ADDRESS}' && (sender_domain == 'sites.publicpress.co.uk' "
+                "|| ends_with(sender_domain, '.sites.publicpress.co.uk'))",
+                "then": "'sites.publicpress.co.uk'",
+            },
+        )
+        self.assertEqual(expression["match"]["1"], pc.SHIPPED_SIGN_BRANCH)
+        self.assertEqual(expression["else"], "false")
+
+
+class SigningRulePlanTests(unittest.TestCase):
+    target = pc.build_dkim_sign_domain(ADDRESS)
+
+    def plan(self, current):
+        return pc.plan_dkim_sign_domain(current, self.target)
+
+    def test_our_expression_is_a_no_op(self):
+        self.assertIsNone(self.plan(copy.deepcopy(self.target)))
+
+    def test_shipped_expression_is_written(self):
+        self.assertEqual(self.plan(copy.deepcopy(pc.DEFAULT_DKIM_SIGN_DOMAIN)), self.target)
+
+    def test_whitespace_differences_in_ours_are_not_a_change(self):
+        current = copy.deepcopy(self.target)
+        current["match"]["0"]["if"] = "  " + current["match"]["0"]["if"].replace(" && ", "  &&  ")
+
+        self.assertIsNone(self.plan(current))
+
+    def test_each_unrecognised_signing_rule_is_refused(self):
+        extra = copy.deepcopy(self.target)
+        extra["match"]["2"] = {"if": "true", "then": "sender_domain"}
+        changed_else = copy.deepcopy(self.target)
+        changed_else["else"] = "true"
+        changed_then = copy.deepcopy(self.target)
+        changed_then["match"]["0"]["then"] = "sender_domain"
+        cases = {
+            "extra branch": extra,
+            "changed else": changed_else,
+            "changed then": changed_then,
+            "absent": None,
+            "wrong shape": "true",
+            "empty match": {"match": {}, "else": "false"},
+        }
+        for name, current in cases.items():
+            with self.subTest(name=name), self.assertRaises(pc.Refused):
+                self.plan(current)
+
+
+class SenderThenTests(unittest.TestCase):
+    target = pc.build_is_sender_allowed(ADDRESS, ("a.co.uk",), (pc.COLLECTOR_PARENT_DOMAIN,))
+
+    def test_an_unrecognised_sender_then_is_refused(self):
+        current = copy.deepcopy(self.target)
+        current["match"]["0"]["then"] = "sender_domain == 'a.co.uk' || true"
+        with self.assertRaises(pc.Refused):
+            pc.plan_expression(current, self.target, pc.DEFAULT_IS_SENDER_ALLOWED, "field")
+
+    def test_a_then_of_another_form_is_refused(self):
+        current = copy.deepcopy(self.target)
+        current["match"]["0"]["then"] = "key_exists('spam-block', sender_domain)"
+        with self.assertRaises(pc.Refused):
+            pc.plan_expression(current, self.target, pc.DEFAULT_IS_SENDER_ALLOWED, "field")
+
+    def test_an_earlier_list_of_our_own_forms_is_still_replaced(self):
+        earlier = pc.build_is_sender_allowed(ADDRESS, ("old.co.uk",))
+
+        self.assertEqual(pc.plan_expression(earlier, self.target, pc.DEFAULT_IS_SENDER_ALLOWED, "field"), self.target)
+
+
 class FakeStalwart:
     """In-memory stand-in for the x:* methods main() calls, recording writes."""
 
-    def __init__(self, domains=("branchleft.co.uk", "trypublicpress.co.uk")):
+    def __init__(
+        self,
+        domains=("branchleft.co.uk", "trypublicpress.co.uk", "sites.publicpress.co.uk"),
+    ):
         self.domains = [{"id": f"d{i}", "name": name} for i, name in enumerate(domains)]
         self.accounts = []
         self.app_passwords = {}
+        # One active key, selector bl, on the parent (d2 in the default domain list).
+        self.signatures = [{"id": "k1", "domainId": "d2", "selector": "bl", "stage": "active"}]
         self.singletons = {
+            "SenderAuth": {"id": "singleton", "dkimSignDomain": copy.deepcopy(pc.DEFAULT_DKIM_SIGN_DOMAIN)},
             "MtaStageMail": {"id": "singleton", "isSenderAllowed": {"match": {}, "else": pc.DEFAULT_IS_SENDER_ALLOWED},
                              "rewrite": {"match": {}, "else": "false"}, "script": {"match": {}, "else": "false"}},
             "MtaStageAuth": {"id": "singleton", "mustMatchSender": {"match": {}, "else": "true"}},
@@ -297,6 +415,8 @@ class FakeStalwart:
                 return {"list": copy.deepcopy(self.domains)}
             if object_type == "Account":
                 return {"list": copy.deepcopy(self.accounts)}
+            if object_type == "DkimSignature":
+                return {"list": copy.deepcopy(self.signatures)}
             if object_type == "AppPassword":
                 return {"list": copy.deepcopy(self.app_passwords.get(args["accountId"], []))}
             return {"list": [copy.deepcopy(self.singletons[object_type])]}
@@ -325,10 +445,12 @@ class MainTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.creds = os.path.join(self.tmp.name, "service-credentials")
+        self.marker = os.path.join(self.tmp.name, "restart-owed")
         self.fake = FakeStalwart()
         self.restart = mock.MagicMock()
         for patcher in (
             mock.patch.object(pc, "SERVICE_CREDENTIALS_PATH", self.creds),
+            mock.patch.object(pc, "RESTART_OWED_PATH", self.marker),
             mock.patch.object(pc.configure_stalwart, "_jmap_call", self.fake),
             mock.patch.object(pc.configure_stalwart, "_load_credentials", return_value=("admin", "x")),
             mock.patch.object(pc.configure_stalwart, "_wait_for_stalwart_ready"),
@@ -351,7 +473,8 @@ class MainTests(unittest.TestCase):
         self.restart.assert_not_called()
         self.assertFalse(os.path.exists(self.creds))
         self.assertIn(
-            "would set MtaStageMail.isSenderAllowed; set MtaStageAuth.mustMatchSender; "
+            "would set SenderAuth.dkimSignDomain; set MtaStageMail.isSenderAllowed; "
+            "set MtaStageAuth.mustMatchSender; "
             "create the account collector@trypublicpress.co.uk; create the app password",
             output,
         )
@@ -373,7 +496,9 @@ class MainTests(unittest.TestCase):
         code, _ = self.run_main()
 
         self.assertEqual(code, 0)
-        self.assertEqual(self.fake.writes, ["MtaStageMail", "MtaStageAuth", "Account", "AppPassword"])
+        self.assertEqual(
+            self.fake.writes, ["SenderAuth", "MtaStageMail", "MtaStageAuth", "Account", "AppPassword"]
+        )
 
     def test_fresh_server_records_the_secret_under_the_label_and_never_prints_it(self):
         _, output = self.run_main()
@@ -443,7 +568,9 @@ class MainTests(unittest.TestCase):
         with mock.patch.object(pc.configure_stalwart, "_jmap_call", tracking):
             self.run_main()
 
-        self.assertEqual(order, ["MtaStageMail", "MtaStageAuth", "restart", "Account", "AppPassword"])
+        self.assertEqual(
+            order, ["SenderAuth", "MtaStageMail", "MtaStageAuth", "restart", "Account", "AppPassword"]
+        )
 
     def test_revoke_destroys_only_the_collector_credential_and_its_record(self):
         self.run_main()
@@ -482,7 +609,7 @@ class MainTests(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             self.run_main()
-        self.assertEqual(self.fake.writes, ["MtaStageMail"])
+        self.assertEqual(self.fake.writes, ["SenderAuth", "MtaStageMail"])
         self.assertEqual(self.fake.singletons["MtaStageAuth"]["mustMatchSender"], {"match": {}, "else": "true"})
         self.restart.assert_not_called()
 
@@ -491,6 +618,214 @@ class MainTests(unittest.TestCase):
 
         with self.assertRaises(RuntimeError):
             self.run_main()
+
+    def test_a_read_back_of_the_signing_rule_that_differs_fails_loudly(self):
+        self.fake.drop_writes_to = "SenderAuth"
+
+        with self.assertRaises(RuntimeError):
+            self.run_main()
+
+    def test_an_unrecognised_signing_rule_stops_everything_before_any_write(self):
+        for current in ({"match": {}, "else": "false"}, None, "true"):
+            with self.subTest(current=current):
+                self.fake.writes.clear()
+                if current is None:
+                    self.fake.singletons["SenderAuth"].pop("dkimSignDomain")
+                else:
+                    self.fake.singletons["SenderAuth"]["dkimSignDomain"] = current
+
+                with self.assertRaises(pc.Refused):
+                    self.run_main()
+                self.assertEqual(self.fake.writes, [])
+
+    def test_an_unrecognised_sender_then_stops_everything_before_any_write(self):
+        self.fake.singletons["MtaStageMail"]["isSenderAllowed"] = {
+            "match": {"0": {"if": f"authenticated_as == '{ADDRESS}'", "then": "true"}},
+            "else": pc.DEFAULT_IS_SENDER_ALLOWED,
+        }
+
+        with self.assertRaises(pc.Refused):
+            self.run_main()
+        self.assertEqual(self.fake.writes, [])
+
+    def test_the_platform_domain_with_no_parent_key_is_refused_before_any_write(self):
+        self.fake.signatures = []
+
+        with self.assertRaises(pc.Refused) as caught:
+            self.run_main()
+        self.assertIn("provision_sending_domain.py", str(caught.exception))
+        self.assertEqual(self.fake.writes, [])
+
+    def test_two_active_parent_keys_are_refused_before_any_write(self):
+        self.fake.signatures.append({"id": "k2", "domainId": "d2", "selector": "bl2", "stage": "active"})
+
+        with self.assertRaises(pc.Refused):
+            self.run_main()
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_parent_key_under_another_selector_is_refused_before_any_write(self):
+        self.fake.signatures = [{"id": "k1", "domainId": "d2", "selector": "other", "stage": "active"}]
+
+        with self.assertRaises(pc.Refused):
+            self.run_main()
+        self.assertEqual(self.fake.writes, [])
+
+    def test_a_missing_parent_domain_is_refused_before_any_write(self):
+        self.fake.domains = [d for d in self.fake.domains if d["name"] != pc.COLLECTOR_PARENT_DOMAIN]
+
+        with self.assertRaises(pc.Refused):
+            self.run_main()
+        self.assertEqual(self.fake.writes, [])
+
+    def marker_exists(self):
+        return os.path.lexists(self.marker)
+
+    def test_a_failed_restart_leaves_the_marker_and_a_rerun_restarts_and_succeeds(self):
+        self.restart.side_effect = [subprocess.CalledProcessError(1, "docker"), None]
+
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.run_main()
+        self.assertTrue(self.marker_exists())
+
+        code, output = self.run_main()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(self.restart.call_count, 2)
+        self.assertIn("provision_collector_submission_credential: restarted stalwart", output)
+        self.assertIn("sender scope stored", output)
+        self.assertFalse(self.marker_exists())
+
+    def test_a_server_that_does_not_answer_after_the_restart_keeps_the_marker(self):
+        with mock.patch.object(pc.configure_stalwart, "_wait_for_stalwart_ready",
+                               side_effect=RuntimeError("no answer")):
+            with self.assertRaises(RuntimeError):
+                self.run_main()
+        self.assertTrue(self.marker_exists())
+
+        code, output = self.run_main()
+
+        self.assertEqual(code, 0)
+        self.assertIn("provision_collector_submission_credential: restarted stalwart", output)
+        self.assertFalse(self.marker_exists())
+
+    def test_a_crash_after_the_last_write_restarts_on_the_next_run(self):
+        real = pc._set_singleton
+
+        def crash_after_the_last_write(auth, object_type, patch):
+            real(auth, object_type, patch)
+            if object_type == "MtaStageAuth":
+                raise RuntimeError("simulated crash")
+
+        with mock.patch.object(pc, "_set_singleton", crash_after_the_last_write):
+            with self.assertRaises(RuntimeError):
+                self.run_main()
+        self.assertTrue(self.marker_exists())
+        self.restart.assert_not_called()
+
+        self.fake.writes.clear()
+        code, output = self.run_main()
+
+        self.assertEqual(code, 0)
+        self.restart.assert_called_once()
+        self.assertIn("provision_collector_submission_credential: restarted stalwart", output)
+        self.assertEqual(set(self.fake.writes) & {"SenderAuth", "MtaStageMail", "MtaStageAuth"}, set())
+        self.assertFalse(self.marker_exists())
+
+    def test_a_clean_run_leaves_no_marker(self):
+        self.run_main()
+
+        self.assertFalse(self.marker_exists())
+
+    def test_the_marker_exists_before_the_first_rule_write(self):
+        seen = []
+        real = self.fake.__call__
+
+        def tracking(auth, method, args):
+            if method == "x:SenderAuth/set":
+                seen.append(self.marker_exists())
+            return real(auth, method, args)
+
+        with mock.patch.object(pc.configure_stalwart, "_jmap_call", tracking):
+            self.run_main()
+
+        self.assertEqual(seen, [True])
+
+    def test_a_dry_run_writes_no_marker_and_says_a_restart_is_owed(self):
+        code, output = self.run_main("--dry-run")
+
+        self.assertEqual(code, 0)
+        self.assertFalse(self.marker_exists())
+        self.assertIn("; restart stalwart", output)
+
+    def test_a_dry_run_with_a_marker_present_says_a_restart_is_owed(self):
+        self.run_main()
+        self.fake.writes.clear()
+        self.restart.reset_mock()
+        with open(self.marker, "w", encoding="utf-8"):
+            pass
+
+        code, output = self.run_main("--dry-run")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(self.fake.writes, [])
+        self.restart.assert_not_called()
+        self.assertTrue(self.marker_exists())
+        self.assertIn("would restart stalwart", output)
+
+    def test_a_marker_that_cannot_be_created_means_zero_writes(self):
+        blocked = os.path.join(self.tmp.name, "missing", "restart-owed")
+
+        with mock.patch.object(pc, "RESTART_OWED_PATH", blocked):
+            with self.assertRaises(pc.Refused):
+                self.run_main()
+        self.assertEqual(self.fake.writes, [])
+        self.restart.assert_not_called()
+
+    def test_a_link_in_the_marker_place_is_refused_before_any_write(self):
+        target = os.path.join(self.tmp.name, "elsewhere")
+        with open(target, "w", encoding="utf-8"):
+            pass
+        os.symlink(target, self.marker)
+
+        with self.assertRaises(pc.Refused):
+            self.run_main()
+        self.assertEqual(self.fake.writes, [])
+        self.restart.assert_not_called()
+
+        os.remove(self.marker)
+        self.run_main()
+        os.symlink(target, self.marker)
+        self.fake.writes.clear()
+
+        with self.assertRaises(pc.Refused):
+            self.run_main()
+        self.assertEqual(self.fake.writes, [])
+        self.restart.assert_called_once()
+
+    def test_revoke_leaves_the_marker_as_it_is(self):
+        with open(self.marker, "w", encoding="utf-8"):
+            pass
+
+        self.run_main("--revoke")
+
+        self.assertTrue(self.marker_exists())
+
+    def test_a_parent_whose_only_bl_key_is_pending_is_refused_before_any_write(self):
+        self.fake.signatures = [{"id": "k1", "domainId": "d2", "selector": "bl", "stage": "pending"}]
+
+        with self.assertRaises(pc.Refused):
+            self.run_main()
+        self.assertEqual(self.fake.writes, [])
+
+    def test_an_active_key_of_another_domain_beside_the_parents_key_is_not_counted(self):
+        self.fake.signatures.append({"id": "k9", "domainId": "d0", "selector": "other", "stage": "active"})
+
+        code, _ = self.run_main()
+
+        self.assertEqual(code, 0)
+        self.assertEqual(
+            self.fake.writes, ["SenderAuth", "MtaStageMail", "MtaStageAuth", "Account", "AppPassword"]
+        )
 
 
 if __name__ == "__main__":

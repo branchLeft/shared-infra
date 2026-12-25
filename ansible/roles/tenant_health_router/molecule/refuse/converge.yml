@@ -1,0 +1,46 @@
+---
+# Runs the role's play as its own ansible-playbook run, on the molecule inventory. The run must end
+# with a refusal (exit code 2: a host failed), and its output must name the one router that stayed
+# down, by its state and its reason, and nothing more. The play's other work is checked in verify.
+# A failed task's message can go to stderr, so both streams are read.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    tenant_health_router_refused_text: '{{ tenant_health_router_refused_run.stdout ~ tenant_health_router_refused_run.stderr }}'
+  tasks:
+    - name: Run the role's play, which must end in a refusal at its end
+      ansible.builtin.command:
+        argv:
+          - ansible-playbook
+          - --inventory
+          - '{{ lookup("ansible.builtin.env", "MOLECULE_INVENTORY_FILE") }}'
+          - '{{ playbook_dir }}/_role_play.yml'
+      delegate_to: localhost
+      become: false
+      register: tenant_health_router_refused_run
+      changed_when: false
+      failed_when: tenant_health_router_refused_run.rc != 2
+
+    - name: The refusal names the one router that stayed down, by its reason, and no tenant
+      ansible.builtin.assert:
+        that:
+          - "'tenant_health_router refused' in tenant_health_router_refused_text"
+          # Claim order is the register's, which find does not sort: the one router named is whichever
+          # place it holds, so the count of places named is checked, not which place.
+          - "(tenant_health_router_refused_text | regex_findall('Router [0-9] of 3:') | unique | list | length) == 1"
+          - "'ActiveState=active' not in tenant_health_router_refused_text"
+          # The task's header carries the role's prefix, which depends on how the play names the role, so only
+          # the task's own name is matched.
+          - "'Refuse: a tenant health router will not stay up, address in use]' in tenant_health_router_refused_text"
+          - "'reason: address in use' in tenant_health_router_refused_text"
+          - "'ExecMainStatus=1' in tenant_health_router_refused_text"
+          - "'(rule: router-active)' in tenant_health_router_refused_text"
+          - "'branchleft-tenant-health@' not in tenant_health_router_refused_text"
+          - "'30001' not in tenant_health_router_refused_text"
+          - "'30002' not in tenant_health_router_refused_text"
+          - "'30003' not in tenant_health_router_refused_text"
+        fail_msg: >-
+          The run's last lines: {{ (tenant_health_router_refused_run.stdout_lines
+          + tenant_health_router_refused_run.stderr_lines)[-30:] | join(' | ') }}
+        quiet: true

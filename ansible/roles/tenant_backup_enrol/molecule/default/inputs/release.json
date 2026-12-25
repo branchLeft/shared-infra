@@ -1,0 +1,134 @@
+{
+  "backup_worker_release_files": [
+    {
+      "path": "infra/provisioning/scripts/nightly_dump_loop.py",
+      "sha256": "e7379e25883f34934b4c98f898332bcaf4ee1ab97f4a37bd3a1a462ff177c56f"
+    },
+    {
+      "path": "infra/provisioning/scripts/backup_worker.py",
+      "sha256": "83953e95133086d85aca8e0bed6434328025a0d3b7ac4d1c12f461a2f2507f70"
+    },
+    {
+      "path": "infra/provisioning/scripts/backup_recipients.py",
+      "sha256": "358feeead752e74c5bcaa12b5acdbdd63cee611d74c1354d2d50f715f8f6e207"
+    },
+    {
+      "path": "infra/provisioning/scripts/backup_manifest.py",
+      "sha256": "217bcab170e07a30efa5448b7fbcfc66d410635b5caeab8ecdf7dc615bc9cee8"
+    },
+    {
+      "path": "infra/provisioning/scripts/dial_in_transport.py",
+      "sha256": "0375419da15d26c1a7281da6a6e08d0989bb13823ae1eb45525f0175bd20d344"
+    },
+    {
+      "path": "infra/provisioning/scripts/pull_encrypt_store.py",
+      "sha256": "00a46a55aae8365bf33b0d8e6fc6b0e311c7448f6eb23fab7068a9428fd0b717"
+    },
+    {
+      "path": "infra/provisioning/scripts/media_backup_restore.py",
+      "sha256": "1154465003db354d1a955a472ec961b5ebae338fcc6194993b00e2364378fffe"
+    },
+    {
+      "path": "infra/provisioning/scripts/shared_objectstorage.py",
+      "sha256": "52e120f88ca806912532e187a4a8681a780995b40df24437eb36c7a48700a3c8"
+    },
+    {
+      "path": "infra/provisioning/scripts/enrol_tenant_backup.py",
+      "sha256": "a192e2ec1bc5ea8a0bb3d2e98218928a221a56695944b1d229318c92ee056083"
+    },
+    {
+      "path": "infra/provisioning/scripts/erase_tenant_backup_identity.py",
+      "sha256": "3b24450a5537136aad6cdb10d7148b6ce17e22687b0eb42bde9da54309c728c6"
+    },
+    {
+      "path": "db/provision/bounded_snapshot.py",
+      "sha256": "b7d64424cc578b36cb624ff5e2ddf13d87c9d0b9f32bdbb953fbbe9c4e17b3a9"
+    },
+    {
+      "path": "db/provision/gtid_snapshot.py",
+      "sha256": "ee734d1f996d2cf52ccce77ef4d74a60f438a2ab029a4b3ef463a047d434c771"
+    },
+    {
+      "path": "db/provision/dump_tenant.py",
+      "sha256": "d87c3b5f11b6dd82fbeb84919cdbf486ff8b39b906faece2fdfb027cf1777bc4"
+    },
+    {
+      "path": "db/provision/naming.py",
+      "sha256": "288a31eed9758644d6a73928b949bc3607c905adfc2f2f4f563701dc740f6480"
+    },
+    {
+      "path": "db/provision/objectstorage.py",
+      "sha256": "3f47e324fe23496d82675bfffe349d0335de973857b837975d705daa48f77302"
+    },
+    {
+      "path": "db/provision/install_host_prereqs.py",
+      "sha256": "2faee5232fe8488687754e09beefaa4a9dcf4b4aa67123b8623b179b215a52be"
+    },
+    {
+      "path": "control/provision/install_backup_worker.py",
+      "sha256": "e16a2d023add173f8191574c5bb651939aa32afade3b914943640451f19bc2c6"
+    },
+    {
+      "path": "control/provision/branchleft-backup-worker.service",
+      "sha256": "b31e5787cb76d104eaeace9fe9aab5d6c59a87d3fbd5136e26515632d280069a"
+    },
+    {
+      "path": "control/provision/branchleft-backup-worker.timer",
+      "sha256": "d37e46236c10754ce1171d5075f06acd54bd03aea5d58505db17a56639f3d6a2"
+    },
+    {
+      "path": "control/provision/branchleft-backup-worker-first-dump@.service",
+      "sha256": "6a20b5623da064ea262b1804e5ba452069f35821de9b67a3a3d0980ecd5735e1"
+    },
+    {
+      "path": "infra/provisioning/scripts/restore_drill.py",
+      "sha256": "f3d94271bee4186d5d25af8554bbb2701427402914cd7493989fe4619bd2f44e"
+    },
+    {
+      "path": "infra/provisioning/scripts/state_copy.py",
+      "sha256": "0fb1031a373760d0bb81c32f02adbe8be286826f145e14a642a859a1359b8cd7"
+    },
+    {
+      "path": "db/recovery/restore_drained.py",
+      "sha256": "62b9c6519b75b04994df3e676883867e76f64e65e47d33c46fab88106c5fbcfa"
+    },
+    {
+      "path": "control/provision/install_restore_drill.py",
+      "sha256": "dc9b618410412897fd4ffcd068c2487f66c2ecfdb7b880d0291b6cf85e0909e8"
+    },
+    {
+      "path": "control/provision/install_state_copy.py",
+      "sha256": "fdf301377f51b60107154ae389f3ddea41c426f2b9f6c00a8b6f097f65e8d6c7"
+    },
+    {
+      "path": "control/provision/nextcloud_backup.py",
+      "sha256": "2b2a19b94a0e90eca0e7666e8d9595a1ad8b6438d23f0bb8179451952bad0c15"
+    },
+    {
+      "path": "control/provision/branchleft-restore-drill.service",
+      "sha256": "9482c19f09dd69505ac15c3aee0cd851826b8a20d54f313ad5501fb961896abc"
+    },
+    {
+      "path": "control/provision/branchleft-restore-drill.timer",
+      "sha256": "8b01aa0f6969b2598bdf6764e4e1d7184e972b24d74f0f3950207329207ca4bf"
+    },
+    {
+      "path": "control/provision/branchleft-state-copy.service",
+      "sha256": "fb1d8581605fb6d6a2e7256d0fe55ed22328b1d25df81d1269c884da1b2c9558"
+    },
+    {
+      "path": "control/provision/branchleft-state-copy.timer",
+      "sha256": "b103be112e14e3ac69c0565e2e23fd7c2a652d44e56322e3eeea1c67cfcafa0a"
+    }
+  ],
+  "backup_worker_tenants": [
+    {
+      "slug": "tenant-one",
+      "recipient": "age1m9pkjy4xqeww35cnjt9vtd00t0rlvmksnwwtagjjqeylcnwma3zst09jra"
+    },
+    {
+      "slug": "tenant-two",
+      "recipient": "age1n30kczr05m8zkfs4s09shw4umwultd8h4985kjw6pezygwmcu5tqlgyuu0"
+    }
+  ]
+}

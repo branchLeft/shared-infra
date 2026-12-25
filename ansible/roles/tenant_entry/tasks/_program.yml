@@ -29,6 +29,34 @@
     group: root
     mode: '0700'
 
+# The import keys: one private key per slug and promotion, root-only. A key that is
+# not used is removed by the program when it expires; this rule removes whatever is left after eight
+# days, so a host that stops being used leaves nothing behind. The program refuses any other mode.
+- name: Make the import key directory
+  ansible.builtin.file:
+    path: '{{ tenant_entry_import_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Make the awaiting-import record directory
+  ansible.builtin.file:
+    path: '{{ tenant_entry_awaiting_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Clear import keys left past their life
+  ansible.builtin.copy:
+    dest: /etc/tmpfiles.d/branchleft-tenant-entry-import.conf
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      e {{ tenant_entry_import_dir }} 0700 root root 8d
+
 # Where a tenant's ports are published: this host's own private address. The program builds each
 # stack from it and refuses a file that is not root's and closed, so it is the host's setting and
 # never part of a request.

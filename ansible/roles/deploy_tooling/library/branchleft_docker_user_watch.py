@@ -114,6 +114,7 @@ def watch(
     runner: chain.Runner,
     out: TextIO,
     err: TextIO,
+    db_host: str = "",
 ) -> int:
     """Check the chains once, say what was found, and return the exit status."""
     try:
@@ -122,6 +123,7 @@ def watch(
                 "reconciler_path": str(reconciler),
                 "variant": variant,
                 "foreign_chain_allowlist": list(allowlist),
+                "policy_db_host": db_host,
             }
         )
         found = chain.check_all(params, runner)
@@ -144,6 +146,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--variant", required=True, choices=["standard", "protected_no_db"])
     parser.add_argument("--reconciler", default=DEFAULT_RECONCILER)
     parser.add_argument("--allow", action="append", default=[], metavar="CHAIN")
+    parser.add_argument(
+        "--db-host",
+        default="",
+        metavar="ADDRESS",
+        help="the database host the one accept is written for; empty takes the program's own",
+    )
     arguments = parser.parse_args(argv)
     try:
         return watch(
@@ -153,6 +161,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             list_table,
             sys.stdout,
             sys.stderr,
+            arguments.db_host,
         )
     except Exception as error:  # noqa: BLE001 - an unexpected failure is "cannot check", never "reopened"
         print(

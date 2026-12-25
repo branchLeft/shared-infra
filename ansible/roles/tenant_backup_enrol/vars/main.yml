@@ -1,0 +1,52 @@
+---
+# Constants of the role, not inputs: role variables outrank a caller's, so a caller cannot change
+# which program, which directories or which account the controller reaches.
+
+# The one root program, run by the oneshot unit, and the file it is installed from.
+tenant_backup_enrol_program: /usr/local/sbin/branchleft-enrol-tenant-backup-entry
+tenant_backup_enrol_program_source: branchleft_enrol_tenant_backup_entry.py
+
+# The account the provisioning controller runs as on ops1 (provisioning_controller_host). It writes
+# request files into the requests directory and reads the results; it holds no privilege here.
+tenant_backup_enrol_controller_account: provisioning-controller
+
+# The exchange with the controller. It is NOT inside the controller's state directory: the controller
+# owns that (0700), and root's program refuses any path with a component the controller owns. The base
+# and the results are root's, so the controller cannot replace or write what root reports; only the
+# requests directory is the controller's. The same base is the controller's `backupEnrolDir`.
+tenant_backup_enrol_base_dir: /var/lib/branchleft/backup-enrol
+tenant_backup_enrol_requests_dir: /var/lib/branchleft/backup-enrol/requests
+tenant_backup_enrol_results_dir: /var/lib/branchleft/backup-enrol/results
+
+# The request watcher (a path unit), the timer that starts the oneshot again, and the oneshot, all root's.
+# The path unit answers a request at once; the timer is what keeps a request that arrived during a run,
+# or a run that was cut short, from waiting for a change that has already happened.
+tenant_backup_enrol_timer_name: branchleft-enrol-tenant-backup.timer
+tenant_backup_enrol_timer_unit: /etc/systemd/system/branchleft-enrol-tenant-backup.timer
+tenant_backup_enrol_path_name: branchleft-enrol-tenant-backup.path
+tenant_backup_enrol_service_name: branchleft-enrol-tenant-backup.service
+tenant_backup_enrol_path_unit: /etc/systemd/system/branchleft-enrol-tenant-backup.path
+tenant_backup_enrol_service_unit: /etc/systemd/system/branchleft-enrol-tenant-backup.service
+
+# The spare store's environment, read by the enrolment program.
+tenant_backup_enrol_env_file: /etc/branchleft/enrol-tenant-backup.env
+
+# The storage key's two values, written root-only by host_age_identity from its sealed entries (the
+# convention in host_age_identity's tasks/_sealed.yml). Named here, never valued.
+tenant_backup_enrol_spare_key_id_file: /etc/branchleft/sealed/tenant-backup-spare-access-key-id
+tenant_backup_enrol_spare_secret_file: /etc/branchleft/sealed/tenant-backup-spare-secret-access-key
+
+# This host's own identity, made by host_age_identity. It never leaves the host.
+tenant_backup_enrol_host_identity: /etc/branchleft/host-age/identity.txt
+
+# What the first dump and the drill need, named here so the role can refuse by name while they are not
+# there. The first-dump unit is the release's own file, staged by backup_worker and installed here
+# (backup_worker installs only its nightly pair). The drill's environment is made by backup_restore; the
+# identity directory is root's alone and holds one private identity per enrolled tenant.
+tenant_backup_enrol_first_dump_unit_name: branchleft-backup-worker-first-dump@.service
+tenant_backup_enrol_first_dump_unit_source: '{{ backup_worker_release_dir }}/control/provision/branchleft-backup-worker-first-dump@.service'
+tenant_backup_enrol_first_dump_unit: /etc/systemd/system/branchleft-backup-worker-first-dump@.service
+tenant_backup_enrol_drill_env_file: /etc/branchleft/restore-drill.env
+tenant_backup_enrol_worker_env_file: /etc/branchleft/backup-worker.env
+tenant_backup_enrol_identity_parent_dir: /etc/branchleft/restore-drill
+tenant_backup_enrol_identity_dir: /etc/branchleft/restore-drill/identities

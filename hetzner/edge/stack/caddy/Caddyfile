@@ -55,6 +55,10 @@ branchleft.co.uk {
 		method POST PUT
 		path /ghost/api/admin/authentication/setup /ghost/api/admin/authentication/setup/* /ghost/api/*/admin/authentication/setup /ghost/api/*/admin/authentication/setup/*
 	}
+	@ghost_theme_install {
+		method POST
+		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
+	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -86,6 +90,7 @@ branchleft.co.uk {
 		crowdsec
 		appsec
 		respond @ghost_setup 403
+		respond @ghost_theme_install 403
 		reverse_proxy 10.20.1.100:8080
 	}
 	handle_errors {
@@ -209,13 +214,42 @@ blog.branchleft.co.uk {
 		method POST PUT
 		path /ghost/api/admin/authentication/setup /ghost/api/admin/authentication/setup/* /ghost/api/*/admin/authentication/setup /ghost/api/*/admin/authentication/setup/*
 	}
+	@ghost_theme_install {
+		method POST
+		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
+	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
+	@members_body {
+		path /members/*
+	}
+	@admin_json_body {
+		path /ghost/api/*
+		not path /ghost/api/admin/images/upload* /ghost/api/admin/media/upload* /ghost/api/admin/files/upload* /ghost/api/admin/themes/upload* /ghost/api/admin/members/upload* /ghost/api/admin/db*
+	}
+	@dot_segment expression `{http.request.orig_uri}.matches('(?i)^[^?]*(?:/|%2f)(?:[.]|%2e){2}(?:/|%2f|[?]|$)')`
+	@content_api_refused {
+		path_regexp (?i)^/+ghost/+api/+(?:[^/]+/+)?content(?:/|$)
+		not {
+			method GET HEAD
+			path /ghost/api/content/settings /ghost/api/content/settings/ /ghost/api/content/newsletters /ghost/api/content/newsletters/ /ghost/api/content/tiers /ghost/api/content/tiers/
+		}
+	}
+	@content_api_settings path /ghost/api/content/settings /ghost/api/content/settings/
+	@content_api_newsletters path /ghost/api/content/newsletters /ghost/api/content/newsletters/
+	@content_api_tiers path /ghost/api/content/tiers /ghost/api/content/tiers/
+	@webmentions path_regexp (?i)^/+webmentions(?:/|$)
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		header >X-Content-Type-Options "nosniff"
 		uri @break_glass_strip query -bl_break_glass
 		request_body {
 			max_size 64MiB
+		}
+		request_body @members_body {
+			max_size 1MiB
+		}
+		request_body @admin_json_body {
+			max_size 8MiB
 		}
 		rate_limit {
 			zone blog_per_ip {
@@ -262,6 +296,13 @@ blog.branchleft.co.uk {
 		crowdsec @edge_untrusted
 		appsec @edge_untrusted
 		respond @ghost_setup 403
+		respond @ghost_theme_install 403
+		respond @dot_segment 403
+		respond @content_api_refused 403
+		rewrite @content_api_settings /ghost/api/content/settings/?key={http.request.uri.query.key}
+		rewrite @content_api_newsletters /ghost/api/content/newsletters/?limit=100&key={http.request.uri.query.key}
+		rewrite @content_api_tiers /ghost/api/content/tiers/?limit=100&include=monthly_price,yearly_price,benefits&key={http.request.uri.query.key}
+		respond @webmentions 403
 		@uploads_by_path {
 			path /content/files/* /content/images/* /content/media/*
 		}
@@ -428,6 +469,10 @@ cloud.branchleft.co.uk {
 		method POST PUT
 		path /ghost/api/admin/authentication/setup /ghost/api/admin/authentication/setup/* /ghost/api/*/admin/authentication/setup /ghost/api/*/admin/authentication/setup/*
 	}
+	@ghost_theme_install {
+		method POST
+		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
+	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -459,6 +504,7 @@ cloud.branchleft.co.uk {
 		crowdsec
 		appsec
 		respond @ghost_setup 403
+		respond @ghost_theme_install 403
 		reverse_proxy 10.20.1.50:11000
 	}
 	handle_errors {
@@ -588,6 +634,10 @@ portal.publicpress.co.uk {
 		method POST PUT
 		path /ghost/api/admin/authentication/setup /ghost/api/admin/authentication/setup/* /ghost/api/*/admin/authentication/setup /ghost/api/*/admin/authentication/setup/*
 	}
+	@ghost_theme_install {
+		method POST
+		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
+	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -622,6 +672,7 @@ portal.publicpress.co.uk {
 		crowdsec
 		appsec
 		respond @ghost_setup 403
+		respond @ghost_theme_install 403
 		header @path_route_wrong_method Allow POST
 		respond @path_route_wrong_method 405
 		reverse_proxy @path_route 10.20.1.50:8305
@@ -690,6 +741,10 @@ console.branchleft.co.uk {
 		method POST PUT
 		path /ghost/api/admin/authentication/setup /ghost/api/admin/authentication/setup/* /ghost/api/*/admin/authentication/setup /ghost/api/*/admin/authentication/setup/*
 	}
+	@ghost_theme_install {
+		method POST
+		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
+	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -724,6 +779,7 @@ console.branchleft.co.uk {
 		respond @discard 405
 		appsec
 		respond @ghost_setup 403
+		respond @ghost_theme_install 403
 		reverse_proxy 10.20.1.50:8302
 	}
 	handle_errors {
@@ -774,6 +830,7 @@ id.publicpress.co.uk {
 	tls {
 		protocols tls1.2 tls1.3
 	}
+	@refused_paths path /ui/login/register /ui/login/register/* /ui/login/externaluser/*
 	@not_public {
 		not path /.well-known/* /oauth/v2/* /oidc/v1/* /ui/login/* /debug/healthz /debug/ready
 		not {
@@ -791,6 +848,10 @@ id.publicpress.co.uk {
 	@ghost_setup {
 		method POST PUT
 		path /ghost/api/admin/authentication/setup /ghost/api/admin/authentication/setup/* /ghost/api/*/admin/authentication/setup /ghost/api/*/admin/authentication/setup/*
+	}
+	@ghost_theme_install {
+		method POST
+		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
 	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
 	route {
@@ -822,9 +883,11 @@ id.publicpress.co.uk {
 		}
 		crowdsec
 		respond @public_dot_segments 400
+		respond @refused_paths 404
 		respond @not_public 404
 		appsec
 		respond @ghost_setup 403
+		respond @ghost_theme_install 403
 		reverse_proxy 10.20.1.50:8300
 	}
 	handle_errors {
@@ -883,6 +946,10 @@ ntfy.branchleft.co.uk {
 		method POST PUT
 		path /ghost/api/admin/authentication/setup /ghost/api/admin/authentication/setup/* /ghost/api/*/admin/authentication/setup /ghost/api/*/admin/authentication/setup/*
 	}
+	@ghost_theme_install {
+		method POST
+		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
+	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -914,6 +981,7 @@ ntfy.branchleft.co.uk {
 		crowdsec
 		appsec
 		respond @ghost_setup 403
+		respond @ghost_theme_install 403
 		reverse_proxy 10.20.1.10:2586
 	}
 	handle_errors {
@@ -972,6 +1040,10 @@ publicpress.co.uk {
 		method POST PUT
 		path /ghost/api/admin/authentication/setup /ghost/api/admin/authentication/setup/* /ghost/api/*/admin/authentication/setup /ghost/api/*/admin/authentication/setup/*
 	}
+	@ghost_theme_install {
+		method POST
+		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
+	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -1003,6 +1075,7 @@ publicpress.co.uk {
 		crowdsec
 		appsec
 		respond @ghost_setup 403
+		respond @ghost_theme_install 403
 		reverse_proxy 10.20.1.100:8081
 	}
 	handle_errors {
@@ -1061,6 +1134,10 @@ status.branchleft.co.uk {
 		method POST PUT
 		path /ghost/api/admin/authentication/setup /ghost/api/admin/authentication/setup/* /ghost/api/*/admin/authentication/setup /ghost/api/*/admin/authentication/setup/*
 	}
+	@ghost_theme_install {
+		method POST
+		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
+	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
@@ -1092,6 +1169,7 @@ status.branchleft.co.uk {
 		crowdsec
 		appsec
 		respond @ghost_setup 403
+		respond @ghost_theme_install 403
 		reverse_proxy 10.20.1.50:8303
 	}
 	handle_errors {
@@ -1160,12 +1238,18 @@ sites.publicpress.co.uk {
 		@file_0 path /robots.txt
 		header @file_0 Content-Type "text/plain; charset=utf-8"
 		respond @file_0 <<SHARED_TENANT_FILE_EOF
-# HOSTING_NOTICE_PLACEHOLDER
+# This site is hosted by PublicPress. PublicPress provides the hosting only.
+# Each site on this domain is written and published by its own publisher,
+# who is responsible for its content. PublicPress is not its author or publisher.
+# To report a problem with a site on this domain, write to abuse@branchleft.co.uk
 SHARED_TENANT_FILE_EOF
 		@file_1 path /.well-known/security.txt
 		header @file_1 Content-Type "text/plain; charset=utf-8"
 		respond @file_1 <<SHARED_TENANT_FILE_EOF
-# HOSTING_NOTICE_PLACEHOLDER
+# This site is hosted by PublicPress. PublicPress provides the hosting only.
+# Each site on this domain is written and published by its own publisher,
+# who is responsible for its content. PublicPress is not its author or publisher.
+# To report a problem with a site on this domain, write to abuse@branchleft.co.uk
 Contact: mailto:abuse@branchleft.co.uk
 Expires: 2027-11-07T00:00:00.000Z
 SHARED_TENANT_FILE_EOF
@@ -1224,6 +1308,10 @@ http://edge-probe.invalid:8080 {
 		method POST PUT
 		path /ghost/api/admin/authentication/setup /ghost/api/admin/authentication/setup/* /ghost/api/*/admin/authentication/setup /ghost/api/*/admin/authentication/setup/*
 	}
+	@ghost_theme_install {
+		method POST
+		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
+	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
 	route {
 		uri @break_glass_strip query -bl_break_glass
@@ -1251,6 +1339,7 @@ http://edge-probe.invalid:8080 {
 		crowdsec
 		appsec
 		respond @ghost_setup 403
+		respond @ghost_theme_install 403
 		header X-Edge-Probe host-routed
 		respond 204
 	}
@@ -1307,6 +1396,10 @@ EDGE_BLOCKED_PAGE_EOF 403
 		method POST PUT
 		path /ghost/api/admin/authentication/setup /ghost/api/admin/authentication/setup/* /ghost/api/*/admin/authentication/setup /ghost/api/*/admin/authentication/setup/*
 	}
+	@ghost_theme_install {
+		method POST
+		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
+	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
 	route {
 		uri @break_glass_strip query -bl_break_glass
@@ -1334,6 +1427,7 @@ EDGE_BLOCKED_PAGE_EOF 403
 		crowdsec
 		appsec
 		respond @ghost_setup 403
+		respond @ghost_theme_install 403
 		header X-Edge-Probe bare-port
 		respond 204
 	}

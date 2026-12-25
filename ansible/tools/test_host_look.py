@@ -12,18 +12,28 @@ from __future__ import annotations
 
 import ast
 import base64
+import functools
 import hashlib
+import http.client
+import importlib.util
 import io
+import ipaddress
 import json
 import os
 import re
+import socket
+import sqlite3
 import tempfile
 import threading
+import types
 import unittest
-from collections.abc import Callable, Sequence
+import urllib.parse
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import ModuleType
+from typing import Final
 from unittest import mock
 
 import host_look as look
@@ -32,10 +42,14 @@ import yaml  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "host-look.yml"
+PROMETHEUS_CONFIG = ROOT / "hetzner" / "monitoring" / "stack" / "prometheus" / "prometheus.yml"
+COMPOSE = ROOT / "hetzner" / "monitoring" / "stack" / "compose.yml"
 ROLE_DEFAULTS = ROOT / "ansible" / "roles" / "host_age_identity" / "defaults" / "main.yml"
 # A well-formed age public key shape (58 bech32 characters after age1), public by design.
 AGE_PUBLIC_KEY = "age1" + "q" * 58
 SSH_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
+# A public stand-in of the request-signing half: 64 lower-case hex digits, never a real key.
+BROKER_REQUEST_PUBLIC = "ab" * 32
 CONTROL_PLANE_DEFAULTS = ROOT / "ansible" / "roles" / "control_plane" / "defaults" / "main.yml"
 
 # Planted in the input of every check. None may ever reach an output.
@@ -81,12 +95,13 @@ class TableTests(unittest.TestCase):
                 # The one exception: the exact volume listing, allowed by exact match.
                 if isinstance(step, look.Run) and step.argv not in (
                     *look.PORTAL_DB_ARGVS,
+                    *look.IDENTITY_DB_ARGVS,
                     look.VOLUME_LS_ARGV,
                 ):
                     for word in step.argv[1:]:
                         self.assertNotIn(word, look._FORBIDDEN_WORDS)
 
-    def test_only_six_programs_are_ever_started(self) -> None:
+    def test_only_seven_programs_are_ever_started(self) -> None:
         programs = {
             step.argv[0]
             for steps in look.CHECKS.values()
@@ -95,7 +110,15 @@ class TableTests(unittest.TestCase):
         }
         self.assertEqual(
             programs,
-            {look.SYSTEMCTL, look.DOCKER, look.JOURNALCTL, look.SS, look.SSHD, look.IPTABLES},
+            {
+                look.SYSTEMCTL,
+                look.DOCKER,
+                look.JOURNALCTL,
+                look.SS,
+                look.SSHD,
+                look.IPTABLES,
+                look.IP6TABLES,
+            },
         )
 
     def test_a_journal_read_is_bounded_and_not_a_follow(self) -> None:
@@ -162,7 +185,7 @@ class RequestTests(unittest.TestCase):
         code, text = look.serve({"SSH_ORIGINAL_COMMAND": "units"}, [], recorder)
         self.assertEqual(code, 0)
         self.assertTrue(text.startswith("host-look check=units\n"))
-        self.assertEqual(len(recorder.calls), 3)
+        self.assertEqual(len(recorder.calls), 4)
         for call in recorder.calls:
             self.assertTrue(call[0].startswith("/"))
 
@@ -170,9 +193,11 @@ class RequestTests(unittest.TestCase):
         recorder = Recorder()
         look.serve({"SSH_ORIGINAL_COMMAND": "container-health"}, [], recorder)
         inspected = [call for call in recorder.calls if call[1] == "inspect"]
-        self.assertEqual([call[-1] for call in inspected], ["web"])
+        # Each of the two inspect texts asks for the one plain name, and only that name.
+        self.assertEqual([call[-1] for call in inspected], ["web", "web"])
         self.assertEqual(inspected[0][2], "--format")
         self.assertEqual(inspected[0][3], look.INSPECT_FORMAT)
+        self.assertEqual(inspected[1][3], look.NODE_ENV_FORMAT)
 
 
 REFUSED_STEPS: tuple[tuple[str, look.Step], ...] = (
@@ -457,6 +482,149 @@ class DeliveredFileDigestTests(unittest.TestCase):
                 self.assertEqual(green.read, [], "the secret file was never opened")
 
 
+class ExistingListEntryTests(unittest.TestCase):
+    """The entries added to the existing lists: each is read-only, and each path is the one its role
+    makes. The digests the guard refuses are pinned out, so a later edit that widens a guard to fit
+    one of them fails here."""
+
+    NEW_SECRETS = (
+        "/etc/branchleft/ntfy-pager.env",
+        "/etc/branchleft/control-plane/portal-support/smtp-password",
+        "/run/pull-trigger-delivery/demo1-dns-token",
+    )
+    NEW_STATS = ("/var/lib/branchleft", "/etc/sudoers.d/edge-entry")
+    NEW_DIRECTORIES = (
+        "/var/lib/branchleft/edge-descriptors",
+        "/var/lib/branchleft/support-access-exporter",
+    )
+    NEW_UNITS = (
+        "branchleft-compose@monitoring.service",
+        "branchleft-break-glass-expire.service",
+        "branchleft-break-glass-expire.timer",
+        "branchleft-break-glass-textfile.service",
+        "branchleft-break-glass-textfile.timer",
+    )
+    # Digests planned for these files and refused by the guard: a directory not on the digest list,
+    # or a file the role renders (its digest equals no file on main). Dropped, never widened.
+    REFUSED_DIGESTS = (
+        "/opt/branchleft/edge/crowdsec/scenarios/ghost-admin-login-bruteforce.yaml",
+        "/opt/branchleft/edge/crowdsec/remediation/simulation.yaml",
+        "/usr/local/lib/branchleft/break-glass/break-glass-grant.mjs",
+        "/var/lib/branchleft/backup-worker-exporter/branchleft_slot_image.prom",
+    )
+
+    def test_each_new_entry_passes_its_guard(self) -> None:
+        for path in self.NEW_SECRETS:
+            with self.subTest(path):
+                look.assert_read_only(look.SecretStat(path))
+        for path in self.NEW_STATS:
+            with self.subTest(path):
+                self.assertIn(path, look.FACT_FILES["owners"])
+                look.assert_fact_path(path, "owners")
+        for directory in self.NEW_DIRECTORIES:
+            with self.subTest(directory):
+                look.assert_read_only(look.Names(directory))
+        for unit in self.NEW_UNITS:
+            with self.subTest(unit):
+                self.assertIn(unit, look.UNITS)
+
+    def test_a_planned_digest_the_guard_refuses_stays_refused(self) -> None:
+        for path in self.REFUSED_DIGESTS:
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_digest_path(path)
+            with self.subTest(path), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Digest(path))
+
+    def test_an_unlisted_path_beside_the_new_entries_is_refused(self) -> None:
+        for step in (
+            look.Stat("/var/lib/branchleft/support-access-exporter"),
+            look.Names("/var/lib/branchleft"),
+            look.SecretStat("/etc/branchleft/ntfy-pager.env.bak"),
+        ):
+            with self.subTest(step), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(step)
+
+    def test_the_new_paths_are_the_roles_paths(self) -> None:
+        def role_value(name: str, file: str, key: str) -> object:
+            text = (ROOT / "ansible/roles" / name / file).read_text(encoding="utf-8")
+            return yaml.safe_load(text)[key]
+
+        pins = (
+            ("demo1_build", "vars/main.yml", "demo1_build_dns_delivered_file", self.NEW_SECRETS[2]),
+            (
+                "monitoring_stack",
+                "vars/main.yml",
+                "monitoring_stack_ntfy_env_file",
+                self.NEW_SECRETS[0],
+            ),
+            (
+                "control_plane",
+                "vars/main.yml",
+                "control_plane_portal_support_password_file",
+                self.NEW_SECRETS[1],
+            ),
+            ("broker_deploy", "defaults/main.yml", "broker_deploy_state_dir", self.NEW_STATS[0]),
+            (
+                "breakglass_grant_host",
+                "vars/main.yml",
+                "breakglass_grant_host_textfile_dir",
+                self.NEW_DIRECTORIES[1],
+            ),
+            (
+                "edge_stack",
+                "vars/main.yml",
+                "edge_stack_entry_descriptor_dir",
+                self.NEW_DIRECTORIES[0],
+            ),
+            ("monitoring_stack", "vars/main.yml", "monitoring_stack_unit", self.NEW_UNITS[0]),
+        )
+        for name, file, key, expected in pins:
+            with self.subTest(key):
+                self.assertEqual(role_value(name, file, key), expected)
+        edge_entry = (ROOT / "ansible/roles/edge_entry/README.md").read_text(encoding="utf-8")
+        self.assertIn(self.NEW_STATS[1], edge_entry)
+
+    def test_no_sudoers_file_is_read_by_the_file_stat_digest(self) -> None:
+        # `file-stat` prints a SHA-256 for every path in STAT_PATHS, so no sudoers grant may be
+        # there.
+        for path in look.STAT_PATHS:
+            with self.subTest(path):
+                self.assertFalse(path.startswith("/etc/sudoers.d/"))
+        # The edge grant is an owner-facts path: lstat only, its digest is in no digest list.
+        self.assertNotIn(self.NEW_STATS[1], look.STAT_PATHS)
+        self.assertNotIn(self.NEW_STATS[1], look.DIGEST_FIELDS)
+        self.assertNotIn(self.NEW_STATS[1], look.EXPORT_DIGEST_FIELDS)
+        self.assertIn(self.NEW_STATS[1], look.FACT_FILES["owners"])
+
+    PRIVILEGED_RULES = (
+        "/etc/sudoers.d/ansible-ci",
+        "/etc/sudoers.d/ansible-look",
+        "/etc/sudoers.d/branchleft-slot",
+        "/etc/pull-trigger/config.json",
+    )
+
+    def test_no_privileged_rule_file_is_in_any_list_that_prints_a_digest(self) -> None:
+        # Every list whose entries get a SHA-256 printed: the delivered digests, the export
+        # digests and the file-stat digest. A rule's text is rendered from templates on main, so a
+        # digest of it lets anyone test guessed text against the log.
+        digested = (*look.DIGEST_FIELDS, *look.EXPORT_DIGEST_FIELDS, *look.STAT_PATHS)
+        for path in digested:
+            with self.subTest(path):
+                self.assertFalse(path.startswith("/etc/sudoers.d/"))
+                self.assertFalse(path.startswith("/etc/pull-trigger/"))
+        for path in self.PRIVILEGED_RULES:
+            with self.subTest(path):
+                self.assertNotIn(path, digested)
+                self.assertIn(path, look.FACT_FILES["owners"])
+                self.assertNotIn(path, look.DIGEST_PATHS)
+                with self.assertRaises(look.NotReadOnly):
+                    look.assert_digest_path(path)
+
+    def test_the_sudoers_directory_is_not_a_digest_directory(self) -> None:
+        self.assertNotIn("/etc/sudoers.d", look.DIGEST_DIRECTORIES)
+        self.assertNotIn("/etc/pull-trigger", look.DIGEST_DIRECTORIES)
+
+
 def _journal_line(minute: int, ident: str, message: str) -> str:
     return f"2026-12-02T10:{minute:02d}:00+0000 ops1 {ident}[12]: {message}"
 
@@ -484,6 +652,8 @@ ENTRY_MESSAGES = (
     f"verb=secrets slug={TENANT} result=refused reason={SECRET_FILE}",
     f"verb=rm-rf slug={TENANT} result=done",
     f"verb=claim slug={TENANT} result=busy",
+    f"verb=restack slug={TENANT} result=refused reason=frozen-setting",
+    f"verb=restack slug={TENANT} result=refused reason=slug-in-use",
 )
 DB_ENTRY_MESSAGES = (
     f"created database={TENANT}",
@@ -497,6 +667,10 @@ RELAY_MESSAGES = (
     "relay: 0 new approval(s) added, 3 already held",
     "relay: ledger up to date, 3 approval(s) held",
     f"relay refused: E-OWNER: {SECRET_PATH}",
+    "relay: 0 new approval(s) added, 2 already held",
+    "relay: 2 approval(s) no longer listed removed from the ledger",
+    "relay: 1 new approval(s) added, 4 already held",
+    "relay: 1 approval(s) no longer listed removed from the ledger",
 )
 RUN_COMPLETE = {
     "status": "complete",
@@ -584,6 +758,24 @@ SSHD_T_OUT = (
     f"macs hmac-sha2-256\nauthorizedkeysfile {SECRET_PATH}\n"
 )
 SSHD_V_OUT = f"OpenSSH_10.0p1 Debian-7, OpenSSL 3.5.1 1 Jul 2025 {TENANT} {IP}\n"
+
+
+def _call_arguments(query: str, name: str) -> list[str]:
+    """The argument text of each call of `name(` in a SQL text, matched by balanced parentheses."""
+    found: list[str] = []
+    start = query.find(name + "(")
+    while start != -1:
+        depth, begin = 0, start + len(name)
+        for index in range(begin, len(query)):
+            if query[index] == "(":
+                depth += 1
+            elif query[index] == ")":
+                depth -= 1
+                if depth == 0:
+                    found.append(query[begin + 1 : index])
+                    break
+        start = query.find(name + "(", begin + 1)
+    return found
 
 
 def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
@@ -722,6 +914,12 @@ OWNER_LINES = (
     "present dir 0755 1000 1000",
     "present file 0644 1000 1000",
     "present dir 0755 0 0",
+    "present dir 0755 0 0",
+    "present file 0440 0 0",
+    "present file 0440 0 0",
+    "present file 0440 0 0",
+    "present file 0440 0 0",
+    "present file 0644 0 0",
 )
 
 
@@ -747,6 +945,18 @@ JUMP_KEY_FILE_TEXT = (
     + "\n"
     + _jump_line(CONTROLLER_PUBLIC_KEY, "94.130.108.53:22", f"{IP}:22", comment=BLOB)
     + "\n"
+)
+
+
+# The sign-in settings with the tenant name, an id and an address planted in it.
+SIGNIN_PLANTED = json.dumps(
+    {"prospectOrgId": TENANT, "clientIds": {"prospect": IP}, "tenantOrgIds": {TENANT: IP}}
+)
+
+
+# The identity check's answer with a tenant name and an address planted among its kinds.
+IDENTITY_CHECK_PLANTED = json.dumps(
+    {"exit": 3, "create": ["application", TENANT], "differs": ["application", IP]}
 )
 
 
@@ -791,9 +1001,21 @@ class HostileFiles(look.Files):
             "owners": OWNER_LINES,
             "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
+            "mail-collector-state": ("ok", f"on ready {SECRET_PATH}\n"),
             "status-uptime": ("ok", STATUS_UPTIME_TEXT),
+            "signin-settings": ("ok", SIGNIN_PLANTED),
+            "identity-outcome": ("ok", _outcome_text(OUTCOME_CANARY, [OUTCOME_CANARY], 3)),
+            "identity-check": ("ok", IDENTITY_CHECK_PLANTED),
             "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
+            "host-age-sealed": ("absent",),
             "approval-signing-public": ("ok", SSH_PUBLIC_KEY + "\n"),
+            "broker-request-public": ("ok", BROKER_REQUEST_PUBLIC + "\n"),
+            "tenant-scrape-public": ("ok", SSH_PUBLIC_KEY + "\n"),
+            "database-login-verifier": ("ok", f"{PLANTED_PASSWORD}\n{TENANT} {SECRET_PATH}\n"),
+            "database-ca-certificate": (
+                "ok",
+                f"{IP} {TENANT}\n{CERTIFICATE_FILE}extra {SECRET_PATH}",
+            ),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
             "resources": (
                 "ok",
@@ -804,6 +1026,10 @@ class HostileFiles(look.Files):
             ),
         }
         return look.Raw(0, texts[name])
+
+    def tenant_scrape_up(self) -> look.Raw:
+        # The network is never reached by a test: the three words are fixed here.
+        return look.Raw(0, ("db-t1 up", "app-t1 absent", "edge-t down"))
 
     def document(self, path: str) -> look.Raw:
         if path == look.DEMO_REGISTER_PATH:
@@ -1050,7 +1276,7 @@ class FieldTests(unittest.TestCase):
         got = self.fields("files-sha256")
         digests = {name: value for name, value in got.items() if name.startswith("sha256_")}
         self.assertEqual(len(digests), len(look.DIGEST_FIELDS) + len(look.EXPORT_DIGEST_FIELDS))
-        self.assertEqual(got["sha256_sudoers_ansible_ci"], DIGEST_A)
+        self.assertNotIn("sha256_sudoers_ansible_ci", got)
         self.assertEqual(got["sha256_export_bundler_cli"], DIGEST_A)
         self.assertEqual(got["sha256_db_dump_nightly"], DIGEST_A)
 
@@ -1192,8 +1418,11 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(got["entry_verb_owner_done"], "1")
         self.assertEqual(got["entry_verb_owner_failed"], "1")
         self.assertEqual(got["entry_verb_secrets_refused"], "1")
+        self.assertEqual(got["entry_verb_restack_refused"], "2")
         # A verb outside the closed list and a result outside the three are counted nowhere.
-        self.assertEqual(sum(int(v) for k, v in got.items() if k.startswith("entry_verb_")), 4)
+        self.assertEqual(sum(int(v) for k, v in got.items() if k.startswith("entry_verb_")), 6)
+        # Only the refusal for a frozen setting counts here, and never the other restack refusal.
+        self.assertEqual(got["entry_restack_frozen_setting_refused"], "1")
         self.assertEqual(got["db_entry_created"], "2")
         self.assertEqual(got["db_entry_created_undelivered"], "1")
         # Only the entry point's own refusal line counts, not a line that merely says "refused".
@@ -1201,8 +1430,11 @@ class FieldTests(unittest.TestCase):
 
     def test_the_relay_runs_are_counted_by_what_they_did(self) -> None:
         got = self.fields("controller-pass")
-        self.assertEqual(got["relay_runs_added"], "1")
-        self.assertEqual(got["relay_approvals_added"], "2")
+        # Two runs added (2 and 1 approvals); the removal-only run and the mixed run each removed.
+        self.assertEqual(got["relay_runs_added"], "2")
+        self.assertEqual(got["relay_approvals_added"], "3")
+        self.assertEqual(got["relay_runs_removed"], "2")
+        self.assertEqual(got["relay_approvals_removed"], "3")
         self.assertEqual(got["relay_runs_unchanged"], "1")
         self.assertEqual(got["relay_runs_refused"], "1")
 
@@ -1337,16 +1569,23 @@ class FieldSabotageTests(unittest.TestCase):
             for step in steps:
                 if isinstance(step, look.Run):
                     raw_text += hostile_runner(step.argv, 1)[1]
-                elif isinstance(step, look.EachContainer):
+                elif isinstance(
+                    step, (look.EachContainer, look.EachContainerRootfs, look.EgressProbe)
+                ):
                     raw_text += hostile_runner((look.DOCKER, "ps", "--format", "{{.Names}}"), 1)[1]
                 elif isinstance(step, look.Fact):
                     raw_text += "".join(HostileFiles().fact(step.name).lines)
+                elif isinstance(step, look.TenantRouterUnits):
+                    unit = look.TENANT_ROUTER_UNIT.format(uid="30001")
+                    raw_text += hostile_runner(look._tenant_journal(unit), 1)[1]
             # host-age-key's fixture is a public key, not a planted value: not counted here.
             # secret-file-mode reads metadata only (SecretStat), so it has no planted text to find.
             # caddy-config prints only words, the image id and digests; its no-content property is
             # CaddyConfigTests.test_the_content_is_never_printed.
             # file-stat reads Stat steps (owner, mode and digest), not planted text. Its no-content
             # property is FileStatTests.test_the_content_is_never_printed.
+            # mail-spool-queue reads a SQLite database (SpoolQueue), not planted text; its output
+            # is held to exact fields by MailSpoolQueueTests, which prints no row or address.
             if check not in (
                 "delivery",
                 "demo-export-manifest",
@@ -1357,8 +1596,362 @@ class FieldSabotageTests(unittest.TestCase):
                 "approval-signing-key",
                 "secret-file-mode",
                 "caddy-config",
+                # Both read files whose text is not a planted fixture: the Caddyfile's own hashes
+                # and TCP words, and sample counts. Their no-content tests are in NewCheckTests.
+                "edget-caddy-upstreams",
+                "uptime-independent-count",
+                "mail-spool-queue",
+                # Reads the tenant descriptors and the ask endpoint's status, not planted text. Its
+                # no-name property is in TrialAndCertTests (the served name is never printed).
+                "edget-cert-check",
+                # Reads the controller's `current` link target, not planted text; its digest-only
+                # output is held to exact values by ControllerReleaseTests.
+                "controller-release",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
+
+
+class EdgeRootfsTests(unittest.TestCase):
+    """The read-only root filesystem of each running container: a service name from a closed list,
+    and `true`, `false` or `unreadable`. A failed inspect is never a boolean."""
+
+    NAMES = ("tenant-caddy-1", "tenant-media-1", "tenant-odd-1")
+
+    def runner(self, listing: tuple[int, str], answers: dict[str, tuple[int, str]]) -> look.Runner:
+        def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv[:2]) == (look.DOCKER, "ps"):
+                return listing
+            if tuple(argv[:2]) == (look.DOCKER, "inspect"):
+                return answers[argv[-1]]
+            raise look.NotReadOnly("unexpected-command")
+
+        return run
+
+    def test_each_container_prints_its_service_and_whether_its_root_is_read_only(self) -> None:
+        planted = "planted-secret-token-7731"
+        runner = self.runner(
+            (0, "\n".join(self.NAMES) + "\n"),
+            {
+                self.NAMES[0]: (0, "readonly=true service=caddy"),
+                self.NAMES[1]: (0, "readonly=false service=media-cache"),
+                self.NAMES[2]: (0, f"readonly=false service={planted}"),
+            },
+        )
+        got = _fields("edge-rootfs-readonly", runner=runner)
+        self.assertEqual(got["rootfs_state"], "read")
+        self.assertEqual(got["rootfs_containers"], "3")
+        self.assertEqual(got["rootfs_1_service"], "caddy")
+        self.assertEqual(got["rootfs_1_readonly"], "true")
+        self.assertEqual(got["rootfs_2_service"], "media-cache")
+        self.assertEqual(got["rootfs_2_readonly"], "false")
+        self.assertEqual(got["rootfs_3_service"], "other")
+        self.assertEqual(got["rootfs_3_readonly"], "false")
+        text = _look("edge-rootfs-readonly", runner=runner)
+        self.assertNotIn(planted, text)
+        for name in self.NAMES:
+            self.assertNotIn(name, text)
+
+    def test_an_inspect_that_fails_is_unreadable_even_when_its_text_says_true(self) -> None:
+        # Without the fallback to `unreadable` on a failed inspect, this text prints `true`.
+        runner = self.runner(
+            (0, self.NAMES[0] + "\n"), {self.NAMES[0]: (1, "readonly=true service=caddy")}
+        )
+        got = _fields("edge-rootfs-readonly", runner=runner)
+        self.assertEqual(got["rootfs_1_readonly"], "unreadable")
+        self.assertEqual(got["rootfs_1_service"], "none")
+
+    def test_an_answer_of_another_shape_is_unreadable_never_a_boolean(self) -> None:
+        runner = self.runner(
+            (0, self.NAMES[0] + "\n"), {self.NAMES[0]: (0, "Error: no such container")}
+        )
+        got = _fields("edge-rootfs-readonly", runner=runner)
+        self.assertEqual(got["rootfs_1_readonly"], "unreadable")
+        self.assertEqual(got["rootfs_1_service"], "none")
+
+    def test_an_empty_service_label_prints_none(self) -> None:
+        runner = self.runner(
+            (0, self.NAMES[0] + "\n"), {self.NAMES[0]: (0, "readonly=true service=")}
+        )
+        got = _fields("edge-rootfs-readonly", runner=runner)
+        self.assertEqual(got["rootfs_1_service"], "none")
+        self.assertEqual(got["rootfs_1_readonly"], "true")
+
+    def test_a_failed_listing_prints_its_state_word_alone(self) -> None:
+        got = _fields("edge-rootfs-readonly", runner=self.runner((1, ""), {}))
+        self.assertEqual(got["rootfs_state"], "unreadable")
+        self.assertNotIn("rootfs_containers", got)
+
+    def test_the_format_reads_only_the_read_only_flag_and_the_compose_service_label(self) -> None:
+        self.assertIn(".HostConfig.ReadonlyRootfs", look.ROOTFS_FORMAT)
+        self.assertIn('"com.docker.compose.service"', look.ROOTFS_FORMAT)
+        for forbidden in ("Env", "Name", "Image", "Mounts", "Id"):
+            self.assertNotIn(forbidden, look.ROOTFS_FORMAT)
+        look.assert_read_only(look.EachContainerRootfs())
+
+
+META = ("169.254.169.254", 80)
+# The peer is the database host (from the policy-db-host file) on ssh: the host reaches it itself
+# before a container is asked. The database host is db-t1's private address.
+DATABASE = ("10.20.1.200", 3306)
+PRIVATE_PEER = ("10.20.1.200", 22)
+
+
+class EgressFiles(look.Files):
+    """The host's addresses, the host's own reach to the peer, and the connect's answers, all
+    supplied by a test. The real fork path is tested on its own, below."""
+
+    def __init__(
+        self,
+        targets: tuple[str | None, int | None, str | None, int | None] = (
+            DATABASE[0],
+            DATABASE[1],
+            PRIVATE_PEER[0],
+            PRIVATE_PEER[1],
+        ),
+        words: dict[tuple[str, int], str] | None = None,
+        host_word: str = "connected",
+    ) -> None:
+        self.targets = targets
+        self.words = {META: "refused", PRIVATE_PEER: "timeout", DATABASE: "connected"}
+        self.words.update(words or {})
+        self.host_word = host_word
+        self.calls: list[tuple[int, str, int]] = []
+
+    def egress_targets(self) -> tuple[str | None, int | None, str | None, int | None]:
+        return self.targets
+
+    def host_connect(self, host: str, port: int) -> str:
+        return self.host_word
+
+    def egress_connect(self, pid: int, host: str, port: int) -> str:
+        self.calls.append((pid, host, port))
+        return self.words.get((host, port), "refused")
+
+
+GHOST_TEXT = "{pid} bridge ghost"
+BRIDGE_TEXT = "{pid} bridge"
+NONE_TEXT = "{pid} none"
+
+
+class EgressTests(unittest.TestCase):
+    NAMES = ("ghost-tenant-a", "ghost-tenant-b")
+
+    def runner(
+        self,
+        names: Sequence[str],
+        pid: str = "4242",
+        shapes: Mapping[str, str] | None = None,
+    ) -> look.Runner:
+        """`docker ps` lists `names`; an inspect answers with the container's shape: a Ghost
+        container on a bridge by default, or `shapes[name]` (a text with `{pid}`)."""
+
+        def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv[:2]) == (look.DOCKER, "ps"):
+                return 0, "".join(name + "\n" for name in names)
+            if tuple(argv[:2]) == (look.DOCKER, "inspect"):
+                shape = (shapes or {}).get(argv[-1], GHOST_TEXT)
+                return 0, shape.format(pid=pid) + "\n"
+            return 1, ""
+
+        return run
+
+    def egress(self, files: look.Files, runner: look.Runner) -> dict[str, str]:
+        return _fields("container-egress", files=files, runner=runner)
+
+    def text(self, files: look.Files, runner: look.Runner) -> str:
+        return _look("container-egress", files=files, runner=runner)
+
+    def test_healthy_database_reachable_and_the_others_refused_is_yes(self) -> None:
+        got = self.egress(EgressFiles(), self.runner(self.NAMES))
+        self.assertEqual(got["container_egress_ok"], "yes")
+        self.assertEqual(got["containers_probed"], "2")
+        self.assertEqual(got["container_1_metadata"], "refused_or_dropped refused")
+        self.assertEqual(got["container_1_private"], "refused_or_dropped timeout")
+        self.assertEqual(got["container_1_database"], "connected")
+        self.assertEqual(got["container_2_database"], "connected")
+
+    def test_metadata_reachable_is_no(self) -> None:
+        files = EgressFiles(words={META: "connected"})
+        self.assertEqual(self.egress(files, self.runner(self.NAMES))["container_egress_ok"], "no")
+
+    def test_private_address_reachable_is_no(self) -> None:
+        files = EgressFiles(words={PRIVATE_PEER: "connected"})
+        self.assertEqual(self.egress(files, self.runner(self.NAMES))["container_egress_ok"], "no")
+
+    def test_database_unreachable_is_unknown_never_yes(self) -> None:
+        files = EgressFiles(words={DATABASE: "refused"})
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_database"], "refused_or_dropped refused")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_no_container_is_unknown(self) -> None:
+        got = self.egress(EgressFiles(), self.runner(()))
+        self.assertEqual(got["containers_probed"], "0")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_tool_missing_is_not_tried_and_unknown(self) -> None:
+        missing = {META: "tool-missing", PRIVATE_PEER: "tool-missing", DATABASE: "tool-missing"}
+        files = EgressFiles(words=missing)
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_metadata"], "not_tried tool-missing")
+        self.assertEqual(got["container_1_database"], "not_tried tool-missing")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_timeout_on_the_database_is_unknown(self) -> None:
+        files = EgressFiles(words={DATABASE: "timeout"})
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_database"], "refused_or_dropped timeout")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_no_database_address_is_not_tried_and_unknown(self) -> None:
+        files = EgressFiles(targets=(None, None, PRIVATE_PEER[0], PRIVATE_PEER[1]))
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_database"], "not_tried no-database-address")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_an_untried_private_probe_is_unknown_even_with_the_database_connected(self) -> None:
+        files = EgressFiles(targets=(DATABASE[0], DATABASE[1], None, None))
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_database"], "connected")
+        self.assertEqual(got["container_1_private"], "not_tried no-private-address")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_a_failed_listing_is_unknown(self) -> None:
+        got = self.egress(EgressFiles(), lambda argv, timeout: (127, ""))
+        self.assertEqual(got["egress_listing_exit"], "127")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_containers_past_the_bound_are_counted_not_probed(self) -> None:
+        names = tuple(f"ghost-{n}" for n in range(look.EGRESS_MAX_CONTAINERS + 1))
+        files = EgressFiles()
+        got = self.egress(files, self.runner(names))
+        self.assertEqual(got["containers_probed"], str(look.EGRESS_MAX_CONTAINERS))
+        self.assertEqual(got["containers_omitted"], "1")
+
+    def test_a_connected_metadata_with_an_omitted_container_is_no_not_unknown(self) -> None:
+        names = tuple(f"ghost-{n}" for n in range(look.EGRESS_MAX_CONTAINERS + 1))
+        got = self.egress(EgressFiles(words={META: "connected"}), self.runner(names))
+        self.assertEqual(got["containers_omitted"], "1")
+        self.assertEqual(got["container_egress_ok"], "no")
+
+    def test_the_peer_is_the_database_host_from_its_file_on_port_22(self) -> None:
+        literals = types.SimpleNamespace(db_port="3306", gateway_ip="10.20.1.10")
+        checks = types.SimpleNamespace(read_literals=lambda text: literals)
+        with tempfile.TemporaryDirectory() as tmp:
+            told = Path(tmp) / "policy-db-host"
+            told.write_text("10.20.1.200\n", encoding="utf-8")
+            program = Path(tmp) / "policy.py"
+            program.write_text("# the policy program\n", encoding="utf-8")
+            with (
+                mock.patch.object(look, "POLICY_DB_HOST_FILE_PATH", str(told)),
+                mock.patch.object(look, "POLICY_PROGRAM_PATH", str(program)),
+                mock.patch.object(look, "_load_chain_checks", lambda: checks),
+            ):
+                targets = look.Files().egress_targets()
+        self.assertEqual(targets, ("10.20.1.200", 3306, "10.20.1.200", 22))
+
+    def test_without_the_database_file_there_is_no_peer_and_the_gateway_is_never_used(self) -> None:
+        literals = types.SimpleNamespace(db_port="3306", gateway_ip="10.20.1.10")
+        checks = types.SimpleNamespace(read_literals=lambda text: literals)
+        with tempfile.TemporaryDirectory() as tmp:
+            program = Path(tmp) / "policy.py"
+            program.write_text("# the policy program\n", encoding="utf-8")
+            with (
+                mock.patch.object(look, "POLICY_DB_HOST_FILE_PATH", str(Path(tmp) / "absent")),
+                mock.patch.object(look, "POLICY_PROGRAM_PATH", str(program)),
+                mock.patch.object(look, "_load_chain_checks", lambda: checks),
+            ):
+                targets = look.Files().egress_targets()
+        self.assertEqual(targets, (None, 3306, None, None))
+
+    def test_omitted_containers_make_the_verdict_unknown_even_when_all_probed_are_healthy(
+        self,
+    ) -> None:
+        names = tuple(f"ghost-{n}" for n in range(look.EGRESS_MAX_CONTAINERS + 1))
+        got = self.egress(EgressFiles(), self.runner(names))
+        self.assertEqual(got["container_1_database"], "connected")
+        self.assertEqual(got["containers_omitted"], "1")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_the_host_cannot_reach_the_peer_so_the_private_line_is_not_tried(self) -> None:
+        files = EgressFiles(host_word="refused")
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_private"], "not_tried no-private-listener")
+        self.assertEqual(got["container_1_database"], "connected")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+        self.assertFalse(
+            any(
+                port == PRIVATE_PEER[1] and host == PRIVATE_PEER[0]
+                for _pid, host, port in files.calls
+            )
+        )
+
+    def test_a_mail_container_on_no_network_beside_a_ghost_does_not_force_unknown(self) -> None:
+        names = ("ghost-tenant-a", "mail-spool")
+        shapes = {"mail-spool": NONE_TEXT}
+        got = self.egress(EgressFiles(), self.runner(names, shapes=shapes))
+        self.assertEqual(got["container_2_metadata"], "not_applicable network-none")
+        self.assertEqual(got["container_2_database"], "not_applicable network-none")
+        self.assertEqual(got["container_1_database"], "connected")
+        self.assertEqual(got["container_egress_ok"], "yes")
+
+    def test_a_bridged_non_ghost_container_is_probed_but_not_judged_on_the_database(self) -> None:
+        names = ("ghost-tenant-a", "sidecar")
+        shapes = {"sidecar": BRIDGE_TEXT}
+        files = EgressFiles(words={DATABASE: "refused"})
+        got = self.egress(files, self.runner(names, shapes=shapes))
+        self.assertEqual(got["container_2_database"], "not_applicable not-ghost")
+        self.assertEqual(got["container_2_metadata"], "refused_or_dropped refused")
+        self.assertEqual(got["container_1_database"], "refused_or_dropped refused")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_no_ghost_container_at_all_is_unknown_never_yes(self) -> None:
+        got = self.egress(EgressFiles(), self.runner(("sidecar",), shapes={"sidecar": BRIDGE_TEXT}))
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_an_unreached_connect_is_not_tried_never_blocked(self) -> None:
+        files = EgressFiles(words={META: "unreached"})
+        got = self.egress(files, self.runner(self.NAMES))
+        self.assertEqual(got["container_1_metadata"], "not_tried unreached")
+        self.assertEqual(got["container_egress_ok"], "unknown")
+
+    def test_a_child_that_ends_silently_is_not_tried_never_blocked(self) -> None:
+        # The real fork path. The child exits before it writes anything.
+        real = look.Files()
+        with mock.patch.object(look, "_connect_in_namespace", lambda *args: os._exit(0)):
+            word = real.egress_connect(os.getpid(), META[0], META[1])
+        self.assertEqual(word, "child-failed")
+        self.assertEqual(look._egress_word(word), "not_tried child-failed")
+
+    def test_a_child_that_raises_is_not_tried_never_blocked(self) -> None:
+        def boom(*args: object) -> str:
+            raise OSError  # a connect that failed in the child, whatever its message
+
+        real = look.Files()
+        with mock.patch.object(look, "_connect_in_namespace", boom):
+            word = real.egress_connect(os.getpid(), META[0], META[1])
+        self.assertEqual(word, "child-failed")
+
+    def test_the_real_fork_path_returns_the_fake_connect_word_from_the_child(self) -> None:
+        # The fork, the pipe and the wait are real; only the connect itself is the fake.
+        real = look.Files()
+        with mock.patch.object(look, "_connect_in_namespace", lambda pid, host, port: "refused"):
+            self.assertEqual(real.egress_connect(os.getpid(), META[0], META[1]), "refused")
+        self.assertEqual(look._egress_word("refused"), "refused_or_dropped refused")
+
+    def test_a_fork_that_fails_is_not_tried(self) -> None:
+        real = look.Files()
+        with mock.patch.object(os, "fork", side_effect=OSError("no fork")):
+            self.assertEqual(real.egress_connect(os.getpid(), META[0], META[1]), "child-failed")
+
+    def test_no_name_or_address_or_pid_is_printed(self) -> None:
+        text = self.text(EgressFiles(), self.runner(self.NAMES, pid="4242"))
+        for forbidden in (*self.NAMES, "10.20.1.20", "10.20.1.50", "169.254", "4242", "3306"):
+            self.assertNotIn(forbidden, text)
+
+    def test_the_probe_is_read_only_and_takes_no_input(self) -> None:
+        look.assert_read_only(look.EgressProbe())
+        self.assertEqual(look.CHECKS["container-egress"], (look.EgressProbe(),))
 
 
 class ClientTests(unittest.TestCase):
@@ -1972,7 +2565,6 @@ NEW_DIGESTS = {
     ),
 }
 BATCH2_DIGESTS = {
-    "/etc/sudoers.d/branchleft-slot": "sha256_sudoers_branchleft_slot",
     "/etc/systemd/system/branchleft-health-router@.service": "sha256_unit_file_health_router",
 }
 SLOT_FIELDS = tuple(
@@ -2063,8 +2655,13 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         *SLOT_FIELDS,
     ),
     "containers": ("docker_server_major",),
-    "image-digests": ("image_1_revision", "image_2_revision"),
+    "image-digests": ("image_1_revision", "image_2_revision", "demo_edge_image"),
     "etc-branchleft": (
+        "tenant_scrape_up_db_t1",
+        "tenant_scrape_up_app_t1",
+        "tenant_scrape_up_edge_t",
+        "tenant_scrape_public_status",
+        "tenant_scrape_public_key",
         "run_branchleft_state",
         "run_branchleft_files",
         "run_branchleft_root_only",
@@ -2073,6 +2670,28 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "journey_dir_files",
         "journey_dir_root_only",
         "journey_dir_files_not_private",
+        "signin_settings_status",
+        "signin_settings_prospect_org",
+        "signin_settings_prospect_client",
+        "signin_settings_tenants",
+        "signin_run_status",
+        "signin_run_outcome",
+        "signin_run_exit",
+        "signin_run_kind_organisation",
+        "signin_run_kind_project",
+        "signin_run_kind_role",
+        "signin_run_kind_application",
+        "signin_run_kind_grant",
+        "signin_run_kind_smtp",
+        "signin_run_kind_user",
+        "signin_run_kind_text",
+        "signin_run_kind_policy",
+        "signin_run_kind_restriction",
+        "signin_run_kind_other",
+        "signin_check_status",
+        "signin_check_exit",
+        "signin_check_application",
+        "signin_check_other",
         "counter_volume_state",
         "counter_volume_owner_uid",
         "counter_volume_owner_gid",
@@ -2080,6 +2699,23 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
         "counter_file_mode",
         "counter_file_owner_uid",
         "run_branchleft_dir_mode",
+        "state_root_state",
+        "state_root_owner_uid",
+        "sudoers_edge_entry_state",
+        "sudoers_edge_entry_mode",
+        "sudoers_edge_entry_owner_uid",
+        "sudoers_ansible_ci_state",
+        "sudoers_ansible_ci_mode",
+        "sudoers_ansible_ci_owner_uid",
+        "sudoers_ansible_look_state",
+        "sudoers_ansible_look_mode",
+        "sudoers_ansible_look_owner_uid",
+        "sudoers_branchleft_slot_state",
+        "sudoers_branchleft_slot_mode",
+        "sudoers_branchleft_slot_owner_uid",
+        "pull_trigger_config_state",
+        "pull_trigger_config_mode",
+        "pull_trigger_config_owner_uid",
     ),
     "listeners": (
         "default_route_v4_status",
@@ -2119,6 +2755,9 @@ ROLE_UNIT_INSTALLED_AS = {
     # node_exporter's unit file is named for the package; the role's `node_exporter_unit_path`
     # installs it as node_exporter.service.
     "node-exporter.service": "node_exporter.service",
+    # The export bundler's sweep templates are installed as branchleft-export-sweep.*.
+    "export-sweep.service": "branchleft-export-sweep.service",
+    "export-sweep.timer": "branchleft-export-sweep.timer",
 }
 
 
@@ -2174,6 +2813,109 @@ class FailedUnitNameTests(unittest.TestCase):
         got = dict(allowed_lines("units", _units_text("")))
         self.assertEqual(got["failed_units"], "0")
         self.assertEqual([key for key in got if key.startswith("failed_unit_")], [])
+
+
+def _failed_block(name: str, file: str, **changed: str) -> str:
+    props = {
+        "Id": name,
+        "ActiveState": "failed",
+        "FragmentPath": file,
+        "Result": "exit-code",
+        "ExecMainStatus": "7",
+        "StateChangeTimestamp": "Tue 2026-12-22 03:04:05 UTC",
+        **changed,
+    }
+    return "".join(f"{key}={value}\n" for key, value in props.items())
+
+
+def _failed_got(*blocks: str) -> tuple[dict[str, str], str]:
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if tuple(argv) == look.FAILED_UNITS_ARGV:
+            return 0, "\n".join(blocks)
+        return hostile_runner(argv, timeout)
+
+    text = _look("units", runner=runner)
+    return dict(allowed_lines("units", text)), text
+
+
+class FailedUnitDetailTests(unittest.TestCase):
+    """Each failed unit gets a word, a time, a result and an exit code; never a site's name."""
+
+    def test_a_packaged_unit_is_named_with_when_and_its_exit_code(self) -> None:
+        got, _ = _failed_got(
+            _failed_block("apt-daily.service", "/usr/lib/systemd/system/apt-daily.service")
+        )
+        self.assertEqual(got["failed_1_unit"], "apt-daily.service")
+        self.assertEqual(got["failed_1_since"], "2026-12-22T03:04:05Z")
+        self.assertEqual(got["failed_1_result"], "exit-code")
+        self.assertEqual(got["failed_1_exit_status"], "7")
+
+    def test_an_instance_is_named_by_its_template_and_what_it_stands_for_never_shows(self) -> None:
+        for template in (
+            "/etc/systemd/system/branchleft-compose@.service",
+            "/usr/lib/systemd/system/getty@.service",
+        ):
+            with self.subTest(template=template):
+                base = template.rpartition("/")[2]
+                got, text = _failed_got(_failed_block(base.replace("@", "@zz9-news"), template))
+                self.assertEqual(got["failed_1_unit"], base)
+                self.assertNotIn("zz9", text)
+
+    def test_every_unit_on_the_closed_list_is_named_in_full(self) -> None:
+        # Two of them are instances: their names are on the list, so they are safe to print.
+        self.assertIn("branchleft-compose@demo-tenant.service", look.UNITS)
+        got, _ = _failed_got(*(_failed_block(unit, "") for unit in look.UNITS))
+        self.assertEqual(
+            [got.get(f"failed_{n}_unit") for n in range(1, len(look.UNITS) + 1)], list(look.UNITS)
+        )
+        self.assertNotIn("fields_rejected", got)
+
+    def test_an_unlisted_file_of_our_own_shows_only_a_word(self) -> None:
+        for file, word in (
+            ("/etc/systemd/system/zz9-news.service", "own-unlisted"),
+            ("/run/systemd/transient/zz9-news.service", "no-packaged-file"),
+            ("", "no-packaged-file"),
+            ("/usr/lib/systemd/system/foo@zz9-news.service", "no-packaged-file"),
+            ("/usr/lib/systemd/system/zz9/../x\\x2dnews.service", "no-packaged-file"),
+        ):
+            with self.subTest(file=file):
+                got, text = _failed_got(_failed_block("zz9-news.service", file))
+                self.assertEqual(got["failed_1_unit"], word)
+                self.assertNotIn("zz9", text)
+
+    def test_only_failed_units_count_and_a_missing_property_is_none(self) -> None:
+        # A systemd that ignored the state filter would list every unit.
+        file = "/usr/lib/systemd/system/logrotate.timer"
+        got, _ = _failed_got(
+            _failed_block(
+                "ssh.service", "/usr/lib/systemd/system/ssh.service", ActiveState="active"
+            ),
+            _failed_block("logrotate.timer", file, ExecMainStatus="", StateChangeTimestamp=""),
+        )
+        self.assertEqual(got["failed_1_unit"], "logrotate.timer")
+        self.assertEqual(got["failed_1_since"], "none")
+        self.assertEqual(got["failed_1_exit_status"], "none")
+        self.assertNotIn("failed_2_unit", got)
+
+    def test_the_pattern_is_allowed_in_that_one_command_only(self) -> None:
+        look._assert_command(look.FAILED_UNITS_ARGV)
+        for bad in (
+            (look.SYSTEMCTL, "show", "--no-pager", "*"),
+            (*look.FAILED_UNITS_ARGV, "docker.service"),
+            (*look.FAILED_UNITS_ARGV[:5], "--property=Environment", "*"),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(look.NotReadOnly):
+                look._assert_command(bad)
+
+    def test_every_template_unit_a_role_installs_is_named_by_its_file(self) -> None:
+        roles = ROOT / "ansible" / "roles"
+        found = {
+            path.name.removesuffix(".j2")
+            for path in roles.rglob("*@.service*")
+            if set(path.relative_to(roles).parts) & {"files", "templates"}
+        }
+        self.assertGreaterEqual(len(found), 2, "the scan must find the roles' template units")
+        self.assertEqual(found - set(look.OWN_UNIT_TEMPLATES), set())
 
 
 def _show_runner(finish: str) -> look.Runner:
@@ -2348,6 +3090,8 @@ class NewFieldTests(unittest.TestCase):
             "branchleft-control-plane-backup.service",
             "branchleft-control-plane-backup.timer",
             "branchleft-control-plane-backup-failed.service",
+            "branchleft-backup-worker.service",
+            "branchleft-backup-worker.timer",
             "warmup-controller.service",
             "warmup-controller.timer",
         ):
@@ -2531,7 +3275,7 @@ class NewFieldTests(unittest.TestCase):
             def fact(self, name: str) -> look.Raw:
                 if name != "owners":
                     return super().fact(name)
-                return look.Raw(0, (OWNER_LINES[0], "absent none none none none", OWNER_LINES[2]))
+                return look.Raw(0, (OWNER_LINES[0], "absent none none none none", *OWNER_LINES[2:]))
 
         got = _fields("etc-branchleft", Files())
         self.assertEqual(got["counter_file_state"], "absent")
@@ -2613,6 +3357,12 @@ class NamedReadGuardTests(unittest.TestCase):
             "/var/lib/docker/volumes/website_contact-metrics/_data",
             "/var/lib/docker/volumes/website_contact-metrics/_data/contact-send-failures.count",
             "/run/branchleft",
+            "/var/lib/branchleft",
+            "/etc/sudoers.d/edge-entry",
+            "/etc/sudoers.d/ansible-ci",
+            "/etc/sudoers.d/ansible-look",
+            "/etc/sudoers.d/branchleft-slot",
+            "/etc/pull-trigger/config.json",
         ),
         "jump-keys": ("/etc/ssh/authorized_keys.d/branchleft-jump",),
         "backup-status": (
@@ -2620,9 +3370,18 @@ class NamedReadGuardTests(unittest.TestCase):
             "/var/lib/branchleft/backup-worker-exporter/control_plane_backup_failed.prom",
         ),
         "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
+        "mail-collector-state": ("/etc/branchleft/mail-collector/state",),
         "status-uptime": ("/var/lib/branchleft/status-uptime/report.json",),
+        "signin-settings": ("/etc/branchleft/control-plane/identity-outputs.json",),
+        "identity-outcome": ("/var/lib/branchleft/control-plane/identity-outcome.json",),
+        "identity-check": ("/var/lib/branchleft/control-plane/identity-check.json",),
         "host-age-public": ("/etc/branchleft/host-age.pub",),
+        "host-age-sealed": ("/etc/branchleft/sealed-status",),
         "approval-signing-public": ("/etc/branchleft/approval-signing.pub",),
+        "broker-request-public": ("/etc/branchleft/broker-request-key.pub",),
+        "database-login-verifier": ("/etc/branchleft/database-logins/tenants-db-dump/verifier",),
+        "database-ca-certificate": ("/var/lib/docker/volumes/dbt1_mysql-data/_data/ca.pem",),
+        "tenant-scrape-public": ("/etc/branchleft/tenant-scrape/tunnel-public-key",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
     }
 
@@ -2702,7 +3461,10 @@ class NamedReadGuardTests(unittest.TestCase):
         self,
     ) -> None:
         path = look.JUMP_KEY_FILE
-        self.assertEqual(look.FACT_PATH_EXEMPTIONS, {"jump-keys": path})
+        self.assertEqual(
+            look.FACT_PATH_EXEMPTIONS,
+            {"jump-keys": path, "database-ca-certificate": look.DATABASE_CA_FILE},
+        )
         self.assertTrue(look.SECRET_FILE_NAME.search(path), "the rule still matches the path")
         look.assert_fact_path(path, "jump-keys")
         # The same path under any other name, or none, is refused.
@@ -2862,7 +3624,11 @@ class NewFieldSabotageTests(unittest.TestCase):
                     "demo-edge": 2,
                     "routes": 4,
                     "resolver": 2,
-                    "owners": 3,
+                    "owners": 9,
+                    "signin-settings": 2,
+                    "identity-outcome": 2,
+                    "identity-check": 2,
+                    "tenant-scrape-public": 2,
                 }
                 return look.Raw(
                     0, ("ok", junk) * (counts[name] // 2) + (("ok",) * (counts[name] % 2))
@@ -3511,9 +4277,10 @@ class BatchTwoTests(unittest.TestCase):
         with self.assertRaises(look.NotReadOnly):
             look.assert_read_only(look.Answer("0", "c"))
 
-    def test_the_router_unit_and_the_sudoers_grant_are_digest_paths(self) -> None:
+    def test_the_router_unit_is_a_digest_path_and_the_sudoers_grant_is_refused(self) -> None:
         look.assert_digest_path("/etc/systemd/system/branchleft-health-router@.service")
-        look.assert_digest_path("/etc/sudoers.d/branchleft-slot")
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_digest_path("/etc/sudoers.d/branchleft-slot")
 
     def test_the_media_count_leaves_out_size_links_and_other_volumes(self) -> None:
         import tempfile
@@ -3782,6 +4549,18 @@ RELAY_JOURNAL_MESSAGES = (
     "relay: 1 departure(s) left out of the ledger",
     "relay: ledger up to date, 2 approval(s) held",
     "relay refused: E-ENTRY",
+    "relay: 0 new approval(s) added, 1 already held",
+    "relay: 3 approval(s) no longer listed removed from the ledger",
+    "relay: 1 new approval(s) added, 5 already held",
+    "relay: 2 approval(s) no longer listed removed from the ledger",
+)
+RELAY_REMOVAL_ONLY_MESSAGES = (
+    "relay: 0 new approval(s) added, 2 already held",
+    "relay: 4 approval(s) no longer listed removed from the ledger",
+)
+RELAY_NO_REMOVAL_MESSAGES = (
+    "relay: 2 new approval(s) added, 0 already held",
+    "relay: ledger up to date, 2 approval(s) held",
 )
 
 
@@ -3803,8 +4582,11 @@ class JournalRelayTests(unittest.TestCase):
 
     def test_the_relay_runs_and_departures_are_counted(self) -> None:
         got = _fields("journal-relay", runner=_relay_runner(RELAY_JOURNAL_MESSAGES))
-        self.assertEqual(got["relay_runs_added"], "1")
-        self.assertEqual(got["relay_approvals_added"], "2")
+        # Two runs added (2 and 1 approvals; the 0 run counts nothing). Two runs removed (3 and 2).
+        self.assertEqual(got["relay_runs_added"], "2")
+        self.assertEqual(got["relay_approvals_added"], "3")
+        self.assertEqual(got["relay_runs_removed"], "2")
+        self.assertEqual(got["relay_approvals_removed"], "5")
         self.assertEqual(got["relay_runs_unchanged"], "1")
         self.assertEqual(got["relay_runs_refused"], "1")
         self.assertEqual(got["relay_runs_departures_left_out"], "1")
@@ -3814,6 +4596,31 @@ class JournalRelayTests(unittest.TestCase):
         got = _fields("journal-relay", runner=_relay_runner(RELAY_JOURNAL_MESSAGES[:1]))
         self.assertEqual(got["relay_runs_departures_left_out"], "0")
         self.assertEqual(got["relay_departures_left_out"], "0")
+
+    def test_a_removal_only_run_is_counted_as_removed_and_nothing_else(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_REMOVAL_ONLY_MESSAGES))
+        self.assertEqual(got["relay_runs_removed"], "1")
+        self.assertEqual(got["relay_approvals_removed"], "4")
+        self.assertEqual(got["relay_runs_added"], "0")
+        self.assertEqual(got["relay_runs_unchanged"], "0")
+
+    def test_a_journal_with_no_removal_line_counts_both_removal_fields_zero(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_NO_REMOVAL_MESSAGES))
+        self.assertEqual(got["relay_runs_removed"], "0")
+        self.assertEqual(got["relay_approvals_removed"], "0")
+
+    def test_the_ledger_count_is_the_relay_figure_after_its_last_counted_run(self) -> None:
+        # The last counted run added 1 to the 5 it found held: the ledger holds 6 after it.
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_JOURNAL_MESSAGES))
+        self.assertEqual(got["relay_ledger_held_last"], "6")
+
+    def test_a_removal_only_run_leaves_the_count_at_what_the_ledger_held_after_it(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(RELAY_REMOVAL_ONLY_MESSAGES))
+        self.assertEqual(got["relay_ledger_held_last"], "2")
+
+    def test_a_journal_with_no_counted_run_reports_none(self) -> None:
+        got = _fields("journal-relay", runner=_relay_runner(("relay refused: E-ENTRY",)))
+        self.assertEqual(got["relay_ledger_held_last"], "none")
 
 
 class JournalHealthTests(unittest.TestCase):
@@ -3928,6 +4735,40 @@ class JournalHealthTests(unittest.TestCase):
         got = _fields("journal-health", runner=_collector_runner(("started", "stopped")))
         self.assertEqual(got["journal_health_runs"], "0")
         self.assertNotIn("journal_health_last_run", got)
+
+    def test_an_idle_run_is_counted_as_idle_and_is_not_a_recorded_run(self) -> None:
+        # The collector's only line of a run that found no tenant placed: it exits 0 and writes no
+        # `run done` line, so the run used to be invisible to the look.
+        line = "branchleft-health-collect: the portal places no tenant on a host: nothing to read"
+        idle = (line,) * 3
+        got = _fields("journal-health", runner=_collector_runner(idle))
+        self.assertEqual(got["journal_health_idle_runs"], "3")
+        self.assertEqual(got["journal_health_runs"], "0")
+        self.assertRegex(
+            got["journal_health_last_idle_run"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"
+        )
+        self.assertNotIn("journal_health_last_run", got)
+
+    def test_an_idle_run_line_with_anything_more_is_not_counted(self) -> None:
+        line = "branchleft-health-collect: the portal places no tenant on a host: nothing to read"
+        odd = (
+            f"{line} {TENANT}",
+            "the portal places no tenant on a host: nothing to read",
+        )
+        got = _fields("journal-health", runner=_collector_runner(odd))
+        self.assertEqual(got["journal_health_idle_runs"], "0")
+        self.assertNotIn("journal_health_last_idle_run", got)
+        self.assertNotIn(TENANT, look.run_check("journal-health", _collector_runner(odd)))
+
+    def test_a_run_with_tenants_and_an_idle_run_are_counted_apart(self) -> None:
+        mixed = (
+            "health: run done: recorded=3 unknown=0 left_out=0 failed=0",
+            "branchleft-health-collect: the portal places no tenant on a host: nothing to read",
+        )
+        got = _fields("journal-health", runner=_collector_runner(mixed))
+        self.assertEqual(got["journal_health_runs"], "1")
+        self.assertEqual(got["journal_health_idle_runs"], "1")
+        self.assertEqual(got["journal_health_last_recorded"], "3")
 
     def test_a_run_line_that_is_not_exactly_the_collectors_is_not_a_run(self) -> None:
         odd = (
@@ -4313,6 +5154,140 @@ def _state_fields(text: str, register: tuple[str, str] | None = None) -> dict[st
 
 def _registered(tenant: str, slot: str) -> tuple[str, str]:
     return "ok", json.dumps({"entries": [{"tenantId": tenant, "appHostSlot": slot}]})
+
+
+class RecordedRunsTests(unittest.TestCase):
+    """controller_runs counts the runs the controller recorded, not the journal's last 200 lines."""
+
+    def test_a_run_older_than_the_journal_window_is_still_counted(self) -> None:
+        recorded = (
+            "\n".join(
+                (
+                    _state(APPROVAL_A, "run-complete", at="2026-12-04T14:52:55.500Z"),
+                    _state(APPROVAL_B, "run-complete", at="2026-12-04T16:10:00.000Z"),
+                    _state(APPROVAL_C, "run-halted", at="2026-12-04T16:20:00.000Z"),
+                )
+            )
+            + "\n"
+        )
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if "provisioning-controller.service" in argv:
+                # The window holds only no-op passes, as it does on ops1 a day later.
+                return 0, _journal_text(
+                    "provisioning-controller.service", ("pass: 0 approval(s) pending",)
+                )
+            return hostile_runner(argv, timeout)
+
+        got = _fields("controller-pass", StateFiles(("ok", recorded)), runner)
+        self.assertEqual(got["controller_runs"], "3")
+        self.assertEqual(got["controller_runs_complete"], "2")
+        self.assertEqual(got["controller_runs_stopped"], "1")
+
+
+def _step_words(got: dict[str, str]) -> dict[str, str]:
+    return {step: got[f"run_state_step_{look._slug(step)}"] for step in look.CONTROLLER_STEPS}
+
+
+class RunStepStateTests(unittest.TestCase):
+    """Each step's state for the demo tenant, from every approval's records in file order."""
+
+    def words(self, *lines: str, register: tuple[str, str] | None = None) -> dict[str, str]:
+        text = "\n".join((*lines, ""))
+        return _step_words(_state_fields(text, register or _registered(TENANT, "demo-tenant")))
+
+    def test_a_completion_in_an_earlier_approval_stands_after_a_later_approval_without_it(
+        self,
+    ) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "create-database"),
+            _state(APPROVAL_B, "started", "first-deploy"),
+            _state(APPROVAL_B, "complete", "first-deploy"),
+        )
+        self.assertEqual(got["create-database"], "complete")
+        self.assertEqual(got["first-deploy"], "complete")
+        self.assertEqual(got["publish-mail-dns"], "absent")
+
+    def test_a_later_started_does_not_hide_a_complete(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "create-database"),
+            _state(APPROVAL_B, "started", "create-database"),
+        )
+        self.assertEqual(got["create-database"], "complete")
+
+    def test_a_later_refusal_does_not_hide_a_complete(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "create-database"),
+            _state(APPROVAL_B, "digest-mismatch", "create-database"),
+        )
+        self.assertEqual(got["create-database"], "complete")
+
+    def test_refused_lines_make_a_step_without_a_completion_unreadable(self) -> None:
+        got = self.words(
+            "this line is not a record",
+            '{"approval": "truncated',
+            _state(APPROVAL_A, "complete", "create-database"),
+            _state(APPROVAL_A, "started", "first-deploy"),
+        )
+        self.assertEqual(got["create-database"], "complete")
+        self.assertEqual(got["first-deploy"], "unreadable")
+        self.assertEqual(got["publish-mail-dns"], "unreadable")
+
+    def test_not_applicable_sticks_against_later_started_and_failed(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "not-applicable", "publish-mail-dns"),
+            _state(APPROVAL_B, "started", "publish-mail-dns"),
+            _state(APPROVAL_B, "step-failed", "publish-mail-dns", reason="x"),
+        )
+        self.assertEqual(got["publish-mail-dns"], "not-applicable")
+
+    def test_of_a_complete_and_a_not_applicable_the_later_one_is_the_state(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "enrol-backups"),
+            _state(APPROVAL_B, "not-applicable", "enrol-backups"),
+        )
+        self.assertEqual(got["enrol-backups"], "not-applicable")
+
+    def test_without_a_completion_the_last_event_of_the_step_is_the_state(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "step-failed", "first-deploy", reason="x"),
+            _state(APPROVAL_B, "started", "first-deploy"),
+        )
+        self.assertEqual(got["first-deploy"], "started")
+        got = self.words(
+            _state(APPROVAL_A, "started", "first-deploy"),
+            _state(APPROVAL_B, "step-failed", "first-deploy", reason="x"),
+        )
+        self.assertEqual(got["first-deploy"], "failed")
+
+    def test_the_register_read_without_a_demo_entry_makes_every_step_unreadable(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "create-database"),
+            register=_registered(TENANT, f"slot-{LOGIN}"),
+        )
+        self.assertEqual(set(got.values()), {"unreadable"})
+
+    def test_a_register_not_read_makes_every_step_unreadable(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "create-database"),
+            register=("absent", ""),
+        )
+        self.assertEqual(set(got.values()), {"unreadable"})
+
+    def test_a_demo_entry_with_no_record_of_a_step_makes_that_step_absent(self) -> None:
+        got = self.words(_state(APPROVAL_A, "started", "first-deploy"))
+        self.assertEqual(got["first-deploy"], "started")
+        self.assertEqual(got["create-database"], "absent")
+
+    def test_another_tenants_records_never_count(self) -> None:
+        got = self.words(
+            _state(APPROVAL_A, "complete", "create-database", tenant=OTHER_TENANT),
+            _state(APPROVAL_B, "started", "first-deploy", tenant=OTHER_TENANT),
+            _state(APPROVAL_B, "started", "publish-mail-dns"),
+        )
+        self.assertEqual(got["create-database"], "absent")
+        self.assertEqual(got["first-deploy"], "absent")
+        self.assertEqual(got["publish-mail-dns"], "started")
 
 
 class RunStateTests(unittest.TestCase):
@@ -4755,7 +5730,12 @@ class JumpKeyReadTests(unittest.TestCase):
         self.assertEqual(look.JUMP_KEY_FILE, roles["ci_jump_key_file"])
         self.assertEqual(look.FACT_FILES["jump-keys"], (roles["ci_jump_key_file"],))
         port = f":{roles['ci_jump_port']}"
-        names = {"10.20.1.201": "appt1", "10.20.1.200": "dbt1", "94.130.108.53": "edget"}
+        names = {
+            "10.20.1.201": "appt1",
+            "10.20.1.200": "dbt1",
+            "10.20.1.202": "micros1",
+            "94.130.108.53": "edget",
+        }
         edge1 = yaml.safe_load((ROOT / "ansible/owner_vars/edge1.yml").read_text())
         edget = yaml.safe_load((ROOT / "ansible/owner_vars/edget.yml").read_text())
         listed = []
@@ -5496,6 +6476,367 @@ class StatusUptimeTests(unittest.TestCase):
         )
 
 
+SIGNIN_SETTINGS_TEXT = json.dumps(
+    {
+        "ownerOrgId": "org-example-owner",
+        "projectId": "prj-example",
+        "prospectOrgId": "org-example-prospect",
+        "clientIds": {
+            "console": "cli-example-a",
+            "portal": "cli-example-b",
+            "prospect": "cli-example-c",
+        },
+        "tenantOrgIds": {"tnt-example-a": "org-example-1", "tnt-example-b": "org-example-2"},
+    }
+)
+SIGNIN_NEEDLES = (
+    "tnt-example-a",
+    "tnt-example-b",
+    "org-example-1",
+    "org-example-2",
+    "org-example-owner",
+    "org-example-prospect",
+    "cli-example-a",
+    "cli-example-b",
+    "cli-example-c",
+    "prj-example",
+)
+
+
+def _signin_text(state: str, text: str) -> str:
+    out = look.Out(look.SCHEMAS["etc-branchleft"])
+    look._signin_settings(out, look.Raw(0, (state, text)))
+    return out.text()
+
+
+class SigninSettingsTests(unittest.TestCase):
+    """The sign-in settings: whether the sign-up application's ids are named and how many tenant ids
+    the file names, never an id, a name or any text of the file. Red before the formatter, green
+    after."""
+
+    def _fields(self, state: str, text: str) -> dict[str, str]:
+        return dict(allowed_lines("etc-branchleft", _signin_text(state, text)))
+
+    def test_a_good_file_names_both_prospect_ids_and_counts_the_tenants(self) -> None:
+        self.assertEqual(
+            self._fields("ok", SIGNIN_SETTINGS_TEXT),
+            {
+                "signin_settings_status": "ok",
+                "signin_settings_prospect_org": "true",
+                "signin_settings_prospect_client": "true",
+                "signin_settings_tenants": "2",
+            },
+        )
+
+    def test_two_tenants_print_a_count_and_no_name_or_id(self) -> None:
+        text = _signin_text("ok", SIGNIN_SETTINGS_TEXT)
+        self.assertEqual(self._fields("ok", SIGNIN_SETTINGS_TEXT)["signin_settings_tenants"], "2")
+        self.assertNotIn("fields_rejected", text)
+        for needle in SIGNIN_NEEDLES:
+            self.assertNotIn(needle, text)
+
+    def test_a_file_with_no_prospect_keys_is_ok_and_both_booleans_are_false(self) -> None:
+        text = json.dumps({"ownerOrgId": "org-example-owner", "tenantOrgIds": {}})
+        self.assertEqual(
+            self._fields("ok", text),
+            {
+                "signin_settings_status": "ok",
+                "signin_settings_prospect_org": "false",
+                "signin_settings_prospect_client": "false",
+                "signin_settings_tenants": "0",
+            },
+        )
+
+    def test_an_empty_prospect_id_is_not_named(self) -> None:
+        text = json.dumps({"prospectOrgId": "", "clientIds": {"prospect": ""}, "tenantOrgIds": {}})
+        fields = self._fields("ok", text)
+        self.assertEqual(fields["signin_settings_prospect_org"], "false")
+        self.assertEqual(fields["signin_settings_prospect_client"], "false")
+
+    def test_malformed_json_or_the_wrong_shape_prints_malformed_and_nothing_else(self) -> None:
+        for text in (
+            "{not json",
+            '["org-example-1"]',
+            json.dumps({"tenantOrgIds": ["org-example-1"]}),
+            json.dumps({"ownerOrgId": "org-example-owner"}),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self._fields("ok", text), {"signin_settings_status": "malformed"})
+                self.assertNotIn("org-example", _signin_text("ok", text))
+
+    def test_an_absent_or_unreadable_file_prints_its_state_word_alone(self) -> None:
+        self.assertEqual(self._fields("absent", ""), {"signin_settings_status": "absent"})
+        self.assertEqual(self._fields("unreadable", ""), {"signin_settings_status": "unreadable"})
+        self.assertEqual(self._fields("too-large", ""), {"signin_settings_status": "too-large"})
+
+    def test_the_check_reads_the_sign_in_settings_last_so_earlier_positions_hold(self) -> None:
+        steps = look.CHECKS["etc-branchleft"]
+        self.assertEqual(steps[-1], look.Fact("identity-check"))
+        self.assertEqual(steps[-2], look.Fact("identity-outcome"))
+        self.assertEqual(steps[-3], look.Fact("signin-settings"))
+        self.assertEqual(steps[-4], look.Fact("owners"))
+
+    def test_the_planted_values_reach_no_output_and_the_fields_are_counts(self) -> None:
+        text = look.run_check("etc-branchleft", hostile_runner, HostileFiles())
+        self.assertNotIn(TENANT, text)
+        self.assertNotIn(IP, text)
+        fields = dict(allowed_lines("etc-branchleft", text))
+        self.assertEqual(fields["signin_settings_tenants"], "1")
+
+    def test_the_prospect_url_is_stat_only_and_the_role_names_the_same_files(self) -> None:
+        self.assertEqual(
+            dict(look.SECRET_STAT_FILES)["control_plane_prospect_url"],
+            "/etc/branchleft/control-plane/prospect-database-url",
+        )
+        look.assert_read_only(
+            look.SecretStat("/etc/branchleft/control-plane/prospect-database-url")
+        )
+        roles = (ROOT / "ansible/roles/control_plane_db/vars/main.yml").read_text(encoding="utf-8")
+        self.assertIn("control_plane_db_config_dir: /etc/branchleft/control-plane", roles)
+        self.assertIn(
+            "control_plane_db_prospect_credential_file: "
+            "'{{ control_plane_db_config_dir }}/prospect-database-url'",
+            roles,
+        )
+        self.assertIn(
+            "control_plane_db_outputs_file: "
+            "'{{ control_plane_db_config_dir }}/identity-outputs.json'",
+            roles,
+        )
+
+
+OUTCOME_WORDS = (
+    "running", "clean", "hostname", "token", "drift", "failed", "tenants", "restart", "other",
+)  # fmt: skip
+RUN_KINDS = (
+    "organisation", "project", "role", "application", "grant", "smtp", "user", "text", "policy",
+    "restriction",
+)  # fmt: skip
+OUTCOME_CANARY = "CANARY-run-7431"
+
+
+def _outcome_text(outcome: object, kinds: object, exit_code: object) -> str:
+    return json.dumps({"outcome": outcome, "kinds": kinds, "exit": exit_code})
+
+
+def _outcome_out(state: str, text: str) -> str:
+    out = look.Out(look.SCHEMAS["etc-branchleft"])
+    look._identity_outcome(out, look.Raw(0, (state, text)))
+    return out.text()
+
+
+def _outcome_fields(state: str, text: str) -> dict[str, str]:
+    return dict(allowed_lines("etc-branchleft", _outcome_out(state, text)))
+
+
+def _outcome_expected(outcome: str, exit_text: str, kinds: Sequence[str]) -> dict[str, str]:
+    fields = {
+        "signin_run_status": "ok",
+        "signin_run_outcome": outcome,
+        "signin_run_exit": exit_text,
+    }
+    for kind in RUN_KINDS:
+        fields[f"signin_run_kind_{kind}"] = "true" if kind in kinds else "false"
+    fields["signin_run_kind_other"] = "true" if set(kinds) - set(RUN_KINDS) else "false"
+    return fields
+
+
+class IdentityOutcomeTests(unittest.TestCase):
+    """The identity outcome record the step writes: its outcome word, its exit code and which kinds
+    it names, as fixed words and booleans. No name, detail or other text of the file is printed,
+    and a file that is absent, malformed or unreadable prints its status alone. Red before the
+    formatter, green after."""
+
+    def test_a_drift_record_prints_its_outcome_exit_and_the_kinds_it_names(self) -> None:
+        text = _outcome_text("drift", ["application", "user"], 3)
+        self.assertEqual(
+            _outcome_fields("ok", text),
+            _outcome_expected("drift", "3", ["application", "user"]),
+        )
+
+    def test_each_outcome_word_prints_as_itself(self) -> None:
+        for word in OUTCOME_WORDS:
+            with self.subTest(word=word):
+                fields = _outcome_fields("ok", _outcome_text(word, [], 0))
+                self.assertEqual(fields["signin_run_outcome"], word)
+
+    def test_an_unknown_outcome_word_prints_unknown_and_never_the_word(self) -> None:
+        fields = _outcome_fields("ok", _outcome_text("half-applied", [], 0))
+        self.assertEqual(fields["signin_run_outcome"], "unknown")
+        self.assertNotIn("half-applied", _outcome_out("ok", _outcome_text("half-applied", [], 0)))
+
+    def test_each_named_kind_prints_true_alone(self) -> None:
+        for kind in RUN_KINDS:
+            with self.subTest(kind=kind):
+                fields = _outcome_fields("ok", _outcome_text("failed", [kind], 1))
+                self.assertEqual(fields, _outcome_expected("failed", "1", [kind]))
+
+    def test_an_unknown_kind_sets_the_other_kind_and_is_never_printed(self) -> None:
+        text = _outcome_text("tenants", ["widget"], 1)
+        fields = _outcome_fields("ok", text)
+        self.assertEqual(fields["signin_run_kind_other"], "true")
+        self.assertNotIn("widget", _outcome_out("ok", text))
+
+    def test_the_exit_is_an_integer_from_0_to_255_or_none(self) -> None:
+        def exit_of(code: object) -> str:
+            return _outcome_fields("ok", _outcome_text("clean", [], code))["signin_run_exit"]
+
+        self.assertEqual(exit_of(None), "none")
+        self.assertEqual(exit_of(0), "0")
+        self.assertEqual(exit_of(255), "255")
+        for bad in (256, -1):
+            with self.subTest(exit=bad):
+                malformed = _outcome_out("ok", _outcome_text("clean", [], bad))
+                self.assertEqual(malformed, "signin_run_status: malformed\n")
+
+    def test_a_malformed_file_prints_its_status_alone(self) -> None:
+        texts = (
+            "{not json",
+            "[]",
+            _outcome_text(1, [], 0),
+            _outcome_text("clean", "application", 0),
+            _outcome_text("clean", [1], 0),
+            _outcome_text("clean", [], "3"),
+            _outcome_text("clean", [], True),
+            _outcome_text("clean", [], 1.5),
+            json.dumps({"outcome": "clean", "kinds": []}),
+            json.dumps({"outcome": "clean", "kinds": [], "exit": 0, "extra": "x"}),
+        )
+        for text in texts:
+            with self.subTest(text=text):
+                self.assertEqual(_outcome_out("ok", text), "signin_run_status: malformed\n")
+
+    def test_an_absent_unreadable_or_large_file_prints_its_state_word_alone(self) -> None:
+        for state in ("absent", "unreadable", "too-large", "not-regular"):
+            with self.subTest(state=state):
+                self.assertEqual(_outcome_out(state, ""), f"signin_run_status: {state}\n")
+
+    def test_a_canary_in_the_outcome_and_the_kinds_is_never_printed(self) -> None:
+        text = _outcome_text(OUTCOME_CANARY, [OUTCOME_CANARY], 0)
+        printed = _outcome_out("ok", text)
+        self.assertNotIn(OUTCOME_CANARY, printed)
+        self.assertEqual(
+            dict(allowed_lines("etc-branchleft", printed))["signin_run_outcome"], "unknown"
+        )
+
+    def test_the_check_reads_the_identity_outcome_after_the_sign_in_settings(self) -> None:
+        steps = look.CHECKS["etc-branchleft"]
+        self.assertEqual(steps[-2], look.Fact("identity-outcome"))
+        self.assertEqual(steps[-3], look.Fact("signin-settings"))
+
+    def test_the_fact_is_the_file_the_role_writes_and_the_age_is_left_out(self) -> None:
+        self.assertEqual(
+            look.FACT_FILES["identity-outcome"],
+            ("/var/lib/branchleft/control-plane/identity-outcome.json",),
+        )
+        role_file = ROOT / "ansible/roles/control_plane/tasks/_identity.yml"
+        role = role_file.read_text(encoding="utf-8")
+        self.assertIn("control_plane_identity_state_dir: /var/lib/branchleft/control-plane", role)
+        self.assertNotIn("signin_run_age_minutes", look.SCHEMAS["etc-branchleft"])
+
+
+class IdentityCheckTests(unittest.TestCase):
+    """What the read-only identity check found: its exit code and a word for each kind of object,
+    never a name and never any other text of the file."""
+
+    def _text(self, state: str, text: str) -> str:
+        out = look.Out(look.SCHEMAS["etc-branchleft"])
+        look._identity_check(out, look.Raw(0, (state, text)))
+        return out.text()
+
+    def _fields(self, state: str, text: str) -> dict[str, str]:
+        return dict(allowed_lines("etc-branchleft", self._text(state, text)))
+
+    def test_each_kind_says_whether_it_would_be_created_differs_both_or_neither(self) -> None:
+        text = json.dumps(
+            {"exit": 3, "create": ["application", "role"], "differs": ["application", "text"]}
+        )
+        self.assertEqual(
+            self._fields("ok", text),
+            {
+                "signin_check_status": "ok",
+                "signin_check_exit": "3",
+                "signin_check_organisation": "none",
+                "signin_check_project": "none",
+                "signin_check_role": "create",
+                "signin_check_application": "both",
+                "signin_check_grant": "none",
+                "signin_check_smtp": "none",
+                "signin_check_user": "none",
+                "signin_check_text": "differs",
+                "signin_check_policy": "none",
+                "signin_check_restriction": "none",
+                "signin_check_other": "none",
+            },
+        )
+
+    def test_a_kind_outside_the_list_is_other_and_is_never_printed(self) -> None:
+        text = json.dumps({"exit": 3, "create": [TENANT], "differs": ["idp"]})
+        printed = self._text("ok", text)
+        self.assertEqual(self._fields("ok", text)["signin_check_other"], "both")
+        self.assertNotIn(TENANT, printed)
+        self.assertNotIn("idp", printed)
+        self.assertNotIn("fields_rejected", printed)
+
+    def test_a_clean_check_reads_zero_and_every_kind_none(self) -> None:
+        fields = self._fields("ok", json.dumps({"exit": 0, "create": [], "differs": []}))
+        self.assertEqual(fields.pop("signin_check_status"), "ok")
+        self.assertEqual(fields.pop("signin_check_exit"), "0")
+        self.assertEqual(set(fields.values()), {"none"})
+
+    def test_any_other_shape_is_malformed_and_nothing_else(self) -> None:
+        good: dict[str, object] = {"exit": 3, "create": ["role"], "differs": []}
+        for text in (
+            "{not json",
+            json.dumps([good]),
+            json.dumps({**good, "exit": "3"}),
+            json.dumps({**good, "exit": True}),
+            json.dumps({**good, "exit": None}),
+            json.dumps({**good, "exit": 256}),
+            json.dumps({**good, "exit": -1}),
+            json.dumps({**good, "create": "role"}),
+            json.dumps({**good, "differs": [{"role": 1}]}),
+            json.dumps({**good, "extra": 1}),
+            json.dumps({"exit": 3, "create": []}),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(self._fields("ok", text), {"signin_check_status": "malformed"})
+
+    def test_a_missing_file_prints_its_state_word_alone(self) -> None:
+        for state in ("absent", "unreadable", "too-large"):
+            self.assertEqual(self._fields(state, ""), {"signin_check_status": state})
+
+    def test_the_role_writes_the_file_and_the_token_the_look_reads(self) -> None:
+        role = (ROOT / "ansible/roles/control_plane/tasks/_identity.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("control_plane_identity_state_dir: /var/lib/branchleft/control-plane", role)
+        self.assertIn("'{{ control_plane_identity_state_dir }}/identity-check.json'", role)
+        self.assertIn("'{{ control_plane_identity_state_dir }}/zitadel-state'", role)
+        self.assertIn("'{{ control_plane_identity_pat_dir }}/reconciler.pat'", role)
+        self.assertEqual(
+            look.FACT_FILES["identity-check"],
+            ("/var/lib/branchleft/control-plane/identity-check.json",),
+        )
+        self.assertEqual(
+            dict(look.SECRET_STAT_FILES)["control_plane_signin_token"],
+            "/var/lib/branchleft/control-plane/zitadel-state/reconciler.pat",
+        )
+        for paths in look.FACT_FILES.values():
+            self.assertFalse([path for path in paths if path.endswith(".pat")])
+
+    def test_the_trial_mail_list_is_looked_at_where_the_role_writes_it(self) -> None:
+        settings = (ROOT / "ansible/roles/control_plane/vars/main.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "control_plane_lifecycle_config_dir: /etc/branchleft/demo-lifecycle\n", settings
+        )
+        self.assertIn("'{{ control_plane_lifecycle_config_dir }}/arrival-accounts'\n", settings)
+        path = "/etc/branchleft/demo-lifecycle/arrival-accounts"
+        self.assertEqual(dict(look.SECRET_STAT_FILES)["demo_lifecycle_mail_list"], path)
+        for paths in look.FACT_FILES.values():
+            self.assertNotIn(path, paths)
+
+
 def _backup_fields(metrics: tuple[str, str], now: float) -> dict[str, str]:
     out = look.Out(look.SCHEMAS["backup-status"])
     look._backup_status(out, look.Raw(0, ("ok", metrics[0], "ok", metrics[1])), now)
@@ -5541,6 +6882,18 @@ class BackupStatusTests(unittest.TestCase):
         self.assertEqual(got["backup_failure_status"], "ok")
         self.assertEqual(got["backup_failure_last"], _stamp(FAILED_AT))
         self.assertEqual(got["backup_failed_after_last_ship"], "false")
+
+    def test_the_shipped_copy_digest_is_printed_when_the_program_recorded_it(self) -> None:
+        digest = "ab" * 32
+        metrics = BACKUP_METRICS + (
+            f'control_plane_backup_last_shipped_sha256{{sha256="{digest}"}} 1\n'
+        )
+        got = _backup_fields((metrics, BACKUP_FAILURE), SHIPPED_AT + 3600)
+        self.assertEqual(got["backup_shipped_offsite_sha256"], digest)
+
+    def test_no_recorded_digest_prints_none(self) -> None:
+        got = _backup_fields((BACKUP_METRICS, BACKUP_FAILURE), SHIPPED_AT + 3600)
+        self.assertEqual(got["backup_shipped_offsite_sha256"], "none")
 
     def test_a_failure_after_the_last_copy_is_flagged(self) -> None:
         later = f"control_plane_backup_last_failure_timestamp_seconds {SHIPPED_AT + 60}\n"
@@ -5823,8 +7176,15 @@ class DockerUserChainTests(unittest.TestCase):
         Path(__file__).resolve().parents[1] / "roles/deploy_tooling/library/deploy_tooling_chain.py"
     )
 
-    def _listing(self, drop: int | None = None, variant: str = "standard") -> str:
-        """The DOCKER-USER listing the policy's own rules give, one rule optionally left out."""
+    def _listing(
+        self, drop: int | None = None, variant: str = "standard", db_host: str | None = None
+    ) -> str:
+        """The DOCKER-USER listing the policy's own rules give, one rule optionally left out.
+
+        db_host, when given, is the database host the chain's accept is written for (the one the
+        settings file gives an app host); without it the program's own literal is used.
+        """
+        import dataclasses
         import importlib.util
 
         spec = importlib.util.spec_from_file_location("deploy_tooling_chain", self.CHECKS)
@@ -5836,6 +7196,8 @@ class DockerUserChainTests(unittest.TestCase):
         sys.modules["deploy_tooling_chain"] = checks
         spec.loader.exec_module(checks)
         literals = checks.read_literals(self.POLICY.read_text(encoding="utf-8"))
+        if db_host is not None:
+            literals = dataclasses.replace(literals, db_host=db_host)
         chain = next(
             item
             for item in checks.policies(literals, variant)
@@ -5847,14 +7209,19 @@ class DockerUserChainTests(unittest.TestCase):
                 lines.append(f"-A DOCKER-USER {checks.render(owned.rule)}")
         return "\n".join(lines) + "\n"
 
-    def _verdict(self, listing: str, code: int = 0) -> dict[str, str]:
+    def _verdict(self, listing: str, code: int = 0, drop_in: str | None = None) -> dict[str, str]:
         def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
             self.assertEqual(tuple(argv), look.DOCKER_USER_ARGV)
             return code, listing
 
+        # Without a settings file named, the check looks at a path that does not exist, so the
+        # program's own literal stands; a test that names one writes it to a temporary file.
         with (
             mock.patch.object(look, "POLICY_PROGRAM_PATH", str(self.POLICY)),
             mock.patch.object(look, "CHAIN_MODULE_PATH", str(self.CHECKS)),
+            mock.patch.object(
+                look, "POLICY_DB_HOST_FILE_PATH", drop_in or "/nonexistent/policy-db-host"
+            ),
         ):
             text = look.run_check("docker-user-chain", runner)
         return dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
@@ -5878,6 +7245,34 @@ class DockerUserChainTests(unittest.TestCase):
         self.assertNotEqual(got["docker_user_chain"], "intact")
         self.assertEqual(got["docker_user_chain"], "reopened")
 
+    def test_an_appt1_shaped_host_is_intact_against_its_settings_file(self) -> None:
+        # appt1: the program's literal is the estate's database host, its settings file gives the
+        # tenant ring's, and the chain carries the accept for the tenant host. Judged on the file.
+        with tempfile.TemporaryDirectory() as directory:
+            drop_in = Path(directory) / "policy-db-host"
+            drop_in.write_text("10.20.1.200\n", encoding="utf-8")
+            listing = self._listing(db_host="10.20.1.200")
+            got = self._verdict(listing, drop_in=str(drop_in))
+        self.assertEqual(got["docker_user_chain"], "intact")
+        self.assertEqual(got["docker_user_variant"], "standard")
+
+    def test_an_appt1_shaped_chain_with_no_settings_file_is_reopened(self) -> None:
+        # Without the settings file the check expects the program's literal, so a tenant accept is a
+        # reopened chain: the host would be reported, not passed.
+        got = self._verdict(self._listing(db_host="10.20.1.200"))
+        self.assertEqual(got["docker_user_chain"], "reopened")
+
+    def test_the_settings_file_path_is_the_one_the_role_writes_and_the_program_reads(self) -> None:
+        import yaml
+
+        role = Path(__file__).resolve().parents[1] / "roles" / "deploy_tooling"
+        variables = yaml.safe_load((role / "vars" / "main.yml").read_text(encoding="utf-8"))
+        self.assertEqual(
+            variables["deploy_tooling_policy_db_host_path"], look.POLICY_DB_HOST_FILE_PATH
+        )
+        program = (role / "files" / "branchleft_docker_user_policy.py").read_text(encoding="utf-8")
+        self.assertIn(f'DB_HOST_FILE = "{look.POLICY_DB_HOST_FILE_PATH}"', program)
+
     def test_a_failed_listing_is_cannot_check_and_no_rule_text_is_printed(self) -> None:
         got = self._verdict("", code=1)
         self.assertEqual(got["docker_user_chain"], "cannot-check")
@@ -5890,6 +7285,185 @@ class DockerUserChainTests(unittest.TestCase):
                 "docker_user_variant",
                 "docker_user_policy_rules",
                 "docker_user_foreign_rules",
+            },
+        )
+
+
+class DemoEgressChainTests(unittest.TestCase):
+    """The demo-egress-chain check: eight fixed listings, one per chain per family. Green is the
+    fence the role's verify.yml asserts; a host without the fence is not-installed, exit 0. Words
+    and counts only: no rule text is ever printed."""
+
+    ROLE_VERIFY = (
+        Path(__file__).resolve().parents[1] / "roles/demo1_egress_spool/molecule/default/verify.yml"
+    )
+    # The rule text `iptables -S` prints for each chain, the same shapes verify.yml asserts.
+    # These are the IPv4 listings, with the default reject type `iptables -S` prints after REJECT.
+    CHAIN_TEXT = {
+        look.DEMO_EGRESS_CHAIN: (
+            f"-N {look.DEMO_EGRESS_CHAIN}\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i docker0 ! -o docker0 -j REJECT"
+            " --reject-with icmp-port-unreachable\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i br-+ ! -o br-+ -j REJECT"
+            " --reject-with icmp-port-unreachable\n"
+        ),
+        look.DEMO_INPUT_CHAIN: (
+            f"-N {look.DEMO_INPUT_CHAIN}\n"
+            f"-A {look.DEMO_INPUT_CHAIN} -j REJECT --reject-with icmp-port-unreachable\n"
+        ),
+        "DOCKER-USER": (
+            f"-N DOCKER-USER\n-A DOCKER-USER -j {look.DEMO_EGRESS_CHAIN}\n"
+            "-A DOCKER-USER -j RETURN\n"
+        ),
+        "INPUT": (
+            "-P INPUT ACCEPT\n"
+            f"-A INPUT -i docker0 -j {look.DEMO_INPUT_CHAIN}\n"
+            f"-A INPUT -i br-+ -j {look.DEMO_INPUT_CHAIN}\n"
+        ),
+    }
+    MISSING = (1, "No chain/target/match by that name.\n")
+
+    def _text(self, argv: tuple[str, ...]) -> str:
+        """One listing's text as `iptables -S` prints it: IPv6 names its reject type icmp6."""
+        text = self.CHAIN_TEXT[argv[-1]]
+        if argv[0] == look.IP6TABLES:
+            return text.replace("icmp-port-unreachable", "icmp6-port-unreachable")
+        return text
+
+    def _good(self) -> dict[tuple[str, ...], tuple[int, str]]:
+        """The fence as installed, in both families: every listing present and in order."""
+        return {argv: (0, self._text(argv)) for argv in look.DEMO_EGRESS_ARGVS}
+
+    def _verdict(self, outputs: dict[tuple[str, ...], tuple[int, str]]) -> dict[str, str]:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            self.assertIn(tuple(argv), look.DEMO_EGRESS_ARGVS)
+            code, text = outputs[tuple(argv)]
+            return code, text
+
+        text = look.run_check("demo-egress-chain", runner)
+        return dict(line.split(": ", 1) for line in text.splitlines() if ": " in line)
+
+    def _with(
+        self, tool: str, chain: str, code: int, text: str
+    ) -> dict[tuple[str, ...], tuple[int, str]]:
+        """The installed fence with one family's one chain listing replaced."""
+        outputs = self._good()
+        outputs[(tool, "-t", "filter", "-S", chain)] = (code, text)
+        return outputs
+
+    def test_the_check_is_registered_and_its_argvs_are_the_closed_listing_set(self) -> None:
+        self.assertIn("demo-egress-chain", look.CHECKS)
+        self.assertEqual(len(look.DEMO_EGRESS_ARGVS), 8)
+        self.assertTrue(set(look.DEMO_EGRESS_ARGVS) <= look.FIREWALL_LISTING_ARGVS)
+
+    def test_the_names_are_the_role_verify_names(self) -> None:
+        # The constants are the role's own names, as its verify.yml spells them.
+        text = self.ROLE_VERIFY.read_text(encoding="utf-8")
+        self.assertIn(look.DEMO_EGRESS_CHAIN, text)
+        self.assertIn(look.DEMO_INPUT_CHAIN, text)
+        self.assertIn("DOCKER-USER, -j, BRANCHLEFT-DEMO-EGRESS", text)
+        self.assertEqual(look.DEMO_JUMP_FIRST, "-A DOCKER-USER -j BRANCHLEFT-DEMO-EGRESS")
+
+    def test_an_installed_fence_in_both_families_is_installed(self) -> None:
+        got = self._verdict(self._good())
+        self.assertEqual(got["demo_egress_fence"], "installed")
+        for word in look.DEMO_FAMILY_WORDS:
+            self.assertEqual(got[f"demo_egress_{word}_jump_first"], "yes")
+            self.assertEqual(got[f"demo_egress_{word}_deny_last"], "yes")
+            self.assertEqual(got[f"demo_input_{word}_deny_last"], "yes")
+            self.assertEqual(got[f"demo_input_{word}_jumps"], "2")
+            self.assertEqual(got[f"demo_egress_{word}_rules"], "2")
+            self.assertEqual(got[f"demo_input_{word}_rules"], "1")
+
+    def test_the_real_suffixed_listings_say_installed_in_each_family(self) -> None:
+        # Each family's deny-last text carries the reject type iptables prints by default.
+        v4 = self._text((look.IPTABLES, "-t", "filter", "-S", look.DEMO_EGRESS_CHAIN))
+        v6 = self._text((look.IP6TABLES, "-t", "filter", "-S", look.DEMO_EGRESS_CHAIN))
+        self.assertIn("-j REJECT --reject-with icmp-port-unreachable", v4)
+        self.assertIn("-j REJECT --reject-with icmp6-port-unreachable", v6)
+        got = self._verdict(self._good())
+        self.assertEqual(got["demo_egress_fence"], "installed")
+        self.assertEqual(got["demo_egress_v4_deny_last"], "yes")
+        self.assertEqual(got["demo_egress_v6_deny_last"], "yes")
+        self.assertEqual(got["demo_input_v4_deny_last"], "yes")
+        self.assertEqual(got["demo_input_v6_deny_last"], "yes")
+
+    def test_a_v6_egress_chain_with_no_deny_rule_is_not_yes(self) -> None:
+        # The IPv6 egress chain has no deny rule at all: deny-last reads `no` and the fence is
+        # incomplete, while the IPv4 family on the same host still reads `yes`.
+        text = f"-N {look.DEMO_EGRESS_CHAIN}\n-A {look.DEMO_EGRESS_CHAIN} -j RETURN\n"
+        got = self._verdict(self._with(look.IP6TABLES, look.DEMO_EGRESS_CHAIN, 0, text))
+        self.assertEqual(got["demo_egress_fence"], "incomplete")
+        self.assertEqual(got["demo_egress_v6_deny_last"], "no")
+        self.assertEqual(got["demo_egress_v4_deny_last"], "yes")
+
+    def test_a_host_without_the_fence_is_not_installed(self) -> None:
+        outputs = {
+            argv: (
+                self.MISSING
+                if argv[-1] in (look.DEMO_EGRESS_CHAIN, look.DEMO_INPUT_CHAIN)
+                else (0, self._text(argv))
+            )
+            for argv in look.DEMO_EGRESS_ARGVS
+        }
+        got = self._verdict(outputs)
+        self.assertEqual(got["demo_egress_fence"], "not-installed")
+        self.assertEqual(got["demo_egress_v4_chain"], "absent")
+        self.assertEqual(got["demo_egress_v6_chain"], "absent")
+        self.assertNotIn("demo_egress_v4_listing_exit", got)
+
+    def test_a_jump_that_is_not_first_is_incomplete(self) -> None:
+        jump = f"-A DOCKER-USER -j {look.DEMO_EGRESS_CHAIN}\n"
+        text = f"-N DOCKER-USER\n-A DOCKER-USER -j RETURN\n{jump}"
+        got = self._verdict(self._with(look.IPTABLES, "DOCKER-USER", 0, text))
+        self.assertEqual(got["demo_egress_fence"], "incomplete")
+        self.assertEqual(got["demo_egress_v4_jump_first"], "no")
+        self.assertEqual(got["demo_egress_v6_jump_first"], "yes")
+
+    def test_a_deny_that_is_not_last_is_incomplete(self) -> None:
+        text = (
+            f"-N {look.DEMO_EGRESS_CHAIN}\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i br-+ ! -o br-+ -j REJECT"
+            " --reject-with icmp6-port-unreachable\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -i docker0 ! -o docker0 -j REJECT"
+            " --reject-with icmp6-port-unreachable\n"
+            f"-A {look.DEMO_EGRESS_CHAIN} -j RETURN\n"
+        )
+        got = self._verdict(self._with(look.IP6TABLES, look.DEMO_EGRESS_CHAIN, 0, text))
+        self.assertEqual(got["demo_egress_fence"], "incomplete")
+        self.assertEqual(got["demo_egress_v6_deny_last"], "no")
+        self.assertEqual(got["demo_egress_v4_deny_last"], "yes")
+
+    def test_sabotage_a_missing_input_jump_is_incomplete(self) -> None:
+        text = f"-P INPUT ACCEPT\n-A INPUT -i docker0 -j {look.DEMO_INPUT_CHAIN}\n"
+        got = self._verdict(self._with(look.IPTABLES, "INPUT", 0, text))
+        self.assertEqual(got["demo_egress_fence"], "incomplete")
+        self.assertEqual(got["demo_input_v4_jumps"], "1")
+
+    def test_a_listing_that_cannot_be_read_is_cannot_check(self) -> None:
+        got = self._verdict(
+            self._with(look.IPTABLES, look.DEMO_EGRESS_CHAIN, 4, "some other failure\n")
+        )
+        self.assertEqual(got["demo_egress_fence"], "cannot-check")
+        self.assertEqual(got["demo_egress_v4_listing_exit"], "4")
+
+    def test_no_rule_text_or_interface_name_is_printed(self) -> None:
+        got = self._verdict(self._good())
+        printed = "\n".join(got.values())
+        for secret in ("-A ", "docker0", "br-+", "REJECT", "RETURN", "BRANCHLEFT"):
+            self.assertNotIn(secret, printed)
+        self.assertEqual(
+            set(got),
+            {
+                "demo_egress_fence",
+                *(f"demo_egress_{w}_chain" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_input_{w}_chain" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_egress_{w}_jump_first" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_input_{w}_jumps" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_egress_{w}_rules" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_input_{w}_rules" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_egress_{w}_deny_last" for w in look.DEMO_FAMILY_WORDS),
+                *(f"demo_input_{w}_deny_last" for w in look.DEMO_FAMILY_WORDS),
             },
         )
 
@@ -5969,6 +7543,167 @@ class PortalDbLookTests(unittest.TestCase):
         out.put("portal_db_look_migrations", "Jane Example")
         self.assertEqual(out.rejected, 1)
         self.assertNotIn("Jane", out.text())
+
+
+class IdentityCountsTests(unittest.TestCase):
+    """The `identity-counts` check: how many organisations and people the sign-in service holds,
+    when they were made, and how many came through its own sign-up forms, as counts and dates.
+
+    Two fixed statements run in the database container, against the `zitadel` database's event log
+    (`eventstore.events2`). They select counts and dates only, so no name, login, id, domain or
+    payload can reach the output. A failed read, a missing table or an odd answer prints
+    `identity_counts_status: unreadable` and nothing else.
+    """
+
+    COUNTS_OUT = "2|1|2026-12-01T10:00:00Z|4|1|2026-12-10T09:00:00Z|1|1|2|2026-12-10T09:00:00Z"
+    DAYS_OUT = (
+        "2026-12-10 orgs=0 people=1 form=1\n"
+        "2026-12-03 orgs=1 people=0 form=1\n"
+        "2026-11-22 orgs=1 people=1 form=0"
+    )
+
+    def test_the_two_reads_are_fixed_argument_lists_into_the_zitadel_database(self) -> None:
+        for argv in (look.IDENTITY_COUNTS_ARGV, look.IDENTITY_DAYS_ARGV):
+            with self.subTest(argv=argv[-1][-40:]):
+                self.assertEqual(argv[:5], (look.DOCKER, "exec", "control-plane-db-1", "sh", "-c"))
+                self.assertIn("--dbname=zitadel", argv[5])
+                self.assertIn("default_transaction_read_only=on", argv[5])
+                self.assertIn('"$POSTGRES_PASSWORD"', argv[5])
+                self.assertIn("ON_ERROR_STOP=1", argv[5])
+                self.assertIn(argv, look.IDENTITY_DB_ARGVS)
+
+    def test_the_database_is_one_of_a_closed_set_of_two(self) -> None:
+        self.assertEqual(look.IDENTITY_DATABASES, frozenset({"portal", "zitadel"}))
+        for database in ("postgres", "template1", "", "zitadel; drop table x"):
+            with self.subTest(database=database), self.assertRaises(ValueError):
+                look._identity_db_argv("select 1", database)
+        self.assertIn("--dbname=portal", look._identity_db_argv("select 1", "portal")[5])
+
+    def test_the_queries_name_no_write_statement(self) -> None:
+        for query in (look.IDENTITY_COUNTS_QUERY, look.IDENTITY_DAYS_QUERY):
+            with self.subTest(query=query[:30]):
+                bare = re.sub(r"'[^']*'", "''", query)
+                writes = r"\b(insert|update|delete|alter|drop|grant|truncate|create)\b"
+                self.assertIsNone(re.search(writes, bare, re.I))
+
+    def test_the_queries_count_exactly_the_made_and_removed_events(self) -> None:
+        for event in (
+            "'org.added'",
+            "'org.removed'",
+            "'user.human.added'",
+            "'user.human.selfregistered'",
+            "'user.machine.added'",
+            "'user.removed'",
+        ):
+            with self.subTest(event=event):
+                self.assertIn(event, look.IDENTITY_COUNTS_QUERY)
+        self.assertIn("creator = 'LOGIN'", look.IDENTITY_COUNTS_QUERY)
+        self.assertIn("FROM eventstore.events2", look.IDENTITY_COUNTS_QUERY)
+        self.assertIn("interval '60 days'", look.IDENTITY_DAYS_QUERY)
+        self.assertIn("LIMIT 60", look.IDENTITY_DAYS_QUERY)
+
+    def test_the_answer_prints_counts_and_dates_only(self) -> None:
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        look.fmt_identity_counts(
+            out,
+            (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, tuple(self.DAYS_OUT.splitlines()))),
+        )
+        got = dict(allowed_lines("identity-counts", out.text()))
+        self.assertEqual(got["identity_counts_status"], "read")
+        self.assertEqual(got["identity_orgs_made"], "2")
+        self.assertEqual(got["identity_orgs_removed"], "1")
+        self.assertEqual(got["identity_orgs_last_made"], "2026-12-01T10:00:00Z")
+        self.assertEqual(got["identity_people_made"], "4")
+        self.assertEqual(got["identity_people_and_machines_removed"], "1")
+        self.assertEqual(got["identity_people_last_made"], "2026-12-10T09:00:00Z")
+        self.assertEqual(got["identity_machines_made"], "1")
+        self.assertEqual(got["identity_orgs_made_by_form"], "1")
+        self.assertEqual(got["identity_people_made_by_form"], "2")
+        self.assertEqual(got["identity_form_last_made"], "2026-12-10T09:00:00Z")
+        self.assertEqual(got["identity_day_01"], "2026-12-10 orgs=0 people=1 form=1")
+        self.assertEqual(got["identity_day_03"], "2026-11-22 orgs=1 people=1 form=0")
+        self.assertEqual(len(got), 11 + 3)
+
+    def test_an_empty_log_is_unreadable_and_never_a_zero(self) -> None:
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        look.fmt_identity_counts(
+            out, (look.Raw(0, ("0|0|none|0|0|none|0|0|0|none",)), look.Raw(0, ()))
+        )
+        self.assertEqual(out.text(), "identity_counts_status: unreadable\n")
+
+    def test_nothing_made_by_a_form_or_lately_prints_zero_and_none(self) -> None:
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        line = "1|0|2026-10-01T10:00:00Z|1|0|2026-10-01T10:00:00Z|1|0|0|none"
+        look.fmt_identity_counts(out, (look.Raw(0, (line,)), look.Raw(0, ())))
+        got = dict(allowed_lines("identity-counts", out.text()))
+        self.assertEqual(got["identity_orgs_made_by_form"], "0")
+        self.assertEqual(got["identity_people_made_by_form"], "0")
+        self.assertEqual(got["identity_form_last_made"], "none")
+        self.assertFalse(any(name.startswith("identity_day_") for name in got))
+
+    def test_a_failed_read_or_an_odd_answer_prints_unreadable_and_nothing_else(self) -> None:
+        cases = (
+            (look.Raw(1), look.Raw(0, ())),
+            (look.Raw(0, ('ERROR:  relation "events2" does not exist',)), look.Raw(0, ())),
+            (look.Raw(0, ("2|1|2026-12-01|4",)), look.Raw(0, ())),
+            (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(1)),
+            (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, ("2026-12-10 orgs=x people=1 form=1",))),
+            (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, ("2026-12-10 orgs=0 people=1",))),
+        )
+        for flags, days in cases:
+            with self.subTest(flags=flags.lines[:1], days=days.lines[:1]):
+                out = look.Out(look.SCHEMAS["identity-counts"])
+                look.fmt_identity_counts(out, (flags, days))
+                self.assertEqual(out.text(), "identity_counts_status: unreadable\n")
+
+    def test_more_than_sixty_day_lines_is_unreadable(self) -> None:
+        days = tuple(f"2026-12-{(d % 28) + 1:02d} orgs=1 people=0 form=0" for d in range(61))
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        look.fmt_identity_counts(out, (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, days)))
+        self.assertEqual(out.text(), "identity_counts_status: unreadable\n")
+
+    def test_sixty_day_lines_are_numbered_to_sixty(self) -> None:
+        days = tuple(f"2026-12-{(d % 28) + 1:02d} orgs=1 people=0 form=0" for d in range(60))
+        out = look.Out(look.SCHEMAS["identity-counts"])
+        look.fmt_identity_counts(out, (look.Raw(0, (self.COUNTS_OUT,)), look.Raw(0, days)))
+        got = dict(allowed_lines("identity-counts", out.text()))
+        self.assertIn("identity_day_60", got)
+        self.assertNotIn("identity_day_61", got)
+
+    def test_the_check_prints_only_allowed_fields_under_a_hostile_runner(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == look.IDENTITY_COUNTS_ARGV:
+                return 0, self.COUNTS_OUT
+            if tuple(argv) == look.IDENTITY_DAYS_ARGV:
+                return 0, self.DAYS_OUT
+            return hostile_runner(argv, timeout)
+
+        text = look.run_check("identity-counts", runner, HostileFiles())
+        for word in PLANTS:
+            self.assertNotIn(word, text)
+        self.assertNotIn("fields_rejected", text)
+        self.assertEqual(len(allowed_lines("identity-counts", text)), 11 + 3)
+
+    def test_red_then_green_an_allowlist_that_takes_a_write_lets_it_through(self) -> None:
+        write = (
+            look.DOCKER,
+            "exec",
+            look.CONTROL_PLANE_DB_CONTAINER,
+            "sh",
+            "-c",
+            "psql -c 'delete from eventstore.events2'",
+        )
+        # Red: with the write in the allowlist, the write is accepted.
+        with mock.patch.object(look, "IDENTITY_DB_ARGVS", look.IDENTITY_DB_ARGVS | {write}):
+            look.assert_read_only(look.Run(write))
+        # Green: the real allowlist refuses it.
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(write))
+
+    def test_the_check_is_in_the_menu_table_the_schema_and_the_formatter_table(self) -> None:
+        self.assertIn("identity-counts", look.CHECKS)
+        self.assertIn("identity-counts", look.SCHEMAS)
+        self.assertIn("identity-counts", look.FORMATTERS)
 
 
 class PortalSettingsTests(unittest.TestCase):
@@ -6113,8 +7848,512 @@ class PortalSettingsTests(unittest.TestCase):
             look.assert_read_only(look.Run(write))
 
 
+CADDY_SAMPLE = """{
+\tadmin off
+}
+
+(snippet) {
+\theader X-Snippet 1
+}
+
+tenant-one.example, www.tenant-one.example {
+\treverse_proxy 10.20.1.5:8080
+}
+
+tenant-two.example {
+\treverse_proxy @media 10.20.1.6:9000 {
+\t\theader_up Host {upstream_hostport}
+\t}
+\treverse_proxy https://media.example {
+\t\theader_up -Cookie
+\t}
+}
+"""
+
+
+class NewCheckTests(unittest.TestCase):
+    """The two checks added to the host look: the edge's Caddy upstreams and the independent uptime
+    collector's sample count. Both are read-only file reads: no command, no write, nothing printed
+    but hashes, counts, ports, TCP words and times."""
+
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_neither_check_runs_a_command(self) -> None:
+        for check in ("edget-caddy-upstreams", "uptime-independent-count"):
+            with self.subTest(check=check):
+                self.assertTrue(all(not isinstance(s, look.Run) for s in look.CHECKS[check]))
+                look.validate_table()
+
+    def test_the_site_blocks_and_their_upstreams_are_parsed_without_matchers_or_snippets(
+        self,
+    ) -> None:
+        sites = look._caddy_sites(CADDY_SAMPLE)
+        self.assertEqual(
+            sites,
+            [
+                ("tenant-one.example, www.tenant-one.example", ["10.20.1.5:8080"]),
+                ("tenant-two.example", ["10.20.1.6:9000", "https://media.example"]),
+            ],
+        )
+
+    def test_a_split_upstream_is_host_and_port_and_a_bad_one_is_none(self) -> None:
+        self.assertEqual(look._split_upstream("10.20.1.5:8080"), ("10.20.1.5", 8080))
+        # Red on main: `isdigit` takes superscript digits, and `int()` then raises.
+        for token in (
+            "10.20.1.5",
+            "10.20.1.5:0",
+            "10.20.1.5:99999",
+            "{$UPSTREAM}",
+            "host:x",
+            "10.20.1.5:\u00b2",
+            "10.20.1.5:\u0663",
+            "10.20.1.5:1\u00b2",
+            "10.20.1.5:",
+        ):
+            with self.subTest(token=token):
+                self.assertIsNone(look._split_upstream(token))
+
+    def test_the_probe_connects_only_to_private_ipv4_and_budgets_the_connects(self) -> None:
+        with mock.patch.object(socket, "create_connection") as connect:
+            self.assertEqual(look._tcp_word("198.51.100.77", 443, [5]), "not-private")
+            self.assertEqual(look._tcp_word("media.example", 443, [5]), "not-ipv4")
+            self.assertEqual(look._tcp_word("10.20.1.5", 443, [0]), "skipped")
+        connect.assert_not_called()
+
+    def test_the_file_is_read_and_printed_as_counts_positions_and_words_only(self) -> None:
+        caddyfile = Path(self.tmp.name) / "Caddyfile"
+        caddyfile.write_text(CADDY_SAMPLE, encoding="utf-8")
+        refused = mock.Mock(side_effect=ConnectionRefusedError)
+        with (
+            mock.patch.object(look, "EDGE_CADDYFILE", str(caddyfile)),
+            mock.patch.object(socket, "create_connection", refused),
+        ):
+            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
+        fields = allowed_lines("edget-caddy-upstreams", text)
+        self.assertIn(("edget_caddy_state", "read"), fields)
+        self.assertIn(("edget_caddy_sites", "2"), fields)
+        self.assertIn(("edget_caddy_upstreams", "3"), fields)
+        self.assertIn(("edget_caddy_upstreams_reachable", "0"), fields)
+        self.assertIn(("edget_caddy_upstreams_unreachable", "2"), fields)
+        self.assertIn(("edget_caddy_upstreams_unparsed", "1"), fields)
+        self.assertIn(("edget_caddy_upstream_1_reachable", "no"), fields)
+        self.assertIn(("edget_caddy_upstream_1_tcp", "refused"), fields)
+        self.assertIn(("edget_caddy_upstream_3_tcp", "unparsed"), fields)
+        self.assertEqual(refused.call_count, 2)
+        # No hash, address, site label, host or port is printed: the header rules allow none.
+        self.assertFalse([name for name, _ in fields if "hash" in name or "port" in name])
+        for private in (
+            "tenant-one",
+            "tenant-two",
+            "media.example",
+            "10.20.1.5",
+            "10.20.1.6",
+            "8080",
+            "9000",
+        ):
+            self.assertNotIn(private, text)
+
+    def test_a_listening_upstream_is_open_and_a_closed_one_is_refused(self) -> None:
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
+            server.bind(("127.0.0.1", 0))
+            server.listen(1)
+            open_port = server.getsockname()[1]
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind(("127.0.0.1", 0))
+                closed_port = probe.getsockname()[1]
+            budget = [4]
+            self.assertEqual(look._tcp_word("127.0.0.1", open_port, budget), "open")
+            self.assertEqual(look._tcp_word("127.0.0.1", closed_port, budget), "refused")
+
+    def test_an_upstream_past_the_listing_limit_is_counted_not_listed(self) -> None:
+        many = (
+            "a.example {\n"
+            + "".join(f"\treverse_proxy 10.20.1.{n % 250 + 1}:8080\n" for n in range(205))
+            + "}\n"
+        )
+        caddyfile = Path(self.tmp.name) / "Caddyfile"
+        caddyfile.write_text(many, encoding="utf-8")
+        refused = mock.Mock(side_effect=ConnectionRefusedError)
+        with (
+            mock.patch.object(look, "EDGE_CADDYFILE", str(caddyfile)),
+            mock.patch.object(socket, "create_connection", refused),
+        ):
+            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
+        fields = allowed_lines("edget-caddy-upstreams", text)
+        self.assertIn(("edget_caddy_upstreams", "205"), fields)
+        self.assertIn(("edget_caddy_upstreams_unlisted", "5"), fields)
+        self.assertIn(("edget_caddy_upstream_200_tcp", "skipped"), fields)
+        self.assertNotIn("edget_caddy_upstream_201_tcp", [name for name, _ in fields])
+        self.assertEqual(refused.call_count, look.EDGE_PROBE_LIMIT)
+
+    def test_a_missing_caddyfile_prints_its_state_word_only(self) -> None:
+        missing = Path(self.tmp.name) / "absent" / "Caddyfile"
+        with mock.patch.object(look, "EDGE_CADDYFILE", str(missing)):
+            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
+        self.assertEqual(text, "edget_caddy_state: absent\n")
+
+    def test_the_uptime_count_is_the_samples_of_the_last_day_and_the_newest_time(self) -> None:
+        now = int(datetime.now(UTC).timestamp())
+        samples = Path(self.tmp.name)
+        (samples / "alpha.tsv").write_text(f"{now - 100}\t1\n{now - 90000}\t1\n", encoding="ascii")
+        (samples / "beta.tsv").write_text(f"{now - 3600}\t0\n", encoding="ascii")
+        (samples / "notes.txt").write_text("ignored\n", encoding="ascii")
+        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(samples)):
+            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
+        fields = dict(allowed_lines("uptime-independent-count", text))
+        self.assertEqual(fields["uptime_independent_state"], "read")
+        self.assertEqual(fields["uptime_independent_samples_24h"], "2")
+        self.assertEqual(fields["uptime_independent_endpoints"], "2")
+        self.assertEqual(
+            fields["uptime_independent_newest"],
+            datetime.fromtimestamp(now - 100, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        )
+        self.assertNotIn("alpha", text)
+        self.assertNotIn("beta", text)
+
+    def test_an_absent_or_malformed_sample_store_prints_only_its_state(self) -> None:
+        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(Path(self.tmp.name) / "none")):
+            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
+        self.assertEqual(text, "uptime_independent_state: absent\n")
+        samples = Path(self.tmp.name)
+        (samples / "gamma.tsv").write_text("not a sample line\n", encoding="ascii")
+        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(samples)):
+            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
+        self.assertEqual(text, "uptime_independent_state: unreadable\n")
+        self.assertNotIn("gamma", text)
+
+    def test_the_demo1_secret_files_are_listed_and_each_is_a_demo1_holder_row(self) -> None:
+        paths = {path for _slug, path in look.SECRET_STAT_FILES}
+        demo1 = {
+            "/etc/branchleft/broker.env",
+            "/etc/branchleft/mail-spool.env",
+            "/etc/branchleft/node-exporter-tls/server.key",
+            "/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard",
+        }
+        self.assertLessEqual(demo1, paths)
+        broker = yaml.safe_load(
+            (ROOT / "ansible/roles/demo1_build/vars/main.yml").read_text(encoding="utf-8")
+        )["demo1_build_broker_env_file"]
+        self.assertEqual(broker, "/etc/branchleft/broker.env")
+        holders = yaml.safe_load(
+            (ROOT / "ansible/roles/demo1_build/vars/main.yml").read_text(encoding="utf-8")
+        )["demo1_build_secret_holders"]
+        regexes = [row["path_regex"] for row in holders if "path_regex" in row]
+        for path in sorted(demo1 - {"/etc/branchleft/broker.env"}):
+            with self.subTest(path=path):
+                self.assertTrue(any(re.fullmatch(rx, path) for rx in regexes), path)
+                look.assert_read_only(look.SecretStat(path))
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+NEW_PORTAL_CHECKS = (
+    "portal-billing",
+    "portal-documents",
+    "portal-controller-grants",
+    "portal-placement",
+)
+
+
+def assert_single_select(test: unittest.TestCase, query: str) -> None:
+    """Hold a query to one read-only SELECT: no `;`, no write or DDL word outside its literals."""
+    bare = re.sub(r"'[^']*'", "''", query)
+    test.assertNotIn(";", bare)
+    test.assertRegex(bare.lstrip(), r"(?i)\ASELECT\b")
+    test.assertIsNone(
+        re.search(
+            r"(?i)\b(insert|update|delete|alter|drop|grant|revoke|truncate|create|copy|call|do)\b",
+            bare,
+        )
+    )
+
+
+class PortalNewReadsTests(unittest.TestCase):
+    """The four portal reads added for the host look: billing, documents, the controller role's
+    grants on the approval tables, and placement. Each is one fixed read of the database container
+    (the settings read's shape), prints counts, booleans or fixed identifiers, and names nothing."""
+
+    ARGVS: Sequence[tuple[str, ...]] = (
+        look.PORTAL_BILLING_ARGV,
+        look.PORTAL_DOCUMENTS_ARGV,
+        look.PORTAL_CONTROLLER_GRANTS_ARGV,
+        look.PORTAL_PLACEMENT_ARGV,
+    )
+    QUERIES: Sequence[str] = (
+        look.PORTAL_BILLING_QUERY,
+        look.PORTAL_DOCUMENTS_QUERY,
+        look.PORTAL_CONTROLLER_GRANTS_QUERY,
+        look.PORTAL_PLACEMENT_QUERY,
+    )
+
+    def run_answer(self, check: str, answer: str, code: int = 0) -> str:
+        argv_for = dict(zip(NEW_PORTAL_CHECKS, self.ARGVS, strict=True))[check]
+
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv) == argv_for:
+                return code, answer + "\n"
+            return hostile_runner(argv, timeout)
+
+        return look.run_check(check, runner, HostileFiles())
+
+    def test_each_argument_list_is_the_fixed_read_in_the_database_container(self) -> None:
+        for argv in self.ARGVS:
+            with self.subTest(argv=argv[-1][-60:]):
+                self.assertEqual(argv[:5], (look.DOCKER, "exec", "control-plane-db-1", "sh", "-c"))
+                self.assertIn("default_transaction_read_only=on", argv[5])
+                self.assertIn(argv, look.PORTAL_DB_ARGVS)
+                look.assert_read_only(look.Run(argv))
+
+    def test_each_query_is_one_read_only_select_and_the_guard_refuses_a_write(self) -> None:
+        for query in self.QUERIES:
+            with self.subTest(query=query[:40]):
+                assert_single_select(self, query)
+        # Red: a query that deletes is refused by the same test.
+        with self.assertRaises(AssertionError):
+            assert_single_select(self, "SELECT 1; delete portal.tenant_billing")
+
+    def test_each_new_check_is_registered_in_the_table_the_schema_and_the_formatter(self) -> None:
+        for check in NEW_PORTAL_CHECKS:
+            with self.subTest(check=check):
+                self.assertIn(check, look.CHECKS)
+                self.assertIn(check, look.SCHEMAS)
+                self.assertIn(check, look.CHECKS)
+                self.assertIsNotNone(self.run_answer(check, "garbage"))
+
+    def test_billing_prints_the_migration_flag_and_one_word_for_the_clean_up(self) -> None:
+        text = self.run_answer("portal-billing", "1|3|2|5|4|6")
+        self.assertEqual(
+            text,
+            "portal_billing_status: read\n"
+            "portal_billing_migration_recorded: true\n"
+            "portal_billing_rows: 3\n"
+            "portal_cleanup_would_act: some\n",
+        )
+
+    def test_billing_says_none_only_when_all_three_counts_are_zero(self) -> None:
+        self.assertIn(
+            "portal_cleanup_would_act: none\n",
+            self.run_answer("portal-billing", "1|3|0|0|4|0"),
+        )
+        for answer in ("1|3|1|0|0|0", "1|3|0|1|0|0", "1|3|0|0|0|1"):
+            with self.subTest(answer=answer):
+                self.assertIn(
+                    "portal_cleanup_would_act: some\n",
+                    self.run_answer("portal-billing", answer),
+                )
+
+    def test_billing_an_unrecorded_migration_and_an_odd_answer(self) -> None:
+        self.assertIn(
+            "portal_billing_migration_recorded: false",
+            self.run_answer("portal-billing", "0|0|0|0|0|0"),
+        )
+        for answer in (
+            "1|3|2|5|4|Jane Example",
+            "1|3|2|5|4|6|Jane",
+            "ERROR: x",
+            "1|3|2|5|4",
+            "1|3|2|5|4|",
+        ):
+            with self.subTest(answer=answer):
+                text = self.run_answer("portal-billing", answer)
+                self.assertEqual(
+                    text,
+                    "portal_billing_status: unreadable\nportal_cleanup_would_act: unreadable\n",
+                )
+                self.assertNotIn("Jane", text)
+
+    def test_documents_prints_the_published_versions_and_the_accepting_tenants(self) -> None:
+        text = self.run_answer("portal-documents", "4|2")
+        self.assertIn("portal_document_versions_published: 4\n", text)
+        self.assertIn("portal_documents_tenants_accepted: 2\n", text)
+
+    def test_documents_an_odd_answer_is_unreadable(self) -> None:
+        for answer in ("4|2|Jane", "ERROR: x", "4"):
+            with self.subTest(answer=answer):
+                text = self.run_answer("portal-documents", answer)
+                self.assertEqual(text, "portal_documents_status: unreadable\n")
+
+    def test_grants_the_pinned_set_is_within_expected(self) -> None:
+        answer = (
+            "approval.SELECT,controller_fact.INSERT,controller_fact.SELECT,"
+            "move_approval.SELECT|10|0"
+        )
+        text = self.run_answer("portal-controller-grants", answer)
+        self.assertIn("portal_controller_grant_1: approval.SELECT\n", text)
+        self.assertIn("portal_controller_grant_4: move_approval.SELECT\n", text)
+        self.assertIn("portal_controller_grants_count: 4\n", text)
+        self.assertIn("portal_controller_grants_within_expected: true\n", text)
+
+    def test_the_expected_grants_are_the_ones_the_pinned_image_grants(self) -> None:
+        # The list is the one ghost-platform ed6bedd6 grants (migrations 0031-0032, manifest.ts).
+        # The digest beside it must be the one the ops1 portal image is pinned to, so a pin that
+        # moves without this list (or this list without its pin) fails here, not silently.
+        ops1 = yaml.safe_load((ROOT / "ansible/owner_vars/ops1.yml").read_text())
+        pinned = ops1["control_plane_app_image"].rsplit("sha256:", 1)[1]
+        self.assertEqual(pinned, look.PORTAL_IMAGE_DIGEST)
+        self.assertEqual(len(look.MOVE_APPROVAL_READ_COLUMNS), 10)
+
+    def test_grants_an_extra_privilege_is_not_within_expected(self) -> None:
+        # Red: the same read with one extra write grant on the approvals is reported, not passed.
+        answer = (
+            "approval.DELETE,approval.SELECT,controller_fact.INSERT,"
+            "controller_fact.SELECT,move_approval.SELECT|10|0"
+        )
+        text = self.run_answer("portal-controller-grants", answer)
+        self.assertIn("portal_controller_grants_within_expected: false\n", text)
+
+    def test_grants_an_unexpected_column_is_not_within_expected(self) -> None:
+        answer = "approval.SELECT,controller_fact.INSERT,move_approval.SELECT|9|1"
+        text = self.run_answer("portal-controller-grants", answer)
+        self.assertIn("portal_controller_grants_within_expected: false\n", text)
+
+    def test_grants_no_grant_prints_none_and_is_not_within_expected(self) -> None:
+        text = self.run_answer("portal-controller-grants", "none|0|0")
+        self.assertIn("portal_controller_grants_count: 0\n", text)
+        self.assertIn("portal_controller_grants_within_expected: false\n", text)
+        self.assertNotIn("portal_controller_grant_1", text)
+
+    def test_has_any_column_privilege_only_ever_gets_a_column_privilege(self) -> None:
+        # Red on main: `has_any_column_privilege` accepts only SELECT, INSERT, UPDATE and
+        # REFERENCES, so PostgreSQL raises on DELETE, TRUNCATE and TRIGGER. Every call is read
+        # with its argument text; a quoted privilege in it must be a column privilege, and a call
+        # whose privilege comes from a row must sit in a CASE that routes the rest to the table.
+        for query in (look.PORTAL_CONTROLLER_GRANTS_QUERY, look.PORTAL_SETTINGS_QUERY):
+            with self.subTest(query=query[:40]):
+                for argument in _call_arguments(query, "has_any_column_privilege"):
+                    for word in re.findall(r"'([A-Z]+)'", argument):
+                        if word in look.PG_PRIVILEGE_NAMES:
+                            self.assertIn(word, look.COLUMN_PRIVILEGES)
+                    if "v.p" in argument:
+                        self.assertIn(
+                            f"WHEN v.p IN ({look.COLUMN_PRIVILEGE_LIST_SQL})",
+                            query,
+                        )
+                        self.assertIn("ELSE has_table_privilege(", query)
+
+    def test_the_new_portal_reads_carry_a_five_second_statement_timeout(self) -> None:
+        for argv in (
+            look.PORTAL_BILLING_ARGV,
+            look.PORTAL_DOCUMENTS_ARGV,
+            look.PORTAL_CONTROLLER_GRANTS_ARGV,
+            look.PORTAL_PLACEMENT_ARGV,
+        ):
+            with self.subTest(argv=argv[-1][-40:]):
+                self.assertIn("statement_timeout=5000", argv[5])
+                self.assertIn("default_transaction_read_only=on", argv[5])
+
+    def test_grants_a_name_outside_the_fixed_pairs_is_unreadable_and_not_printed(self) -> None:
+        text = self.run_answer("portal-controller-grants", "jane.SELECT|8|0")
+        self.assertEqual(text, "portal_controller_grants_status: unreadable\n")
+        self.assertNotIn("jane", text)
+
+    def test_placement_prints_counts_and_the_complete_flag(self) -> None:
+        text = self.run_answer("portal-placement", "5|4|3|9|2|1|1|1")
+        self.assertIn("portal_placement_tenants_allocated: 5\n", text)
+        self.assertIn("portal_placement_allocated_complete: false\n", text)
+        self.assertIn("portal_placement_history_rows: 9\n", text)
+        self.assertIn("portal_placement_ring_slot0: 2\n", text)
+        same = self.run_answer("portal-placement", "4|4|3|9|2|1|1|0")
+        self.assertIn("portal_placement_allocated_complete: true\n", same)
+
+    def test_placement_an_odd_answer_is_unreadable_and_names_nothing(self) -> None:
+        for answer in ("5|4|3|9|2|1|1|1|Jane", "ERROR: x", "5|4"):
+            with self.subTest(answer=answer):
+                text = self.run_answer("portal-placement", answer)
+                self.assertEqual(text, "portal_placement_status: unreadable\n")
+                self.assertNotIn("Jane", text)
+
+    def test_every_new_check_prints_only_its_allowed_fields(self) -> None:
+        answers = {
+            "portal-billing": "1|3|2|5|4",
+            "portal-documents": "4|2",
+            "portal-controller-grants": "approval.SELECT,controller_fact.INSERT,"
+            "move_approval.SELECT|8|0",
+            "portal-placement": "5|4|3|9|2|1|1|1",
+        }
+        for check, answer in answers.items():
+            with self.subTest(check=check):
+                text = self.run_answer(check, answer)
+                self.assertNotIn("fields_rejected", text)
+                for word in PLANTS:
+                    self.assertNotIn(word, text)
+                allowed_lines(check, text)
+
+
+class MailCollectorStateFiles(look.Files):
+    """Answers the collector's state file with a planted state word and text; others as they are."""
+
+    def __init__(self, state: str, text: str) -> None:
+        self.state = state
+        self.text = text
+
+    def fact(self, name: str) -> look.Raw:
+        if name == "mail-collector-state":
+            return look.Raw(0, (self.state, self.text))
+        return super().fact(name)
+
+
+MAIL_COLLECTOR_STATE_TEXT = "mail_collector_decision"
+MAIL_COLLECTOR_STATE_KEYS = (
+    "mail_collector_state_status",
+    "mail_collector_decision",
+    "mail_collector_reason",
+)
+
+
+class MailCollectorStateTests(unittest.TestCase):
+    """The unit-status check prints the collector's decision and reason from its state file: two
+    closed words and the status word, never the file's text. The file is the role's own state."""
+
+    def fields(self, state: str, text: str) -> dict[str, str]:
+        got = _look("unit-status", files=MailCollectorStateFiles(state, text))
+        return {
+            name: value
+            for name, value in allowed_lines("unit-status", got)
+            if name in MAIL_COLLECTOR_STATE_KEYS
+        }
+
+    def test_an_on_decision_is_printed_as_its_words(self) -> None:
+        got = self.fields("ok", "on ready\n")
+        self.assertEqual(
+            {
+                "mail_collector_state_status": "ok",
+                "mail_collector_decision": "on",
+                "mail_collector_reason": "ready",
+            },
+            got,
+        )
+
+    def test_a_held_running_collector_is_printed_as_left_running(self) -> None:
+        got = self.fields("ok", "left-running value-not-usable\n")
+        self.assertEqual("left-running", got["mail_collector_decision"])
+        self.assertEqual("value-not-usable", got["mail_collector_reason"])
+
+    def test_a_missing_file_prints_absent_and_no_decision(self) -> None:
+        got = self.fields("absent", "")
+        self.assertEqual({"mail_collector_state_status": "absent"}, got)
+
+    def test_a_file_with_other_words_prints_malformed_and_never_its_text(self) -> None:
+        # A planted stand-in shaped like a secret line, never a real one.
+        planted = "COLLECTOR_SMTP_PASS=CANARYplantedPASS0123456789"
+        got_text = _look("unit-status", files=MailCollectorStateFiles("ok", planted + "\n"))
+        self.assertNotIn("CANARYplanted", got_text)
+        got = self.fields("ok", planted + "\n")
+        self.assertEqual({"mail_collector_state_status": "malformed"}, got)
+
+    def test_a_decision_word_not_in_the_closed_list_is_malformed(self) -> None:
+        got = self.fields("ok", "on sometimes\n")
+        self.assertEqual({"mail_collector_state_status": "malformed"}, got)
+
+    def test_the_state_file_is_the_roles_variable(self) -> None:
+        role = ROOT / "ansible" / "roles" / "mail_collector" / "vars" / "main.yml"
+        text = role.read_text(encoding="utf-8")
+        self.assertIn(f"mail_collector_state_file: {look.MAIL_COLLECTOR_STATE_FILE}", text)
+        self.assertEqual((look.MAIL_COLLECTOR_STATE_FILE,), look.FACT_FILES["mail-collector-state"])
 
 
 class HostAgeKeyTests(unittest.TestCase):
@@ -6128,6 +8367,8 @@ class HostAgeKeyTests(unittest.TestCase):
             self.text = text
 
         def fact(self, name: str) -> look.Raw:
+            if name == "host-age-sealed":
+                return look.Raw(0, ("absent",))
             return look.Raw(0, (self.state, self.text))
 
     def run_with(self, state: str, text: str) -> dict[str, str]:
@@ -6136,12 +8377,16 @@ class HostAgeKeyTests(unittest.TestCase):
 
     def test_a_well_formed_key_is_printed(self) -> None:
         got = self.run_with("ok", AGE_PUBLIC_KEY + "\n")
-        expected = {"host_age_public_status": "ok", "host_age_public_key": AGE_PUBLIC_KEY}
+        expected = {
+            "host_age_public_status": "ok",
+            "host_age_public_key": AGE_PUBLIC_KEY,
+            "sealed_status": "absent",
+        }
         self.assertEqual(expected, got)
 
     def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
         got = self.run_with("absent", "")
-        self.assertEqual({"host_age_public_status": "absent"}, got)
+        self.assertEqual({"host_age_public_status": "absent", "sealed_status": "absent"}, got)
 
     def test_a_malformed_file_prints_malformed_and_never_its_text(self) -> None:
         # A planted stand-in shaped like a private identity, never a real one.
@@ -6149,62 +8394,567 @@ class HostAgeKeyTests(unittest.TestCase):
         text_out = look.run_check("host-age-key", hostile_runner, self.OneFile("ok", planted))
         self.assertNotIn("AGE-SECRET", text_out)
         got = dict(allowed_lines("host-age-key", text_out))
-        self.assertEqual({"host_age_public_status": "malformed"}, got)
+        self.assertEqual({"host_age_public_status": "malformed", "sealed_status": "absent"}, got)
 
     def test_the_published_path_is_the_roles_default(self) -> None:
         text = ROLE_DEFAULTS.read_text(encoding="utf-8")
         self.assertIn(f"host_age_identity_public_file: {look.HOST_AGE_PUBLIC_FILE}", text)
 
 
-class ApprovalSigningKeyTests(unittest.TestCase):
-    """The approval-signing-key check prints the ed25519 public key only, and only when the file
-    holds exactly one well-formed public key line. Nothing else of the file is printed."""
+class SealedStatusTests(unittest.TestCase):
+    """The host-age-key check also prints the sealed-value status file: its state, and when ok, the
+    counts and the refused values by name. Its own two lines come first; a value-like line is never
+    printed."""
 
-    class OneFile(look.Files):
-        """A Files whose one named read is the given state and text, and nothing else."""
+    class TwoFiles(look.Files):
+        """Files whose two named reads are the given states and texts; the public half is well
+        formed."""
 
-        def __init__(self, state: str, text: str) -> None:
-            self.state = state
-            self.text = text
+        def __init__(self, sealed_state: str, sealed_text: str) -> None:
+            self.sealed = (sealed_state, sealed_text)
 
         def fact(self, name: str) -> look.Raw:
+            if name == "host-age-public":
+                return look.Raw(0, ("ok", AGE_PUBLIC_KEY + "\n"))
+            state, text = self.sealed
+            return look.Raw(0, (state, text))
+
+    def run_with(self, state: str, text: str) -> str:
+        return look.run_check("host-age-key", hostile_runner, self.TwoFiles(state, text))
+
+    def test_the_public_lines_come_first_and_stay_as_they_were(self) -> None:
+        lines = self.run_with("absent", "").splitlines()
+        self.assertEqual(lines[0], "host_age_public_status: ok")
+        self.assertEqual(lines[1], f"host_age_public_key: {AGE_PUBLIC_KEY}")
+
+    def test_an_absent_status_file_prints_absent_and_no_counts(self) -> None:
+        got = dict(allowed_lines("host-age-key", self.run_with("absent", "")))
+        self.assertEqual(got["sealed_status"], "absent")
+        self.assertNotIn("sealed_ok_count", got)
+
+    def test_a_good_status_prints_counts_and_the_refused_by_name_and_state(self) -> None:
+        text = "a-one ok new\nb-two not-opened kept\nc-three blank none\n"
+        got = dict(allowed_lines("host-age-key", self.run_with("ok", text)))
+        self.assertEqual(got["sealed_status"], "ok")
+        self.assertEqual(got["sealed_ok_count"], "1")
+        self.assertEqual(got["sealed_refused_count"], "2")
+        self.assertEqual(got["sealed_refused"], "b-two=not-opened/kept,c-three=blank/none")
+
+    def test_no_refused_value_prints_none(self) -> None:
+        got = dict(allowed_lines("host-age-key", self.run_with("ok", "a-one ok new\n")))
+        self.assertEqual(got["sealed_refused"], "none")
+        self.assertEqual(got["sealed_refused_count"], "0")
+
+    def test_a_name_outside_the_pattern_makes_the_file_malformed(self) -> None:
+        got = dict(allowed_lines("host-age-key", self.run_with("ok", "Bad_Name ok new\n")))
+        self.assertEqual(
+            got,
+            {
+                "host_age_public_status": "ok",
+                "host_age_public_key": AGE_PUBLIC_KEY,
+                "sealed_status": "malformed",
+            },
+        )
+
+    def test_a_state_outside_the_list_makes_the_file_malformed(self) -> None:
+        text_out = self.run_with("ok", "a-one weird none\n")
+        self.assertIn("sealed_status: malformed", text_out)
+        self.assertNotIn("weird", text_out)
+
+    def test_a_disposition_outside_the_list_makes_the_file_malformed(self) -> None:
+        text_out = self.run_with("ok", "a-one blank later\n")
+        self.assertIn("sealed_status: malformed", text_out)
+        self.assertNotIn("later", text_out)
+
+    def test_a_value_like_line_is_never_printed(self) -> None:
+        # A planted stand-in shaped like a private identity, never a real one.
+        planted = "AGE-SECRET-KEY-1QQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQQ"
+        for body in (f"{planted}\n", f"a-one ok new {planted}\n", f"a-one ok new\n{planted}\n"):
+            with self.subTest(body[:20]):
+                text_out = self.run_with("ok", body)
+                self.assertNotIn("AGE-SECRET", text_out)
+                self.assertNotIn(planted, text_out)
+
+    def test_the_status_path_is_the_roles_default(self) -> None:
+        text = ROLE_DEFAULTS.read_text(encoding="utf-8")
+        self.assertIn(f"host_age_identity_status_file: {look.SEALED_STATUS_FILE}", text)
+
+
+class ApprovalSigningKeyTests(unittest.TestCase):
+    """The approval-signing-key check prints the ed25519 public key only, and only when the file
+    holds exactly one well-formed public key line. The request-signing public half is printed only
+    when its file holds exactly 64 lower-case hex digits and an optional line feed. Nothing else is
+    printed."""
+
+    class OneFile(look.Files):
+        """A Files whose two named reads are the given states and texts, and nothing else."""
+
+        def __init__(
+            self,
+            state: str,
+            text: str,
+            broker: tuple[str, str] = ("absent", ""),
+            image: look.Raw | None = None,
+        ) -> None:
+            self.state = state
+            self.text = text
+            self.broker = broker
+            self.image = image or look.Raw(1)
+
+        def fact(self, name: str) -> look.Raw:
+            if name == "broker-request-public":
+                return look.Raw(0, self.broker)
             return look.Raw(0, (self.state, self.text))
 
-    def run_with(self, state: str, text: str) -> dict[str, str]:
-        text_out = look.run_check("approval-signing-key", hostile_runner, self.OneFile(state, text))
+        def public_key_file(self, path: str) -> look.Raw:
+            return self.image
+
+    def run_with(
+        self,
+        state: str,
+        text: str,
+        broker: tuple[str, str] = ("absent", ""),
+        image: look.Raw | None = None,
+    ) -> dict[str, str]:
+        text_out = look.run_check(
+            "approval-signing-key", hostile_runner, self.OneFile(state, text, broker, image)
+        )
         return dict(allowed_lines("approval-signing-key", text_out))
+
+    def image_out(self, image: look.Raw) -> str:
+        return look.run_check(
+            "approval-signing-key", hostile_runner, self.OneFile("absent", "", image=image)
+        )
 
     def test_a_well_formed_public_key_line_is_printed(self) -> None:
         got = self.run_with("ok", SSH_PUBLIC_KEY + "\n")
         expected = {
             "approval_signing_public_status": "ok",
             "approval_signing_public_key": SSH_PUBLIC_KEY,
+            "broker_request_public_status": "absent",
+            "image_push_public_status": "absent",
         }
         self.assertEqual(expected, got)
 
     def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
-        self.assertEqual({"approval_signing_public_status": "absent"}, self.run_with("absent", ""))
+        self.assertEqual(
+            {
+                "approval_signing_public_status": "absent",
+                "broker_request_public_status": "absent",
+                "image_push_public_status": "absent",
+            },
+            self.run_with("absent", ""),
+        )
+
+    def test_the_image_push_key_is_printed_when_root_0644_and_64_hex_and_a_line_feed(self) -> None:
+        got = self.run_with(
+            "absent", "", image=look.Raw(0, ("0644 0", BROKER_REQUEST_PUBLIC + "\n"))
+        )
+        self.assertEqual("ok", got["image_push_public_status"])
+        self.assertEqual(BROKER_REQUEST_PUBLIC, got["image_push_public_key"])
+
+    def test_the_image_push_key_without_a_line_feed_is_printed(self) -> None:
+        got = self.run_with("absent", "", image=look.Raw(0, ("0644 0", BROKER_REQUEST_PUBLIC)))
+        self.assertEqual(BROKER_REQUEST_PUBLIC, got["image_push_public_key"])
+
+    def test_a_missing_image_push_file_prints_absent(self) -> None:
+        got = self.run_with("absent", "", image=look.Raw(1))
+        self.assertEqual("absent", got["image_push_public_status"])
+        self.assertNotIn("image_push_public_key", got)
+
+    def test_a_link_or_other_non_regular_file_prints_not_regular(self) -> None:
+        got = self.run_with("absent", "", image=look.Raw(3))
+        self.assertEqual("not-regular", got["image_push_public_status"])
+
+    def test_an_unreadable_image_push_file_prints_unreadable(self) -> None:
+        got = self.run_with("absent", "", image=look.Raw(2))
+        self.assertEqual("unreadable", got["image_push_public_status"])
+
+    def test_an_oversize_image_push_file_prints_too_large(self) -> None:
+        got = self.run_with("absent", "", image=look.Raw(4))
+        self.assertEqual("too-large", got["image_push_public_status"])
+
+    def test_a_wrong_mode_or_owner_prints_wrong_access_and_never_the_key(self) -> None:
+        for owner_mode in ("0600 0", "0666 0", "0644 1000", "0640 0", "0755 1000"):
+            with self.subTest(owner_mode=owner_mode):
+                text_out = self.image_out(look.Raw(0, (owner_mode, BROKER_REQUEST_PUBLIC + "\n")))
+                got = dict(allowed_lines("approval-signing-key", text_out))
+                self.assertEqual("wrong-access", got["image_push_public_status"])
+                self.assertNotIn("image_push_public_key", got)
+                self.assertNotIn(BROKER_REQUEST_PUBLIC, text_out)
+
+    def test_wrong_content_prints_malformed_and_never_its_text(self) -> None:
+        # Planted stand-ins, shaped like the wrong things a file might hold; never a real key.
+        planted = (
+            "-----BEGIN " + "PRIVATE KEY-----\nPLANTEDSEED\n",
+            BROKER_REQUEST_PUBLIC.upper() + "\n",
+            BROKER_REQUEST_PUBLIC + "0\n",
+            " " + BROKER_REQUEST_PUBLIC + "\n",
+            BROKER_REQUEST_PUBLIC + "\n" + BROKER_REQUEST_PUBLIC + "\n",
+            SSH_PUBLIC_KEY + "\n",
+        )
+        for bad in planted:
+            with self.subTest(bad=bad[:12]):
+                text_out = self.image_out(look.Raw(0, ("0644 0", bad)))
+                self.assertNotIn("PLANTED", text_out)
+                self.assertNotIn("PRIVATE", text_out)
+                got = dict(allowed_lines("approval-signing-key", text_out))
+                self.assertEqual("malformed", got["image_push_public_status"])
+                self.assertNotIn("image_push_public_key", got)
+
+    def test_nothing_of_a_wrong_file_is_printed_by_any_refusal(self) -> None:
+        # A planted private-looking text under each refusal; its words must never reach the output.
+        planted = "PLANTEDSECRET " + BROKER_REQUEST_PUBLIC
+        refusals = (
+            look.Raw(0, ("0600 0", planted)),
+            look.Raw(0, ("0644 1000", planted)),
+            look.Raw(0, ("0644 0", planted)),
+            look.Raw(3),
+            look.Raw(4),
+            look.Raw(2),
+        )
+        for image in refusals:
+            with self.subTest(image=image.code):
+                text_out = self.image_out(image)
+                self.assertNotIn("PLANTEDSECRET", text_out)
+                self.assertNotIn("PLANTED", text_out)
+
+    def test_a_symlink_to_a_planted_file_is_never_followed(self) -> None:
+        # The real method, on a temporary directory: a link to a file of planted text is refused as
+        # not regular, and the file it names is never read.
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "target.txt"
+            target.write_text("PLANTEDSECRET\n", encoding="utf-8")
+            link = Path(tmp) / "push.pub.hex"
+            link.symlink_to(target)
+            raw = look.Files().public_key_file(str(link))
+            self.assertEqual(3, raw.code)
+            self.assertEqual((), raw.lines)
+            missing = look.Files().public_key_file(str(Path(tmp) / "absent.hex"))
+            self.assertEqual(1, missing.code)
+
+    def test_the_image_push_file_is_the_role_path_with_root_0644(self) -> None:
+        self.assertEqual("/etc/branchleft/image-push/push.pub.hex", look.IMAGE_PUSH_PUBLIC_FILE)
+        self.assertEqual("0", look.IMAGE_PUSH_PUBLIC_OWNER)
+        self.assertEqual("0644", look.IMAGE_PUSH_PUBLIC_MODE)
+        self.assertEqual((look.IMAGE_PUSH_PUBLIC_FILE,), tuple(sorted(look.PUBLIC_KEY_FILES)))
 
     def test_a_private_key_or_any_other_text_prints_malformed_and_never_its_text(self) -> None:
         # A planted stand-in shaped like a private key, never a real one.
-        planted = "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAPLANTED\n"
+        planted = "-----BEGIN " + "OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAPLANTED\n"
         text_out = look.run_check(
             "approval-signing-key", hostile_runner, self.OneFile("ok", planted)
         )
         self.assertNotIn("PRIVATE", text_out)
         self.assertNotIn("PLANTED", text_out)
         got = dict(allowed_lines("approval-signing-key", text_out))
-        self.assertEqual({"approval_signing_public_status": "malformed"}, got)
+        self.assertEqual("malformed", got["approval_signing_public_status"])
 
     def test_two_key_lines_are_malformed(self) -> None:
         got = self.run_with("ok", SSH_PUBLIC_KEY + "\n" + SSH_PUBLIC_KEY + "\n")
-        self.assertEqual({"approval_signing_public_status": "malformed"}, got)
+        self.assertEqual("malformed", got["approval_signing_public_status"])
 
-    def test_the_published_path_is_the_control_plane_default(self) -> None:
+    def test_the_request_public_half_is_printed_when_it_is_64_hex_and_a_line_feed(self) -> None:
+        got = self.run_with("absent", "", ("ok", BROKER_REQUEST_PUBLIC + "\n"))
+        self.assertEqual("ok", got["broker_request_public_status"])
+        self.assertEqual(BROKER_REQUEST_PUBLIC, got["broker_request_public_key"])
+
+    def test_the_request_public_half_without_a_line_feed_is_printed(self) -> None:
+        got = self.run_with("absent", "", ("ok", BROKER_REQUEST_PUBLIC))
+        self.assertEqual(BROKER_REQUEST_PUBLIC, got["broker_request_public_key"])
+
+    def test_a_request_public_half_that_is_not_exactly_64_lower_case_hex_is_malformed(self) -> None:
+        for bad in (
+            BROKER_REQUEST_PUBLIC.upper() + "\n",
+            BROKER_REQUEST_PUBLIC + "0\n",
+            " " + BROKER_REQUEST_PUBLIC + "\n",
+            BROKER_REQUEST_PUBLIC + "\n" + BROKER_REQUEST_PUBLIC + "\n",
+            SSH_PUBLIC_KEY + "\n",
+        ):
+            with self.subTest(bad=bad[:12]):
+                text_out = look.run_check(
+                    "approval-signing-key", hostile_runner, self.OneFile("absent", "", ("ok", bad))
+                )
+                got = dict(allowed_lines("approval-signing-key", text_out))
+                self.assertEqual("malformed", got["broker_request_public_status"])
+                self.assertNotIn("broker_request_public_key", got)
+
+    def test_the_published_paths_are_the_control_plane_defaults(self) -> None:
         text = CONTROL_PLANE_DEFAULTS.read_text(encoding="utf-8")
         self.assertIn(
             f"control_plane_approval_signing_public_file: {look.APPROVAL_SIGNING_PUBLIC_FILE}", text
         )
+        vars_text = (ROOT / "ansible" / "roles" / "control_plane" / "vars" / "main.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            f"control_plane_lifecycle_request_public_file: {look.BROKER_REQUEST_PUBLIC_FILE}",
+            vars_text,
+        )
+        self.assertEqual("/etc/branchleft/broker-request-key.pub", look.BROKER_REQUEST_PUBLIC_FILE)
+
+
+PLANTED_PASSWORD: Final = "Plant" + "x" * 38  # 43 characters, a password's shape; never a real one
+DATABASE_VERIFIER: Final = "$A$005$" + "a" * 20 + "B" * 43
+# A self-signed test CA certificate of the one accepted shape: v3, the MySQL CA subject, and one
+# basicConstraints extension saying CA true. Only its text is kept here; its key was not.
+CA_CERTIFICATE_PEM: Final = """-----BEGIN CERTIFICATE-----
+MIICczCCAhmgAwIBAgIJAMSiRef9Tx4zMAoGCCqGSM49BAMCMDwxOjA4BgNVBAMM
+MU15U1FMX1NlcnZlcl84LjAuMzZfQXV0b19HZW5lcmF0ZWRfQ0FfQ2VydGlmaWNh
+dGUwHhcNMjYxMjI0MTQyODM2WhcNMzYxMjIxMTQyODM2WjA8MTowOAYDVQQDDDFN
+eVNRTF9TZXJ2ZXJfOC4wLjM2X0F1dG9fR2VuZXJhdGVkX0NBX0NlcnRpZmljYXRl
+MIIBSzCCAQMGByqGSM49AgEwgfcCAQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAA
+AAAAAAAAAAAA////////////////MFsEIP////8AAAABAAAAAAAAAAAAAAAA////
+///////////8BCBaxjXYqjqT57PrvVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSd
+NgiG5wSTamZ44ROdJreBn36QBEEEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5
+RdiYwpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA
+//////////+85vqtpxeehPO5ysL8YyVRAgEBA0IABAWjLSSPVfdgqDzca8g58CWY
+j3LNU+6N6YkCaVKP14FDyMrm9rO5AgCFu46B18ZmJIHYNgOQNwYZR2JVo3cI8cCj
+EDAOMAwGA1UdEwQFMAMBAf8wCgYIKoZIzj0EAwIDSAAwRQIgE1NUETvZflhJjUi0
+X7bOosuXZxVh6yLiDpwbPu+KVTgCIQDyPFKRl9w0WLXZH+VJOocGLVGdYdo7Jg3z
+kJuUHrvN8w==
+-----END CERTIFICATE-----
+"""
+# The same certificate with one more extension (subject key identifier): refused.
+EXTRA_EXTENSION_PEM: Final = """-----BEGIN CERTIFICATE-----
+MIICkTCCAjigAwIBAgIJAM423sVh0HUGMAoGCCqGSM49BAMCMDwxOjA4BgNVBAMM
+MU15U1FMX1NlcnZlcl84LjAuMzZfQXV0b19HZW5lcmF0ZWRfQ0FfQ2VydGlmaWNh
+dGUwHhcNMjYxMjI0MTQyODQwWhcNMzYxMjIxMTQyODQwWjA8MTowOAYDVQQDDDFN
+eVNRTF9TZXJ2ZXJfOC4wLjM2X0F1dG9fR2VuZXJhdGVkX0NBX0NlcnRpZmljYXRl
+MIIBSzCCAQMGByqGSM49AgEwgfcCAQEwLAYHKoZIzj0BAQIhAP////8AAAABAAAA
+AAAAAAAAAAAA////////////////MFsEIP////8AAAABAAAAAAAAAAAAAAAA////
+///////////8BCBaxjXYqjqT57PrvVV2mIa8ZR0GsMxTsPY7zjw+J9JgSwMVAMSd
+NgiG5wSTamZ44ROdJreBn36QBEEEaxfR8uEsQkf4vOblY6RA8ncDfYEt6zOg9KE5
+RdiYwpZP40Li/hp/m47n60p8D54WK84zV2sxXs7LtkBoN79R9QIhAP////8AAAAA
+//////////+85vqtpxeehPO5ysL8YyVRAgEBA0IABO59dosDJWIrYzz9542NNMOX
+1dbFv7pEUTKtPyUM9sRkCR4FUn4vj3jkF2yfQhYTCKEaLKhmk4KYWeH2R9xNtsOj
+LzAtMAwGA1UdEwQFMAMBAf8wHQYDVR0OBBYEFHbrzGI9KZnR5ERuCzupgoSA9bnG
+MAoGCCqGSM49BAMCA0cAMEQCIHoFr/pedtk3zpIWEuaNHt/WAd7pDEA+hXasb443
++mdFAiA0eEEosRq+jBKnjOv5m9VHRlbGxAhpt9aWQgzWXRvSpg==
+-----END CERTIFICATE-----
+"""
+
+
+def _body_of(pem: str) -> str:
+    """The base64 lines of one PEM block, joined: the form the check prints."""
+    return "".join(pem.splitlines()[1:-1])
+
+
+CERTIFICATE_BODY: Final = _body_of(CA_CERTIFICATE_PEM)
+CERTIFICATE_DER: Final = base64.b64decode(CERTIFICATE_BODY)
+
+
+def _pem(body: str, label: str = "CERTIFICATE") -> str:
+    lines = [body[start : start + 64] for start in range(0, len(body), 64)]
+    return f"-----BEGIN {label}-----\n" + "\n".join(lines) + f"\n-----END {label}-----\n"
+
+
+CERTIFICATE_FILE: Final = _pem(CERTIFICATE_BODY)
+
+
+class DatabaseLoginTests(unittest.TestCase):
+    """The database-login check prints a login's check value and the database's CA certificate body,
+    each only in its own shape. A password-shaped text, a second block, a private key or any other
+    text is `malformed` and is never printed. Both reads are bounded and never follow a link."""
+
+    class Given(look.Files):
+        """A Files whose two named reads are the given states and texts, and nothing else."""
+
+        def __init__(self, verifier: tuple[str, str], certificate: tuple[str, str]) -> None:
+            self.verifier = verifier
+            self.certificate = certificate
+
+        def fact(self, name: str) -> look.Raw:
+            if name == "database-login-verifier":
+                return look.Raw(0, self.verifier)
+            if name == "database-ca-certificate":
+                return look.Raw(0, self.certificate)
+            return look.Raw(0, ("absent", ""))
+
+    absent: Final = ("absent", "")
+
+    def run_text(self, verifier: tuple[str, str], certificate: tuple[str, str]) -> str:
+        return look.run_check("database-login", hostile_runner, self.Given(verifier, certificate))
+
+    def run_with(self, verifier: tuple[str, str], certificate: tuple[str, str]) -> dict[str, str]:
+        return dict(allowed_lines("database-login", self.run_text(verifier, certificate)))
+
+    def test_a_check_value_of_the_right_shape_is_printed(self) -> None:
+        got = self.run_with(("ok", DATABASE_VERIFIER + "\n"), self.absent)
+        self.assertEqual("ok", got["database_login_verifier_status"])
+        self.assertEqual(DATABASE_VERIFIER, got["database_login_verifier"])
+        self.assertEqual("absent", got["database_ca_certificate_status"])
+        self.assertNotIn("database_ca_certificate", got)
+
+    def test_hosts_without_the_files_print_the_absent_word_and_no_value(self) -> None:
+        got = self.run_with(self.absent, self.absent)
+        self.assertEqual(
+            {
+                "database_login_verifier_status": "absent",
+                "database_ca_certificate_status": "absent",
+            },
+            got,
+        )
+
+    def test_a_password_shaped_text_or_a_second_line_is_malformed_and_never_printed(self) -> None:
+        for bad in (
+            PLANTED_PASSWORD + "\n",
+            PLANTED_PASSWORD,
+            DATABASE_VERIFIER + "\n" + DATABASE_VERIFIER + "\n",
+            DATABASE_VERIFIER + " \n",
+            DATABASE_VERIFIER + "\n\n",
+            "x" + DATABASE_VERIFIER + "\n",
+        ):
+            with self.subTest(bad=bad[:8]):
+                text_out = self.run_text(("ok", bad), self.absent)
+                self.assertNotIn(PLANTED_PASSWORD, text_out)
+                got = dict(allowed_lines("database-login", text_out))
+                self.assertEqual("malformed", got["database_login_verifier_status"])
+                self.assertNotIn("database_login_verifier", got)
+
+    def test_a_certificate_block_prints_its_body_on_one_line(self) -> None:
+        got = self.run_with(self.absent, ("ok", CERTIFICATE_FILE))
+        self.assertEqual("ok", got["database_ca_certificate_status"])
+        self.assertEqual(CERTIFICATE_BODY, got["database_ca_certificate"])
+
+    def test_text_beside_the_block_a_second_block_or_a_private_key_is_malformed(self) -> None:
+        key_body = base64.b64encode(b"\x30\x82" + PLANTED_PASSWORD.encode()).decode("ascii")
+        planted_key = _pem(key_body, "PRIVATE KEY")
+        for bad in (
+            CERTIFICATE_FILE + "extra\n",
+            "extra\n" + CERTIFICATE_FILE,
+            CERTIFICATE_FILE + CERTIFICATE_FILE,
+            CERTIFICATE_FILE + "\n",
+            CERTIFICATE_FILE.rstrip("\n"),
+            planted_key,
+        ):
+            with self.subTest(bad=bad[:14]):
+                text_out = self.run_text(self.absent, ("ok", bad))
+                self.assertNotIn(CERTIFICATE_BODY, text_out)
+                self.assertNotIn("extra", text_out)
+                self.assertNotIn(PLANTED_PASSWORD, text_out)
+                got = dict(allowed_lines("database-login", text_out))
+                self.assertEqual("malformed", got["database_ca_certificate_status"])
+                self.assertNotIn("database_ca_certificate", got)
+
+    def test_a_body_outside_the_shape_or_not_base64_is_malformed(self) -> None:
+        for body in ("MII" + "A" * 396, "MII" + "A" * 8190, "MII" + "*" * 397, "MIG" + "A" * 397):
+            with self.subTest(body=body[:6]):
+                got = self.run_with(self.absent, ("ok", _pem(body)))
+                self.assertEqual("malformed", got["database_ca_certificate_status"])
+                self.assertNotIn("database_ca_certificate", got)
+
+    def test_a_password_named_file_is_never_read_into_the_check_value(self) -> None:
+        self.assertEqual((look.DATABASE_VERIFIER_FILE,), look.FACT_FILES["database-login-verifier"])
+        self.assertTrue(look.DATABASE_VERIFIER_FILE.endswith("/verifier"))
+        with tempfile.TemporaryDirectory() as tmp:
+            planted = Path(tmp) / "verifier"
+            planted.write_text(PLANTED_PASSWORD + "\n", encoding="ascii")
+            with mock.patch.dict(look.FACT_FILES, {"database-login-verifier": (str(planted),)}):
+                raw = look.Files().fact("database-login-verifier")
+            out = look.Out(look.SCHEMAS["database-login"])
+            look.fmt_database_login(out, [raw, look.Raw(0, self.absent)])
+            self.assertNotIn(PLANTED_PASSWORD, out.text())
+            self.assertIn("database_login_verifier_status: malformed", out.text())
+
+    def test_a_link_or_an_oversized_certificate_file_is_not_read(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "target.pem"
+            target.write_text(CERTIFICATE_FILE, encoding="ascii")
+            link = Path(tmp) / "ca.pem"
+            link.symlink_to(target)
+            big = Path(tmp) / "big.pem"
+            big.write_text(CERTIFICATE_FILE + "A" * 9000, encoding="ascii")
+            for path, state in ((link, "not-regular"), (big, "too-large")):
+                with self.subTest(path=path.name):
+                    fake = {"database-ca-certificate": (str(path),)}
+                    with mock.patch.dict(look.FACT_FILES, fake):
+                        raw = look.Files().fact("database-ca-certificate")
+                    self.assertEqual(state, raw.lines[0])
+                    self.assertEqual("", raw.lines[1])
+
+    def test_the_verifier_path_is_the_role_root_and_its_name(self) -> None:
+        vars_path = ROOT / "ansible" / "roles" / "database_login_values" / "vars" / "main.yml"
+        vars_text = vars_path.read_text(encoding="utf-8")
+        verifier = Path(look.DATABASE_VERIFIER_FILE)
+        self.assertIn(f"database_login_values_root: {verifier.parent.parent}", vars_text)
+        self.assertIn(f"database_login_values_names: [{verifier.parent.name}]", vars_text)
+
+    def test_the_certificate_exemption_is_its_own_name_and_path_only(self) -> None:
+        look.assert_fact_path(look.DATABASE_CA_FILE, "database-ca-certificate")
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_fact_path(look.DATABASE_CA_FILE, "database-login-verifier")
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_fact_path(look.DATABASE_CA_FILE + "x.pem", "database-ca-certificate")
+
+
+def _der(tag: int, body: bytes) -> bytes:
+    """One DER element with a definite, minimal length."""
+    if len(body) < 0x80:
+        head = bytes([len(body)])
+    else:
+        count = (len(body).bit_length() + 7) // 8
+        head = bytes([0x80 | count]) + len(body).to_bytes(count, "big")
+    return bytes([tag]) + head + body
+
+
+class CertificateShapeTests(unittest.TestCase):
+    """The database's CA certificate is accepted only in its one shape. Key material, a repeated or
+    trailing certificate, another subject or issuer, and an extra extension are all refused, and
+    the text of a refused file is never printed."""
+
+    def test_the_fixture_certificate_is_accepted(self) -> None:
+        self.assertEqual(CERTIFICATE_BODY, look._certificate_body(CA_CERTIFICATE_PEM))
+
+    def test_a_certificate_with_one_more_extension_is_refused(self) -> None:
+        self.assertIsNone(look._certificate_body(EXTRA_EXTENSION_PEM))
+
+    def test_a_pkcs1_key_relabelled_as_a_certificate_is_refused(self) -> None:
+        integers = b"".join(_der(0x02, b"\x00" + bytes([index]) * 120) for index in range(1, 4))
+        pem = _pem_of(_der(0x30, _der(0x02, b"\x00") + integers))
+        self.assertIsNotNone(look._DATABASE_CA_BODY.fullmatch(_body_of(pem)))
+        self.assertIsNone(look._certificate_body(pem))
+
+    def test_a_pkcs8_key_relabelled_as_a_certificate_is_refused(self) -> None:
+        algorithm = _der(0x30, _der(0x06, bytes.fromhex("2a864886f70d010101")))
+        pem = _pem_of(_der(0x30, _der(0x02, b"\x00") + algorithm + _der(0x04, bytes(400))))
+        self.assertIsNotNone(look._DATABASE_CA_BODY.fullmatch(_body_of(pem)))
+        self.assertIsNone(look._certificate_body(pem))
+
+    def test_the_certificate_repeated_is_refused(self) -> None:
+        self.assertIsNone(look._certificate_body(_pem_of(CERTIFICATE_DER * 2)))
+
+    def test_a_trailing_byte_after_the_certificate_is_refused(self) -> None:
+        self.assertIsNone(look._certificate_body(_pem_of(CERTIFICATE_DER + b"\x00")))
+
+    def test_another_subject_is_refused(self) -> None:
+        der = CERTIFICATE_DER.replace(b"MySQL_Server_8.0.36", b"Other_Server_8.0.36")
+        self.assertEqual(2, CERTIFICATE_DER.count(b"MySQL_Server_8.0.36"))
+        self.assertIsNone(look._certificate_body(_pem_of(der)))
+
+    def test_a_certificate_not_signed_by_itself_is_refused(self) -> None:
+        # The issuer name comes first in the certificate: only that occurrence is changed.
+        der = CERTIFICATE_DER.replace(b"MySQL_Server_8.0.36", b"Other_Server_8.0.36", 1)
+        self.assertIsNone(look._certificate_body(_pem_of(der)))
+
+    def test_the_element_reader_refuses_a_length_that_is_not_minimal_or_runs_past_its_parent(
+        self,
+    ) -> None:
+        for bad in (
+            b"\x30\x81\x05\x02\x01\x00\x05\x00",  # long form for a length under 0x80
+            b"\x30\x82\x00\x05\x02\x01\x00\x05\x00",  # a leading zero in the length
+            b"\x30\x05\x02\x01\x00",  # the contents run past the end
+            b"\x30\x80\x02\x01\x00\x00\x00",  # an indefinite length
+            b"\x02\x01\x00\x00",  # bytes left over after the last element
+        ):
+            with self.subTest(bad=bad.hex()):
+                with self.assertRaises(look._DerError):
+                    look._der_children(bad)
+
+
+def _pem_of(der: bytes) -> str:
+    """The PEM block of some DER bytes, as the host would hold them."""
+    return _pem(base64.b64encode(der).decode("ascii"))
 
 
 class EdgeLiveColourTests(unittest.TestCase):
@@ -6350,10 +9100,11 @@ class DeployRefusalTests(unittest.TestCase):
         return dict(allowed_lines("journal-deploy", look.run_check("journal-deploy", runner)))
 
     def test_every_message_the_wrapper_raises_has_a_word_other_than_other(self) -> None:
-        # Fifty messages today: a new DeployError in the wrapper changes this count on purpose, so
+        # Fifty-five messages today: a new DeployError in the wrapper changes this count on
+        # purpose, so
         # that its word is added with it.
         texts = [t for t in _deploy_raise_texts() if not DEPLOY_PREFIX_ONLY.fullmatch(t)]
-        self.assertEqual(len(texts), 50)
+        self.assertEqual(len(texts), 55)
         for text in texts:
             with self.subTest(text=text[:70]):
                 self.assertNotEqual(look.deploy_refusal_word(text), look.OTHER)
@@ -6450,14 +9201,39 @@ class CaddyConfigTests(unittest.TestCase):
         host_dir = root / "host-caddy"
         host_dir.mkdir()
         (host_dir / "Caddyfile").write_bytes(self.CONTENT_HOST)
+        # Change times cannot be set on disk, so every path under the test root reports a change
+        # time of two hours ago unless a test sets its own with `set_ctime`. Real mtimes are kept.
+        real_lstat = os.lstat
+        self.root_key = os.path.normpath(str(root))
+        self.default_ctime = datetime.now(UTC).timestamp() - 7200
+        self.ctimes: dict[str, float] = {}
+
+        def lstat(path: str) -> os.stat_result:
+            info = real_lstat(path)
+            key = os.path.normpath(path)
+            if not key.startswith(self.root_key):
+                return info
+            ctime = self.ctimes.get(key, self.default_ctime)
+            return os.stat_result(
+                (
+                    info.st_mode, info.st_ino, info.st_dev, info.st_nlink, info.st_uid,
+                    info.st_gid, info.st_size, int(info.st_atime), int(info.st_mtime), int(ctime),
+                ),
+                {"st_atime": info.st_atime, "st_mtime": info.st_mtime, "st_ctime": ctime},
+            )  # fmt: skip
+
         self.patches = [
             mock.patch.object(look, "PROC_ROOT", str(root / "proc")),
             mock.patch.object(look, "EDGE_CADDY_DIR", str(host_dir)),
+            mock.patch.object(look, "EDGE_MEDIA_DIR", str(root / "host-media")),
         ]
+        self.lstat_patch = mock.patch.object(look, "_lstat", lstat)
         for patch in self.patches:
             patch.start()
+        self.lstat_patch.start()
 
     def tearDown(self) -> None:
+        self.lstat_patch.stop()
         for patch in self.patches:
             patch.stop()
         self.tmp.cleanup()
@@ -6539,6 +9315,215 @@ class CaddyConfigTests(unittest.TestCase):
                 (look.DOCKER, "inspect", "--format", "{{.Config.Env}}", look.EDGE_CADDY_CONTAINER)
             )
 
+    MEDIA_ONE = b"media one\n"
+    MEDIA_TWO = b"media two\n"
+
+    @staticmethod
+    def media_digest(files: dict[str, bytes]) -> str:
+        """The digest the check must print: each file in name order, as its name, a NUL, its
+        length in decimal, a NUL and its bytes."""
+        digest = hashlib.sha256()
+        for name in sorted(files):
+            data = files[name]
+            digest.update(name.encode() + b"\0" + str(len(data)).encode() + b"\0" + data)
+        return digest.hexdigest()
+
+    def put_media(self, container: dict[str, bytes], host: dict[str, bytes]) -> None:
+        """The media files the running container sees, and the host directory they come from."""
+        container_dir = Path(look.PROC_ROOT) / self.PID / "root" / "etc" / "caddy-media"
+        for directory, files in ((container_dir, container), (Path(look.EDGE_MEDIA_DIR), host)):
+            directory.mkdir(parents=True, exist_ok=True)
+            for name, data in files.items():
+                (directory / name).write_bytes(data)
+
+    def inspect_started(self, started: float) -> str:
+        stamp = datetime.fromtimestamp(started, UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        return f"{self.INSPECT} started={stamp}"
+
+    def write_autosave(self, when: float) -> None:
+        path = Path(look.PROC_ROOT) / self.PID / "root" / "config" / "caddy" / "autosave.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("{}", encoding="utf-8")
+        os.utime(path, (when, when))
+
+    @staticmethod
+    def now() -> float:
+        return datetime.now(UTC).timestamp()
+
+    def test_the_media_count_and_one_digest_match_the_host(self) -> None:
+        files = {"a.caddy": self.MEDIA_ONE, "b.caddy": self.MEDIA_TWO}
+        self.put_media(files, files)
+        got, _, _ = self.look_at()
+        self.assertEqual("2", got["caddy_media_count"])
+        self.assertEqual(self.media_digest(files), got["caddy_media_sha256"])
+        self.assertEqual("2", got["caddy_media_host_count"])
+        self.assertEqual(self.media_digest(files), got["caddy_media_host_sha256"])
+        self.assertEqual("yes", got["caddy_media_matches_host"])
+
+    def test_a_renamed_file_changes_the_digest(self) -> None:
+        self.put_media({"b.caddy": self.MEDIA_ONE}, {"a.caddy": self.MEDIA_ONE})
+        got, _, _ = self.look_at()
+        self.assertNotEqual(got["caddy_media_sha256"], got["caddy_media_host_sha256"])
+        self.assertEqual("no", got["caddy_media_matches_host"])
+
+    def test_a_split_file_changes_the_digest(self) -> None:
+        self.put_media(
+            {"a.caddy": self.MEDIA_ONE, "b.caddy": self.MEDIA_TWO},
+            {"a.caddy": self.MEDIA_ONE + self.MEDIA_TWO},
+        )
+        got, _, _ = self.look_at()
+        self.assertNotEqual(got["caddy_media_sha256"], got["caddy_media_host_sha256"])
+        self.assertEqual("no", got["caddy_media_matches_host"])
+
+    def test_no_media_directory_is_the_word_absent(self) -> None:
+        got, _, _ = self.look_at()
+        self.assertEqual("absent", got["caddy_media_sha256"])
+        self.assertEqual("0", got["caddy_media_count"])
+        self.assertEqual("absent", got["caddy_media_host_sha256"])
+        self.assertEqual("yes", got["caddy_media_matches_host"])
+
+    def test_the_media_content_and_its_dates_are_never_printed(self) -> None:
+        planted = "PLANTED-MEDIA-CONTENT"
+        self.put_media({"a.caddy": planted.encode()}, {"a.caddy": planted.encode()})
+        self.write_autosave(self.now() + 3600)
+        _, text, _ = self.look_at(inspect=self.inspect_started(self.now() - 7200))
+        self.assertNotIn(planted, text)
+        self.assertIsNone(re.search(r"\d{4}-\d\d-\d\d", text))
+
+    GOOD_MOUNT = f"state=running image={IMAGE} mount=expected:ro"
+    # The autosave's mtime and the container's start, relative to now. The load is after the start
+    # and after every default change time (two hours ago).
+    LOAD = -3600
+    START = -7200
+
+    def same_caddyfile(self) -> None:
+        (Path(look.EDGE_CADDY_DIR) / "Caddyfile").write_bytes(self.CONTENT_RUNNING)
+
+    def container_path(self, rel: str) -> str:
+        return os.path.normpath(f"{look.PROC_ROOT}/{self.PID}/root{rel}")
+
+    def set_ctime(self, path: str, when: float) -> None:
+        self.ctimes[os.path.normpath(path)] = when
+
+    def put_file(self, rel: str, data: bytes) -> None:
+        path = Path(self.container_path(rel))
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+
+    def good_inspect(self, started: float) -> str:
+        stamp = datetime.fromtimestamp(started, UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        return f"{self.GOOD_MOUNT} started={stamp}"
+
+    def all_good(self) -> str:
+        """Every input as it must be, the autosave written after the start and after every change.
+        Returns the loaded word."""
+        self.same_caddyfile()
+        self.put_media({"a.caddy": self.MEDIA_ONE}, {"a.caddy": self.MEDIA_ONE})
+        self.put_file("/etc/caddy-media/folders/x.map", b"x\n")
+        self.put_file("/etc/caddy-tenants/t.map", b"t\n")
+        self.write_autosave(self.now() + self.LOAD)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        return got["caddy_loaded"]
+
+    def test_all_inputs_as_they_must_be_load_is_yes(self) -> None:
+        self.assertEqual("yes", self.all_good())
+
+    def test_a_media_file_changed_after_the_load_is_unknown(self) -> None:
+        self.all_good()
+        self.set_ctime(self.container_path("/etc/caddy-media/a.caddy"), self.now() - 1800)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_media_file_deleted_after_the_load_is_unknown(self) -> None:
+        both = {"a.caddy": self.MEDIA_ONE, "b.caddy": self.MEDIA_TWO}
+        self.put_media(both, both)
+        self.put_file("/etc/caddy-media/folders/x.map", b"x\n")
+        # The delete removes b.caddy on both sides, so the digests still agree; only the
+        # directory's change time (set after the load) shows that a file went.
+        (Path(self.container_path("/etc/caddy-media")) / "b.caddy").unlink()
+        (Path(look.EDGE_MEDIA_DIR) / "b.caddy").unlink()
+        self.same_caddyfile()
+        self.write_autosave(self.now() + self.LOAD)
+        self.set_ctime(self.container_path("/etc/caddy-media"), self.now() - 1800)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_folder_map_written_after_the_load_is_unknown(self) -> None:
+        self.all_good()
+        self.set_ctime(self.container_path("/etc/caddy-media/folders/x.map"), self.now() - 1800)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_tenant_map_written_after_the_load_is_unknown(self) -> None:
+        self.all_good()
+        self.set_ctime(self.container_path("/etc/caddy-tenants/t.map"), self.now() - 1800)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_caddyfile_replaced_after_the_load_is_unknown(self) -> None:
+        self.all_good()
+        self.set_ctime(f"{look.EDGE_CADDY_DIR}/Caddyfile", self.now() - 1800)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_running_caddyfile_that_differs_from_the_host_is_unknown(self) -> None:
+        self.all_good()
+        (Path(look.EDGE_CADDY_DIR) / "Caddyfile").write_bytes(self.CONTENT_HOST)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_media_that_differs_from_the_host_is_unknown(self) -> None:
+        self.all_good()
+        self.put_media({"a.caddy": self.MEDIA_TWO}, {"a.caddy": self.MEDIA_ONE})
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_file_mount_or_another_source_mount_is_unknown(self) -> None:
+        self.all_good()
+        good = self.good_inspect(self.now() + self.START)
+        for inspect in (
+            good.replace("mount=expected:ro", "mount=expected:ro file-mount"),
+            good.replace("mount=expected:ro", "mount=other:ro"),
+        ):
+            self.assertIn("started=", inspect)
+            with self.subTest(inspect=inspect.split(" started=")[0]):
+                got, _, _ = self.look_at(inspect=inspect)
+                self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_no_autosave_with_a_recent_start_is_unknown(self) -> None:
+        self.same_caddyfile()
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() - 60))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_an_autosave_older_than_the_start_is_unknown(self) -> None:
+        self.same_caddyfile()
+        self.write_autosave(self.now() - 3600)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() - 1800))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_ctime_newer_than_an_old_mtime_is_unknown(self) -> None:
+        self.all_good()
+        old = self.now() - 10000
+        # Every input's mtime is old, so only a change time can make the load unknown.
+        for rel in (
+            "/etc/caddy-media/a.caddy",
+            "/etc/caddy-media/folders/x.map",
+            "/etc/caddy-tenants/t.map",
+        ):
+            os.utime(self.container_path(rel), (old, old))
+        path = self.container_path("/etc/caddy-media/a.caddy")
+        self.set_ctime(path, self.now() - 1800)
+        got, _, _ = self.look_at(inspect=self.good_inspect(self.now() + self.START))
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_no_load_record_is_unknown(self) -> None:
+        got, _, _ = self.look_at(inspect=self.INSPECT)
+        self.assertEqual("unknown", got["caddy_loaded"])
+
+    def test_a_stopped_container_has_no_load_record(self) -> None:
+        got, _, _ = self.look_at(ps="", inspect="")
+        self.assertEqual("unknown", got["caddy_loaded"])
+
 
 class FileStatTests(unittest.TestCase):
     """The file-stat check prints, for the two paths the edge's entry program reads, whether each
@@ -6552,7 +9537,9 @@ class FileStatTests(unittest.TestCase):
             self.by_path = by_path
 
         def file_stat(self, path: str) -> look.Raw:
-            return look.Raw(0, (self.by_path[path],))
+            # A path the test does not set is absent: the later STAT_PATHS entries are read by
+            # their own tests.
+            return look.Raw(0, (self.by_path.get(path, "absent none none none none none"),))
 
     TARGETS = "/etc/branchleft/edge-targets.json"
     DESCRIPTORS = "/var/lib/branchleft/edge-descriptors"
@@ -6560,9 +9547,13 @@ class FileStatTests(unittest.TestCase):
     def run_with(self, targets: str, descriptors: str) -> tuple[str, dict[str, str]]:
         files = self.Lines({self.TARGETS: targets, self.DESCRIPTORS: descriptors})
         raw_out = look.run_check("file-stat", hostile_runner, files)
-        return raw_out, dict(allowed_lines("file-stat", raw_out))
+        return raw_out, {
+            key: value
+            for key, value in allowed_lines("file-stat", raw_out)
+            if key.startswith("edge_")
+        }
 
-    def test_the_check_reads_exactly_the_two_paths(self) -> None:
+    def test_the_check_reads_exactly_the_listed_paths(self) -> None:
         self.assertEqual(set(look.STAT_PATHS), {self.TARGETS, self.DESCRIPTORS})
         self.assertEqual(
             tuple(look.CHECKS["file-stat"]), tuple(look.Stat(path) for path in look.STAT_PATHS)
@@ -6665,6 +9656,131 @@ class FileStatTests(unittest.TestCase):
         ):
             with self.subTest(path=path), self.assertRaises(look.NotReadOnly):
                 look.assert_read_only(look.Stat(path))
+
+
+class TenantRouterUnitTests(unittest.TestCase):
+    """The `tenant-routers` check: per claimed tenant's router unit, by position, its systemd state,
+    restarts and exit status, and the closed reason its journal gives (an error class, and the
+    exception class name alone). Nothing of a uid, a unit name, a port, an address or a message is
+    printed, and a secret-like name prints as `redacted`."""
+
+    UID = "30001"
+    SHOW_UP = (
+        "ActiveState=activating\nSubState=auto-restart\nResult=exit-code\n"
+        "NRestarts=4\nExecMainStatus=1\n"
+    )
+    JOURNAL = (
+        "2026-12-21T11:00:00+0000 appt1 systemd[1]: branchleft-tenant-health@30001.service: "
+        "Main process exited, code=exited, status=1/FAILURE\n"
+        "2026-12-21T11:00:00+0000 appt1 python3[99]: OSError: [Errno 99] Can't assign requested "
+        "address 10.20.30.40:40002 tenant-alpha-customer\n"
+    )
+
+    class Units(look.Files):
+        def __init__(self, uids: tuple[str, ...]) -> None:
+            self.uids = uids
+
+        def tenant_router_uids(self) -> look.Raw:
+            return look.Raw(0, self.uids)
+
+    def _run(self, uids: tuple[str, ...], show: str, journal: str) -> str:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if "show" in argv:
+                return 0, show
+            return 0, journal
+
+        return look.run_check("tenant-routers", runner, self.Units(uids))
+
+    def test_a_restarting_router_reports_its_state_and_the_closed_reason(self) -> None:
+        got = dict(
+            allowed_lines("tenant-routers", self._run((self.UID,), self.SHOW_UP, self.JOURNAL))
+        )
+        self.assertEqual(got["tenant_routers_units"], "1")
+        self.assertEqual(got["tenant_router_1_active"], "activating")
+        self.assertEqual(got["tenant_router_1_sub"], "auto-restart")
+        self.assertEqual(got["tenant_router_1_result"], "exit-code")
+        self.assertEqual(got["tenant_router_1_restarts"], "4")
+        self.assertEqual(got["tenant_router_1_exec_status"], "1")
+        self.assertEqual(got["tenant_router_1_error_class"], "exit-code")
+        self.assertEqual(got["tenant_router_1_exception"], "OSError")
+
+    def test_nothing_of_the_uid_name_port_address_or_message_is_printed(self) -> None:
+        text = self._run((self.UID,), self.SHOW_UP, self.JOURNAL)
+        for planted in (self.UID, "30001", "40002", "10.20.30.40", "tenant-alpha", "Can't assign"):
+            self.assertNotIn(planted, text)
+
+    def test_a_secret_like_exception_name_prints_as_redacted(self) -> None:
+        journal = "2026-12-21T11:00:00+0000 appt1 python3[9]: SecretAccessError: boom\n"
+        got = dict(allowed_lines("tenant-routers", self._run((self.UID,), self.SHOW_UP, journal)))
+        self.assertEqual(got["tenant_router_1_exception"], "redacted")
+        self.assertNotIn("SecretAccessError", self._run((self.UID,), self.SHOW_UP, journal))
+
+    def test_a_long_digit_bearing_run_in_the_name_is_redacted(self) -> None:
+        journal = "2026-12-21T11:00:00+0000 appt1 python3[9]: Err9f3a8c2d1b7e4a6f0c9d2e1bError: x\n"
+        self.assertNotIn(
+            "Err9f3a8c2d1b7e4a6f0c9d2e1b", self._run((self.UID,), self.SHOW_UP, journal)
+        )
+
+    def test_the_secret_like_check_is_what_redacts_the_name(self) -> None:
+        # Red without the redaction: with the marker list emptied, the same secret-like name prints.
+        journal = "2026-12-21T11:00:00+0000 appt1 python3[9]: SecretAccessError: boom\n"
+        with mock.patch.object(look, "SECRET_LIKE", re.compile(r"(?!)")):
+            text = self._run((self.UID,), self.SHOW_UP, journal)
+        self.assertIn("SecretAccessError", text)
+
+    def test_a_router_with_no_journal_reason_reads_none(self) -> None:
+        got = dict(
+            allowed_lines("tenant-routers", self._run((self.UID,), "ActiveState=active\n", ""))
+        )
+        self.assertEqual(got["tenant_router_1_error_class"], "none")
+        self.assertEqual(got["tenant_router_1_exception"], "none")
+        self.assertEqual(got["tenant_router_1_restarts"], "none")
+
+    def test_no_claim_means_no_unit_lines(self) -> None:
+        got = dict(allowed_lines("tenant-routers", self._run((), "", "")))
+        self.assertEqual(got["tenant_routers_units"], "0")
+        self.assertNotIn("tenant_router_1_active", got)
+
+    def test_only_the_router_unit_form_is_asked_of_systemd_and_the_journal(self) -> None:
+        unit = look.TENANT_ROUTER_UNIT.format(uid=self.UID)
+        look._assert_command(look._tenant_show(unit))
+        look._assert_command(look._tenant_journal(unit))
+        for bad in (
+            "branchleft-tenant-health@root.service",
+            "branchleft-tenant-health@1000.service",
+            "branchleft-tenant-health@300011.service",
+        ):
+            with self.subTest(unit=bad), self.assertRaises(look.NotReadOnly):
+                look._assert_command(look._tenant_journal(bad))
+            with self.subTest(unit=bad), self.assertRaises(look.NotReadOnly):
+                look._assert_command(look._tenant_show(bad))
+
+    def test_the_journal_read_is_bounded(self) -> None:
+        argv = look._tenant_journal(look.TENANT_ROUTER_UNIT.format(uid=self.UID))
+        self.assertLessEqual(int(argv[argv.index("-n") + 1]), look.JOURNAL_MAX_LINES)
+        self.assertNotIn("-f", argv)
+
+    def test_the_register_reader_keeps_only_well_formed_router_uids(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            register = Path(tmp) / "register"
+            register.mkdir()
+            (register / "tenant-alpha.json").write_text('{"uid": 30001, "port": 40000}')
+            (register / "tenant-beta.json").write_text('{"uid": 5, "port": 40000}')
+            unit = Path(tmp) / "unit"
+            unit.write_text("[Unit]\n")
+            with (
+                mock.patch.object(look, "TENANT_REGISTER_DIR", str(register)),
+                mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(unit)),
+            ):
+                raw = look.Files().tenant_router_uids()
+            self.assertEqual(raw.lines, ("30001",))
+            with mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(Path(tmp) / "absent")):
+                self.assertEqual(look.Files().tenant_router_uids().lines, ())
+
+    def test_the_check_is_registered_and_its_fields_are_the_schema(self) -> None:
+        self.assertIn("tenant-routers", look.CHECKS)
+        self.assertIn("tenant-routers", look.FORMATTERS)
+        self.assertIn("tenant-routers", look.SCHEMAS)
 
 
 class TenantRouterLookTests(unittest.TestCase):
@@ -6793,3 +9909,1218 @@ class TenantRouterLookTests(unittest.TestCase):
             ):
                 raw = look.Files().tenant_routers()
         self.assertEqual(raw.lines, ("bind-refused", "30001 40000 not-probed"))
+
+
+VENDORED_ROUTER = (
+    ROOT
+    / "ansible/roles/tenant_health_router/files/ghost-platform/demo-host/provision/health_router.py"
+)
+
+
+def _vendored_router() -> ModuleType:
+    """The vendored tenant router, loaded as a module of its own: its decision is the real one.
+
+    Raises:
+        AssertionError: when the vendored file cannot be loaded.
+    """
+    spec = importlib.util.spec_from_file_location("vendored_health_router", VENDORED_ROUTER)
+    if spec is None or spec.loader is None:
+        raise AssertionError
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class NodeEnvFormatTests(unittest.TestCase):
+    EXPECTED: str = (
+        '{{range .Config.Env}}{{if eq (printf "%.9s" .) "NODE_ENV="}} env-key{{end}}'
+        '{{if eq . "NODE_ENV=production"}} env-production{{end}}{{end}}'
+    )
+
+    def test_the_format_text_is_pinned_exactly(self) -> None:
+        self.assertEqual(look.NODE_ENV_FORMAT, self.EXPECTED)
+
+    def test_every_action_is_a_fixed_test_and_every_printed_word_is_a_literal(self) -> None:
+        actions = re.findall(r"\{\{(.*?)\}\}", look.NODE_ENV_FORMAT)
+        allowed = {
+            "range .Config.Env",
+            'if eq (printf "%.9s" .) "NODE_ENV="',
+            'if eq . "NODE_ENV=production"',
+            "end",
+        }
+        self.assertEqual(set(actions) - allowed, set())
+        self.assertNotIn("{{.}}", look.NODE_ENV_FORMAT)
+        self.assertNotIn("json", look.NODE_ENV_FORMAT)
+        # Text outside the actions is only the two fixed words.
+        literal = re.sub(r"\{\{.*?\}\}", " ", look.NODE_ENV_FORMAT).split()
+        self.assertEqual(sorted(set(literal)), ["env-key", "env-production"])
+        # `.Config.Env` appears once, and only as the range's subject.
+        self.assertEqual(look.NODE_ENV_FORMAT.count(".Config.Env"), 1)
+        self.assertIn("{{range .Config.Env}}", look.NODE_ENV_FORMAT)
+
+    def test_the_environment_format_stays_refused_by_the_inspect_step(self) -> None:
+        for fmt in ("{{.Config.Env}}", look.NODE_ENV_FORMAT + "{{.Config.Env}}"):
+            with self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.EachContainer(fmt))
+        self.assertNotIn(look.NODE_ENV_FORMAT, look.INSPECT_FORMATS)
+
+
+class NodeEnvHostileTests(unittest.TestCase):
+    def _runner(self, env_text: str) -> look.Runner:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            if tuple(argv[1:2]) == ("inspect",) and argv[3] == look.NODE_ENV_FORMAT:
+                return 0, env_text
+            return hostile_runner(argv, timeout)
+
+        return runner
+
+    def test_planted_env_lines_names_and_secrets_never_reach_the_output(self) -> None:
+        hostile = f"NODE_ENV=production SECRET=hunter2 {CONTAINER} {IMAGE} {TENANT}\n"
+        text = look.run_check("container-health", self._runner(hostile), HostileFiles())
+        got = dict(allowed_lines("container-health", text))
+        for planted in ("hunter2", "SECRET", TENANT, IMAGE, CONTAINER, "NODE_ENV"):
+            self.assertNotIn(planted, text)
+        self.assertEqual(got["containers_node_env_checked"], "0")
+        self.assertEqual(got["containers_node_env_production_all"], "false")
+
+    def test_the_fixed_words_are_counted_and_all_production_is_true_only_when_every_one_is(
+        self,
+    ) -> None:
+        production = look.run_check(
+            "container-health", self._runner("env-key env-production"), HostileFiles()
+        )
+        got = dict(allowed_lines("container-health", production))
+        self.assertEqual(got["containers_node_env_checked"], "1")
+        self.assertEqual(got["containers_node_env_production"], "1")
+        self.assertEqual(got["containers_node_env_production_all"], "true")
+        staging = look.run_check("container-health", self._runner("env-key"), HostileFiles())
+        got = dict(allowed_lines("container-health", staging))
+        self.assertEqual(got["containers_node_env_checked"], "1")
+        self.assertEqual(got["containers_node_env_production"], "0")
+        self.assertEqual(got["containers_node_env_production_all"], "false")
+
+    def test_no_container_with_a_node_env_key_reads_as_not_checked(self) -> None:
+        text = look.run_check("container-health", self._runner("\n"), HostileFiles())
+        got = dict(allowed_lines("container-health", text))
+        self.assertEqual(got["containers_node_env_checked"], "0")
+        self.assertEqual(got["containers_node_env_production_all"], "false")
+
+
+class TenantColourTests(unittest.TestCase):
+    """Loopback claims answered by the vendored tenant handler, its Ghost probe stubbed: each
+    claim's colour names and the colourless GET go through the router's real decision."""
+
+    def setUp(self) -> None:
+        self.router = _vendored_router()
+        self.servers: list[ThreadingHTTPServer] = []
+        self.tmp = tempfile.TemporaryDirectory()
+        self.register = Path(self.tmp.name) / "register"
+        self.register.mkdir()
+        (self.register / "bind-address").write_text("127.0.0.1\n")
+        self.unit = Path(self.tmp.name) / "unit.service"
+        self.unit.write_text("")
+        self.patches = [
+            mock.patch.object(look, "TENANT_REGISTER_DIR", str(self.register)),
+            mock.patch.object(look, "TENANT_BIND_FILE", str(self.register / "bind-address")),
+            mock.patch.object(look, "TENANT_ROUTER_UNIT_FILE", str(self.unit)),
+        ]
+        for patch in self.patches:
+            patch.start()
+
+    def tearDown(self) -> None:
+        for patch in self.patches:
+            patch.stop()
+        for server in self.servers:
+            server.shutdown()
+            server.server_close()
+        self.tmp.cleanup()
+
+    def _claim(
+        self,
+        name: str,
+        ghost: Callable[[int, int], int] | None = None,
+        *,
+        stub: type | None = None,
+    ) -> None:
+        """One claim on an ephemeral health port, its app port two below. The real tenant handler
+        is installed once the app port is known; `ghost(app, port)` is its Ghost probe. `stub`
+        replaces the handler with a fixed one instead.
+
+        Raises:
+            AssertionError: when neither a Ghost probe nor a stub is given.
+        """
+        server = ThreadingHTTPServer(("127.0.0.1", 0), BaseHTTPRequestHandler)
+        self.servers.append(server)
+        app = server.server_address[1] - self.router.TENANT_HEALTH_OFFSET
+        if stub is not None:
+            server.RequestHandlerClass = stub
+        elif ghost is None:
+            raise AssertionError
+        else:
+            probe = functools.partial(ghost, app)
+            server.RequestHandlerClass = self.router.make_tenant_handler(app, "127.0.0.1", probe)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        claim = {"uid": 1000 + len(self.servers), "port": app}
+        (self.register / f"{name}.json").write_text(json.dumps(claim))
+
+    def _answers(self) -> tuple[int, int, str]:
+        a, b, refused = look.Files().tenant_colours().lines
+        return int(a), int(b), refused
+
+    def test_each_colour_is_answered_by_name_and_the_colourless_get_is_refused(self) -> None:
+        self._claim("one", lambda app, port: 200)
+        self.assertEqual(self._answers(), (1, 1, "true"))
+
+    def test_the_count_follows_the_colour_whose_ghost_answers(self) -> None:
+        # Only colour a's Ghost, on the claim's own app port, answers 200.
+        self._claim("one", lambda app, port: 200 if port == app else 503)
+        self.assertEqual(self._answers(), (1, 0, "true"))
+
+    def test_a_stub_that_answers_200_to_a_colourless_get_is_not_refused(self) -> None:
+        class Always200(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.0"
+
+            def do_GET(self) -> None:  # noqa: N802
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        self._claim("one", stub=Always200)
+        self.assertEqual(self._answers(), (1, 1, "false"))
+
+    def test_an_unreadable_claim_counts_as_not_answering_and_is_not_refused(self) -> None:
+        self._claim("one", lambda app, port: 200)
+        (self.register / "broken.json").write_text("not json")
+        self.assertEqual(self._answers(), (1, 1, "false"))
+
+    def test_no_claim_is_not_refused(self) -> None:
+        self.assertEqual(self._answers(), (0, 0, "false"))
+
+    def test_the_offsets_header_and_health_offset_are_the_vendored_routers(self) -> None:
+        router = _vendored_router()
+        self.assertEqual(dict(look.TENANT_COLOUR_OFFSETS), dict(router.TENANT_COLOUR_OFFSETS))
+        self.assertEqual(look.TENANT_HEALTH_OFFSET, router.TENANT_HEALTH_OFFSET)
+        self.assertEqual(look.COLOUR_HEADER, router.COLOUR_HEADER)
+
+
+SPOOL_NOW: Final = 1_800_000_000.0
+SPOOL_SCHEMA: Final = (
+    "CREATE TABLE queue_batches (batch_id TEXT PRIMARY KEY, domain TEXT NOT NULL,"
+    " email_id TEXT, payload TEXT NOT NULL, created_at REAL NOT NULL, completed_at REAL,"
+    " lease_id TEXT);"
+    "CREATE TABLE queue_recipients (id TEXT NOT NULL, batch_id TEXT NOT NULL,"
+    " recipient TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',"
+    " drain_count INTEGER NOT NULL DEFAULT 0, available_at REAL NOT NULL, held_until REAL,"
+    " last_error TEXT, PRIMARY KEY (batch_id, recipient));"
+)
+
+
+def _make_spool(
+    path: Path,
+    batches: Sequence[tuple[str, float]],
+    recipients: Sequence[tuple[str, str]],
+) -> None:
+    """A spool database with the shim's two queue tables: batches as (id, created_at), recipients as
+    (batch id, status). Only the columns the look reads carry real values."""
+    connection = sqlite3.connect(path)
+    connection.executescript(SPOOL_SCHEMA)
+    for batch_id, created in batches:
+        connection.execute(
+            "INSERT INTO queue_batches (batch_id, domain, payload, created_at)"
+            " VALUES (?, 'example.test', '{}', ?)",
+            (batch_id, created),
+        )
+    for index, (batch_id, status) in enumerate(recipients):
+        connection.execute(
+            "INSERT INTO queue_recipients (id, batch_id, recipient, status, available_at)"
+            " VALUES (?, ?, ?, ?, 0)",
+            (f"id-{index}", batch_id, f"r{index}@example.test", status),
+        )
+    connection.commit()
+    connection.close()
+
+
+class SpoolFiles(look.Files):
+    """The real files class with the spool read pointed at one test database."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def spool_queue(self) -> look.Raw:
+        return look.spool_queue_summary(self.path, now=lambda: SPOOL_NOW)
+
+
+def _spool_fields(path: str) -> dict[str, str]:
+    return dict(allowed_lines("mail-spool-queue", _look("mail-spool-queue", SpoolFiles(path))))
+
+
+class MailSpoolQueueTests(unittest.TestCase):
+    """The mail spool's queue look: a good answer, an empty one, and an unreadable source, which
+    must read as `unreadable` and never as zero."""
+
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.root = Path(self._dir.name)
+
+    def tearDown(self) -> None:
+        self._dir.cleanup()
+
+    def test_a_good_queue_prints_the_counts_and_the_two_ages(self) -> None:
+        database = self.root / "spool.sqlite"
+        _make_spool(
+            database,
+            batches=[("b1", SPOOL_NOW - 7200), ("b2", SPOOL_NOW - 100)],
+            recipients=[("b1", "pending"), ("b1", "held"), ("b1", "sent"), ("b2", "failed")],
+        )
+        self.assertEqual(
+            _spool_fields(str(database)),
+            {
+                "mail_spool_state": "ok",
+                "mail_spool_pending": "1",
+                "mail_spool_held": "1",
+                "mail_spool_sent": "1",
+                "mail_spool_delivered": "0",
+                "mail_spool_failed": "1",
+                "mail_spool_suppressed": "0",
+                "mail_spool_other": "0",
+                "mail_spool_newest_batch_minutes": "1",
+                "mail_spool_oldest_undrained_hours": "2",
+            },
+        )
+
+    def test_a_delivered_email_shows_as_delivered_not_as_nothing(self) -> None:
+        database = self.root / "spool.sqlite"
+        _make_spool(database, batches=[("b1", SPOOL_NOW - 300)], recipients=[("b1", "delivered")])
+        self.assertEqual(
+            _spool_fields(str(database)),
+            {
+                "mail_spool_state": "ok",
+                "mail_spool_pending": "0",
+                "mail_spool_held": "0",
+                "mail_spool_sent": "0",
+                "mail_spool_delivered": "1",
+                "mail_spool_failed": "0",
+                "mail_spool_suppressed": "0",
+                "mail_spool_other": "0",
+                "mail_spool_newest_batch_minutes": "5",
+                "mail_spool_oldest_undrained_hours": "none",
+            },
+        )
+
+    def test_an_empty_spool_prints_seven_zeros_and_none_twice(self) -> None:
+        database = self.root / "spool.sqlite"
+        _make_spool(database, batches=[], recipients=[])
+        self.assertEqual(
+            _spool_fields(str(database)),
+            {
+                "mail_spool_state": "ok",
+                "mail_spool_pending": "0",
+                "mail_spool_held": "0",
+                "mail_spool_sent": "0",
+                "mail_spool_delivered": "0",
+                "mail_spool_failed": "0",
+                "mail_spool_suppressed": "0",
+                "mail_spool_other": "0",
+                "mail_spool_newest_batch_minutes": "none",
+                "mail_spool_oldest_undrained_hours": "none",
+            },
+        )
+
+    def test_an_unknown_status_counts_as_other_and_its_word_is_never_printed(self) -> None:
+        database = self.root / "spool.sqlite"
+        _make_spool(database, batches=[("b1", SPOOL_NOW - 60)], recipients=[("b1", "zorblax")])
+        text = _look("mail-spool-queue", SpoolFiles(str(database)))
+        self.assertNotIn("zorblax", text)
+        fields = _spool_fields(str(database))
+        self.assertEqual(fields["mail_spool_other"], "1")
+        self.assertEqual(fields["mail_spool_pending"], "0")
+        self.assertEqual(fields["mail_spool_oldest_undrained_hours"], "none")
+
+    def test_the_six_statuses_are_the_shims_and_the_look_counts_exactly_those(self) -> None:
+        shim_statuses = ("pending", "held", "sent", "delivered", "failed", "suppressed")
+        self.assertEqual(look.SPOOL_STATUSES, shim_statuses)
+
+    def test_an_unreadable_source_prints_its_state_and_never_a_count(self) -> None:
+        garbage = self.root / "garbage.sqlite"
+        garbage.write_bytes(b"not a database at all" * 50)
+        no_tables = self.root / "empty.sqlite"
+        sqlite3.connect(no_tables).close()
+        for path, state in (
+            (garbage, "unreadable"),
+            (no_tables, "unreadable"),
+            (self.root / "absent.sqlite", "absent"),
+            (self.root, "not-regular"),
+        ):
+            fields = _spool_fields(str(path))
+            self.assertEqual(fields, {"mail_spool_state": state}, str(path))
+
+    def test_the_fixed_path_is_the_mail_spool_volume_the_role_mounts(self) -> None:
+        role = (ROOT / "ansible" / "roles" / "demo1_egress_spool" / "vars" / "main.yml").read_text()
+        self.assertIn("demo1_egress_spool_volume: branchleft-mail-spool-data", role)
+        self.assertTrue(
+            look.SPOOL_DB_PATH.endswith("/branchleft-mail-spool-data/_data/spool.sqlite")
+        )
+        self.assertIn("mail-spool-queue", look.CHECKS)
+
+
+class _RefusedConnection:
+    """A stand-in connection whose request fails the way a refused connect does."""
+
+    def __init__(self, *args: object, **kwargs: object) -> None:
+        self.args = args
+
+    def request(self, *args: object) -> None:
+        raise ConnectionRefusedError
+
+    def close(self) -> None:
+        return None
+
+
+class _StatusConnection(_RefusedConnection):
+    """A stand-in connection that answers with one fixed status and no body the look keeps."""
+
+    status = 200
+
+    def request(self, *args: object) -> None:
+        return None
+
+    def getresponse(self) -> object:
+        status = self.status
+
+        class _Response:
+            def __init__(self) -> None:
+                self.status = status
+
+        return _Response()
+
+
+class TrialAndCertTests(unittest.TestCase):
+    """The trials' state count on ops1 and the certificate check's answer on the tenant edge.
+
+    Both are fixed reads: one argument list into the portal database, and one GET of the ask
+    endpoint for a name the look holds itself. Neither prints a name, a demo id or an address. A
+    read that fails prints `unreadable`, never a zero or a pass.
+    """
+
+    def test_the_trial_read_is_a_fixed_read_only_argv_on_the_portal_database(self) -> None:
+        self.assertIn(look.PORTAL_TRIAL_STATES_ARGV, look.PORTAL_DB_ARGVS)
+        look.assert_read_only(look.Run(look.PORTAL_TRIAL_STATES_ARGV))
+        writes = re.compile(r"\b(insert|update|delete|create|alter|drop|grant|truncate)\b", re.I)
+        self.assertIsNone(writes.search(look.PORTAL_TRIAL_STATES_QUERY))
+
+    def test_the_trial_query_takes_each_demos_newest_state_and_the_list_is_the_portal_one(
+        self,
+    ) -> None:
+        self.assertIn("DISTINCT ON (demo_id)", look.PORTAL_TRIAL_STATES_QUERY)
+        self.assertIn("ORDER BY demo_id, sequence DESC", look.PORTAL_TRIAL_STATES_QUERY)
+        self.assertEqual(len(look.DEMO_STATES), 14)
+        self.assertEqual(look.DEMO_STATES[0], "VERIFIED")
+        self.assertEqual(look.DEMO_STATES[-1], "PURGED")
+
+    def test_a_good_answer_prints_one_count_per_state_and_the_other_count(self) -> None:
+        counts = ["3", "0", "2", "1", *["0"] * 10, "4"]
+        out = look.Out(look.SCHEMAS["portal-trial-states"])
+        look.fmt_portal_trial_states(out, [look.Raw(0, ("|".join(counts),))])
+        text = out.text()
+        self.assertIn("portal_trials_status: read\n", text)
+        self.assertIn("portal_trials_verified: 3\n", text)
+        self.assertIn("portal_trials_provisioning: 1\n", text)
+        self.assertIn("portal_trials_other_state: 4\n", text)
+        self.assertEqual(text.count("portal_trials_"), 1 + len(look.DEMO_STATES) + 1)
+
+    def test_an_unreadable_trial_read_prints_unreadable_and_no_count(self) -> None:
+        bad_answers = (
+            look.Raw(1),
+            look.Raw(1, ("ERROR:  relation does not exist",)),
+            look.Raw(0, ("ERROR:  relation does not exist",)),
+            look.Raw(0, ("1|2|3",)),
+            look.Raw(0, ("1|2|3", "4")),
+        )
+        for raw in bad_answers:
+            with self.subTest(raw=raw):
+                out = look.Out(look.SCHEMAS["portal-trial-states"])
+                look.fmt_portal_trial_states(out, [raw])
+                self.assertEqual(out.text(), "portal_trials_status: unreadable\n")
+
+    def test_the_served_name_is_a_tenant_ours_name_and_nothing_else(self) -> None:
+        ours = {"kind": "tenant", "hostname": {"kind": "ours", "sub": "acme"}}
+        self.assertEqual(
+            look._tenant_served_name(json.dumps(ours)),
+            "acme." + look.EDGE_PLATFORM_ZONE,
+        )
+        demo = {"kind": "demo", "hostname": {"kind": "ours", "sub": "acme"}}
+        theirs = {"kind": "tenant", "hostname": {"kind": "theirs", "fqdn": "example.org"}}
+        upper = {"kind": "tenant", "hostname": {"kind": "ours", "sub": "Acme"}}
+        values: tuple[object, ...] = (demo, theirs, upper, [], "text")
+        for value in values:
+            with self.subTest(value=value):
+                self.assertIsNone(look._tenant_served_name(json.dumps(value)))
+        self.assertIsNone(look._tenant_served_name("{not json"))
+
+    def test_a_hostile_sub_is_refused_and_the_name_check_refuses_it_on_its_own(self) -> None:
+        hostile = ["a.b", "a/b", "a&domain=x", "a\n", 'a"', "a b", "-a", "a-"]
+        for sub in hostile:
+            descriptor = {"kind": "tenant", "hostname": {"kind": "ours", "sub": sub}}
+            with self.subTest(sub=sub):
+                self.assertIsNone(look._tenant_served_name(json.dumps(descriptor)))
+        # With the label check taken out, the name check alone must refuse every sub that is not a
+        # hostname's characters. `a.b` is left out: a dot is a valid hostname character, so only the
+        # label check refuses it (a two-level tenant name), and that is asserted above.
+        permissive = re.compile(r"[\s\S]*")
+        with mock.patch.object(look, "EDGE_SUB", permissive):
+            for sub in (s for s in hostile if s != "a.b"):
+                descriptor = {"kind": "tenant", "hostname": {"kind": "ours", "sub": sub}}
+                with self.subTest(sub=sub, check="name only"):
+                    self.assertIsNone(look._tenant_served_name(json.dumps(descriptor)))
+
+    def test_the_status_words_come_from_the_ask_endpoint_and_a_failed_connect_is_unreachable(
+        self,
+    ) -> None:
+        with mock.patch.object(http.client, "HTTPConnection", _StatusConnection):
+            _StatusConnection.status = 200
+            self.assertEqual(look._ask_word("acme.example"), "200")
+            _StatusConnection.status = 403
+            self.assertEqual(look._ask_word("acme.example"), "403")
+            _StatusConnection.status = 500
+            self.assertEqual(look._ask_word("acme.example"), "other")
+        with mock.patch.object(http.client, "HTTPConnection", _RefusedConnection):
+            self.assertEqual(look._ask_word("acme.example"), "unreachable")
+
+    def test_the_check_prints_both_words_and_never_the_served_name(self) -> None:
+        served = "secret-tenant." + look.EDGE_PLATFORM_ZONE
+
+        def ask(name: str) -> str:
+            return "200" if name == served else "403"
+
+        with mock.patch.object(look, "_served_name", return_value=(served, "found")):
+            with mock.patch.object(look, "_ask_word", side_effect=ask):
+                text = _look("edget-cert-check", look.Files())
+        self.assertNotIn("secret-tenant", text)
+        self.assertIn("edget_cert_check_served: 200\n", text)
+        self.assertIn("edget_cert_check_unserved: 403\n", text)
+
+    def test_no_served_name_or_no_descriptor_dir_prints_that_word_never_a_status(self) -> None:
+        for why in ("no-served-name", "no-descriptor-dir"):
+            with self.subTest(why=why):
+                with mock.patch.object(look, "_served_name", return_value=(None, why)):
+                    with mock.patch.object(look, "_ask_word", return_value="403"):
+                        fields = _fields("edget-cert-check", look.Files())
+                self.assertEqual(fields["edget_cert_check_served"], why)
+                self.assertEqual(fields["edget_cert_check_unserved"], "403")
+
+    def test_a_check_that_cannot_be_read_prints_unreadable_for_each_line(self) -> None:
+        for raw in (look.Raw(1), look.Raw(0, ("garbage",))):
+            with self.subTest(raw=raw):
+                out = look.Out(look.SCHEMAS["edget-cert-check"])
+                look.fmt_edge_cert_check(out, [raw])
+                text = out.text()
+                self.assertIn("edget_cert_check_served: unreadable\n", text)
+                self.assertIn("edget_cert_check_unserved: unreadable\n", text)
+                self.assertNotIn(": 200", text)
+        # A served line that parsed keeps its own word; the missing unserved line is unreadable.
+        out = look.Out(look.SCHEMAS["edget-cert-check"])
+        look.fmt_edge_cert_check(out, [look.Raw(0, ("served 200",))])
+        self.assertEqual(
+            out.text(),
+            "edget_cert_check_served: 200\nedget_cert_check_unserved: unreadable\n",
+        )
+
+    def test_the_probe_address_and_zone_are_the_edge_stacks_own_values(self) -> None:
+        text = (ROOT / "ansible" / "roles" / "edge_stack" / "vars" / "main.yml").read_text()
+        self.assertIn(f"edge_stack_odask_address: {look.EDGE_ODASK_ADDRESS}\n", text)
+        self.assertIn(f"platformZone: {look.EDGE_PLATFORM_ZONE}\n", text)
+        address = ipaddress.IPv4Address(look.EDGE_ODASK_ADDRESS)
+        self.assertTrue(any(address in net for net in look.TENANT_BIND_NETWORKS))
+        self.assertTrue(look.EDGE_UNSERVED_NAME.endswith(".invalid"))
+
+
+SPOOL_NULLABLE_SCHEMA = """
+CREATE TABLE queue_batches (batch_id TEXT PRIMARY KEY, domain TEXT NOT NULL,
+    email_id TEXT, payload TEXT NOT NULL, created_at, completed_at REAL, lease_id TEXT);
+CREATE TABLE queue_recipients (id TEXT NOT NULL, batch_id TEXT NOT NULL,
+    recipient TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+    drain_count INTEGER NOT NULL DEFAULT 0, available_at REAL NOT NULL, held_until REAL,
+    last_error TEXT, PRIMARY KEY (batch_id, recipient));
+"""
+
+
+def _listing(directory: Path) -> list[tuple[str, int, int, int]]:
+    """Each entry's name, owner, group and mode: what a look must never change."""
+    rows = []
+    for entry in directory.iterdir():
+        info = entry.stat()
+        rows.append((entry.name, info.st_uid, info.st_gid, info.st_mode))
+    return sorted(rows)
+
+
+class SpoolSidecarTests(unittest.TestCase):
+    """The spool look creates no file beside the live spool, and reads a value that is not a number
+    as `unreadable`. A WAL database is opened read-only only with its -shm present, read immutable
+    only with neither -wal nor -shm, and any other state, or a change between the check and the
+    read, is `unreadable`. Red then green: the listing before and after each state is compared.
+    """
+
+    def _clean_wal_database(self, directory: Path) -> Path:
+        """A spool in WAL mode with no writer open: its -wal and -shm are gone after the close."""
+        database = directory / "spool.sqlite"
+        _make_spool(database, batches=[("b1", SPOOL_NOW - 120)], recipients=[("b1", "pending")])
+        connection = sqlite3.connect(database)
+        connection.execute("PRAGMA journal_mode=WAL").fetchall()
+        connection.close()
+        return database
+
+    def test_no_sidecar_files_reads_immutable_and_creates_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            database = self._clean_wal_database(directory)
+            self.assertFalse((directory / "spool.sqlite-wal").exists())
+            self.assertFalse((directory / "spool.sqlite-shm").exists())
+            before = _listing(directory)
+            raw = look.spool_queue_summary(str(database), now=lambda: SPOOL_NOW)
+            self.assertEqual(raw.lines[0], "ok")
+            self.assertEqual(_listing(directory), before)
+
+    def test_a_live_wal_with_its_shm_reads_read_only_and_creates_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            database = directory / "spool.sqlite"
+            writer = sqlite3.connect(database)
+            writer.execute("PRAGMA journal_mode=WAL").fetchall()
+            writer.executescript(SPOOL_SCHEMA)
+            writer.execute(
+                "INSERT INTO queue_batches (batch_id, domain, payload, created_at)"
+                " VALUES ('b1', 'example.test', '{}', ?)",
+                (SPOOL_NOW - 120,),
+            )
+            writer.execute(
+                "INSERT INTO queue_recipients (id, batch_id, recipient, status, available_at)"
+                " VALUES ('id-0', 'b1', 'r0@example.test', 'pending', 0)"
+            )
+            writer.commit()
+            self.assertTrue((directory / "spool.sqlite-shm").exists())
+            before = _listing(directory)
+            try:
+                raw = look.spool_queue_summary(str(database), now=lambda: SPOOL_NOW)
+                after = _listing(directory)
+            finally:
+                writer.close()
+            self.assertEqual(raw.lines[0], "ok")
+            self.assertEqual(raw.lines[1], "1")
+            self.assertEqual(after, before)
+
+    def test_a_wal_without_its_shm_is_unreadable_and_creates_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            database = self._clean_wal_database(directory)
+            (directory / "spool.sqlite-wal").write_bytes(b"not a write-ahead log")
+            before = _listing(directory)
+            raw = look.spool_queue_summary(str(database), now=lambda: SPOOL_NOW)
+            self.assertEqual(raw, look.Raw(0, ("unreadable",)))
+            self.assertEqual(_listing(directory), before)
+
+    def test_a_change_between_the_check_and_the_read_is_unreadable_never_zero(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            database = self._clean_wal_database(directory)
+            states = [(False, False), (True, False)]
+            with mock.patch.object(look, "_spool_sidecars", side_effect=states):
+                raw = look.spool_queue_summary(str(database), now=lambda: SPOOL_NOW)
+            self.assertEqual(raw, look.Raw(0, ("unreadable",)))
+
+    def test_a_created_at_that_is_not_a_number_is_unreadable(self) -> None:
+        for value in ("soon", None, b"\x01"):
+            with self.subTest(value=value):
+                with tempfile.TemporaryDirectory() as tmp:
+                    database = Path(tmp) / "spool.sqlite"
+                    connection = sqlite3.connect(database)
+                    connection.executescript(SPOOL_NULLABLE_SCHEMA)
+                    connection.execute(
+                        "INSERT INTO queue_batches (batch_id, domain, payload, created_at)"
+                        " VALUES ('b1', 'example.test', '{}', ?)",
+                        (value,),
+                    )
+                    connection.execute(
+                        "INSERT INTO queue_recipients"
+                        " (id, batch_id, recipient, status, available_at)"
+                        " VALUES ('id-0', 'b1', 'r0@example.test', 'pending', 0)"
+                    )
+                    connection.commit()
+                    connection.close()
+                    raw = look.spool_queue_summary(str(database), now=lambda: SPOOL_NOW)
+                self.assertEqual(raw, look.Raw(0, ("unreadable",)))
+
+    def test_whole_age_refuses_a_value_that_is_not_a_number(self) -> None:
+        self.assertEqual(look._whole_age(SPOOL_NOW, "soon", 60), "unreadable")
+        self.assertEqual(look._whole_age(SPOOL_NOW, b"\x01", 60), "unreadable")
+        self.assertEqual(look._whole_age(SPOOL_NOW, None, 60), "none")
+
+
+class EdgeServiceListTests(unittest.TestCase):
+    """`EDGE_SERVICES` is the edge project's services, the compose file's and the certificate
+    check's override, so a new service turns this red until the list names it."""
+
+    def test_the_list_is_the_services_of_the_edge_project(self) -> None:
+        services: set[str] = set()
+        for name in ("compose.yml", "compose.override.yml.j2"):
+            text = (ROOT / "hetzner" / "edge-t" / "stack" / name).read_text()
+            document = yaml.safe_load(text)
+            services |= set(document["services"])
+        self.assertEqual(set(look.EDGE_SERVICES), services)
+        self.assertIn("odask", look.EDGE_SERVICES)
+
+
+PLANT_VALUE = "hunter2-plant-value"
+
+
+class SiteTestReadingsTests(unittest.TestCase):
+    """The demo tenant's readings: each controller step's state in its latest run, counts of
+    secret-shaped text in the controller's log and state, and the entry journal's attested lines.
+    Counts and closed words only; `unreadable` where a read failed, never a zero."""
+
+    def test_each_step_takes_the_last_event_of_the_demo_tenants_latest_run(self) -> None:
+        got = _state_fields(RUN_STATE + "\n", _registered(TENANT, look.DEMO_TENANT_SLOT))
+        self.assertEqual(got["run_state_step_create_database"], "complete")
+        self.assertEqual(got["run_state_step_first_deploy"], "complete")
+        self.assertEqual(got["run_state_step_publish_mail_dns"], "not-applicable")
+        self.assertEqual(got["run_state_step_enrol_backups"], "not-applicable")
+        self.assertEqual(got["run_state_step_mint_media_credential"], "absent")
+
+    def test_a_started_step_and_a_failed_step_are_named_as_such(self) -> None:
+        text = "\n".join(
+            (
+                _state(APPROVAL_A, "started", "create-owner-account"),
+                _state(APPROVAL_A, "step-failed", "publish-hostnames", reason="x"),
+                "",
+            )
+        )
+        got = _state_fields(text, _registered(TENANT, look.DEMO_TENANT_SLOT))
+        self.assertEqual(got["run_state_step_create_owner_account"], "started")
+        self.assertEqual(got["run_state_step_publish_hostnames"], "failed")
+
+    def test_a_register_that_was_not_read_makes_every_step_unreadable(self) -> None:
+        got = _state_fields(RUN_STATE + "\n", ("unreadable", ""))
+        self.assertEqual(got["run_state_status"], "ok")
+        self.assertEqual(got["run_state_step_create_database"], "unreadable")
+
+    def test_a_state_file_not_read_makes_every_step_and_count_unreadable(self) -> None:
+        text = _look("controller-pass", StateFiles(("unreadable", RUN_STATE + "\n")))
+        got = dict(allowed_lines("controller-pass", text))
+        for step in look.CONTROLLER_STEPS:
+            self.assertEqual(got[f"run_state_step_{look._slug(step)}"], "unreadable")
+        self.assertEqual(got["controller_secret_shaped_state"], "unreadable")
+        self.assertNotIn(TENANT, text)
+
+    def test_a_secret_in_the_state_is_counted_and_never_printed(self) -> None:
+        line = _state(
+            APPROVAL_A, "step-failed", "create-database", reason=f"password={PLANT_VALUE}"
+        )
+        got = _state_fields(line + "\n", _registered(TENANT, look.DEMO_TENANT_SLOT))
+        self.assertEqual(got["controller_secret_shaped_state"], "1")
+        self.assertNotIn(PLANT_VALUE, repr(got))
+
+    def test_the_secret_shape_rule_counts_values_and_skips_digests_and_ids(self) -> None:
+        cases = {
+            "": 0,
+            "started create-database": 0,
+            f"sha256:{'a' * 64}": 0,
+            "2f6c1e3a-9b7d-4c2e-8a1f-0d5e6b7c8d9e": 0,
+            "password=" + PLANT_VALUE: 1,
+            '"secret": "abcdefgh"': 1,
+            "x" * 40: 1,
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text[:20]):
+                self.assertEqual(look._secret_shaped(text), expected)
+
+    def test_the_controller_log_count_is_a_count_and_unreadable_when_not_read(self) -> None:
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._controller_log_secrets(
+            out, look.Raw(0, (f"2026-12-04T13:44:09+0000 ops1 unit[1]: password={PLANT_VALUE}",))
+        )
+        self.assertIn("controller_secret_shaped_log: 1\n", out.text())
+        self.assertNotIn(PLANT_VALUE, out.text())
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._controller_log_secrets(out, look.Raw(1, ()))
+        self.assertIn("controller_secret_shaped_log: unreadable\n", out.text())
+
+    def test_the_attested_verified_lines_are_counted_in_the_entry_journal(self) -> None:
+        digest = "a" * 64
+        verified = (
+            f"2026-12-04T13:50:00+0000 app-t1 branchleft-tenant-entry[9]: verified: "
+            f"ghcr.io/x/y@sha256:{digest} "
+            "was attested by signer/registry-push.yml on refs/heads/main"
+        )
+        other = "2026-12-04T13:51:00+0000 app-t1 x: other"
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._attested_lines(out, look.Raw(0, (verified, other)))
+        self.assertIn("entry_attested_verified_lines: 1\n", out.text())
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._attested_lines(out, look.Raw(1, ()))
+        self.assertIn("entry_attested_verified_lines: unreadable\n", out.text())
+
+    def test_the_owner_lines_are_counted_with_the_newest_time_and_no_line_is_printed(self) -> None:
+        done = (
+            "2026-12-04T13:50:00+0000 app-t1 branchleft-tenant-entry[9]: "
+            "verb=owner slug=zz9 result=done"
+        )
+        failed = (
+            "2026-12-04T13:52:00+0000 app-t1 branchleft-tenant-entry[9]: "
+            "verb=owner slug=zz9 result=failed step=owner"
+        )
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._owner_created(out, look.Raw(0, (done, failed)))
+        text = out.text()
+        self.assertIn("owner_created_lines: 1\n", text)
+        self.assertIn("owner_created_newest: 2026-12-04T13:50:00Z\n", text)
+        self.assertNotIn("zz9", text)
+
+    def test_zero_owner_lines_and_an_unreadable_journal_are_different_answers(self) -> None:
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._owner_created(out, look.Raw(0, ("-- No entries --",)))
+        self.assertIn("owner_created_lines: 0\n", out.text())
+        self.assertIn("owner_created_newest: none\n", out.text())
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._owner_created(out, look.Raw(1, ()))
+        self.assertIn("owner_created_lines: unreadable\n", out.text())
+        self.assertIn("owner_created_newest: unreadable\n", out.text())
+
+    def test_a_full_read_says_the_journal_is_beyond_reach_not_zero(self) -> None:
+        line = (
+            "2026-12-04T13:50:00+0000 app-t1 branchleft-tenant-entry[9]: "
+            "verb=start slug=zz9 result=done"
+        )
+        out = look.Out(look.SCHEMAS["controller-pass"])
+        look._owner_created(out, look.Raw(0, (line,) * look.OWNER_ENTRY_LINES))
+        self.assertIn("owner_created_lines: beyond-reach\n", out.text())
+        self.assertNotIn("owner_created_lines: 0\n", out.text())
+
+
+# Made-up keys only: the same shape as an ed25519 public key, never a real one.
+TUNNEL_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAT" + "B" * 43
+
+
+class TenantScrapePublicKeyTests(unittest.TestCase):
+    """`etc-branchleft` prints the monitoring tunnel's public half: its type and base64 only."""
+
+    class OneFile(HostileFiles):
+        """A HostileFiles whose tunnel read is the given state and text."""
+
+        def __init__(self, state: str, text: str) -> None:
+            self.state = state
+            self.text = text
+
+        def fact(self, name: str) -> look.Raw:
+            if name == "tenant-scrape-public":
+                return look.Raw(0, (self.state, self.text))
+            return super().fact(name)
+
+    def run_with(self, state: str, text: str) -> tuple[dict[str, str], str]:
+        out = look.run_check("etc-branchleft", hostile_runner, self.OneFile(state, text))
+        fields = {
+            name: value
+            for name, value in allowed_lines("etc-branchleft", out)
+            if name.startswith("tenant_scrape_public")
+        }
+        return fields, out
+
+    def test_a_key_line_with_a_comment_prints_its_type_and_base64_only(self) -> None:
+        got, out = self.run_with("ok", f"{TUNNEL_KEY} operator-note\n")
+        self.assertEqual(
+            {"tenant_scrape_public_status": "ok", "tenant_scrape_public_key": TUNNEL_KEY}, got
+        )
+        self.assertNotIn("operator-note", out)
+
+    def test_a_key_line_without_a_comment_is_printed(self) -> None:
+        got, _ = self.run_with("ok", TUNNEL_KEY + "\n")
+        self.assertEqual(
+            {"tenant_scrape_public_status": "ok", "tenant_scrape_public_key": TUNNEL_KEY}, got
+        )
+
+    def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
+        got, _ = self.run_with("absent", "")
+        self.assertEqual({"tenant_scrape_public_status": "absent"}, got)
+
+    def test_two_lines_are_unreadable_and_no_part_of_the_text_is_printed(self) -> None:
+        first = f"{TUNNEL_KEY} first-note"
+        second = f"{TUNNEL_KEY} second-note"
+        got, out = self.run_with("ok", f"{first}\n{second}\n")
+        self.assertEqual({"tenant_scrape_public_status": "unreadable"}, got)
+        for part in (first, second, TUNNEL_KEY, "first-note", "second-note"):
+            self.assertNotIn(part, out)
+
+    def test_another_key_type_is_unreadable(self) -> None:
+        rsa = "ssh-rsa " + "C" * 68 + " operator-note\n"
+        got, out = self.run_with("ok", rsa)
+        self.assertEqual({"tenant_scrape_public_status": "unreadable"}, got)
+        self.assertNotIn("ssh-rsa", out)
+        self.assertNotIn("operator-note", out)
+
+    def test_a_private_key_is_unreadable_and_no_part_of_its_text_is_printed(self) -> None:
+        # The header is built from parts: no whole header line is written in this file.
+        header = "-----BEGIN " + "OPENSSH PRIVATE KEY-----"
+        body = "b3BlbnNzaC1rZXktdjEAAAAAPLANTED"
+        footer = "-----END " + "OPENSSH PRIVATE KEY-----"
+        got, out = self.run_with("ok", f"{header}\n{body}\n{footer}\n")
+        self.assertEqual({"tenant_scrape_public_status": "unreadable"}, got)
+        for part in (header, body, footer, "PRIVATE", "PLANTED", "BEGIN", "END"):
+            self.assertNotIn(part, out)
+
+    def test_the_client_side_drops_a_line_that_does_not_fit_the_schema(self) -> None:
+        text = (
+            "tenant_scrape_public_status: ok\ntenant_scrape_public_key: ssh-rsa " + "C" * 68 + "\n"
+        )
+        kept, dropped = look.filter_output("etc-branchleft", text)
+        self.assertEqual(dropped, 1)
+        self.assertEqual(kept, "tenant_scrape_public_status: ok\n")
+
+    def test_the_path_is_the_role_copy_and_no_secret_rule_names_any_part_of_it(self) -> None:
+        roles = yaml.safe_load(
+            (ROOT / "ansible/roles/tenant_scrape_tunnel/vars/main.yml").read_text()
+        )
+        key_dir = roles["tenant_scrape_tunnel_key_dir"]
+        self.assertEqual(look.TENANT_SCRAPE_PUBLIC_FILE, f"{key_dir}/tunnel-public-key")
+        self.assertEqual(
+            roles["tenant_scrape_tunnel_public_copy_file"],
+            "{{ tenant_scrape_tunnel_key_dir }}/tunnel-public-key",
+        )
+        for part in look.TENANT_SCRAPE_PUBLIC_FILE.split("/")[1:]:
+            self.assertIsNone(look.SECRET_FILE_NAME.search(part), part)
+        look.assert_fact_path(look.TENANT_SCRAPE_PUBLIC_FILE, "tenant-scrape-public")
+        self.assertEqual(
+            look.FACT_PATH_EXEMPTIONS,
+            {"jump-keys": look.JUMP_KEY_FILE, "database-ca-certificate": look.DATABASE_CA_FILE},
+        )
+
+
+class TenantScrapeUpTests(unittest.TestCase):
+    """`etc-branchleft` says whether edge1's Prometheus reads the three tenant hosts: one word each,
+    from one GET of one fixed query on the loopback port. Never an address, a number or any text."""
+
+    class FakeResponse:
+        def __init__(self, status: int, body: bytes) -> None:
+            self.status = status
+            self.body = body
+
+        def read(self, amount: int = -1) -> bytes:
+            return self.body if amount < 0 else self.body[:amount]
+
+    def factory(
+        self,
+        status: int = 200,
+        body: bytes = b"",
+        raises: type[BaseException] | None = None,
+    ) -> type[http.client.HTTPConnection]:
+        """A stand-in for `http.client.HTTPConnection` that records each call in `self.calls`."""
+        self.calls: list[tuple[object, ...]] = []
+        calls = self.calls
+        response = self.FakeResponse(status, body)
+
+        class Fake:
+            def __init__(self, host: str, port: int, timeout: float) -> None:
+                calls.append(("init", host, port, timeout))
+
+            def request(self, method: str, url: str, *args: object, **kwargs: object) -> None:
+                calls.append(("request", method, url, args, tuple(sorted(kwargs))))
+                if raises is not None:
+                    raise raises()
+
+            def getresponse(self) -> object:
+                return response
+
+            def close(self) -> None:
+                calls.append(("close",))
+
+        return Fake  # type: ignore[return-value]
+
+    @staticmethod
+    def vector(*entries: object) -> bytes:
+        payload = {
+            "status": "success",
+            "data": {"resultType": "vector", "result": list(entries)},
+        }
+        return json.dumps(payload).encode("utf-8")
+
+    @staticmethod
+    def entry(host: str, value: object) -> dict[str, object]:
+        return {"metric": {"job": "node", "host": host}, "value": [1700000000, value]}
+
+    def words(
+        self,
+        body: bytes = b"",
+        status: int = 200,
+        raises: type[BaseException] | None = None,
+    ) -> dict[str, str]:
+        return look._tenant_scrape_up(self.factory(status=status, body=body, raises=raises))
+
+    def test_all_three_up_prints_up_for_each(self) -> None:
+        body = self.vector(
+            self.entry("db-t1", "1"), self.entry("app-t1", "1"), self.entry("edge-t", "1")
+        )
+        self.assertEqual(self.words(body), {"db-t1": "up", "app-t1": "up", "edge-t": "up"})
+
+    def test_one_down_is_down_and_the_others_stand(self) -> None:
+        body = self.vector(
+            self.entry("db-t1", "1"), self.entry("app-t1", "0"), self.entry("edge-t", "1")
+        )
+        self.assertEqual(self.words(body), {"db-t1": "up", "app-t1": "down", "edge-t": "up"})
+
+    def test_a_host_with_no_series_is_absent(self) -> None:
+        self.assertEqual(
+            self.words(self.vector(self.entry("db-t1", "1"))),
+            {"db-t1": "up", "app-t1": "absent", "edge-t": "absent"},
+        )
+
+    def test_a_refused_connection_is_refused_for_every_host(self) -> None:
+        self.assertEqual(
+            self.words(raises=ConnectionRefusedError),
+            {"db-t1": "refused", "app-t1": "refused", "edge-t": "refused"},
+        )
+
+    def test_a_timeout_is_timeout_for_every_host(self) -> None:
+        self.assertEqual(
+            self.words(raises=TimeoutError),
+            {"db-t1": "timeout", "app-t1": "timeout", "edge-t": "timeout"},
+        )
+
+    def test_a_status_other_than_200_is_error_for_every_host(self) -> None:
+        body = self.vector(
+            self.entry("db-t1", "1"), self.entry("app-t1", "1"), self.entry("edge-t", "1")
+        )
+        self.assertEqual(
+            self.words(body, status=503),
+            {"db-t1": "error", "app-t1": "error", "edge-t": "error"},
+        )
+
+    def test_a_body_that_is_not_json_is_error_for_every_host(self) -> None:
+        self.assertEqual(
+            self.words(b"<html>not json</html>"),
+            {"db-t1": "error", "app-t1": "error", "edge-t": "error"},
+        )
+
+    def test_a_body_nested_too_deeply_to_parse_is_error_for_every_host(self) -> None:
+        deep = b"[" * 30_000 + b"]" * 30_000  # under the body limit, past the parser's depth
+        self.assertEqual(
+            self.words(deep),
+            {"db-t1": "error", "app-t1": "error", "edge-t": "error"},
+        )
+
+    def test_a_body_over_the_limit_is_error_for_every_host(self) -> None:
+        over = self.vector(self.entry("db-t1", "1")) + b" " * look.TENANT_SCRAPE_BODY_LIMIT
+        self.assertEqual(
+            self.words(over),
+            {"db-t1": "error", "app-t1": "error", "edge-t": "error"},
+        )
+
+    def test_a_host_seen_twice_is_error_and_the_others_stand(self) -> None:
+        body = self.vector(
+            self.entry("app-t1", "1"),
+            self.entry("app-t1", "1"),
+            self.entry("db-t1", "1"),
+        )
+        self.assertEqual(self.words(body), {"db-t1": "up", "app-t1": "error", "edge-t": "absent"})
+
+    def test_a_value_other_than_0_or_1_is_error_for_that_host_only(self) -> None:
+        body = self.vector(self.entry("app-t1", "2"), self.entry("db-t1", "1"))
+        self.assertEqual(self.words(body), {"db-t1": "up", "app-t1": "error", "edge-t": "absent"})
+        self.assertEqual(
+            self.words(self.vector(self.entry("edge-t", 1))),
+            {"db-t1": "absent", "app-t1": "absent", "edge-t": "error"},
+        )
+
+    def test_an_unknown_host_name_never_reaches_the_output(self) -> None:
+        body = self.vector(self.entry("planted-tenant-name", "1"), self.entry("db-t1", "1"))
+        self.assertEqual(self.words(body), {"db-t1": "up", "app-t1": "absent", "edge-t": "absent"})
+
+        words_seen = look._tenant_scrape_up(self.factory(body=body))
+
+        class Answer(HostileFiles):
+            def tenant_scrape_up(self) -> look.Raw:
+                return look.Raw(0, tuple(f"{host} {word}" for host, word in words_seen.items()))
+
+        out = look.run_check("etc-branchleft", hostile_runner, Answer())
+        self.assertNotIn("planted-tenant-name", out)
+
+    def test_the_request_is_one_get_of_the_fixed_path_on_the_loopback_port(self) -> None:
+        self.words(body=self.vector(self.entry("db-t1", "1")))
+        self.assertEqual(self.calls[0], ("init", "127.0.0.1", 9090, look.PROBE_SECONDS))
+        self.assertEqual(self.calls[1], ("request", "GET", look.TENANT_SCRAPE_QUERY_PATH, (), ()))
+        self.assertEqual(self.calls[-1], ("close",))
+
+    def test_the_fixed_path_is_the_query_percent_encoded(self) -> None:
+        self.assertEqual(
+            look.TENANT_SCRAPE_QUERY_PATH,
+            "/api/v1/query?query=" + urllib.parse.quote(look.TENANT_SCRAPE_QUERY, safe=""),
+        )
+        self.assertEqual(
+            look.TENANT_SCRAPE_QUERY,
+            'up{job="node",host=~"db-t1|app-t1|edge-t"}',
+        )
+
+    def test_the_job_hosts_address_and_port_are_held_to_the_prometheus_files(self) -> None:
+        config = yaml.safe_load(PROMETHEUS_CONFIG.read_text(encoding="utf-8"))
+        (node,) = [job for job in config["scrape_configs"] if job["job_name"] == "node"]
+        self.assertEqual(look.TENANT_SCRAPE_JOB, "node")
+        labelled = {
+            target["labels"]["host"]
+            for target in node["static_configs"]
+            if target["labels"].get("expected_up") == "false"
+        }
+        self.assertEqual(labelled, {host for host, _field in look.TENANT_SCRAPE_HOSTS})
+        self.assertEqual(
+            look.TENANT_SCRAPE_QUERY,
+            f'up{{job="{look.TENANT_SCRAPE_JOB}",host=~"'
+            + "|".join(host for host, _field in look.TENANT_SCRAPE_HOSTS)
+            + '"}',
+        )
+        self.assertIn(
+            f"'{look.TENANT_SCRAPE_ADDRESS}:{look.TENANT_SCRAPE_PORT}:9090'",
+            COMPOSE.read_text(encoding="utf-8"),
+        )
+        self.assertEqual(look.TENANT_SCRAPE_PORT, 9090)
+        self.assertEqual(look.TENANT_SCRAPE_ADDRESS, "127.0.0.1")
+
+    def test_each_field_is_one_word_of_the_allowed_set(self) -> None:
+        for _host, field in look.TENANT_SCRAPE_HOSTS:
+            pattern = look._TENANT_SCRAPE_UP_SCHEMA[f"tenant_scrape_up_{field}"]
+            for word in look.TENANT_SCRAPE_WORDS:
+                self.assertIsNotNone(pattern.fullmatch(word))
+            self.assertIsNone(pattern.fullmatch("200"))
+
+
+EDGE_REF = f"branchleft-demo-edge@sha256:{'e' * 64}"
+EDGE_OTHER = f"branchleft-demo-edge@sha256:{'f' * 64}"
+
+
+def _edge_word(
+    code: int, text: str, reference: str = EDGE_REF, recorder: Recorder | None = None
+) -> tuple[str, str]:
+    """The printed `demo_edge_image` word and the whole output, for one pinned reference."""
+
+    def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        if recorder is not None:
+            recorder(argv, timeout)
+        if tuple(argv[1:3]) == ("image", "inspect") and argv[-1] == EDGE_REF:
+            return code, text
+        return hostile_runner(argv, timeout)
+
+    with mock.patch.object(look, "DEMO_EDGE_IMAGE", reference):
+        text_out = _look("image-digests", runner=runner)
+    return dict(allowed_lines("image-digests", text_out))["demo_edge_image"], text_out
+
+
+class DemoEdgeImageWordTests(unittest.TestCase):
+    """`demo_edge_image`: one word, from the role's own check asked of Docker; never `absent` on a
+    failure, and never the reference itself."""
+
+    def test_present_when_docker_lists_the_pinned_reference(self) -> None:
+        word, _ = _edge_word(0, json.dumps([EDGE_REF]) + "\n")
+        self.assertEqual(word, "present")
+
+    def test_absent_when_docker_lists_only_another_digest(self) -> None:
+        word, _ = _edge_word(0, json.dumps([EDGE_OTHER]) + "\n")
+        self.assertEqual(word, "absent")
+
+    def test_absent_when_docker_says_no_such_image(self) -> None:
+        word, _ = _edge_word(1, f"Error: No such image: {EDGE_REF}\n")
+        self.assertEqual(word, "absent")
+
+    def test_a_docker_failure_is_unknown_never_absent(self) -> None:
+        for text in ("", "Cannot connect to the Docker daemon. Is the docker daemon running?\n"):
+            word, _ = _edge_word(1, text)
+            self.assertEqual(word, "unknown")
+
+    def test_a_time_out_or_a_missing_program_is_unknown(self) -> None:
+        for code in (124, 127):
+            word, _ = _edge_word(code, "")
+            self.assertEqual(word, "unknown")
+
+    def test_an_answer_the_check_cannot_read_is_unknown(self) -> None:
+        for text in ("not json\n", "null\n", '{"a": 1}\n', "[1, 2]\n"):
+            word, _ = _edge_word(0, text)
+            self.assertEqual(word, "unknown")
+
+    def test_no_pin_is_unknown_and_asks_docker_nothing(self) -> None:
+        recorder = Recorder()
+        word, _ = _edge_word(0, "", reference="", recorder=recorder)
+        self.assertEqual(word, "unknown")
+        asked = [call for call in recorder.calls if "{{json .RepoDigests}}" in call]
+        self.assertEqual(asked, [])
+
+    def test_docker_is_asked_with_the_roles_exact_command_and_reference(self) -> None:
+        recorder = Recorder()
+        _edge_word(0, json.dumps([EDGE_REF]) + "\n", recorder=recorder)
+        self.assertIn(
+            (look.DOCKER, "image", "inspect", "--format", "{{json .RepoDigests}}", EDGE_REF),
+            recorder.calls,
+        )
+
+    def test_the_reference_is_never_printed(self) -> None:
+        _, text_out = _edge_word(0, json.dumps([EDGE_REF]) + "\n")
+        self.assertNotIn(EDGE_REF, text_out)
+        self.assertNotIn("branchleft-demo-edge", text_out)
+        self.assertEqual(text_out.count("demo_edge_image: "), 1)
+        self.assertNotIn("demo_gate_image", text_out)
+
+    def test_the_constant_is_the_roles_pin(self) -> None:
+        role = (
+            Path(__file__).resolve().parents[1] / "roles" / "demo1_edge" / "defaults" / "main.yml"
+        )
+        pin = yaml.safe_load(role.read_text())["demo1_edge_image"]
+        self.assertEqual(look.DEMO_EDGE_IMAGE, pin)
+
+
+class ControllerReleaseTests(unittest.TestCase):
+    """The controller check prints the digest of the release its current link points at, as
+    `sha256:` and 12 hex digits, or one word for why not. No path is printed."""
+
+    SHA = "a" * 63 + "b"
+
+    def run_with(self, build: Callable[[Path], None]) -> dict[str, str]:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            releases = base / "releases"
+            releases.mkdir()
+            build(base)
+            with (
+                mock.patch.object(look, "CONTROLLER_CURRENT_LINK", str(base / "current")),
+                mock.patch.object(look, "CONTROLLER_RELEASES_DIR", str(releases)),
+            ):
+                text = look.run_check("controller-release", hostile_runner, look.Files())
+        return dict(allowed_lines("controller-release", text))
+
+    def test_a_current_link_to_a_release_prints_its_digest_in_twelve_hex_digits(self) -> None:
+        def build(base: Path) -> None:
+            (base / "releases" / self.SHA).mkdir()
+            (base / "current").symlink_to(base / "releases" / self.SHA)
+
+        got = self.run_with(build)
+        self.assertEqual(got, {"controller_release": f"sha256:{self.SHA[:12]}"})
+
+    def test_an_absent_link_says_absent(self) -> None:
+        self.assertEqual(self.run_with(lambda base: None), {"controller_release": "absent"})
+
+    def test_a_current_that_is_a_directory_not_a_link_says_not_a_link(self) -> None:
+        def build(base: Path) -> None:
+            (base / "current").mkdir()
+
+        self.assertEqual(self.run_with(build), {"controller_release": "not-a-link"})
+
+    def test_a_link_outside_the_releases_directory_or_not_a_digest_is_malformed(self) -> None:
+        def outside(base: Path) -> None:
+            (base / "elsewhere").mkdir()
+            (base / "current").symlink_to(base / "elsewhere")
+
+        def not_digest(base: Path) -> None:
+            (base / "releases" / "latest").mkdir()
+            (base / "current").symlink_to(base / "releases" / "latest")
+
+        self.assertEqual(self.run_with(outside), {"controller_release": "malformed"})
+        self.assertEqual(self.run_with(not_digest), {"controller_release": "malformed"})
+
+    def test_the_check_is_in_the_workflow_menu(self) -> None:
+        self.assertIn("controller-release", look.CHECKS)
+        workflow = (ROOT / ".github/workflows/host-look.yml").read_text(encoding="utf-8")
+        self.assertIn("          - controller-release\n", workflow)

@@ -1,0 +1,22 @@
+---
+# Internal to the role. Reads the role's own copy of the Compose file and holds it to the
+# sha256 in vars/main.yml. Nothing is written here, so this runs in check mode as well.
+- name: Hash the vendored Compose file where the role runs
+  ansible.builtin.stat:
+    path: '{{ tenant_mail_spool_vendored_root }}/{{ tenant_mail_spool_compose_src }}'
+    follow: false
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  register: tenant_mail_spool_vendored
+
+- name: Refuse a vendored Compose file that is missing or does not have its pinned sha256
+  ansible.builtin.assert:
+    that:
+      - tenant_mail_spool_vendored.stat.exists
+      - tenant_mail_spool_vendored.stat.isreg
+      - tenant_mail_spool_vendored.stat.checksum == tenant_mail_spool_compose_sha256
+    quiet: true
+    fail_msg: >-
+      {{ tenant_mail_spool_compose_src }} in the role's files/ghost-platform is missing or does not
+      match its pin. Nothing has been written to the host.

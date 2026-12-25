@@ -95,16 +95,18 @@ control_plane_db_migrator_login: portal_migrator_login
 #
 # The documents reader's credential is the exception: the provisioning service's documents gate reads it by
 # file, through a compose secret, as the applications image's user, so it is root:1000 0640 like the
-# console's and portal's URL files. Its login can read two tables and nothing else.
+# console's and portal's URL files. Its login can read two tables and nothing else. The account maker's
+# credential is the same kind: its program reads it by file as the applications image's user, root:1000 0640.
 #
 # reissue_without_file: a login that exists with no credential file is given a new password and the file
 # (control_plane_db_new_login). Only for a login that only this step makes, so a login with no file is one an
-# older image made with a password no one holds: the prospect login and the documents reader. The provisioner
-# login is not in this set: a full provision creates it with the password the owner placed and saved in the
+# older image made with a password no one holds: the prospect login, the documents reader and the account
+# maker. The provisioner login is not in this set: a full provision creates it with the password the owner placed and saved in the
 # password manager and writes no URL file for it, so an existing provisioner login with no file is one the owner
 # holds, and a new password would take that copy from them.
 control_plane_db_prospect_login: portal_prospect_login
 control_plane_db_documents_reader_login: portal_documents_reader_login
+control_plane_db_account_maker_login: portal_account_maker_login
 # The prospect login's credential is the one this role keeps that a container reads: the front door
 # (control-plane compose service `frontdoor`) mounts it as a secret and its user, the image's user, reads it
 # through the group, as it reads the console's connection file. The module makes it root:root 0600; the plain
@@ -134,6 +136,43 @@ control_plane_db_new_logins:
     staged: '{{ control_plane_db_input_dir }}/documents-reader-new-password'
     env: PORTAL_DOCUMENTS_READER_PASSWORD_FILE
     reissue_without_file: true
+  - login: '{{ control_plane_db_account_maker_login }}'
+    credential: '{{ control_plane_db_config_dir }}/account-maker-database-url'
+    credential_group: '{{ control_plane_db_input_gid }}'
+    credential_mode: '{{ control_plane_db_input_mode }}'
+    staged_name: account-maker-new-password
+    staged: '{{ control_plane_db_input_dir }}/account-maker-new-password'
+    env: PORTAL_ACCOUNT_MAKER_PASSWORD_FILE
+    reissue_without_file: true
+# ----- The provisioning controller's own login, off until the switch below is true -----
+# The one switch for the controller's reach into the portal database. It is read by three roles in this
+# order on ops1: this role (the login and its credential), then control_plane (the socket the database
+# listens on, the access rule and the compose file that mounts it), then provisioning_controller_host
+# (the controller's configuration and the credential it is handed). The later two read this name and no
+# other, with `default(false)`, so the switch lives here alone and a host with no such role sees it off.
+# test_controller_switch.py holds the three together. Off, none of the three renders a byte of this.
+# It is a constant, not an input: turning it on is a change to this file, and the portal image that
+# carries the controller's tables (the manifest names the login, and the role it joins) must be the one the
+# stack runs first, or the login is not created and the controller cannot connect.
+control_plane_db_controller_enabled: false
+control_plane_db_controller_login: portal_controller_login
+# The controller reads a bare password from a file, not a connection URL, and its login has one such
+# file: root:root 0600 here. The controller's unit hands the account a private copy of it for each run
+# (systemd's LoadCredential), the way it hands the ssh key, so the file itself is never readable by the account.
+control_plane_db_controller_credential_file: '{{ control_plane_db_config_dir }}/controller-password'
+control_plane_db_controller_logins:
+  - login: '{{ control_plane_db_controller_login }}'
+    credential: '{{ control_plane_db_controller_credential_file }}'
+    credential_format: password
+    staged_name: controller-new-password
+    staged: '{{ control_plane_db_input_dir }}/controller-new-password'
+    env: PORTAL_CONTROLLER_PASSWORD_FILE
+    # A login of this name that exists with no credential file is one the image made with a password no
+    # one holds: nothing else connects as it.
+    reissue_without_file: true
+# What the delivery asks the image to keep: the four always, and the controller's when the switch is on.
+control_plane_db_principal_logins: >-
+  {{ control_plane_db_new_logins + (control_plane_db_controller_logins if (control_plane_db_controller_enabled | ansible.builtin.bool) else []) }}
 control_plane_db_database_host: db
 control_plane_db_database_name: portal
 
@@ -174,14 +213,15 @@ control_plane_db_hba_logins:
   - '{{ control_plane_db_migrator_login }}'
   - '{{ control_plane_db_documents_reader_login }}'
   - '{{ control_plane_db_prospect_login }}'
+  - '{{ control_plane_db_account_maker_login }}'
 # The logins the delivery's own migration needs the running rules to admit (_deliver.yml): the four it
 # has always checked. The delivery runs before the control_plane role, which is what delivers a changed
 # pg_hba.conf, so a login whose rule is newly added to the file cannot be in the host's copy yet, and
 # checking it here would refuse every apply that carries both the new rule and an image to migrate. The
-# documents reader and the prospect login are left out because nothing the delivery runs connects as them:
-# the principals mode creates the documents reader as the administrator and only observes that no portal
-# login gets into another database. The services that connect as them start after the control_plane role
-# has delivered the file. The provision step still checks all six (control_plane_db_hba_logins above).
+# documents reader, the prospect and the account maker logins are left out because nothing the delivery
+# runs connects as them: the principals mode creates them as the administrator and only observes that no
+# portal login gets into another database. What connects as them starts after the control_plane role
+# has delivered the file. The provision step still checks all seven (control_plane_db_hba_logins above).
 control_plane_db_hba_delivery_logins:
   - '{{ control_plane_db_tenant_login }}'
   - '{{ control_plane_db_owner_login }}'

@@ -21,11 +21,13 @@ control_plane_allow_unhealthy_nextcloud: false
 # (control_plane_db_identity_hostnames) the reconciler is configured with.
 control_plane_identity_enabled: false
 
-# Whether the image the stack runs has the reconciler's --check (ghost-platform services/identity). Off, a
-# plan says the reconciler would run and runs nothing. On, a plan runs the read-only check instead, and
-# drift fails the plan. Set only with the pin that has --check (shared-infra#1515); it changes nothing
-# until control_plane_identity_enabled is also set.
-control_plane_identity_check_supported: false
+# Whether a plan runs the reconciler's read-only --check and prints what differs in the sign-in service, and
+# whether an apply with the reconciler off runs it and leaves the kinds it named for host-look.
+# On exactly while control_plane_identity_enabled is off, so the list can be read before the reconciler is
+# first run; it then never fails the plan and records no problem. With the reconciler on, the default is a
+# plan that runs nothing: with both on, a plan that finds an object to create is refused, so the apply
+# that would create it could never start. An image that lacks --check refuses the flag and reads nothing.
+control_plane_identity_check_supported: '{{ not (control_plane_identity_enabled | ansible.builtin.bool) }}'
 
 # Approval signing. Off unless the owner sets it for ops1. On, the role makes one
 # ed25519 key on the host, once, mounts it read-only into the provisioning service, and publishes its
@@ -35,3 +37,18 @@ control_plane_identity_check_supported: false
 control_plane_approval_signing_enabled: false
 control_plane_approval_signing_key_file: /etc/branchleft/control-plane/approval-signing/key
 control_plane_approval_signing_public_file: /etc/branchleft/approval-signing.pub
+# The demo lifecycle worker's inputs. The broker's address and the image digest are empty until the
+# owner sets them. The owner's address has no default here, because it is a host input (the loader
+# supplies it from the host's private file, and the standard allows no default for one): unset reads
+# as empty. The worker's timer stays off until all three are set and the demo host is named. Everything
+# else the worker needs is read from where this repository already holds it (vars/main.yml, "The demo
+# estate"). The role holds the shapes (vars/main.yml patterns) and refuses a malformed value, naming
+# the input and never its value. The names are the worker's own, as the owner's file spells them, not
+# this role's, so the lint rule that wants the role's prefix is waived on each line.
+demo_lifecycle_broker_url: '' # noqa: var-naming[no-role-prefix]
+demo_lifecycle_image_digest: '' # noqa: var-naming[no-role-prefix]
+# The worker's own request-signing key. On, by the owner's decision: the role makes the key once on the
+# host (its private half never leaves it) and publishes the public half. The demo host accepts the key
+# only once that half is merged into broker_deploy and delivered. Off, the role leaves the key's files
+# as they are, also one it made earlier.
+control_plane_lifecycle_own_key_enabled: true

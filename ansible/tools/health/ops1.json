@@ -27,6 +27,14 @@
     {
       "timer": "branchleft-docker-image-prune.timer",
       "service": "branchleft-docker-image-prune.service"
+    },
+    {
+      "timer": "branchleft-control-plane-backup.timer",
+      "service": "branchleft-control-plane-backup.service"
+    },
+    {
+      "timer": "branchleft-tenant-metrics-reader.timer",
+      "service": "branchleft-tenant-metrics-reader.service"
     }
   ],
   "compose": [

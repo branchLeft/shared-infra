@@ -1,0 +1,13 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    # The hash is the SHA-256 of the public word "test". It stands for the owner's token hash in
+    # this test; no token is written anywhere.
+    - name: Apply the role with the switch on
+      ansible.builtin.include_role:
+        name: branchleft.tenant_mail_spool
+      vars:
+        tenant_mail_spool_enabled: true
+        tenant_mail_spool_drain_token_sha256: 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08

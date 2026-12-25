@@ -1,0 +1,7 @@
+---
+# Constants, not inputs: role variables outrank every value a caller passes, so the
+# directory and the names cannot be moved by an inventory value.
+tunnel_keys_root: /etc/branchleft/tunnel-keys
+# One keypair per name. A name is one short lower-case word; the role refuses any other.
+tunnel_keys_names: [tenants-db]
+tunnel_keys_name_pattern: '^[a-z][a-z0-9-]{0,30}\Z'

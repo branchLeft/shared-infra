@@ -1,0 +1,47 @@
+---
+# The seven-day sweep: a systemd timer that runs the program's own `--sweep`, as root. It is
+# installed only when the owner has turned the send verb on (export_bundler_send_enabled); while the
+# switch is off, the units are removed and nothing runs.
+- name: Install the sweep service and timer while the send verb is on
+  when: export_bundler_send_enabled | bool
+  block:
+    - name: Write the sweep service
+      ansible.builtin.template:
+        src: export-sweep.service.j2
+        dest: '{{ export_bundler_sweep_service_path }}'
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Write the sweep timer
+      ansible.builtin.template:
+        src: export-sweep.timer.j2
+        dest: '{{ export_bundler_sweep_timer_path }}'
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Enable and start the sweep timer
+      ansible.builtin.systemd:
+        name: branchleft-export-sweep.timer
+        daemon_reload: true
+        enabled: true
+        state: started
+
+- name: Remove the sweep units while the send verb is off
+  when: not (export_bundler_send_enabled | bool)
+  block:
+    - name: Stop and disable the sweep timer if it was installed
+      ansible.builtin.systemd:
+        name: branchleft-export-sweep.timer
+        enabled: false
+        state: stopped
+      failed_when: false
+
+    - name: Remove the sweep units
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: absent
+      loop:
+        - '{{ export_bundler_sweep_service_path }}'
+        - '{{ export_bundler_sweep_timer_path }}'

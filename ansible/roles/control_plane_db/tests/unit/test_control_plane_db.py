@@ -435,7 +435,7 @@ class DatabaseRulesTests(unittest.TestCase):
         self.assertIn("control_plane_db_hba_running.rc == 0", text)
         self.assertIn("REFUSED:", text)
 
-    def test_each_of_the_six_logins_is_looked_for_in_the_delivered_file(self) -> None:
+    def test_each_of_the_seven_logins_is_looked_for_in_the_delivered_file(self) -> None:
         checks = [
             t for t in _tasks(ROLE / "tasks" / "_hba.yml") if "accepting rule" in str(t["name"])
         ]
@@ -453,6 +453,7 @@ class DatabaseRulesTests(unittest.TestCase):
                 "{{ control_plane_db_migrator_login }}",
                 "{{ control_plane_db_documents_reader_login }}",
                 "{{ control_plane_db_prospect_login }}",
+                "{{ control_plane_db_account_maker_login }}",
             ],
         )
         constants = _vars()
@@ -460,7 +461,7 @@ class DatabaseRulesTests(unittest.TestCase):
             constants["control_plane_db_provisioner_login"], "portal_provisioner_login"
         )
 
-    def test_provision_requires_all_six_logins_and_the_delivery_the_four_it_connects_as(
+    def test_provision_requires_all_seven_logins_and_the_delivery_the_four_it_connects_as(
         self,
     ) -> None:
         """The delivery runs before the role that delivers a changed file, so a rule added in the
@@ -488,10 +489,11 @@ class DatabaseRulesTests(unittest.TestCase):
     def test_the_delivery_check_keeps_the_migration_login_and_the_ones_it_had(self) -> None:
         constants = _vars()
         delivery = set(cast(list[str], constants["control_plane_db_hba_delivery_logins"]))
-        all_five = set(cast(list[str], constants["control_plane_db_hba_logins"]))
-        self.assertLess(delivery, all_five)
+        all_seven = set(cast(list[str], constants["control_plane_db_hba_logins"]))
+        self.assertLess(delivery, all_seven)
         self.assertIn("{{ control_plane_db_migrator_login }}", delivery)
         self.assertNotIn("{{ control_plane_db_documents_reader_login }}", delivery)
+        self.assertNotIn("{{ control_plane_db_account_maker_login }}", delivery)
 
     def test_the_delivered_path_is_the_one_the_control_plane_role_delivers_to(self) -> None:
         control_plane = cast(
@@ -1268,7 +1270,7 @@ class PrincipalsTests(unittest.TestCase):
         self.assertEqual([names.index(n) for n in order], sorted(names.index(n) for n in order))
         task = self._task(order[0])
         module = cast(dict[str, str], task["control_plane_db_new_login"])
-        self.assertEqual(task["loop"], "{{ control_plane_db_new_logins }}")
+        self.assertEqual(task["loop"], "{{ control_plane_db_principal_logins }}")
         self.assertEqual(task["no_log"], True)
         self.assertEqual(task["failed_when"], False)
         # The credential is root-only unless the login's entry names a group and mode, and the
@@ -1283,7 +1285,7 @@ class PrincipalsTests(unittest.TestCase):
         )
         logins = cast(list[dict[str, str]], _vars()["control_plane_db_new_logins"])
         for entry in logins:
-            if "documents_reader" in entry["login"]:
+            if "documents_reader" in entry["login"] or "account_maker" in entry["login"]:
                 continue
             self.assertNotIn("credential_group", entry, entry["login"])
             self.assertNotIn("credential_mode", entry, entry["login"])
@@ -1300,8 +1302,9 @@ class PrincipalsTests(unittest.TestCase):
         self.assertIn("staged_name: provisioner-new-password", variables)
         self.assertIn("staged_name: prospect-new-password", variables)
         self.assertIn("staged_name: documents-reader-new-password", variables)
+        self.assertIn("staged_name: account-maker-new-password", variables)
 
-    def test_the_documents_reader_credential_is_the_one_login_the_image_user_can_read_by_file(
+    def test_the_image_user_can_read_the_documents_reader_credential_by_file(
         self,
     ) -> None:
         logins = cast(list[dict[str, str]], _vars()["control_plane_db_new_logins"])
@@ -1318,6 +1321,27 @@ class PrincipalsTests(unittest.TestCase):
         self.assertEqual(entry["credential_mode"], "{{ control_plane_db_input_mode }}")
         self.assertEqual(
             _vars()["control_plane_db_documents_reader_login"], "portal_documents_reader_login"
+        )
+
+    def test_the_image_user_can_read_the_account_maker_credential_by_file(
+        self,
+    ) -> None:
+        logins = cast(list[dict[str, str]], _vars()["control_plane_db_new_logins"])
+        maker = [e for e in logins if "account_maker" in e["login"]]
+        self.assertEqual(len(maker), 1)
+        entry = maker[0]
+        self.assertEqual(entry["login"], "{{ control_plane_db_account_maker_login }}")
+        self.assertEqual(
+            entry["credential"], "{{ control_plane_db_config_dir }}/account-maker-database-url"
+        )
+        self.assertEqual(entry["env"], "PORTAL_ACCOUNT_MAKER_PASSWORD_FILE")
+        # The program reads it by file as the image user, through the group, as the documents
+        # reader's is read.
+        self.assertEqual(entry["credential_group"], "{{ control_plane_db_input_gid }}")
+        self.assertEqual(entry["credential_mode"], "{{ control_plane_db_input_mode }}")
+        self.assertIs(entry["reissue_without_file"], True)
+        self.assertEqual(
+            _vars()["control_plane_db_account_maker_login"], "portal_account_maker_login"
         )
 
     def test_only_the_logins_nothing_holds_the_password_of_are_reissued_when_their_file_is_absent(
@@ -1339,6 +1363,7 @@ class PrincipalsTests(unittest.TestCase):
         self.assertEqual(
             reissued,
             [
+                "{{ control_plane_db_account_maker_login }}",
                 "{{ control_plane_db_documents_reader_login }}",
                 "{{ control_plane_db_prospect_login }}",
             ],
@@ -1421,7 +1446,7 @@ class PrincipalsTests(unittest.TestCase):
         deliver = _text("_deliver.yml")
         cleanup = deliver.index("Remove the staged passwords of the logins")
         self.assertGreater(cleanup, deliver.index("always:"))
-        self.assertIn("loop: '{{ control_plane_db_new_logins }}'", deliver[cleanup:])
+        self.assertIn("loop: '{{ control_plane_db_principal_logins }}'", deliver[cleanup:])
 
     def test_the_program_runs_with_the_mode_flag_and_the_same_limits_as_every_container(
         self,
@@ -1630,3 +1655,18 @@ class LookLoginGateTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ControllerSwitchTests(unittest.TestCase):
+    """The controller's login is kept only while its one switch is on, and the switch is off."""
+
+    def test_the_switch_is_a_constant_and_off(self) -> None:
+        self.assertIs(False, _vars()["control_plane_db_controller_enabled"])
+        defaults = (ROLE / "defaults" / "main.yml").read_text(encoding="utf-8")
+        self.assertNotIn("control_plane_db_controller_enabled", defaults)
+
+    def test_the_logins_kept_are_the_four_unless_the_switch_is_on(self) -> None:
+        text = str(_vars()["control_plane_db_principal_logins"])
+        self.assertIn("control_plane_db_controller_logins if", text)
+        self.assertIn("control_plane_db_controller_enabled | ansible.builtin.bool) else []", text)
+        self.assertEqual(4, len(cast(list[object], _vars()["control_plane_db_new_logins"])))

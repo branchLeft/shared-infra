@@ -39,8 +39,9 @@ argument_specs:
         description: >-
           The hosts whose mail spool the collector drains. The role writes one descriptor file for
           each entry into the descriptor directory and removes every other .json file there, so the
-          list is the drain list. Each entry holds exactly the three public keys below and nothing
-          else; a descriptor never carries a secret. A demo host needs the demo mail domain to be
+          list is the drain list. Each entry holds the three public keys below, and a tenant entry
+          also holds identity; nothing else. A descriptor never carries a secret, and never a parent
+          domain, which the role holds as a constant. A demo host needs the demo mail domain to be
           set, or the run stops.
         options:
           slug:
@@ -58,6 +59,14 @@ argument_specs:
             type: str
             required: true
             description: The private IPv4 address the collector dials to reach the host's drain surface.
+          identity:
+            type: str
+            required: false
+            choices:
+              - sites
+            description: >-
+              Required on a tenant host, which serves many sites under one parent domain, and
+              refused on a demo host. The only value is sites.
       mail_collector_smtp_port:
         type: int
         default: 587

@@ -188,6 +188,7 @@ control_plane_image_pattern: '\A[a-z0-9][^\s@]*@sha256:[0-9a-f]{64}\Z'
 control_plane_stack_files:
   - compose.yml
   - compose.init.yml
+  - placement/estate.json
   - postgres/pg_hba.conf
 
 # The database's access rules, as a path below the project directory. The role delivers them
@@ -204,13 +205,37 @@ control_plane_stack_files_in_block:
 # them before it copies. The database's access rules sit alone in `postgres`, because the
 # compose file mounts that whole directory into the db container (and not the single file:
 # a delivered file replaces the old one by rename, which a single-file bind mount does not
-# follow), so the container sees that one file and nothing else of the stack.
+# follow), so the container sees that one file and nothing else of the stack. The console's
+# placement settings sit alone in `placement` for the same reason.
 control_plane_stack_dirs:
+  - placement
   - postgres
 
 # Where the access rules were before they moved into `postgres`. The role removes this
 # file once the stack runs on the new mount, so nobody edits a copy that governs nothing.
 control_plane_legacy_hba_file: '{{ control_plane_project_dir }}/pg_hba.conf'
+
+# ----- The provisioning controller's reach into the portal database, off until the switch is true -----
+# The switch is control_plane_db_controller_enabled (roles/control_plane_db/vars/main.yml), the one
+# home, read here with default(false) because the role that holds it runs earlier on ops1 and a role
+# imports no role (ANS-12). Off, none of what follows is delivered or made: the access rules are the
+# stack's own file, no override file is delivered, and no directory is made.
+control_plane_controller_socket_enabled: '{{ control_plane_db_controller_enabled | default(false) | ansible.builtin.bool }}'
+# The host's end of the socket. A directory of its own, so that closing it closes nothing else. The
+# database image's user (postgres:17-alpine, uid 70) owns it, because the server makes the socket in it, and
+# the controller's group may open it and nobody else: mode 0710 (search, no listing, for the group).
+control_plane_controller_socket_dir: /var/lib/branchleft/control-plane-db-socket
+control_plane_controller_socket_owner: '70'
+control_plane_controller_socket_group: provisioning-controller
+control_plane_controller_socket_dir_mode: '0710'
+# The access rules the database reads, and the file the database's compose project merges. The
+# rules differ from the stack's own by the one rule for the controller's login; a test holds that.
+# The stack's own rules unless the switch is on, when the task below the group check sets the
+# variable to the second path (a plain value here, so the plan-diff scan's test can read the file).
+control_plane_hba_source: stack/postgres/pg_hba.conf
+control_plane_hba_source_controller: stack/controller/postgres/pg_hba.conf
+control_plane_controller_override_source: stack/controller/compose.override.yml
+control_plane_controller_override_file: '{{ control_plane_project_dir }}/compose.override.yml'
 
 # The database container, as Compose names it: the project, the service and the replica
 # number. A unit test pins it to the project name in compose.yml. The role reloads the
@@ -231,13 +256,15 @@ control_plane_stack_files_hidden:
   - compose.yml
   - compose.init.yml
 
-# The copies this run kept of the files it replaced (the compose files and the interpolation file),
+# The copies this run kept of the files it replaced (the compose files, the placement settings and
+# the interpolation file),
 # each with its path and its copy. A file that was not replaced has no copy and is not listed, and
 # nothing is listed on a first deploy, in check mode or when a second apply changes nothing. The
-# registers are the two delivery tasks'; the loops of the block and its rescue read this list.
+# registers are the delivery tasks'; the loops of the block and its rescue read this list.
 control_plane_kept_stack_copies: >-
   {{ ((control_plane_compose_delivery | default({})).results | default([])
-      + [control_plane_env_delivery | default({})])
+      + (control_plane_other_delivery | default({})).results | default([])
+      + [control_plane_env_delivery | default({}), control_plane_override_delivery | default({})])
      | selectattr('backup_file', 'defined') | list }}
 
 # True unless the deploy wrapper ran and exited 0: the start did not go through. The rescue puts the
@@ -314,6 +341,245 @@ control_plane_registry_docker_config: /etc/branchleft/registry/docker
 control_plane_journey_dir: /var/lib/branchleft/control-plane/journey
 control_plane_journey_sink_token_file: '{{ control_plane_journey_dir }}/mail-sink-token'
 control_plane_journey_sink_token_wanted: '{{ (control_plane_db_identity_journey_user | default(none)) is not none }}'
+
+# ----- The demo lifecycle worker (this host's side) -----
+# Constants, not inputs, like the reader's above. The unit files in files/ restate each of them (a
+# unit is a static file, never templated), and tests/unit/test_demo_lifecycle_worker.py holds the
+# two equal.
+#
+# The worker's account is a system account with no login shell and no home. Its primary group is the
+# sink group, which it shares with the reader for the sink directory and for nothing else: every file
+# the worker needs for itself is owned by its own uid, so no file is made readable to the group.
+control_plane_lifecycle_account:
+  name: demo-lifecycle
+  uid: 10102
+control_plane_lifecycle_principals:
+  - database: passwd
+    name: demo-lifecycle
+    id: 10102
+
+# The worker's directories and files. The signing key is made in the configuration directory by this
+# role, once, while control_plane_lifecycle_own_key_enabled is on; its bytes are never changed. The
+# estate file and the environment file are this role's, and the two secret copies below are this
+# role's too.
+control_plane_lifecycle_config_dir: /etc/branchleft/demo-lifecycle
+control_plane_lifecycle_env_file: '{{ control_plane_lifecycle_config_dir }}/lifecycle.env'
+control_plane_lifecycle_estate_file: '{{ control_plane_lifecycle_config_dir }}/estate.json'
+control_plane_lifecycle_signing_key_file: '{{ control_plane_lifecycle_config_dir }}/broker-signing-key'
+control_plane_lifecycle_database_url_file: '{{ control_plane_lifecycle_config_dir }}/database-url'
+control_plane_lifecycle_smtp_password_file: '{{ control_plane_lifecycle_config_dir }}/smtp-password'
+# The public half of the worker's request-signing key, published for the demo host. Public by design.
+control_plane_lifecycle_request_public_file: /etc/branchleft/broker-request-key.pub
+# The owner's address may arrive sealed: a root-only, one-line file made by the host_age_identity role
+# earlier in the same play. It is always read, for the trial mail list; as the worker's copy address it
+# is used only when the host's inputs give none (tasks/main.yml).
+control_plane_lifecycle_sealed_owner_email_file: /etc/branchleft/sealed/demo-lifecycle-owner-email
+# The mail login's password: the mail collector's own, opened from its sealed file by the
+# host_age_identity role earlier in the same play. The mail server lets that account send as any
+# name of the domains it carries mail for, so the reader sees hello@ and never the login, and this
+# password must stay as well guarded as the collector's own copy. The portal's own mail password file
+# is not used here and stays as it is: a value in it turns the portal's support pages on.
+control_plane_lifecycle_sealed_smtp_password_file: /etc/branchleft/sealed/collector-smtp-password
+control_plane_lifecycle_state_dir: /var/lib/branchleft/demo-lifecycle
+control_plane_lifecycle_state_dir_mode: '0755'
+
+# The two secrets the worker reads are copied for it. The originals are root-only and stay so (the
+# database role holds the address file at root:root 0600 and never mounts it, and the sealed value
+# is opened at root:root 0600). The worker runs as its own uid, which can read neither, so each
+# gets a second copy, owned by that uid at mode 0400, in the configuration directory (root:root
+# 0700, so only root can enter it and a new copy is never readable by another account). A deliberate
+# second copy of an insert-only provisioning credential and of the collector's mail login, for the one
+# process that uses each. Copied only while
+# the original exists and holds a value, and refreshed whenever the original's content changes.
+control_plane_lifecycle_secret_copies:
+  - name: database login address
+    source: /etc/branchleft/control-plane/provisioner-database-url
+    dest: '{{ control_plane_lifecycle_database_url_file }}'
+  - name: mail login
+    source: '{{ control_plane_lifecycle_sealed_smtp_password_file }}'
+    dest: '{{ control_plane_lifecycle_smtp_password_file }}'
+control_plane_lifecycle_secret_copy_owner: demo-lifecycle
+control_plane_lifecycle_secret_copy_group: root
+control_plane_lifecycle_secret_copy_mode: '0400'
+
+# Every file or directory the worker's pass reads. The timer runs only while every one exists.
+control_plane_lifecycle_required_paths:
+  - '{{ control_plane_lifecycle_signing_key_file }}'
+  - '{{ control_plane_lifecycle_database_url_file }}'
+  - '{{ control_plane_lifecycle_smtp_password_file }}'
+  - '{{ control_plane_lifecycle_estate_file }}'
+  - '{{ control_plane_lifecycle_arrival_list_file }}'
+  - '{{ control_plane_sink_dir }}'
+
+# The three inputs are set together, and the demo host is named in the drain list, or the worker
+# stays off. An empty string or an absent variable is not set. The demo host is read from
+# mail_collector_hosts and is not an input of this role: with none named there is no address to put
+# in a descriptor, and the worker has nothing to start a demo on.
+control_plane_lifecycle_inputs_set: >-
+  {{ (demo_lifecycle_broker_url | default('', true) | string | length) > 0
+     and (control_plane_lifecycle_owner_email | default('', true) | string | length) > 0
+     and (demo_lifecycle_image_digest | default('', true) | string | length) > 0
+     and (control_plane_lifecycle_demo_hosts | length) == 1 }}
+# The one condition the timer is held to. The stat results are those of
+# control_plane_lifecycle_required_paths, in order, taken after this role wrote what it writes.
+control_plane_lifecycle_ready: >-
+  {{ (control_plane_lifecycle_inputs_set | ansible.builtin.bool)
+     and (control_plane_lifecycle_required_stats.results | map(attribute='stat.exists') | select | list | length)
+     == (control_plane_lifecycle_required_paths | length) }}
+
+# What may go into the environment file, which Docker reads as plain lines: no space, quote,
+# backslash, dollar sign or hash, in the whole value. The broker's address is an http address of a
+# private IPv4 address (10/8, 172.16/12 or 192.168/16), a port and a path of plain characters, with no
+# login, query or fragment. It is never a loopback address and never a name: the worker runs in a
+# container, where a loopback address is the container itself, and the tunnel's local end is on the
+# host. An address of the host's own private range is one a container on the stack's network reaches.
+# An address has a plain local part and a dotted host.
+control_plane_lifecycle_broker_url_pattern: >-
+  \Ahttp://(10\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|192\.168\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|172\.(1[6-9]|2[0-9]|3[01])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9]))(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?\Z
+control_plane_lifecycle_owner_email_pattern: '\A[A-Za-z0-9._+-]{1,64}@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+\Z'
+control_plane_lifecycle_image_digest_pattern: '\Asha256:[0-9a-f]{64}\Z'
+# The image reference the estate carries: the host's name for the slot image, then the digest.
+control_plane_lifecycle_estate_image_pattern: '\A[A-Za-z0-9./-]+@sha256:[0-9a-f]{64}\Z'
+
+# ----- The demo estate: what is the same for every demo -----
+# The estate file is built here, and none of its fields is typed for this host. Each one is read
+# from the place this repository already holds it, so a change there reaches the worker at the next
+# apply and the two cannot disagree. The reads are lookups of files in this repository, evaluated
+# only when the worker's files are written. A field that has no such place is a constant below,
+# named with where its value is written, and tests/unit/test_demo_lifecycle_worker.py holds it
+# equal to that place.
+#
+# The zones are the broker's own, from the environment file template the demo host's broker is
+# installed from. The uid and port bases are the demo host's own slot allocation, from the programs
+# the host runs, which the broker refuses a descriptor to disagree with. The image's name is the one
+# the host tags a loaded slot image under. The demo host's address is the one the mail collector
+# dials to drain it. The digest is the one input: the image changes with each release, so it is a
+# pin, like the control plane's own.
+# Each path has a name of its own, set to a literal: ansible/checks/risk_class.py follows such a name, so
+# a change to one of these files counts as a change to this host.
+control_plane_lifecycle_broker_env_path: '{{ role_path }}/../broker_deploy/templates/broker.env.j2'
+control_plane_lifecycle_slot_program_path: '{{ role_path }}/../demo1_build/files/ghost-platform/demo-host/provision/branchleft_slot.py'
+control_plane_lifecycle_router_program_path: '{{ role_path }}/../demo1_build/files/ghost-platform/demo-host/provision/health_router.py'
+control_plane_lifecycle_broker_env_text: >-
+  {{ lookup('ansible.builtin.file', control_plane_lifecycle_broker_env_path) }}
+control_plane_lifecycle_slot_program_text: >-
+  {{ lookup('ansible.builtin.file', control_plane_lifecycle_slot_program_path) }}
+control_plane_lifecycle_router_program_text: >-
+  {{ lookup('ansible.builtin.file', control_plane_lifecycle_router_program_path) }}
+
+# The hosts of kind demo in the collector's drain list. Absent or empty is none.
+control_plane_lifecycle_demo_hosts: >-
+  {{ mail_collector_hosts | default([], true) | selectattr('kind', 'eq', 'demo') | list }}
+
+# The estate, as the worker reads it (DemoEstate in the broker's source). The mail ceilings are the
+# collector's own defaults for a demo, per slot and for the estate, per class and per day
+# (services/mail-collector/README.md, the COLLECTOR_DEMO_* rows, in the platform repository). The
+# data and spool roots and the caps are the posture of the demo that was started by hand first
+# (services/broker/src/slot0Descriptor.ts, in the platform repository): one CPU, a share weight of
+# 512, 256 processes and 4096 open files. There is no limit on members or staff for now.
+control_plane_lifecycle_estate:
+  zones:
+    demoZone: >-
+      {{ control_plane_lifecycle_broker_env_text
+      | ansible.builtin.regex_search('(?m)(?<=^BROKER_DEMO_ZONE=)[A-Za-z0-9.-]+') }}
+    platformZone: >-
+      {{ control_plane_lifecycle_broker_env_text
+      | ansible.builtin.regex_search('(?m)(?<=^BROKER_PLATFORM_ZONE=)[A-Za-z0-9.-]+') }}
+    ownedDomains: >-
+      {{ (control_plane_lifecycle_broker_env_text
+      | ansible.builtin.regex_search('(?m)(?<=^BROKER_OWNED_DOMAINS=)[A-Za-z0-9.,-]+')).split(',') | list }}
+    demoMailDomain: >-
+      {{ control_plane_lifecycle_broker_env_text
+      | ansible.builtin.regex_search('(?m)(?<=^BROKER_DEMO_MAIL_DOMAIN=)[A-Za-z0-9.-]+') }}
+  # No match gives None, which would read as "None@sha256:..."; the default makes it empty, so refused.
+  image: >-
+    {{ (control_plane_lifecycle_slot_program_text
+    | ansible.builtin.regex_search('(?m)(?<=^SLOT_IMAGE_NAME = ")[A-Za-z0-9./-]+')
+    | default('', true))
+    ~ '@' ~ demo_lifecycle_image_digest }}
+  appHostIp: '{{ (control_plane_lifecycle_demo_hosts | first).app_host_ip }}'
+  uidBase: >-
+    {{ control_plane_lifecycle_slot_program_text
+    | ansible.builtin.regex_search('(?m)(?<=^UID_BASE = )[0-9]+') | int }}
+  appPortBase: >-
+    {{ control_plane_lifecycle_router_program_text
+    | ansible.builtin.regex_search('(?m)(?<=^APP_PORT_BASE = )[0-9]+') | int }}
+  healthPortBase: >-
+    {{ control_plane_lifecycle_router_program_text
+    | ansible.builtin.regex_search('(?m)(?<=^HEALTH_PORT_BASE = )[0-9]+') | int }}
+  dataRoot: /data
+  spoolRoot: /var/spool
+  mail:
+    ceiling: 20
+    estateCeiling: 100
+  # A trial has no member or staff cap for now. Null keeps both keys, so a cap is one
+  # changed value later.
+  limits:
+    membersCap: null
+    staffCap: null
+  caps:
+    cpus: '1.0'
+    cpuShares: 512
+    pidsLimit: 256
+    nofile: 4096
+
+# The environment file. No secret: the paths are where the unit mounts each file inside the container,
+# and the values are the inputs. One of them is the owner's own address, so the file is root's alone.
+# Slot 0 is left alone: a demo started by hand runs there, the portal does not know it, and the broker would answer 409.
+# So the worker has five places, while the portal admits six trials at once (SLOT_COUNT): a sixth waits,
+# claimed, until a place is free. The worker's program takes only the numbers 0 to 5.
+control_plane_lifecycle_env_text: |
+  # Written by the control_plane role. Public values only; nothing here is a secret.
+  LIFECYCLE_DATABASE_URL_FILE=/run/lifecycle/database-url
+  LIFECYCLE_BROKER_URL={{ demo_lifecycle_broker_url }}
+  LIFECYCLE_BROKER_KEY_FILE=/run/lifecycle/broker-signing-key
+  LIFECYCLE_ESTATE_FILE=/run/lifecycle/estate.json
+  LIFECYCLE_SINK_DIR=/var/lib/mail-sink
+  LIFECYCLE_STATE_DIR=/var/lib/demo-lifecycle
+  LIFECYCLE_SLOTS=1,2,3,4,5
+  OWNER_DUE_DILIGENCE_EMAIL={{ control_plane_lifecycle_owner_email }}
+  LIFECYCLE_SMTP_HOST=mx1.branchleft.co.uk
+  LIFECYCLE_SMTP_PORT=587
+  LIFECYCLE_SMTP_USER=collector@trypublicpress.co.uk
+  LIFECYCLE_SMTP_PASSWORD_FILE=/run/lifecycle/smtp-password
+  LIFECYCLE_SMTP_SENDER=hello@trypublicpress.co.uk
+
+# The worker's service and timer, delivered as static files from files/. Neither has a line the
+# plan's secret scan reads as an assignment, so both show their diff; the plan-diff test fails if one
+# gains such a line.
+control_plane_lifecycle_service_name: branchleft-demo-lifecycle.service
+control_plane_lifecycle_timer_name: branchleft-demo-lifecycle.timer
+
+# ----- The trial mail switch (off by default) -----
+# Whose trial mail may go to a real prospect address. Constants, not inputs: a change is a reviewed
+# commit. Allowed: '' (nobody) or 'listed' (the one address on the list below). 'everyone' is refused
+# by name in tasks/main.yml: opening trials to the public is the owner's decision.
+control_plane_lifecycle_arrival_accounts: ''
+# The page the trial mail points at: the portal's own address, until the portal has a page for the
+# trial; the value then changes here. It must pass the program's rule (trialPageUrlOf in the platform's
+# portal/apps/src/lifecycle/config.ts): https, no user name or password, no query, no fragment.
+control_plane_lifecycle_trial_page_url: https://portal.publicpress.co.uk/
+# The list file the worker reads, owned by its own account, mounted read-only at the path the program
+# reads (LIFECYCLE_ARRIVAL_ACCOUNT_LIST_FILE). It always exists so the unit's mount never fails: when the
+# switch is off, or the owner's address is not one plain address, it is empty and nobody is mailed.
+control_plane_lifecycle_arrival_list_file: '{{ control_plane_lifecycle_config_dir }}/arrival-accounts'
+control_plane_lifecycle_arrival_list_path: /run/lifecycle/arrival-accounts
+# The list's text: the sealed owner address and a line feed only when listed and the sealed address is
+# valid; otherwise nothing. It reads the sealed fact alone, never the owner address the copy uses, so an
+# address given in the host's inputs can never reach the list. The task that writes it gives a string
+# even when this renders to nothing (see tasks/_demo_lifecycle_worker.yml).
+control_plane_lifecycle_arrival_list_text: |
+  {% if control_plane_lifecycle_arrival_accounts == 'listed'
+        and (control_plane_lifecycle_sealed_owner_email | default('', true) | string) is match(control_plane_lifecycle_owner_email_pattern) -%}
+  {{ control_plane_lifecycle_sealed_owner_email }}
+  {% endif -%}
+# The three settings the program reads, present only when listed. Appended to the environment file.
+control_plane_lifecycle_arrival_env_text: |
+  {% if control_plane_lifecycle_arrival_accounts == 'listed' -%}
+  LIFECYCLE_ARRIVAL_ACCOUNTS=listed
+  LIFECYCLE_ARRIVAL_ACCOUNT_LIST_FILE={{ control_plane_lifecycle_arrival_list_path }}
+  LIFECYCLE_TRIAL_PAGE_URL={{ control_plane_lifecycle_trial_page_url }}
+  {% endif -%}
 
 # ----- The mail sink reader (this host's side) -----
 # Constants, not inputs: a caller cannot move an id, a path or a port by an inventory or play variable.

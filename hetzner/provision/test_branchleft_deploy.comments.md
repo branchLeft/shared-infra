@@ -17,10 +17,11 @@ deploy to discover.
 canned responses.
 
 Each queued response is either a bare int (an exit code, empty stdout --
-what every call except the `docker ps` discriminator check needs), a
-`(code, stdout)` pair for the one call that reads its output rather than
-only its exit code, or a `(code, stdout, stderr)` triple for the verifier,
-whose refusal is named on stderr.
+what every call except the discriminator check needs), a `(code, stdout)`
+pair for a call that reads its output rather than only its exit code (the
+discriminator check reads two: the `docker ps` container ids, then the
+`docker inspect` state line), or a `(code, stdout, stderr)` triple for the
+verifier, whose refusal is named on stderr.
 
 Every call's keyword arguments are recorded in `kwargs`, so a test can pin
 the environment and stdin a subprocess was started with.

@@ -1,0 +1,264 @@
+name: Broker release carry
+
+# Carries the newest signed broker release from branchLeft/ghost-platform into the
+# broker_deploy role. It runs only when someone starts it by hand, and only on main.
+# It verifies the release, writes the carry, pushes one signed commit to the branch
+# broker-carry-<version>, and writes the pull request text to its summary. It opens no pull
+# request: whoever starts the run opens it, with the text from the summary.
+#
+# It never merges, never signs a tag and never touches a host. ghost-platform's release job cuts
+# the broker-vX.Y.Z tag; this workflow only reads what that tag published.
+#
+# Fail closed: the release's attestation must verify with the release workflow and the tag's
+# source ref, and the attested digest must equal the sha256 of the tarball as downloaded.
+# Anything else stops the run before anything is pushed.
+#
+# Two jobs, so the job that handles the release never holds a token that can write. The first
+# job reads the release, checks it and collects the files the carry changed into an artifact.
+# The second job, which runs main's own script and nothing from the release, checks the
+# artifact against the digests the first job passed on, and makes the commit.
+#
+# GitHub cannot limit the run's token to one branch. The script fixes the branch name and the
+# paths it may write, and main's ruleset protects main.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Each run is its own group, so runs never queue behind one another, and a run is never cancelled
+# part way: a cancelled run could leave the carry branch half-written. A second run for the same
+# version resets that branch to the base commit and writes it again, unless a pull request for
+# the branch is already open, in which case it stops at that check.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  carry:
+    name: Verify and collect the newest broker release
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    if: github.ref == 'refs/heads/main'
+    # Read only: the release tags, the open pull requests and the checkout. No token here can write.
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      carry: ${{ steps.open.outputs.carry || 'false' }}
+      version: ${{ steps.pick.outputs.newest }}
+      pinned: ${{ steps.pick.outputs.pinned }}
+      digest: ${{ steps.digest.outputs.digest }}
+      verdict: ${{ steps.digest.outputs.verdict }}
+      manifest_sha256: ${{ steps.collect.outputs.manifest_sha256 }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The newest published release, not a tag: a draft or a pre-release is not a release to carry.
+      - name: Find the newest broker release and the pinned one
+        id: pick
+        run: |
+          set -o pipefail
+          NEWEST="$(gh api --paginate 'repos/branchLeft/ghost-platform/releases?per_page=100' --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | grep -E '^broker-v[0-9]+\.[0-9]+\.[0-9]+$' | sed 's/^broker-v//' | sort -V | tail -n1)"
+          PINNED="$(sed -n "s/^broker_deploy_release_version: '\(.*\)'$/\1/p" ansible/roles/broker_deploy/defaults/main.yml)"
+          if [ -z "$NEWEST" ] || [ -z "$PINNED" ]; then
+            echo "::error::could not read the newest release or the pinned version"
+            exit 1
+          fi
+          HIGHER="$(printf '%s\n%s\n' "$PINNED" "$NEWEST" | sort -V | tail -n1)"
+          CARRY=false
+          if [ "$NEWEST" != "$PINNED" ] && [ "$HIGHER" = "$NEWEST" ]; then
+            CARRY=true
+          fi
+          {
+            echo "newest=${NEWEST}"
+            echo "pinned=${PINNED}"
+            echo "carry=${CARRY}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Stop if a carry pull request for this version is already open
+        id: open
+        if: steps.pick.outputs.carry == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.newest }}
+        run: |
+          OPEN="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "broker-carry-${VERSION}" --state open --json number --jq 'length')"
+          if [ "$OPEN" != "0" ]; then
+            echo "A carry pull request for ${VERSION} is already open; nothing to do."
+            echo "carry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "carry=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download the release
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.newest }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/release"
+          gh release download "broker-v${VERSION}" --repo branchLeft/ghost-platform \
+            --pattern "broker-bundle-${VERSION}.tar.gz*" --dir "$RUNNER_TEMP/release"
+
+      # Step 1 of ansible/tools/README.md: the attestation, verified with the signer
+      # workflow and the tag's source ref, as the runbook prints it.
+      - name: Verify the attestation
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.newest }}
+        run: |
+          cd "$RUNNER_TEMP/release"
+          gh attestation trusted-root > trusted_root.jsonl
+          gh attestation verify "broker-bundle-${VERSION}.tar.gz" \
+            --bundle "broker-bundle-${VERSION}.tar.gz.sigstore.json" \
+            --repo branchLeft/ghost-platform \
+            --signer-workflow branchLeft/ghost-platform/.github/workflows/broker-release.yml \
+            --source-ref "refs/tags/broker-v${VERSION}" \
+            --deny-self-hosted-runners \
+            --custom-trusted-root trusted_root.jsonl \
+            --format json > verified.json
+
+      # The digest is taken from the tarball file itself, not from the release's .sha256
+      # file, and the check refuses unless the attested subject is that same digest. Its one
+      # printed line is kept for the summary; a refusal fails the step.
+      - name: Check the attested digest against the tarball
+        id: digest
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.newest }}
+        run: |
+          set -o pipefail
+          cd "$RUNNER_TEMP/release"
+          DIGEST="$(sha256sum "broker-bundle-${VERSION}.tar.gz" | cut -d' ' -f1)"
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+          VERDICT="$(python3 -I "$GITHUB_WORKSPACE/ansible/tools/check_broker_attestation.py" \
+            --version "$VERSION" \
+            --tarball "broker-bundle-${VERSION}.tar.gz" \
+            --tarball-sha256 "$DIGEST" \
+            --verified verified.json)" || { echo "$VERDICT"; exit 1; }
+          echo "$VERDICT"
+          echo "verdict=${VERDICT}" >> "$GITHUB_OUTPUT"
+
+      # Step 2 of ansible/tools/README.md: the dry run, which changes nothing.
+      - name: Dry run of the carry
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.newest }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          /usr/bin/python3 -I ansible/tools/carry_broker_release.py \
+            --version "$VERSION" \
+            --tarball "$RUNNER_TEMP/release/broker-bundle-${VERSION}.tar.gz" \
+            --tarball-sha256 "$DIGEST"
+
+      # Step 3: the write, into this run's own checkout.
+      - name: Carry the release into the role
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          VERSION: ${{ steps.pick.outputs.newest }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          /usr/bin/python3 -I ansible/tools/carry_broker_release.py \
+            --version "$VERSION" \
+            --tarball "$RUNNER_TEMP/release/broker-bundle-${VERSION}.tar.gz" \
+            --tarball-sha256 "$DIGEST" \
+            --write
+
+      # Collect only the files the carry changed, with their digests, for the write job. A
+      # refusal here fails the run before any artifact exists.
+      - name: Collect the carried files
+        id: collect
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        run: |
+          python3 -I ansible/tools/push_carry_branch.py collect --out "$RUNNER_TEMP/carry-out"
+
+      - name: Pass the collected files to the write job
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: broker-carry
+          path: ${{ runner.temp }}/carry-out
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
+
+  push:
+    name: Push the carry branch with one signed commit
+    needs: carry
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.ref == 'refs/heads/main' && needs.carry.outputs.carry == 'true'
+    # Write only here: this job runs main's script on the collected files, and nothing from the
+    # release itself.
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the collected files
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: broker-carry
+          path: ${{ runner.temp }}/carry-in
+
+      # Refuses unless the files match the manifest digest the first job passed on, and only
+      # the carry's own paths under the role are written. GitHub signs the commit it makes.
+      - name: Push the carry branch
+        id: push
+        env:
+          VERSION: ${{ needs.carry.outputs.version }}
+          MANIFEST_SHA256: ${{ needs.carry.outputs.manifest_sha256 }}
+        run: |
+          set -o pipefail
+          python3 -I ansible/tools/push_carry_branch.py push \
+            --from "$RUNNER_TEMP/carry-in" \
+            --manifest-sha256 "$MANIFEST_SHA256" \
+            --version "$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --base-sha "$GITHUB_SHA"
+
+      - name: Write the summary and the pull request text for the person who opens it
+        env:
+          VERSION: ${{ needs.carry.outputs.version }}
+          PINNED: ${{ needs.carry.outputs.pinned }}
+          DIGEST: ${{ needs.carry.outputs.digest }}
+          VERDICT: ${{ needs.carry.outputs.verdict }}
+          BRANCH: ${{ steps.push.outputs.branch }}
+          COMMIT: ${{ steps.push.outputs.commit }}
+        run: |
+          BODY="$RUNNER_TEMP/pr-body.md"
+          cat > "$BODY" <<EOF
+          ## Needs your attention
+
+          - Routine: this workflow wrote the attested broker ${VERSION} release files and moved the pin from ${PINNED} to ${VERSION}, after the attestation check passed. Nobody typed these files by hand.
+          - Check: the attestation verified with the release workflow and tag broker-v${VERSION}; the attested digest is ${DIGEST}.
+          - Nothing here is merged or applied: that takes review, the merge and the gated release.
+
+          Refs branchLeft/workspace#5159
+          EOF
+          {
+            echo "## Broker carry ${VERSION}"
+            echo
+            echo "- Version: ${VERSION}"
+            echo "- Pinned before: ${PINNED}"
+            echo "- Tarball sha256: ${DIGEST}"
+            echo "- ${VERDICT}"
+            echo "- Branch: ${BRANCH}"
+            echo "- Commit: ${COMMIT}"
+            echo
+            echo "No pull request was opened. Open one from branch ${BRANCH} into main, with this text:"
+            echo
+            echo '```markdown'
+            cat "$BODY"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

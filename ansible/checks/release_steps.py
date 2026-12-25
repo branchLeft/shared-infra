@@ -141,8 +141,14 @@ HOST_NAME = re.compile(r"[a-z0-9]+", re.ASCII)
 # What a held host's newest tag may look like inside the held_tags value that split printed and
 # recheck reads back: a host, an equals sign, then ``none`` or ``name@commit``.
 HELD_TAGS = re.compile(r"[A-Za-z0-9=@,./_+-]+", re.ASCII)
-# Hosts that can never be named in any list, a second lock beside the gate's own.
-NEVER_HOSTS = frozenset({"mx1", "micros1"})
+# Hosts that can never be named in any list, a second lock beside the gate's own. Its own copy,
+# not the gate's: the two locks do not share an import, so one edit cannot quietly undo both.
+NEVER_HOSTS = frozenset({"micros1"})
+# Hosts that may be held and never routine or later, a second copy of the gate's list. Only the
+# owner's approval releases one; the routine cut refuses to tag one.
+ALWAYS_HELD_HOSTS = frozenset({"mx1"})
+# The end of an always-held host's reason, as the gate prints it. unchanged reads it back.
+OWNER_WAIT_DETAIL = "every change to this host waits for the owner"
 EXPEDITE_MAX = 300
 RUN_TIMEOUT_SECONDS = 900
 # One tag of a host, as `git tag --points-at` prints it: the whole form release_cut.py reads.
@@ -261,7 +267,8 @@ def parse_split(text: str) -> SplitAnswer:
 
     Raises:
         StepRefused: a line is not ``key=value``, a key is missing or repeated or unknown, a list
-            is unreadable, a host is in two lists, a host has no reason, or a never-host appears.
+            is unreadable, a host is in two lists, a host has no reason, a never-host appears, or
+            an always-held host is routine or later.
     """
     values: dict[str, str] = {}
     reasons: dict[str, str] = {}
@@ -305,6 +312,9 @@ def parse_split(text: str) -> SplitAnswer:
     if NEVER_HOSTS & set(placed):
         message = "the gate named a host that no release may name"
         raise StepRefused(message)
+    if ALWAYS_HELD_HOSTS & {*routine, *later}:
+        message = "the gate put an always-held host in a release list: only the owner releases it"
+        raise StepRefused(message)
     return SplitAnswer(routine, later, held, values["held_hosts"], tags, reasons)
 
 
@@ -323,19 +333,39 @@ def at_target_reason(reason: str) -> bool:
     )
 
 
+def held_at_target_reason(reason: str) -> bool:
+    """Return whether ``reason`` is the gate's whole sentence for an always-held host at its target.
+
+    The gate writes ``held: <AT_TARGET_DETAIL>; class <class>; <OWNER_WAIT_DETAIL>``. The class is
+    one word, and nothing may follow the owner's sentence: a reason with more is not the sentence.
+    """
+    head = f"held: {AT_TARGET_DETAIL}; class "
+    tail = f"; {OWNER_WAIT_DETAIL}"
+    if not reason.startswith(head) or not reason.endswith(tail):
+        return False
+    if len(reason) < len(head) + len(tail) + 1:
+        return False
+    cls = reason[len(head) : -len(tail)]
+    return cls != "" and ";" not in cls
+
+
 def unchanged(answer: SplitAnswer) -> bool:
     """Return whether every host is already at its target, so that nothing is delivered.
 
     The gate gives every host it finds at its target the routine list, and the detail
-    ``AT_TARGET_DETAIL`` in its reason; a host with commits since its tag never carries it. So the
-    answer is unchanged only when every host is routine, has that exact sentence, and none is held
-    or later. No host at all is a change, so the deliveries run as they always did.
+    ``AT_TARGET_DETAIL`` in its reason; a host with commits since its tag never carries it. An
+    always-held host at its target is held, with the same detail and the owner's sentence; it does
+    not make a change. So the answer is unchanged only when every host is routine at its target,
+    no host is later, and every held host is always-held at its target. No host at all is a change.
     """
     return (
         bool(answer.routine)
         and not answer.later
-        and not answer.held
         and all(at_target_reason(answer.reasons.get(host, "")) for host in answer.routine)
+        and all(
+            host in ALWAYS_HELD_HOSTS and held_at_target_reason(answer.reasons.get(host, ""))
+            for host in answer.held
+        )
     )
 
 
@@ -556,7 +586,9 @@ def decide(
     )
     done = run(command, env)
     if done.returncode != 0:
-        message = "the gate refused, so nothing is delivered"
+        message = (
+            f"the gate refused, so nothing is delivered: {one_line(done.stderr or done.stdout)}"
+        )
         raise StepRefused(message)
     answer = parse_split(done.stdout)
     waiting = None
@@ -578,8 +610,14 @@ def decide(
         f"- delivery switch: {switch}",
         f"- routine hosts, applied now: {only_hosts_value(answer.routine)}",
         f"- later hosts, left for the day run: {only_hosts_value(answer.later)}",
-        f"- held hosts, waiting for the owner: {only_hosts_value(answer.held)}",
+        "- held hosts, each waiting for the owner's approval before anything is applied to it "
+        f"(a host already at its target has nothing to apply): {only_hosts_value(answer.held)}",
     ]
+    if answer.held:
+        summary.append(
+            "Approve only the newest run's request; if a newer run has delivered without asking, "
+            "start a day run by hand."
+        )
     if justification:
         summary.append(
             f"- expedited by {one_line(env.get('ACTOR', ''))}"
@@ -1175,17 +1213,22 @@ def cut(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROO
     """Cut the tag of each routine host the plan settled, except the hosts held for the owner.
 
     A held host whose plan came back clean is among the settled ones, and is not tagged here: its
-    tag follows the owner's approval in this run, which is ``cut_held``.
+    tag follows the owner's approval in this run, which is ``cut_held``. An always-held host that
+    is settled but not held means the gate was bypassed, so the run is refused before any read.
 
     Returns 0 when every such host was tagged (or was already) or none was settled, and 1 when any
     was refused or failed; the others are still tagged.
 
     Raises:
-        StepRefused: a name or a value cannot be read, or the rulesets cannot be listed.
+        StepRefused: a name or a value cannot be read, the rulesets cannot be listed, or an
+            always-held host is settled and not held: the gate was bypassed.
     """
     held = set(parse_list(required(env, "HELD_HOSTS"), "held hosts"))
-    names = tuple(sorted(set(settled_names(env.get("SETTLED_ROUTINE", ""))) - held))
-    return cut_hosts(names, env, run, root, "routine")
+    routine = set(settled_names(env.get("SETTLED_ROUTINE", ""))) - held
+    if ALWAYS_HELD_HOSTS & routine:
+        message = "an always-held host was settled but not held: the gate was bypassed"
+        raise StepRefused(message)
+    return cut_hosts(tuple(sorted(routine)), env, run, root, "routine")
 
 
 def cut_held(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROOT) -> int:

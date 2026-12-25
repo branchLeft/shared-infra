@@ -26,6 +26,7 @@
 - name: Compare the readback with the declared state
   ansible.builtin.set_fact:
     db1_grants_drift:
+      backup_create: '{{ not db1_grants_found.backup.present }}'
       backup_missing: '{{ db1_grants_backup_privileges | difference(db1_grants_held_backup) | sort }}'
       backup_surplus: '{{ db1_grants_held_backup | difference(db1_grants_backup_privileges) | sort }}'
       ops1_create: '{{ not db1_grants_found.ops1.present }}'
@@ -38,7 +39,7 @@
 - name: Say whether anything differs
   ansible.builtin.set_fact:
     db1_grants_backup_drift: >-
-      {{ (db1_grants_drift.backup_missing | length > 0) or (db1_grants_drift.backup_surplus | length > 0) }}
+      {{ db1_grants_drift.backup_create or (db1_grants_drift.backup_missing | length > 0) or (db1_grants_drift.backup_surplus | length > 0) }}
     db1_grants_ops1_drift: >-
       {{ db1_grants_drift.ops1_create or (db1_grants_drift.ops1_missing | length > 0)
       or (db1_grants_drift.ops1_surplus | length > 0) or db1_grants_drift.ops1_ssl

@@ -616,6 +616,15 @@ and takes an authenticated write (the sign-in service's branding files); it need
 `publicPaths`. A site cannot also be a webhook or a signed object gateway, which already
 admit only their own paths.
 
+`refusedPaths` names what stays closed under a listed prefix, for a page the service serves
+there and the estate does not use: an exception to the list, never a list of its own. Each
+entry must lie inside a `publicPaths` prefix and may not cover a whole entry, or the render
+fails. For the sign-in service it is the service's own sign-up forms (`/ui/login/register`
+with everything below it, and `/ui/login/externaluser/*`): the portal makes accounts, so
+nothing links to them. The sign-in page can still draw a sign-up form in answer to its own
+request, but the form is sent to a refused path. The newer login pages (`/ui/v2/login`) are
+not listed at all.
+
 The shipped list, for the sign-in service: the discovery document (`/.well-known/*`), the
 OIDC endpoints including the key set (`/oauth/v2/*`, `/oidc/v1/*`), the login pages with
 their static files (`/ui/login/*`), the two health probes (`/debug/healthz`, `/debug/ready`),
@@ -627,7 +636,7 @@ Placement: after the throttle and the CrowdSec bouncer, before AppSec and the up
 a probe of a refused path counts against its address (CrowdSec's admin-interface scenario
 reads a 404 on an admin-looking path) and never reaches a WAF or the service. Two answers, in this order: 400 for a
 `.` or `..` segment in the request as it arrived, written literally or percent-encoded,
-with the separator also literal or `%2F`; then 404 for an unlisted path. The dot-segment
+with the separator also literal or `%2F`; then 404 for a refused path and for an unlisted one. The dot-segment
 rule exists because Caddy matches `path` with dot segments resolved and proxies the path as
 sent (the gateway section above), so such a request could be judged on one path and read
 as another. No sign-in request carries a dot segment. The matchers were run in a stock Caddy 2 with a stand-in upstream and raw requests (an admin path, a case-changed one, a doubled slash, literal, encoded and `%2F`-joined dot segments, a listed path carrying an admin path in its query): every unlisted path got 404, every dot-segment form 400, every listed path was forwarded. Caddy's `path` matcher is
@@ -1290,3 +1299,66 @@ the `discard` receiver rather than the phone.
 Turning it on is one commit that sets both to `true` and re-renders. The simulated
 decisions of a watch-only scenario are not classified, so they never page; the
 replay asserts that the gauge leaves them out.
+
+## `siteBlock`: Ghost theme upload and install refusal
+
+Ghost lets an admin put a theme on disk two ways: `POST /ghost/api/admin/themes/upload`
+(a zip) and `POST /ghost/api/admin/themes/install` (from GitHub or a zip). Those are the
+only two admin routes that write a theme, at Ghost v6.85.0. The edge answers both with 403
+on every site block and on the probe listeners, so no theme reaches Ghost except by a route
+this platform runs.
+
+Why now: theme upload moves to the PublicPress portal. The portal screens a theme and
+installs it through Ghost's Admin API. Ghost stays as shipped; the platform's own
+replacement of Ghost's `theme-storage.js` is removed. Until the portal upload ships, nobody
+can upload a theme through the admin. The Admin API route is not blocked, so the portal's
+server-side installs are not affected. Who may use portal upload is a product decision and
+is not stated here.
+
+The routes left open, on purpose: list (`GET /themes/`), active (`GET /themes/active`),
+download (`GET /themes/:name/download`), activate (`PUT /themes/:name/activate`), delete
+(`DELETE /themes/:name`) and custom theme settings. Also open: the `/db` import, the YAML
+routes import, redirects and file and image uploads, which carry no theme, and the apps
+installation routes, which are new in v6.85.0 and carry no theme either.
+
+Eight path patterns and one method: the exact forms with and without the trailing slash,
+unversioned and under `/ghost/api/*/admin/` for a versioned API. There is no `/*` suffix
+because Ghost has no sub-route under either path. The matcher is a sibling of the setup
+refusal and not part of it: setup refuses POST and PUT, and a wildcard suffix on a PUT-capable
+matcher would also refuse `PUT /themes/<name>/activate` for a theme named `upload` or `install`.
+
+Same placement as the setup refusal: unconditional on every site block and on the probe
+listeners, inert on a non-Ghost site, after the protection chain and before `reverse_proxy`.
+The refusal status is 403, as for setup. The live Caddy test in `edge/ghostSetup.test.ts`
+proves the matcher with the renderer's own lines.
+
+The demo edge is not rendered by this file. Its half (the demo host's own Caddy config) is
+a ghost-platform change and is named on the ticket, not done here.
+
+## `siteBlock`: Content API
+
+A site with `contentApi: 'sign-up-box-only'` answers three Content API reads and refuses the rest
+with 403. The three are what Ghost's sign-up box requests on every page: `settings`, `newsletters`
+and `tiers`. Nothing else on such a site's pages uses that API, except the search box, which finds
+nothing while this is set.
+
+- **The query is the edge's own.** Each of the three reads is rewritten to one fixed query, and only
+  the public `key` is taken from the request, escaped. A caller cannot add a parameter.
+- **Every spelling.** The path matcher works on the decoded, cleaned path in any case, so doubled
+  slashes, `%63ontent` and the versioned forms (`/ghost/api/v5/content/`) are refused too. A path
+  whose cleaned form differs from what the client sent, because it holds a `..` segment, is refused
+  on the sent form; browsers never send one.
+- **After the protection chain**, as the setup refusal is, so a prober is throttled and seen by
+  CrowdSec before it is answered.
+
+## `siteBlock`: Webmentions
+
+A site with `webmentions: 'refused'` answers 403 at `/webmentions` and everything under it, in any
+spelling, after the protection chain. Ghost takes notices there from other sites that link to it or
+recommend it. No page of a site calls it, so readers see no difference; the publisher no longer sees
+such notices in Ghost Admin.
+
+## `siteBlock`: Ghost body caps
+
+A Ghost site also takes the tenant edge's two smaller request-body caps
+(`edge-t/render.md`, "Request body caps"); both edges use `ghostRequests.ts`.

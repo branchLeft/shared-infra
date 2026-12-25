@@ -98,12 +98,53 @@ argument_specs:
           records the problem in control_plane_identity_problem for the end of the run (the other roles
           still run), refuses identifiers that would drop a tenant the installed ones name, installs
           /etc/branchleft/control-plane/identity-outputs.json (root, group 1000, 0640) and restarts the
-          portal and the console only when that file changed. A plan runs nothing and says so. Not a secret.
+          portal and the console only when that file changed. A plan does not run the reconciler. Not a secret.
       control_plane_identity_check_supported:
         type: bool
-        default: false
         description: >-
-          Whether the image the stack runs has the reconciler's --check. On, a plan runs the read-only check
+          Whether a plan runs the reconciler's --check. The default is on exactly while
+          control_plane_identity_enabled is off. On, a plan runs the read-only check
           on this host (the configuration on stdin, the token mounted read-only, no file written) and prints
-          the word and the kind and name of each object; drift or an object to create fails the plan. Off, a
-          plan runs nothing. Set only with the pin that has --check. Not a secret.
+          the word and the kind and name of each object, then the exit code and what it means. With
+          control_plane_identity_enabled on, drift or an object to create fails the plan; with it off, the
+          check never fails the plan, and an apply runs it too and leaves its exit code and the kinds it named
+          for host-look. Off, neither runs it. Not a secret.
+      demo_lifecycle_broker_url:
+        type: str
+        default: ''
+        description: >-
+          The address of the broker the demo lifecycle worker calls, as the worker's container reaches
+          it. Public text, written to the worker's environment file. Empty, or an http address whose
+          host is a private IPv4 address (10/8, 172.16/12 or 192.168/16), with an optional port and an
+          optional path of plain characters, and no login, query or fragment. Never a loopback
+          address and never a name: the worker runs in a container, where a loopback address is the
+          container itself. The worker's timer stays off until this, demo_lifecycle_owner_email and
+          demo_lifecycle_image_digest are all set and mail_collector_hosts names the demo host.
+      demo_lifecycle_owner_email:
+        type: str
+        no_log: true
+        description: >-
+          The address the demo lifecycle worker sends its due-diligence mail to, the same address the
+          demo host's broker holds as its owner reader. A private input from host_inputs, with no
+          default and not required: it is never in the repository, and is written to the worker's
+          environment file, which only root reads. Unset or empty, or one plain address (letters, digits and . _
+          + - before the at sign, a dotted host after it), with no space, quote, backslash, dollar
+          sign or hash; a value that is not one plain address stops the play before anything is written.
+          It is the address the worker's copy uses, and it is not the trial mail list's: the list holds
+          only the sealed address (control_plane_lifecycle_sealed_owner_email), never this input.
+      control_plane_lifecycle_own_key_enabled:
+        type: bool
+        default: true
+        description: >-
+          Whether the role makes the demo lifecycle worker's request-signing key on the host, once, and
+          publishes its public half. Off, the role touches nothing of the key. On, the private half is
+          a file of 32 raw bytes owned by the worker's uid at mode 0400, never printed, and only the
+          public half is published at /etc/branchleft/broker-request-key.pub.
+      demo_lifecycle_image_digest:
+        type: str
+        default: ''
+        description: >-
+          The digest of the Ghost image a new demo starts on, as sha256: and 64 lower-case hex digits.
+          Public text. The image's name is not an input: the role reads it from the demo host's own
+          slot program, so the reference the worker writes into a descriptor is the one the host
+          loads. The worker's estate file is written only when this is set. Empty means not set.

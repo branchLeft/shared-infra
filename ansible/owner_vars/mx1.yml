@@ -1,0 +1,11 @@
+---
+# The sites sending domain's DKIM key on this mail server: on.
+mail_reconcilers_sites_key_enabled: true
+# The collector: off. Turning it on makes this mail server trust the collector for every customer
+# name on the shared address, so it goes on only when the collector's own sender check and its
+# one-address-per-message delivery run on ops1, and public DNS answers with the key.
+# It also stays off until the return address the collector uses is one under sites.publicpress.co.uk
+# for customers on our address, because this server signs by the return address.
+mail_reconcilers_collector_enabled: false
+# The delivery report mailboxes: on. outcomes@ on each return-path domain, made only when absent, after the sites_key switch.
+mail_reconcilers_return_path_enabled: true

@@ -1616,13 +1616,13 @@ class ReadLandedGitTest(unittest.TestCase):
         self._dir = tempfile.TemporaryDirectory()
         self.root = Path(self._dir.name)
         self._git("init", "-q", "-b", "main")
-        # The list of delivered hosts as the checkout has it: mx1 is excluded from releases.
+        # The list of delivered hosts as the checkout has it: zed1 is excluded from releases.
         checks = self.root / "ansible" / "checks"
         checks.mkdir(parents=True)
         listed = {
             "schema": 1,
             "delivered": {"ops1": "pull"},
-            "excluded": {"mx1": "excluded from releases by rule"},
+            "excluded": {"zed1": "excluded from releases by rule"},
             "not_enrolled": {},
         }
         (checks / "delivered_hosts.json").write_text(json.dumps(listed), encoding="utf-8")
@@ -1662,13 +1662,13 @@ class ReadLandedGitTest(unittest.TestCase):
         applied: tuple[str, datetime] | None = None,
         sent: list[str] | None = None,
     ) -> ci_metrics.LandedRead | None:
-        """Read the landing. The graph has ops1 (delivered) and mx1 (excluded from releases).
+        """Read the landing. The graph has ops1 (delivered) and zed1 (excluded from releases).
 
         applied is an apply of ansible-delivery.yml: (its head, when it ended).
         """
         metered = ci_metrics.Metered(mock.Mock(), ci_metrics.Budget(50, 0))
-        graph = SimpleNamespace(hosts={"mx1", "ops1"})
-        everything = reaches or (lambda paths: ("ops1", "mx1") if paths else ())
+        graph = SimpleNamespace(hosts={"zed1", "ops1"})
+        everything = reaches or (lambda paths: ("ops1", "zed1") if paths else ())
         candidates: list[tuple[str, str, list[ci_metrics.Job]]] = (
             [] if applied is None else [(applied[0], "ansible-delivery.yml", [])]
         )
@@ -1758,11 +1758,11 @@ class ReadLandedGitTest(unittest.TestCase):
         sent: list[str] = []
         self.read(tags_answer({"ops1": []}), sent=sent)
         self.assertIn('refPrefix: "refs/tags/ops1/"', sent[0])
-        self.assertNotIn("mx1", sent[0])
+        self.assertNotIn("zed1", sent[0])
 
     def test_a_commit_reaching_only_an_undelivered_host_is_in_no_figure(self) -> None:
         def reaches(paths: tuple[str, ...]) -> tuple[str, ...]:
-            return ("mx1",) if "file8.txt" in paths else ("ops1", "mx1")
+            return ("zed1",) if "file8.txt" in paths else ("ops1", "zed1")
 
         tagged = tags_answer(
             {

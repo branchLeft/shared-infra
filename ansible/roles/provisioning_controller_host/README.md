@@ -45,9 +45,10 @@ The role:
 
 ## Interface
 
-[`meta/argument_specs.yml`](meta/argument_specs.yml) declares nine inputs. Six are public values
+[`meta/argument_specs.yml`](meta/argument_specs.yml) declares eleven inputs, and eight for the customer stack (see [the database switch](#the-database-switch)). Eight of the eleven are public values
 that the owner sets in `ansible/owner_vars/ops1.yml`, a file only the owner merges: the bundle
-digest and URL, and the four pinned host keys. All six default to empty.
+digest and URL, the four pinned host keys, and the storage gateway's URL and CA certificate. All
+eight default to empty.
 
 The other three, the jump account names (`edge1_jump_user`, `edget_jump_user`) and the demo tenant's owner address (`demo_tenant_owner_email`, see "The controller's input files"), are **host inputs**:
 the account names are held out of this repository and every log, so they reach the role only through
@@ -57,14 +58,19 @@ each only when the owner has seeded it; until then the role reads it as unset (e
 listed in `host_inputs_optional_by_host` for ops1 in `roles/host_inputs/vars/main.yml`, and the
 owner seeds them with `seed_host_inputs.py` (see `ansible/tools/README.md`).
 
-| Variable (prefix `provisioning_controller_host_`) | Where it comes from                                | Meaning                                                          |
-| ------------------------------------------------- | -------------------------------------------------- | ---------------------------------------------------------------- |
-| `bundle_sha256`                                   | `owner_vars/ops1.yml`                              | SHA-256 of the controller bundle, 64 lowercase hex. Empty = off  |
-| `bundle_url`                                      | `owner_vars/ops1.yml`                              | The https URL the bundle is fetched from, with no credential     |
-| `edge1_jump_user`, `edget_jump_user`              | host input of ops1 (private inputs file, optional) | The user to log in as on the two jump hosts; never shown         |
-| `demo_tenant_owner_email`                         | host input of ops1 (private inputs file, optional) | The address of the demo tenant's Ghost owner; never shown        |
-| `edge1_host_key`, `edget_host_key`                | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of each jump host                    |
-| `app_t1_host_key`, `db_t1_host_key`               | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of the tenant app and database hosts |
+| Variable (prefix `provisioning_controller_host_`)                               | Where it comes from                                | Meaning                                                                                                                                                                                                                                       |
+| ------------------------------------------------------------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `bundle_sha256`                                                                 | `owner_vars/ops1.yml`                              | SHA-256 of the controller bundle, 64 lowercase hex. Empty = off                                                                                                                                                                               |
+| `bundle_url`                                                                    | `owner_vars/ops1.yml`                              | The https URL the bundle is fetched from, with no credential                                                                                                                                                                                  |
+| `edge1_jump_user`, `edget_jump_user`                                            | host input of ops1 (private inputs file, optional) | The user to log in as on the two jump hosts; never shown                                                                                                                                                                                      |
+| `demo_tenant_owner_email`                                                       | host input of ops1 (private inputs file, optional) | The address of the demo tenant's Ghost owner; never shown                                                                                                                                                                                     |
+| `edge1_host_key`, `edget_host_key`                                              | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of each jump host                                                                                                                                                                                                 |
+| `app_t1_host_key`, `db_t1_host_key`                                             | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of the tenant app and database hosts                                                                                                                                                                              |
+| `storage_gateway_url`, `storage_gateway_ca_certificate`                         | `owner_vars/ops1.yml`                              | Gateway admin origin and its public CA certificate. Both or neither                                                                                                                                                                           |
+| `customer_size`                                                                 | `defaults/main.yml`                                | Customer stack size: `small`, `standard` or `large`. Switch on only                                                                                                                                                                           |
+| `customer_database_host`, `customer_database_port`                              | `defaults/main.yml`                                | Tenants' database host (db-t1's address) and port (3306). Switch on only                                                                                                                                                                      |
+| `customer_s3_region`, `customer_s3_endpoint`                                    | `defaults/main.yml`                                | The media buckets' region and https endpoint (`hetzner/mediaBuckets.ts`), no trailing slash. Required with the switch on. Set in the role's defaults, not in `owner_vars/`: `check_enrolment.py` refuses any other key in a host's owner file |
+| `customer_gateway_address`, `customer_gateway_region`, `customer_media_address` | `defaults/main.yml` (empty)                        | Optional. Written to the configuration only when set                                                                                                                                                                                          |
 
 The six route inputs (the four host keys and the two names) are all set or all empty: some but not
 all stops the run, naming the input and never its value. A digest needs all six (a bundle that could
@@ -75,7 +81,27 @@ address edge1's controller key permits; edge-t's private `10.20.1.210` is not re
 then app-t1 (`10.20.1.201`) or db-t1 (`10.20.1.200`), which edge-t's controller key permits.
 `checks/test_ci_jump_hosts.py` fails if any hop is not in the previous hop's permitted destinations.
 Each input has its own check, and the patterns are in `vars/main.yml`. The paths, names, modes and
-addresses are constants in `vars/main.yml`, not inputs.
+route addresses (edge1, edge-t, app-t1 and db-t1) are constants in `vars/main.yml`, not inputs.
+The customer stack's own addresses are defaults, which a caller can override: its database host,
+`customer_database_host`, takes db-t1's constant, the storage region and endpoint are the media buckets', and the three
+optional ones are empty until set.
+
+## The storage gateway's admin key
+
+Made on every apply, whether or not `storage_gateway_url` and `storage_gateway_ca_certificate` are set. The
+role makes the controller's Ed25519 admin key on the host (`library/provisioning_controller_host_gateway_key.py`,
+a copy of the ring controller's key module with the owner changed: the key is the controller's account's,
+mode 0400, in `/etc/branchleft/provisioning-controller/storage-gateway`, which root owns and the account
+cannot write). It never leaves the host, and nothing in the role removes it. The public half is the base64
+of its 32 raw bytes, written to `/etc/branchleft/provisioning-controller/storage-gateway.pub` (0444) and
+printed by a debug task. The key waits for the account it names: on a fresh host in check mode, where the
+account does not exist yet, the key, its folder and the public half are skipped and made on the next apply.
+
+Only the configuration waits for the gateway. Set both inputs, and the role writes the CA certificate as the
+account's file (0444) and adds a `storageGateway` section to the controller's configuration
+(`uploadCeilingMib` is 128, a role variable). The section needs the route, so the role refuses it while the
+route inputs are unset. With the inputs empty, the rendered configuration is byte-for-byte what it was
+(`tests/unit/test_provisioning_controller_host_gateway.py` pins it).
 
 ## Requirements
 
@@ -140,14 +166,18 @@ The provisioning API writes its recorded approvals into its own state directory
 changes, and the service also runs once at boot. The service runs the relay program as root, which
 reads the API's file without following a link, refuses a file another uid owns or a malformed entry,
 and adds the entries the controller's ledger does not yet hold. The ledger is replaced by a temporary
-file renamed into place, owned by `provisioning-controller` with mode 0644. The ledger only gains
-entries; an id held with different content is refused and nothing is written. The API records a
+file renamed into place, owned by `provisioning-controller` with mode 0644. The ledger follows
+the API's file: an approval the file no longer lists is removed from the ledger (the API clears an
+approval when its run fails), and an approval the file lists that the ledger lacks is added. An id
+held with different content is refused and nothing is written. An absent file removes nothing,
+because only a file the API wrote can remove an approval. When no entry is added or removed, nothing
+is written at all, so the controller's own path unit does not fire for nothing. The API records a
 departure approval (the one scope `departure`, alone) in the same file. The ledger is the onboarding
 queue, so the relay checks a departure as it checks every entry, counts it in its log line
 (`N departure(s) left out of the ledger`, never which), and does not copy it: the other approvals
 still relay, and a departure alone writes nothing. Departures have their own route, which is not this
 program. A departure found in the ledger itself is refused as an entry of the wrong shape. The relay is on whatever
-the controller's digest says, because it only copies; the controller's pass stays held until the digest
+the controller's digest says, because it only keeps the ledger in step with the API's file; the controller's pass stays held until the digest
 is set. Its tests are `tests/unit/test_provisioning_controller_relay.py` and
 `test_provisioning_controller_relay_units.py`.
 
@@ -170,15 +200,19 @@ controller then stops at the secrets step for a paying tenant with no entry, nam
   address on the success path and on each refusal.
 - **Idempotent.** A run with the same file leaves the copy's inode and bytes alone.
 
-**The `ownersFile` key is gated.** `sshEntry.inputs.ownersFile` is written to `config.json` only when
-`provisioning_controller_host_owners_key_enabled` is true (`vars/main.yml`, false). The controller
+**The `ownersFile` key is on.** `sshEntry.inputs.ownersFile` is written to `config.json` only when
+`provisioning_controller_host_owners_key_enabled` is true (`vars/main.yml`, true). The controller
 refuses the whole run configuration on an unknown key in `sshEntry.inputs` (its parser names
-`sshEntry.inputs has unknown keys: ownersFile`), and the bundle pinned on ops1 (`provisioning-controller-v0.1.2`,
-tag at 44a244dd, 29 Nov) predates the key: on that bundle the key would stop every pass, including the
-demo tenant's. The flag is flipped in the same change that moves the bundle digest to a release that
-reads the key. When it is true the role runs the relay service once before the controller is pointed at
-the file, because the path unit copies only when the API changes its file (`no_log`, so the one run
-prints nothing of it). Until then the relay still copies the file, which the pinned controller ignores.
+`sshEntry.inputs has unknown keys: ownersFile`), so the key goes on only with a bundle that reads it. The
+bundle pinned in `owner_vars/ops1.yml` is `provisioning-controller-v0.3.0` (sha256 `95fac38c…`, its
+parser reads `ownersFile`, as v0.1.4's did); v0.1.2 predates the key and would refuse every run. The
+flag and the digest move in one change. The role runs the relay service once before the controller is
+pointed at the file, because the path unit copies only when the API changes its file (`no_log`, so the
+one run prints nothing of it). With the key off, the relay still copies the file, which the controller ignores.
+
+**Turning it back off.** Set `provisioning_controller_host_owners_key_enabled` to false in `vars/main.yml`
+in one change. No re-pin: `ownersFile` is optional in later bundles, and v0.1.2 would drop every release since.
+The config drops the key on the next apply; the copy stays on disk, mode 0600, and nothing reads it.
 
 ## The approval trigger
 
@@ -194,7 +228,14 @@ approval, and refuses (naming a code and a path, never content) a ledger or stat
 link, not a regular file, too big, writable by others or damaged. The path unit
 `provisioning-controller.path` starts the service when `approvals.json` changes, and the timer
 (two minutes after boot, then ten minutes after each run ends) picks up a run that stopped part way
-or an approval written while the unit was off. A service run is the account's, never root's, with
+or an approval written while the unit was off. The executor exits 1 both when a step failed for good
+and when a step is only waiting for something (the first backup of a new tenant). The pass reads the
+state file again after a run that exits 1: a last record of `attempt-failed` for a step that has
+waited no more than 36 hours is waiting, and the pass ends 0; any other outcome, including a step
+that has waited longer, a `step-failed`, `run-halted` or `digest-mismatch` record, no new record, or
+a state file refused after the run, is stopped, and the pass ends 1. The journal line for a waiting
+or stopped run gives the word and the step key (`TENANT/STEP`, printed only when it has that shape),
+and never the record's reason. A service run is the account's, never root's, with
 `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome` and `PrivateTmp`; the one writable path is
 the state directory, and `PATH` is fixed.
 
@@ -356,3 +397,16 @@ only after the program is checked, so a rollback is a digest change.
 ANS-2 and ANS-9 (typed modules, no shell), ANS-7 (defaults mirror the spec), ANS-10 (check mode),
 ANS-11 (idempotence), ANS-12 (no role imports another), ANS-14 (this README), ANS-15 (a container
 test), ANS-16 (`no_log` and `diff: false` where a key passes) and ANS-17 (the gated pull).
+
+## The database switch
+
+The controller's source is the portal database when `control_plane_db_controller_enabled` is on (the one switch,
+defined in `control_plane_db`; this role reads it and defines none). Every connection value then follows it and
+none is an owner input: host is the socket directory `control_plane` makes, user `portal_controller_login`, name
+`portal`, TLS `"off"` (a Unix socket has no TLS; the controller accepts `"off"` for a socket directory). The password
+is the login's file as `control_plane_db` keeps it (root's, 0600); a drop-in
+(`provisioning-controller.service.d/database.conf`, delivered only while on, removed when off) gives it to the unit
+with `LoadCredential`, and the configuration names the copy under `/run/credentials`. The unit file itself is
+unchanged. Needs a controller bundle whose `dbConfig` accepts `tls: "off"` for a socket directory.
+
+The switch also writes the configuration's `customerStack` from the `customer_*` inputs in the table above; the role refuses by name a required one that is empty or has the wrong shape. The controller release on the host must know these keys before the switch goes on, because an older one refuses a key it does not know.

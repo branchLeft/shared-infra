@@ -39,6 +39,14 @@
         group: root
         mode: '0644'
 
+    # The role makes a path's key pair with the host's own ssh-keygen, which ops1 has. This is
+    # installed before the stand-in ssh below replaces the client's file.
+    - name: Install ssh-keygen, as ops1 has it
+      ansible.builtin.apt:
+        name: openssh-client
+        update_cache: true
+        cache_valid_time: 3600
+
     - name: Install a stand-in ssh client that stays up
       ansible.builtin.copy:
         content: |

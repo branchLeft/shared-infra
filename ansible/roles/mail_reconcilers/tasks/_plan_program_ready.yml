@@ -1,0 +1,33 @@
+---
+# The readiness rule of a plan, imported by each plan with the program's name as plan_program. The placed
+# program must be the repository's byte for byte, a regular file of root, and the administrator credential
+# file must be in place, a regular file of root with mode 0600. A plan whose rule fails does not read mx1.
+# It sets mail_reconcilers_plan_ready, which the plan reads at once, so one rule changes every plan.
+
+- name: Look at the placed program without following a link
+  ansible.builtin.stat:
+    path: '{{ mail_reconcilers_install_dir }}/{{ plan_program }}'
+    follow: false
+    get_checksum: true
+    checksum_algorithm: sha256
+  register: mail_reconcilers_plan_program_stat
+
+- name: Look at the administrator credential file without following a link
+  ansible.builtin.stat:
+    path: '{{ mail_reconcilers_admin_credentials }}'
+    follow: false
+    get_checksum: false
+  register: mail_reconcilers_plan_admin_stat
+
+# The repository's own program, read on the controller, to compare with the placed one.
+- name: Hold whether the placed program is the repository's, and the credential file is in place
+  ansible.builtin.set_fact:
+    mail_reconcilers_plan_ready: "{{ (mail_reconcilers_plan_program_stat.stat.exists
+      and mail_reconcilers_plan_program_stat.stat.isreg
+      and (mail_reconcilers_plan_program_stat.stat.pw_name | default('')) == 'root'
+      and (mail_reconcilers_plan_program_stat.stat.checksum | default('')) ==
+      (lookup('ansible.builtin.file', mail_reconcilers_programs_dir ~ '/' ~ plan_program, rstrip=False) | hash('sha256'))
+      and mail_reconcilers_plan_admin_stat.stat.exists
+      and mail_reconcilers_plan_admin_stat.stat.isreg
+      and (mail_reconcilers_plan_admin_stat.stat.pw_name | default('')) == 'root'
+      and mail_reconcilers_plan_admin_stat.stat.mode == '0600') | bool }}"

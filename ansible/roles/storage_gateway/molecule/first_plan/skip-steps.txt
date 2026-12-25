@@ -1,0 +1,11 @@
+# The steps this scenario's shard leaves out, one per line; a line that starts with # is
+# a comment. The harness reads it (ansible/README.md, "Sharing steps between scenarios").
+#
+# This scenario never applies the role to the end: it plans the whole of micros1's playbook on a host
+# that has nothing yet, and then requires the role's refusal. So there is no applied host to repeat,
+# to plan again or to verify. The default scenario runs all of these steps.
+check-fresh
+idempotence
+verify
+check-configured
+molecule-check

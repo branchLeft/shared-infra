@@ -1,0 +1,1 @@
+whoami && age --version && printf 'Paste the MAIL PASSWORD, then Enter: ' && IFS= read -rs V && echo "${#V} characters read" && [ -n "$V" ] && { printf 'branchleft-sealed-v1 access=root\n'; printf '%s' "$V"; } | age -a -r AGE_KEY_TOKEN || echo 'NOTHING SEALED: run the line again'; unset V

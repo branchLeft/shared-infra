@@ -11,6 +11,12 @@ overrides:
   deploy_tooling_push_image_rows:
     type: list
     value: []
+  # The database host the policy's drop-in and watch are given: set by a task of the deploy_tooling
+  # role (standard variant, class app) from the playbook's input, so the render has no value for it.
+  # The address is a documentation address (TEST-NET-1), a stand-in of the right shape only.
+  deploy_tooling_policy_db_host_effective:
+    type: str
+    value: 192.0.2.20
   host_baseline_docker_arch:
     type: str
     value: amd64
@@ -60,6 +66,13 @@ overrides:
   tunnel_account_db1_source_address:
     type: str
     value: 10.0.0.5
+  # What the host_age_identity role found for each sealed value while it runs: names and closed words.
+  host_age_identity_status:
+    type: list
+    value:
+      - name: offline-render-dummy
+        state: ok
+        disposition: new
   # The numeric ids of the service account, read from the host's account database while the role
   # runs. Throwaway ids; getent gives them as text.
   safety_service_uid:
@@ -154,6 +167,28 @@ overrides:
   provisioning_controller_host_demo_tenant_owner_email:
     type: str
     value: offline-render-dummy@example.invalid
+  # The rows of the tenants paths that the far half sets as a fact. A throwaway public key.
+  tenants_paths_far_rows:
+    type: list
+    value:
+      - name: offline-dummy
+        far_host: offline-dummy
+        address: 10.20.1.202
+        port: 8444
+        listen: 127.0.3.250
+        public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
+  # The row ops1's half loops over, for the ssh config and known hosts of one path.
+  tenants_paths_row:
+    type: dict
+    value:
+      name: offline-dummy
+      far_host: offline-dummy
+      address: 10.20.1.202
+      port: 8444
+      listen: 127.0.3.250
+      host_key_var: tenant_scrape_tunnel_target_host_key
+      private_key_file: /etc/branchleft/tunnel-keys/offline-dummy/id_ed25519
+      public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
   # The tunnel role's two keys, which the role reads from its inputs. Throwaway public keys.
   tenant_scrape_tunnel_scraper_public_key:
     type: str
@@ -193,3 +228,21 @@ overrides:
   export_bundler_controller_key:
     type: str
     value: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
+  # Set by a task of the backup_worker role while it runs, from the lists already on the host: the
+  # slugs and lines of customers enrolled since the last apply. Made up, one of each shape.
+  backup_worker_listed_slugs:
+    type: list
+    value:
+      - offline-render-dummy
+  backup_worker_listed_lines:
+    type: list
+    value:
+      - offline-render-dummy age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
+  # Set by a task of the tenant_backup_enrol role while it runs, from the values the host_age_identity
+  # role wrote. Made up; neither is a real key.
+  tenant_backup_enrol_access_key_id:
+    type: str
+    value: OFFLINERENDERDUMMY00
+  tenant_backup_enrol_secret_access_key:
+    type: str
+    value: offline-render-dummy-secret-not-a-real-key

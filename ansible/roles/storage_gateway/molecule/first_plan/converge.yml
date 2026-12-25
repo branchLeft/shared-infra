@@ -1,0 +1,230 @@
+---
+# The first plan of micros1, on a host that has nothing but its first boot and the owner's bootstrap.
+#
+# 1. The premise: no Docker client, no directory an earlier role makes, no unit of the gateway.
+# 2. The whole of playbooks/micros1.yml in check mode with every failure passed over, so the log
+#    names each task of each role that refuses. The host's own run stops at the first.
+# 3. The same playbook as the host's trigger runs it. It must pass, name what is missing, be a plan the
+#    approver is shown, and leave the host as it was.
+# 4. The role applied for real on the same host. It must refuse, first for the missing Docker
+#    client and then, with a client there, for the missing directories, and must have made nothing.
+- name: Plan the whole of micros1's playbook on a new host
+  hosts: all
+  gather_facts: false
+  vars:
+    storage_gateway_test_dir: /root/checkout/ansible
+    storage_gateway_test_made_by_others:
+      - /usr/bin/docker
+      - /var/lib/branchleft
+      - /var/lib/branchleft/backup-worker-exporter
+    storage_gateway_test_made_by_the_role:
+      - '{{ scenario_config_dir }}'
+      - '{{ scenario_keys_dir }}'
+      - '{{ scenario_state_dir }}'
+      - '{{ scenario_unit }}'
+    # The arguments and the environment of the trigger (pull_trigger.py, PlaybookRunner). Two
+    # additions: the disk of a CI runner is often above the limit node_exporter holds a host to, and
+    # COLUMNS keeps a long message on one line for the tasks that read it.
+    storage_gateway_test_command:
+      - /usr/local/bin/ansible-playbook
+      - -i
+      - localhost,
+      - --connection
+      - local
+      - --check
+      - --diff
+      - -e
+      - node_exporter_disk_stop_percent=100
+    storage_gateway_test_environment:
+      PATH: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+      HOME: /root
+      ANSIBLE_CONFIG: '{{ storage_gateway_test_dir }}/first-plan.cfg'
+      LC_ALL: C.UTF-8
+      TZ: UTC
+      ANSIBLE_NOCOLOR: '1'
+      ANSIBLE_FORCE_COLOR: '0'
+      ANSIBLE_RETRY_FILES_ENABLED: '0'
+      PYTHONUNBUFFERED: '1'
+      COLUMNS: '10000'
+    # The two rules by which the plan job withholds a host's plan from the approver, copied from
+    # ansible/checks/test_plan_output_size.py and ansible/checks/test_plan_diff_scan.py. Like the
+    # job, the test first takes out two shapes that are never a secret: the sudoers tag, and a
+    # setting that names a file by its path.
+    storage_gateway_test_plan_limit: 350000
+    storage_gateway_test_secret_like: >-
+      (?i)(passw(or)?d|passphrase|secret|token|api[_-]?key|private[_-]?key|credential)[A-Za-z0-9_.-]*"?\s*[:=]\s*"?[^\s"]{4,}
+    # The trigger writes both streams of the plan into one log, so both are read.
+    storage_gateway_test_shown: '{{ storage_gateway_test_run.stdout_lines + storage_gateway_test_run.stderr_lines }}'
+    storage_gateway_test_shown_size: '{{ (storage_gateway_test_run.stdout | length) + (storage_gateway_test_run.stderr | length) }}'
+    storage_gateway_test_never_secret: >-
+      (?i)\bnopasswd:|[a-z0-9_.-]*[_.-](file|filename|path|dir)"?\s*[:=](?=\s*"?[/~])
+    storage_gateway_test_shown_secrets: >-
+      {{ storage_gateway_test_shown | map('regex_replace', storage_gateway_test_never_secret, '')
+      | select('search', storage_gateway_test_secret_like) | list }}
+  tasks:
+    - name: Look at what the host holds before anything runs
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+      loop: '{{ storage_gateway_test_made_by_others + storage_gateway_test_made_by_the_role }}'
+      register: storage_gateway_test_before
+
+    - name: Require a host that has none of it, or the plan below proves nothing
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        quiet: true
+        fail_msg: The test host already has {{ item.item }}, so this is not a first plan.
+      loop: '{{ storage_gateway_test_before.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    # ----- Every refusal, not only the first -----
+
+    - name: Make an empty Ansible configuration, as the trigger does
+      ansible.builtin.copy:
+        content: ''
+        dest: '{{ storage_gateway_test_dir }}/first-plan.cfg'
+        owner: root
+        group: root
+        mode: '0600'
+
+    - name: Read the host's playbook
+      ansible.builtin.slurp:
+        src: '{{ storage_gateway_test_dir }}/playbooks/micros1.yml'
+      register: storage_gateway_test_playbook
+
+    - name: Write the same playbook with every failure passed over
+      ansible.builtin.copy:
+        content: >-
+          {{ storage_gateway_test_playbook.content | b64decode
+          | regex_replace('(?m)^  gather_facts: false$', '  gather_facts: false\n  ignore_errors: true') }}
+        dest: '{{ storage_gateway_test_dir }}/playbooks/micros1_every_refusal.yml'
+        owner: root
+        group: root
+        mode: '0600'
+
+    # Its output is long and is read by the tasks below, so it is kept out of the log here.
+    - name: Plan the playbook with every failure passed over
+      ansible.builtin.command:
+        argv: '{{ storage_gateway_test_command + [storage_gateway_test_dir ~ "/playbooks/micros1_every_refusal.yml"] }}'
+        chdir: '{{ storage_gateway_test_dir }}'
+      environment: "{{ storage_gateway_test_environment | combine({'ANSIBLE_STDOUT_CALLBACK': 'ansible.posix.json'}) }}"
+      register: storage_gateway_test_every
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Require a run whose result can be read
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_test_every.stdout | trim | regex_search('^[{]') is truthy
+        quiet: true
+        fail_msg: >-
+          The plan gave no result that can be read (exit {{ storage_gateway_test_every.rc }}):
+          {{ storage_gateway_test_every.stderr_lines[-15:] | join(' / ') }}
+
+    - name: List each task that failed, with its role and its message
+      ansible.builtin.set_fact:
+        storage_gateway_test_refusals_text: >-
+          {%- set found = [] -%}
+          {%- for play in (storage_gateway_test_every.stdout | from_json).plays -%}
+          {%- for task in play.tasks -%}
+          {%- for result in task.hosts.values() if result.failed | default(false) -%}
+          {%- set items = result.results | default([]) | map(attribute='msg', default='') | reject('in', ['', 'All assertions passed']) | list -%}
+          {%- set _ = found.append(task.task.name ~ ': ' ~ (items | default([result.msg | default('no message')], true) | unique | join(' / '))) -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          {%- endfor -%}
+          FOUND{{ found | to_json }}
+        storage_gateway_test_tasks_seen: "{{ (storage_gateway_test_every.stdout | from_json).plays | map(attribute='tasks') | flatten | length }}"
+
+    - name: Read that list back
+      ansible.builtin.set_fact:
+        storage_gateway_test_refusals: "{{ storage_gateway_test_refusals_text | regex_replace('^\\s*FOUND', '') | from_json }}"
+
+    - name: Say every refusal of the first plan
+      ansible.builtin.debug:
+        msg: >-
+          {{ ['FIRST PLAN: ' ~ storage_gateway_test_tasks_seen ~ ' tasks, ' ~ (storage_gateway_test_refusals | length) ~ ' refusals']
+          + storage_gateway_test_refusals }}
+
+    # ----- The plan as the host runs it -----
+
+    - name: Plan the playbook as the host's trigger does
+      ansible.builtin.command:
+        argv: '{{ storage_gateway_test_command + [storage_gateway_test_dir ~ "/playbooks/micros1.yml"] }}'
+        chdir: '{{ storage_gateway_test_dir }}'
+      environment: '{{ storage_gateway_test_environment }}'
+      register: storage_gateway_test_run
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Say how the plan ended
+      ansible.builtin.debug:
+        msg: >-
+          {{ ['exit ' ~ storage_gateway_test_run.rc, 'bytes ' ~ storage_gateway_test_shown_size,
+          'lines that read like a secret: ' ~ (storage_gateway_test_shown_secrets | length)]
+          + storage_gateway_test_shown_secrets
+          + (storage_gateway_test_run.stdout_lines | select('search', 'storage_gateway: not on this host yet|^localhost +:|^fatal:|^failed:|ERROR') | list)
+          + (storage_gateway_test_run.stderr_lines | select('search', 'ERROR') | list) }}
+
+    - name: Require a plan that passes with no refusal, and that names what is missing
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_test_refusals | length == 0
+          - storage_gateway_test_run.rc == 0
+          - storage_gateway_test_said | length == 1
+          - storage_gateway_test_made_by_others | reject('in', storage_gateway_test_said | first | default('')) | list | length == 0
+        fail_msg: >-
+          The first plan of micros1 does not pass on a new host, or does not name what is missing.
+          The two tasks above say which task of which role refused.
+        quiet: true
+      vars:
+        storage_gateway_test_said: "{{ storage_gateway_test_run.stdout_lines | select('search', 'storage_gateway: not on this host yet') | list }}"
+
+    - name: Require a plan the approver is shown
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_test_shown_size | int < storage_gateway_test_plan_limit
+          - storage_gateway_test_shown_secrets | length == 0
+        quiet: true
+        fail_msg: The plan is too long or holds a line that reads like a secret, so the plan job would withhold it.
+
+    - name: Look at the host again after the plans
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        follow: false
+      loop: '{{ storage_gateway_test_made_by_others + storage_gateway_test_made_by_the_role }}'
+      register: storage_gateway_test_after
+
+    - name: Require the plans to have made nothing
+      ansible.builtin.assert:
+        that:
+          - not item.stat.exists
+        quiet: true
+        fail_msg: A plan made {{ item.item }}.
+      loop: '{{ storage_gateway_test_after.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    # ----- The delivery -----
+
+    - name: Require the delivery to refuse a host with no Docker client
+      ansible.builtin.include_tasks: tasks/refused_apply.yml
+      vars:
+        storage_gateway_test_refused_task: Require docker to be a root-owned regular file that only root can change
+
+    - name: Put a client that does nothing where Docker's would be
+      ansible.builtin.copy:
+        content: "#!/bin/sh\nexit 0\n"
+        dest: /usr/bin/docker
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Require the delivery to refuse a host with no parent directory
+      ansible.builtin.include_tasks: tasks/refused_apply.yml
+      vars:
+        storage_gateway_test_refused_task: Require each parent to be a root-owned directory that only root can change

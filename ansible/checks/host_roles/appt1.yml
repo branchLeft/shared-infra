@@ -2,8 +2,9 @@
 # appt1, the tenant app host app-t1. The roles of dbt1 without its database stack, and host_inputs
 # first (R11): the host has the controller's key and source addresses as private inputs, which the
 # tenant entry role reads. egress_nat is applied bare with its gateway switch unset: this host is no
-# gateway. deploy_tooling (class internal) installs the deploy wrapper the tenant stack role will
-# use, so it follows deploy_verifier. deploy_slot_keys and tenant_onboarding install the programs
+# gateway. deploy_tooling (class app, standard variant) installs the deploy wrapper the tenant stack
+# role will use, and the isolation policy, so it follows deploy_verifier.
+# deploy_slot_keys and tenant_onboarding install the programs
 # tenant_entry calls, so both come before it; node_exporter stays last. seed_host_inputs_tool follows
 # the loader and reads nothing the loader reads: it keeps the seeding tool at its one root-only path,
 # so a delivery replaces a stale hand copy.
@@ -26,4 +27,9 @@
 # tenant_health_router follows tenant_entry: it reads the bind address and the claim markers that
 # tenant_entry writes. Off unless the play's switch is on (HOST_PLAY_VARS).
 - tenant_health_router
+# tenant_mail_spool follows tenant_health_router. The host's owner file holds its switch, false for
+# now, so the host's plan writes and starts nothing for it.
+- tenant_mail_spool
+# spool_path_account follows the spool. It makes nothing until its key and address are set.
+- spool_path_account
 - node_exporter

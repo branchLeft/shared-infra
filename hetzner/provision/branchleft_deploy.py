@@ -78,6 +78,11 @@ ATTESTED_IMAGES: dict[str, str] = {
     # The website image, built and attested by branchLeft/website's own CI workflow.
     "ghcr.io/branchleft/website": "branchLeft/website/.github/workflows/ci.yml",
     "ghcr.io/branchleft/mysqld-exporter": f"{ATTESTED_REPO}/.github/workflows/mysqld-exporter-image.yml",
+    # The certificate check beside the tenant edge's Caddy (hetzner/edge-t/stack/compose.override.yml.j2).
+    "ghcr.io/branchleft/odask": f"{ATTESTED_REPO}/.github/workflows/odask-image.yml",
+    # The two ActivityPub images, both pushed and attested by one workflow in ghost-platform.
+    "ghcr.io/branchleft/activitypub": f"{ATTESTED_REPO}/.github/workflows/activitypub-image.yml",
+    "ghcr.io/branchleft/activitypub-migrate": f"{ATTESTED_REPO}/.github/workflows/activitypub-image.yml",
 }
 
 # Reviewed exemptions: image names a stack may deploy unattested, because no workflow attests them yet.
@@ -440,6 +445,65 @@ def image_env_path(stack: str, config_dir: str = CONFIG_DIR) -> str:
 
 def compose_file_path(stack: str, stack_dir: str = STACK_DIR) -> str:
     return os.path.join(stack_dir, stack, "compose.yml")
+
+
+ATTESTATION_RECORD_FOLDER = "tenant-attestation"
+CUSTOMER_SITE_IMAGE = "ghcr.io/branchleft/ghost-tenant"
+ATTESTATION_SWITCH = "tenant-attestation/enabled"
+
+
+CUSTOMER_SITE_REFERENCE = re.compile(re.escape(CUSTOMER_SITE_IMAGE) + r"@sha256:[0-9a-f]{64}")
+
+
+def repository_name(image: str) -> str:
+    """The parsed repository of a reference: host without its port, then the path, no tag or digest."""
+    name = image.partition("@")[0]
+    host, _, path = name.partition("/")
+    if ":" in path.rpartition("/")[2]:
+        path = path.rpartition(":")[0]
+    return f"{host.partition(':')[0]}/{path}"
+
+
+def require_passing_record(image: str, *, config_dir: str = CONFIG_DIR) -> None:
+    """With the offline switch on, refuse a deploy unless this digest has a passing record.
+
+    The record is written by the tenant entry point's prefetch once the proof verified offline. The
+    refusal names its reason: no-record, record-unreadable, record-other-digest or record-failed.
+    With the switch off this passes through, as before.
+
+    Raises:
+        DeployError: the switch is on and the record for this digest is missing, unreadable, for
+            another digest, or a failure.
+    """
+    if not os.path.lexists(os.path.join(config_dir, ATTESTATION_SWITCH)):
+        return
+    if repository_name(image) != CUSTOMER_SITE_IMAGE:
+        # prefetch writes a record only for the customer site image; no other image is gated.
+        return
+    if CUSTOMER_SITE_REFERENCE.fullmatch(image) is None:
+        raise DeployError(
+            f"reference-not-canonical: {image} is not {CUSTOMER_SITE_IMAGE}@sha256:<64 hex>; "
+            "the customer site is gated by its digest only"
+        )
+    digest = image.partition("@sha256:")[2]
+    path = os.path.join(config_dir, ATTESTATION_RECORD_FOLDER, f"{digest}.json")
+    if not os.path.lexists(path):
+        raise DeployError(f"no-record: {image} has no attestation record; refusing to deploy it")
+    try:
+        if os.path.islink(path):
+            raise OSError("a link")
+        with open(path, encoding="utf-8") as handle:
+            record = json.load(handle)
+    except (OSError, ValueError):
+        raise DeployError(
+            f"record-unreadable: the attestation record for {image} cannot be read"
+        ) from None
+    if not isinstance(record, dict) or record.get("digest") != f"sha256:{digest}":
+        raise DeployError(f"record-other-digest: the attestation record is not for {image}")
+    if record.get("verdict") != "pass":
+        raise DeployError(
+            f"record-failed: the attestation for {image} did not pass; refusing to deploy it"
+        )
 
 
 def deploy_lock_path(stack: str, config_dir: str = CONFIG_DIR) -> str:
@@ -903,40 +967,67 @@ def write_image_env(path: str, image: str) -> None:
         raise
 
 
-# Statuses `docker ps` reports for a container that is not usably up:
-# exited, restart-looping, never started, mid-removal, or failing its own
-# healthcheck. Matched against the whole status string rather than its
-# prefix alone because "(unhealthy)" is a suffix on an otherwise-"Up" line.
-_CONTAINER_NOT_UP = re.compile(r"^(?:Exited|Restarting|Created|Removal)|\(unhealthy\)")
+# Health words `docker inspect` may report for a container that counts as up:
+# no healthcheck, still in its start period, or passing. Any other word,
+# including "unhealthy", is not up; the state is only up when it is "running".
+_UP_HEALTH_WORDS = frozenset({"none", "starting", "healthy"})
 
 
 def pinned_image_is_up(stack: str, image: str, *, run=subprocess.run) -> bool | None:
-    """Whether a container running the image just pinned is up and not unhealthy.
+    """Whether every container running the image just pinned is running and not unhealthy.
 
     See branchleft_deploy.md, "pinned_image_is_up".
     """
-    result = run(
+    listing = run(
         [
             "docker",
             "ps",
             "--all",
+            "--quiet",
+            "--no-trunc",
             "--filter",
             f"label=com.docker.compose.project={stack}",
             "--filter",
             f"ancestor={image}",
-            "--format",
-            "{{.Status}}",
         ],
         check=False,
         capture_output=True,
         text=True,
     )
-    if result.returncode != 0:
+    if listing.returncode != 0:
         return None
-    statuses = [line for line in result.stdout.splitlines() if line.strip()]
-    if not statuses:
+    ids = [line for line in listing.stdout.splitlines() if line.strip()]
+    if not ids:
         return False
-    return not any(_CONTAINER_NOT_UP.search(status) for status in statuses)
+    states = run(
+        [
+            "docker",
+            "inspect",
+            "--type",
+            "container",
+            "--format",
+            "{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}",
+            *ids,
+        ],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    # A container can vanish between the two calls: that is no evidence either way.
+    if states.returncode != 0:
+        return None
+    lines = [line for line in states.stdout.splitlines() if line.strip()]
+    if len(lines) != len(ids):
+        return None
+    up = True
+    for line in lines:
+        words = line.split()
+        if len(words) != 2:
+            return None
+        status, health = words
+        if status != "running" or health not in _UP_HEALTH_WORDS:
+            up = False
+    return up
 
 
 # See branchleft_deploy.md, "Restart diagnosis".
@@ -1258,7 +1349,8 @@ def deploy(
     refuse_nextcloud_target(stack, image, config_dir=config_dir, stack_dir=stack_dir)
     # Before the lock, the compose read, the pin write and any restart: a
     # refusal here leaves the pin file and the running stack exactly as they were.
-    verify_attestation(image, stack=stack, run=run)
+    if verify_attestation(image, stack=stack, run=run):
+        require_passing_record(image, config_dir=config_dir)
 
     compose_file = compose_file_path(stack, stack_dir)
     if not os.path.exists(compose_file):
@@ -1362,7 +1454,7 @@ def deploy(
             raise DeployError(
                 f"branchleft-compose@{stack} restart reported failure, and "
                 "whether the newly pinned image itself came up could not be "
-                "checked (`docker ps` failed); the pin was left in place rather "
+                "checked (`docker ps` or `docker inspect` failed); the pin was left in place rather "
                 "than rolled back on a guess. Check `docker compose -p "
                 f"{stack} ps` by hand before deciding anything"
             )

@@ -1,0 +1,165 @@
+---
+# Test scaffolding, not role tasks. What the appt1 host has before the role runs, as the deploy
+# tooling and the owner's steps leave it: the shared Compose unit, the DOCKER-USER policy unit, a
+# running docker.service, the registry read key's directory, and the five rules the policy
+# program writes, made with the real iptables in the container's own network namespace.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Install iptables, which the unit's checks call, and iproute2
+      ansible.builtin.apt:
+        name: [iptables, iproute2]
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Create the directories the host baseline leaves
+      ansible.builtin.file:
+        path: '{{ item }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+      loop: [/etc/branchleft, /opt/branchleft, /var/lib/standin-docker, /var/lib/docker/volumes]
+
+    # The DOCKER-USER policy unit stands for the deploy tooling's unit: the drop-in orders after it.
+    - name: Install a stand-in for the DOCKER-USER policy unit
+      ansible.builtin.copy:
+        content: |
+          [Unit]
+          Description=Test stand-in for the DOCKER-USER policy unit
+          After=docker.service
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/true
+          [Install]
+          WantedBy=multi-user.target
+        dest: /etc/systemd/system/branchleft-docker-user-policy.service
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Install a stand-in for docker.service
+      ansible.builtin.copy:
+        content: |
+          [Unit]
+          Description=Test stand-in for docker.service
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/true
+          [Install]
+          WantedBy=multi-user.target
+        dest: /etc/systemd/system/docker.service
+        owner: root
+        group: root
+        mode: '0644'
+
+    # The refuse scenario links to this file, so playbook_dir is that scenario's directory there.
+    - name: Install a stand-in for docker
+      ansible.builtin.copy:
+        src: '{{ playbook_dir }}/../default/files/standin-docker.sh'
+        dest: /usr/bin/docker
+        owner: root
+        group: root
+        mode: '0755'
+
+    # The shared Compose unit, taken from the repository so the test runs against the real unit.
+    - name: Install the shared Compose unit template
+      ansible.builtin.copy:
+        src: '{{ playbook_dir }}/../../../../../hetzner/provision/branchleft-compose@.service'
+        dest: /etc/systemd/system/branchleft-compose@.service
+        owner: root
+        group: root
+        mode: '0644'
+
+    # The answers the stand-in docker gives for a healthy spool, built from the golden so they
+    # cannot drift from it: the image, the healthy state, and the networks the container joined.
+    - name: Work out the answers of a healthy spool from the golden
+      ansible.builtin.set_fact:
+        tenant_mail_spool_standin_golden: >-
+          {{ lookup('ansible.builtin.file', playbook_dir ~ '/../../files/ghost-platform/render-core/test/golden/mail-spool-compose.appt1.yml')
+          | from_yaml }}
+
+    - name: Work out the stand-in's networks from the golden
+      ansible.builtin.set_fact:
+        tenant_mail_spool_standin_networks: >-
+          {{ dict(tenant_mail_spool_standin_golden.services['mail-spool'].networks | list | zip(range(1, 100))) }}
+
+    - name: Write the answers of a healthy spool to the stand-in
+      ansible.builtin.copy:
+        content: >-
+          {{ [{'Config': {'Image': tenant_mail_spool_standin_golden.services['mail-spool'].image,
+          'Env': ['SHIM_DRAIN_TOKEN_SHA256=9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08']},
+          'State': {'Health': {'Status': 'healthy'}},
+          'NetworkSettings': {'Networks': tenant_mail_spool_standin_networks}}] | to_json }}
+        dest: /var/lib/standin-docker/inspect.json
+        owner: root
+        group: root
+        mode: '0644'
+
+    # Whether the container runs, as the stand-in reports it to docker inspect --format. Starts stopped.
+    - name: Write the running answer of the stand-in
+      ansible.builtin.copy:
+        content: "false\n"
+        dest: /var/lib/standin-docker/running
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Write the drain port answer of the stand-in
+      ansible.builtin.copy:
+        content: "8081/tcp -> 127.0.0.1:8095\n"
+        dest: /var/lib/standin-docker/port.txt
+        owner: root
+        group: root
+        mode: '0644'
+
+    # The four INPUT rules the policy program writes, appended in the order it writes them (the
+    # accept above the drop, so a packet in the range is accepted when it is a reply).
+    - name: Load the four INPUT rules the policy program writes
+      ansible.builtin.command:
+        argv: "{{ ['iptables', '-w', '-A', 'INPUT'] + item }}"
+      loop:
+        - - '-i'
+          - 'br-mailspool'
+          - '-m'
+          - 'conntrack'
+          - '--ctstate'
+          - 'ESTABLISHED,RELATED'
+          - '-j'
+          - 'ACCEPT'
+        - ['-i', 'br-mailspool', '-j', 'DROP']
+        - - '-s'
+          - '10.231.204.0/23'
+          - '-m'
+          - 'conntrack'
+          - '--ctstate'
+          - 'ESTABLISHED,RELATED'
+          - '-j'
+          - 'ACCEPT'
+        - ['-s', '10.231.204.0/23', '-j', 'DROP']
+      changed_when: true
+
+    # Docker makes this chain on a host. There is no Docker here, so it is made by hand.
+    - name: Make the DOCKER-USER chain
+      ansible.builtin.command:
+        argv: [iptables, -w, -N, DOCKER-USER]
+      changed_when: true
+
+    - name: Load the rule that stops the spool dialling out
+      ansible.builtin.command:
+        argv: [iptables, -w, -A, DOCKER-USER, -i, br-mailspool, '!', -o, br-mailspool, -j, DROP]
+      changed_when: true
+
+    - name: Make systemd read the units
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Start the stand-ins for docker.service and the policy unit
+      ansible.builtin.systemd_service:
+        name: '{{ item }}'
+        state: started
+      loop: [docker.service, branchleft-docker-user-policy.service]

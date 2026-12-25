@@ -33,6 +33,10 @@ run needs, from the event and the files it changed. The rules, in the order they
   has one kind of shard and no advisory one (`blocking_shards.md`);
 - any other file in `ansible/checks/` runs the lint job only, because lint runs its tests and
   no shard reads it;
+- a changed file `ansible/images/<name>` (a carried-image list a role copies) executes the
+  shards of the roles and patterns that name `<name>` in a file of theirs, their tests
+  included, and no others. A name no unit names, a path deeper than the folder, or a name a
+  playbook names executes every shard;
 - a changed file under `ansible/` that nothing here recognises executes every shard, on a
   pull request too, because a new kind of file must be named in the program before it may skip
   a shard;

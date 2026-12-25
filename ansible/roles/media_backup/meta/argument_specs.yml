@@ -12,8 +12,9 @@ argument_specs:
       account. The timer stays off unless media_backup_timer_enabled is true, and
       enabling it is refused until every file the program needs is in place. A
       timer that is on stays on unless media_backup_timer_may_disable is true. It
-      does not make the service account, the age recipients, the buckets, the
-      keys or the manifest signing key, and it never reads a secret.
+      makes the manifest signing key on the host and publishes its public half
+      beside it; it does not make the service account, the age recipients, the
+      buckets or the other keys, and it never reads a secret.
     author: branchLeft
     options:
       media_backup_timer_enabled:

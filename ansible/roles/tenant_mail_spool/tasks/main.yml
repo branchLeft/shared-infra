@@ -1,0 +1,25 @@
+---
+# The inputs are refused in these words before anything is read from the host or written to
+# it. The hash is required only when the switch is on: an off role may carry an empty hash.
+- name: Refuse an input in the wrong shape
+  ansible.builtin.assert:
+    that:
+      - tenant_mail_spool_enabled is boolean
+      - not (tenant_mail_spool_enabled | bool) or (tenant_mail_spool_drain_token_sha256 is match(tenant_mail_spool_hash_pattern))
+    quiet: true
+    fail_msg: >-
+      tenant_mail_spool refused its input: the switch is a boolean, and when it is on the
+      drain token's hash is 64 lower-case hex digits.
+
+# Reads only, so it runs with the switch off too: the Compose file the role would place is
+# held to its pin before anything is written.
+- name: Hold the vendored Compose file to its pinned sha256
+  ansible.builtin.include_tasks: _vendored.yml
+
+- name: Stop and disable the spool's unit when the switch is off and its drop-in is on the host
+  ansible.builtin.include_tasks: _retire.yml
+  when: not (tenant_mail_spool_enabled | bool)
+
+- name: Place the spool, order its unit and start it
+  ansible.builtin.include_tasks: _apply.yml
+  when: tenant_mail_spool_enabled | bool

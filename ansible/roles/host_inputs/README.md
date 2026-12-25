@@ -21,7 +21,9 @@ In this order, and each step before the first input is set:
 1. Looks the host up in its row table (`host_inputs_required_by_host` in
    `vars/main.yml`) by `enrolled_host`. A host with no row is refused.
 2. Checks every directory above the file (`/`, `/etc`, `/etc/branchleft`): a real
-   directory, owned by uid 0, writable by neither its group nor others.
+   directory, owned by uid 0, writable by neither its group nor others. A missing one is
+   refused only on a host that reads a required input; a host whose inputs are all optional
+   may run before its directory exists, and the role that writes the directory makes it.
 3. Checks the file `/etc/branchleft/host-inputs.json`: it exists, it is a regular file
    (a link, even to a good file, and a directory are refused), owned by uid 0 and gid
    0, with mode exactly `0600`.
@@ -53,6 +55,15 @@ starts with a code, so that a test can tell one from another:
 | `host_inputs[shape]`        | the document is not a JSON object                                      |
 | `host_inputs[unknown-key]`  | the file holds a key outside the host's row (the key is not shown)     |
 | `host_inputs[missing-key]`  | an input of the row is missing or has no value (its name is given)     |
+
+### Classes of input
+
+`host_inputs_class_by_host` (in `vars/main.yml`) gives every input of a row one class: `shared`
+(another host needs the same value, typed once per host) or `supplied` (a person or a supplier
+issues it, as before). `tests/unit/test_host_input_classes.py` fails when a key has no class, and
+when the shared keys are not exactly the ends of the shared pairs. Counts today: 8 shared, 48
+supplied (56 keys). Every key has an escrow copy, under the owner's ruling of 18 Dec 2026;
+each key's class says where its value comes from today.
 
 ### Optional inputs
 

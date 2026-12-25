@@ -321,6 +321,139 @@
   when:
     - ansible_check_mode
     - control_plane_frontdoor_unsafe | default([]) | length > 0
+# ----- The demo lifecycle worker's inputs, settled before anything is written -----
+# Each of the three is empty until the owner sets it. A set value is refused here, with nothing
+# written, unless it has the shape the worker's environment file and estate file can carry. The
+# argument spec coerces a wrong type and is never read against a play variable, so these refuse
+# the type as well. Each input has its own task, so a refusal names the one input at fault, and
+# no message holds a value (ANS-16).
+- name: Refuse a broker address that is set and is not an http address of a private IPv4 address
+  ansible.builtin.assert:
+    that:
+      - demo_lifecycle_broker_url is string
+      - demo_lifecycle_broker_url | length == 0 or demo_lifecycle_broker_url is match(control_plane_lifecycle_broker_url_pattern)
+    quiet: true
+    fail_msg: >-
+      control_plane[demo-lifecycle-broker-url]: demo_lifecycle_broker_url must be empty or an http
+      address whose host is a private IPv4 address (10/8, 172.16/12 or 192.168/16), with an optional
+      port and an optional path of plain characters, no login, query or fragment. A loopback address
+      or a name is refused: the worker runs in a container. Nothing was written.
+
+# The trial mail switch takes only '' (nobody) or 'listed'. 'everyone' is refused by name here, before
+# anything is written: opening trials to the public is the owner's decision. The message names the
+# variable and never a value.
+- name: Refuse a trial mail switch that is neither empty nor listed
+  ansible.builtin.assert:
+    that:
+      - control_plane_lifecycle_arrival_accounts in ['', 'listed']
+    quiet: true
+    fail_msg: >-
+      control_plane[lifecycle-arrival-accounts]: control_plane_lifecycle_arrival_accounts must be empty
+      or listed. Nothing was written.
+
+# The owner's address may arrive sealed, in a root-only file made earlier in this play. It is read only
+# when the host's inputs give no address; an address given there wins. A value that is not one plain
+# address does not stop the play: the worker stays off, and the value is never printed.
+- name: Look for the sealed owner address file
+  ansible.builtin.stat:
+    path: '{{ control_plane_lifecycle_sealed_owner_email_file }}'
+    follow: false
+    get_checksum: false
+  register: control_plane_sealed_owner_email_stat
+  no_log: true
+  diff: false
+
+# The worker's owner address, set fresh on every run: the host's input when it is given, else empty.
+# A value from an earlier task or run never survives into a run where neither is given.
+- name: Set the worker's owner address from the host's input, or empty when none is given
+  ansible.builtin.set_fact:
+    control_plane_lifecycle_owner_email: "{{ demo_lifecycle_owner_email | default('', true) | string }}"
+  no_log: true
+  diff: false
+
+# The sealed address, set fresh on every run from the sealed file alone. The trial mail list reads only
+# this fact, so an address given in the host's inputs can never reach the list.
+- name: Set the sealed owner address to empty before the sealed file is read
+  ansible.builtin.set_fact:
+    control_plane_lifecycle_sealed_owner_email: ''
+  no_log: true
+  diff: false
+
+# The sealed file is read whenever it is a regular file, also when the host's inputs give an address.
+- name: Read the sealed owner address when the sealed file is there
+  ansible.builtin.slurp:
+    src: '{{ control_plane_lifecycle_sealed_owner_email_file }}'
+  register: control_plane_sealed_owner_email_raw
+  when:
+    - control_plane_sealed_owner_email_stat.stat.exists | default(false)
+    - control_plane_sealed_owner_email_stat.stat.isreg | default(false)
+  no_log: true
+  diff: false
+
+- name: Take the sealed owner address only when it is one plain address
+  ansible.builtin.set_fact:
+    control_plane_lifecycle_sealed_owner_email: '{{ control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim }}'
+  when:
+    - control_plane_sealed_owner_email_raw.content is defined
+    - >-
+      (control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim)
+      is match(control_plane_lifecycle_owner_email_pattern)
+  no_log: true
+  diff: false
+
+# The copy's owner address keeps the host's input first; the sealed address is used only when no input is given.
+- name: Take the sealed owner address for the worker when the host's inputs give none
+  ansible.builtin.set_fact:
+    control_plane_lifecycle_owner_email: '{{ control_plane_lifecycle_sealed_owner_email }}'
+  when:
+    - (control_plane_lifecycle_owner_email | length) == 0
+    - (control_plane_lifecycle_sealed_owner_email | length) > 0
+  no_log: true
+  diff: false
+
+- name: Say the sealed owner address was refused, never its value
+  ansible.builtin.debug:
+    msg: the sealed owner address is not one plain address and is not used
+  when:
+    - control_plane_sealed_owner_email_raw.content is defined
+    - >-
+      (control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim)
+      is not match(control_plane_lifecycle_owner_email_pattern)
+
+- name: Refuse an owner address that is set and is not one plain address
+  ansible.builtin.assert:
+    that:
+      - (demo_lifecycle_owner_email | default('')) is string
+      - >-
+        (demo_lifecycle_owner_email | default('')) | length == 0
+        or (demo_lifecycle_owner_email | default('')) is match(control_plane_lifecycle_owner_email_pattern)
+    quiet: true
+    fail_msg: >-
+      control_plane[demo-lifecycle-owner-email]: demo_lifecycle_owner_email must be empty or one plain address
+      (letters, digits and . _ + - before the at sign, a dotted host after it), with no space, quote,
+      backslash, dollar sign or hash. Nothing was written.
+
+- name: Refuse an image digest that is set and is not sha256 and 64 lower-case hex digits
+  ansible.builtin.assert:
+    that:
+      - demo_lifecycle_image_digest is string
+      - demo_lifecycle_image_digest | length == 0 or demo_lifecycle_image_digest is match(control_plane_lifecycle_image_digest_pattern)
+    quiet: true
+    fail_msg: >-
+      control_plane[demo-lifecycle-image-digest]: demo_lifecycle_image_digest must be empty or sha256: and
+      64 lower-case hex digits. Nothing was written.
+
+# The demo host's address is not an input. It is the one the collector dials to drain the demo host
+# (mail_collector_hosts), so the worker's descriptors and the collector can never name two. More than
+# one demo host is refused: the estate has one, and a second would need a design, not a pick.
+- name: Refuse a drain list that names more than one demo host
+  ansible.builtin.assert:
+    that:
+      - control_plane_lifecycle_demo_hosts | length <= 1
+    quiet: true
+    fail_msg: >-
+      control_plane[demo-lifecycle-demo-host]: mail_collector_hosts names more than one host of kind
+      demo, and the demo lifecycle worker's estate has one. Nothing was written.
 
 - name: Create the host configuration directories of the control plane
   ansible.builtin.file:
@@ -455,6 +588,74 @@
     mode: '0755'
   loop: '{{ control_plane_stack_dirs }}'
 
+# ----- The provisioning controller's socket, only while its switch is on (vars/main.yml) -----
+# With the switch off nothing below changes anything: the override file is looked at and, if it is the very
+# file this role delivers, removed; a host that never had it reports no change. The directory the socket
+# lives in is left where it is when the switch goes off again (it holds no file the database does not
+# remake), and the controller's credential is the other role's.
+- name: Look at the controller's group, which alone may open the socket directory
+  ansible.builtin.getent:
+    database: group
+    key: '{{ control_plane_controller_socket_group }}'
+    fail_key: false
+  register: control_plane_controller_group
+  when: control_plane_controller_socket_enabled | ansible.builtin.bool
+
+- name: Refuse the controller's socket while the controller's account has no group
+  ansible.builtin.assert:
+    that:
+      - control_plane_controller_group.ansible_facts.getent_group[control_plane_controller_socket_group] is not none
+    quiet: true
+    fail_msg: >-
+      control_plane[controller-group-missing]: the controller's socket is switched on but the group
+      {{ control_plane_controller_socket_group }} does not exist on this host. The provisioning_controller_host
+      role makes the account and its group; apply it first, then switch the socket on. Nothing was made.
+  when: control_plane_controller_socket_enabled | ansible.builtin.bool
+
+- name: Choose the access rules that carry the controller's one rule
+  ansible.builtin.set_fact:
+    control_plane_hba_source: '{{ control_plane_hba_source_controller }}'
+  when: control_plane_controller_socket_enabled | ansible.builtin.bool
+
+- name: Make the directory the database's controller socket lives in, closed to every account but the controller's
+  ansible.builtin.file:
+    path: '{{ control_plane_controller_socket_dir }}'
+    state: directory
+    owner: '{{ control_plane_controller_socket_owner }}'
+    group: '{{ control_plane_controller_socket_group }}'
+    mode: '{{ control_plane_controller_socket_dir_mode }}'
+    follow: false
+  when: control_plane_controller_socket_enabled | ansible.builtin.bool
+
+- name: Deliver the compose override that mounts the socket directory into the database
+  ansible.builtin.copy:
+    src: '{{ control_plane_controller_override_source }}'
+    dest: '{{ control_plane_controller_override_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  register: control_plane_override_delivery
+  when: control_plane_controller_socket_enabled | ansible.builtin.bool
+
+- name: Look at the compose override on a host where the controller's socket is off
+  ansible.builtin.stat:
+    path: '{{ control_plane_controller_override_file }}'
+    get_checksum: true
+    checksum_algorithm: sha256
+  register: control_plane_override_stat
+  when: not (control_plane_controller_socket_enabled | ansible.builtin.bool)
+
+# Only the file this role delivers is removed. Any other file of that name is somebody's and stays.
+- name: Remove the compose override this role delivered when the controller's socket is switched off
+  ansible.builtin.file:
+    path: '{{ control_plane_controller_override_file }}'
+    state: absent
+  when:
+    - not (control_plane_controller_socket_enabled | ansible.builtin.bool)
+    - control_plane_override_stat.stat.exists
+    - control_plane_override_stat.stat.checksum == (lookup('ansible.builtin.file', control_plane_controller_override_source, rstrip=false) | hash('sha256'))
+
 # Every file the compose file mounts as a secret must be on the host before anything of this
 # run is delivered. On 8 Dec a compose file mounted a file the host did not have, the start
 # failed inside the deploy wrapper, which put back only the image pin, and the console was down
@@ -531,6 +732,8 @@
   register: control_plane_compose_delivery
   diff: false
 
+# Kept beside it like the compose files: the console refuses to start on a wrong placement file, so
+# a start that fails on a new one is undone only if the old one goes back too.
 - name: Deliver the stack's other files
   ansible.builtin.copy:
     src: 'stack/{{ item }}'
@@ -538,6 +741,8 @@
     owner: root
     group: root
     mode: '0644'
+    backup: true
+  register: control_plane_other_delivery
   loop: '{{ control_plane_stack_files | difference(control_plane_stack_files_hidden) | difference(control_plane_stack_files_in_block) }}'
 
 # Compose reads this file from the project directory. It sets whether the provisioning API runs
@@ -823,7 +1028,7 @@
     # file, and a second apply of one commit reports zero changes.
     - name: Deliver the access rules, keeping the rules they replace
       ansible.builtin.copy:
-        src: 'stack/{{ control_plane_hba_file }}'
+        src: '{{ control_plane_hba_source }}'
         dest: '{{ control_plane_project_dir }}/{{ control_plane_hba_file }}'
         owner: root
         group: root
@@ -1194,6 +1399,11 @@
 # reader is held off on a host that declares no journey test user.
 - name: Put the mail sink reader on the host
   ansible.builtin.import_tasks: _sink_reader.yml
+# The demo lifecycle worker, after the reader's tasks, which make the group and the sink directory it
+# shares. Nothing in the file starts the worker with an input or a file missing: its timer is held off.
+- name: Put the demo lifecycle worker on the host
+  ansible.builtin.import_tasks: _demo_lifecycle_worker.yml
+
 # The identity reconciler (its own file holds every rule) runs with the stack up, only where enabled.
 - name: Run the identity reconciler
   ansible.builtin.import_tasks: _identity.yml

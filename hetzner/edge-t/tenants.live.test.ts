@@ -13,8 +13,10 @@ import {
   takeSlot,
   type Slot,
 } from '../edge/dockerHarness';
+import { ghostBodyCapDirectives, ghostBodyCapMatchers } from '../edge/ghostRequests';
 import {
   TENANT_DATA_DIR,
+  TENANT_REQUEST_BODY_MAX,
   tenantGlobalOptions,
   tenantProxyLines,
   tenantRouteLookup,
@@ -60,7 +62,12 @@ function caddyfile(): string {
     '\ttls {',
     '\t\ton_demand',
     '\t}',
+    // The renderer's own body caps, in the renderer's order: the site-wide cap, then the two
+    // narrower ones, all ahead of the lookup and the proxy.
+    ...ghostBodyCapMatchers().map((line) => `\t${line}`),
     '\troute {',
+    indent(`request_body {\n\tmax_size ${TENANT_REQUEST_BODY_MAX}\n}`, 2),
+    indent(ghostBodyCapDirectives().join('\n'), 2),
     indent(lookup, 2),
     indent(tenantProxyLines().join('\n'), 2),
     '\t}',
@@ -72,17 +79,32 @@ function caddyfile(): string {
     ]),
     '\trespond 403',
     '}',
+    // Each backend is a second hop that reads the whole request body before it answers: the
+    // body is buffered in full, so a body the front did not cap would reach this hop.
     'http://:9101 {',
+    '\treverse_proxy 127.0.0.1:9201 {',
+    '\t\trequest_buffers unlimited',
+    '\t}',
+    '}',
+    'http://:9201 {',
     '\trespond "backend-a"',
     '}',
     'http://:9102 {',
+    '\treverse_proxy 127.0.0.1:9202 {',
+    '\t\trequest_buffers unlimited',
+    '\t}',
+    '}',
+    'http://:9202 {',
     '\trespond "backend-b"',
     '}',
     '',
   ].join('\n');
 }
 
-type Answer = { kind: 'answer'; status: number; body: string } | { kind: 'handshake-refused' };
+type Answer =
+  | { kind: 'answer'; status: number; body: string }
+  | { kind: 'handshake-refused' }
+  | { kind: 'closed' };
 
 /** One HTTPS request: the handshake names `sni`, the request line's Host header names `host`. */
 function get(port: number, sni: string, host: string): Promise<Answer> {
@@ -115,6 +137,45 @@ function get(port: number, sni: string, host: string): Promise<Answer> {
     req.end();
   });
 }
+
+/**
+ * One HTTPS POST of `bytes` zero bytes to `path`. The server may answer and close before the
+ * upload ends; that is a refusal too, so a closed connection comes back as `closed`.
+ */
+function post(port: number, sni: string, path: string, bytes: number): Promise<Answer> {
+  return new Promise((resolve, reject) => {
+    const req = request(
+      {
+        host: '127.0.0.1',
+        port,
+        servername: sni,
+        rejectUnauthorized: false,
+        method: 'POST',
+        path,
+        headers: { host: sni, 'content-type': 'application/json', 'content-length': bytes },
+        timeout: 30_000,
+      },
+      (res) => {
+        let body = '';
+        res.on('data', (d: Buffer) => (body += d.toString()));
+        res.on('end', () => resolve({ kind: 'answer', status: res.statusCode ?? 0, body }));
+        res.on('error', () => resolve({ kind: 'closed' }));
+      }
+    );
+    req.on('timeout', () => req.destroy(new Error('no answer from the container within 30s')));
+    req.on('error', (error: NodeJS.ErrnoException) => {
+      const code = String(error.code ?? '');
+      if (code === 'ECONNRESET' || code === 'EPIPE') {
+        resolve({ kind: 'closed' });
+      } else {
+        reject(error);
+      }
+    });
+    req.end(Buffer.alloc(bytes, 0x61));
+  });
+}
+
+const MiB = 1024 * 1024;
 
 describe.skipIf(!engine.up)('the tenant site on stock Caddy', () => {
   const dir = mkdtempSync(join(tmpdir(), 'edge-t-tenants-'));
@@ -176,6 +237,27 @@ describe.skipIf(!engine.up)('the tenant site on stock Caddy', () => {
     const answer = await get(port, A, B);
     expect(answer).toMatchObject({ kind: 'answer', status: 421 });
     expect(JSON.stringify(answer)).not.toContain('backend-b');
+  });
+
+  it('refuses a 2 MiB POST to /members/ before any backend reads it', async () => {
+    const answer = await post(port, A, '/members/api/send-magic-link/', 2 * MiB);
+    expect(JSON.stringify(answer)).not.toContain('backend-a');
+    expect(answer.kind === 'closed' || (answer.kind === 'answer' && answer.status === 413)).toBe(
+      true
+    );
+  });
+
+  it('refuses a 9 MiB POST to an Admin JSON route before any backend reads it', async () => {
+    const answer = await post(port, A, '/ghost/api/admin/posts/', 9 * MiB);
+    expect(JSON.stringify(answer)).not.toContain('backend-a');
+    expect(answer.kind === 'closed' || (answer.kind === 'answer' && answer.status === 413)).toBe(
+      true
+    );
+  });
+
+  it('accepts a 2 MiB POST to an Admin upload route, which keeps the site-wide cap', async () => {
+    const answer = await post(port, A, '/ghost/api/admin/images/upload/', 2 * MiB);
+    expect(answer).toEqual({ kind: 'answer', status: 200, body: 'backend-a' });
   });
 
   it('does not route a spelling of a published name that the routes file does not hold', async () => {

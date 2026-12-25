@@ -25,6 +25,7 @@ SERVICE = ROLE / "files" / "provisioning-controller.service"
 PATH_UNIT = ROLE / "files" / "provisioning-controller.path"
 TIMER = ROLE / "files" / "provisioning-controller.timer"
 REGISTER = ROLE / "files" / "register.json"
+DEFAULTS = ROLE / "defaults" / "main.yml"
 CONFIG_TEMPLATE = ROLE / "templates" / "config.json.j2"
 SSH_CONFIG_TEMPLATE = ROLE / "templates" / "ssh_config.j2"
 KNOWN_HOSTS_TEMPLATE = ROLE / "templates" / "known_hosts.j2"
@@ -36,29 +37,42 @@ HOST_INPUT_NAMES = (
     PREFIX + "demo_tenant_owner_email",
 )
 
-# The database source's inputs, as the owner sets them with the switch on. The password file is the
-# role's default path, so it is not repeated here.
+# The database source's values with the switch on, as a play that read them would hold them. The
+# host is a network name here so that the verified-TLS branch of the template is tested too; the
+# socket directory's own case has its own test.
 DATABASE_ON: dict[str, object] = {
     PREFIX + "database_enabled": True,
     PREFIX + "database_host": "db.internal.example",
     PREFIX + "database_name": "portal",
     PREFIX + "database_user": "portal_controller",
+    PREFIX + "database_password_file": "/made/up/login-password",
 }
+# The customer stack's object store values, which the operator sets; with them the switch on has
+# every required customer value.
+CUSTOMER_ON: dict[str, object] = {
+    PREFIX + "customer_s3_region": "hel1",
+    PREFIX + "customer_s3_endpoint": "https://hel1.your-objectstorage.com",
+}
+# The keys of the controller's customerStack, copied from `runConfig.ts` (CUSTOMER_KEYS). The first
+# five are required; the last three are written only when set.
+CUSTOMER_REQUIRED = {"size", "databaseHost", "databasePort", "s3Region", "s3Endpoint"}
 
 # The keys the controller's run configuration accepts, copied from `runConfig.ts` and
 # `sshEntryConfig.ts` in branchLeft/ghost-platform (services/provisioning-controller). The
 # controller refuses a key it does not know, so a key outside these would stop every run.
-# `source` and `database` are present only with the database switch on.
+# `source`, `database` and `customerStack` are present only with the database switch on.
 TOP_KEYS = {
     "stateFile",
     "source",
     "database",
+    "customerStack",
     "approvalsFile",
     "registerFile",
     "hosts",
     "sshEntry",
     "dbEntry",
     "edgeEntry",
+    "backupEnrolDir",
     "retry",
     "reportTimeoutMs",
 }
@@ -105,14 +119,27 @@ def _resolve(env: jinja2.Environment, value: object, scope: dict[str, object]) -
     return value
 
 
-def role_vars() -> dict[str, object]:
-    """Return the role's fixed variables with every reference to another resolved."""
+def role_vars(outside: dict[str, object] | None = None) -> dict[str, object]:
+    """Return the role's fixed variables with every reference to another resolved.
+
+    `outside` is what the roles that ran earlier in the play hold (the database switch, the socket
+    directory and the login's password file are theirs), so a test can play the switch on.
+    """
     raw = cast(dict[str, object], load_yaml(ROLE / "vars" / "main.yml"))
     defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701 - the output is text, never HTML
-    merged: dict[str, object] = {**defaults, **raw}
+    # Ansible's own filter, as the role's switch reads it. Rendered text, so "False" is false.
+    env.filters["ansible.builtin.bool"] = lambda v: str(v).strip().lower() in ("true", "yes", "1")
+    templates: dict[str, object] = {**(outside or {}), **defaults, **raw}
+    merged: dict[str, object] = dict(templates)
+    # Each pass renders the variable's own text against the last pass's values, so a value that
+    # follows another one that follows a third settles in as many passes as the chain is long.
     for _ in range(5):
-        merged = {k: _resolve(env, v, merged) for k, v in merged.items()}
+        merged = {k: _resolve(env, templates[k], merged) for k in templates}
+    # The switch is read from another role's name and rendered to text above; the role's tests
+    # want the boolean the play would hold.
+    switch = PREFIX + "database_enabled"
+    merged[switch] = str(merged[switch]).strip().lower() == "true"
     return merged
 
 
@@ -130,6 +157,8 @@ def render(template: Path, values: dict[str, object]) -> str:
         undefined=jinja2.StrictUndefined, keep_trailing_newline=True
     )
     env.filters["to_json"] = json.dumps
+    # Ansible's bool filter, as the role's switches read it (see role_vars).
+    env.filters["bool"] = lambda v: str(v).strip().lower() in ("true", "yes", "1")
     return env.from_string(template.read_text(encoding="utf-8")).render(**values)
 
 
@@ -388,9 +417,22 @@ class InterfaceTests(unittest.TestCase):
         defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
         self.assertEqual(set(defaults), set(self.spec()) - set(HOST_INPUT_NAMES))
 
-    def test_the_defaults_pass_the_spec_and_are_all_empty(self) -> None:
+    def test_the_defaults_pass_the_spec_and_only_the_customer_stack_has_a_value(self) -> None:
         defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
-        self.assertTrue(all(v == "" for v in defaults.values()))
+        # The customer stack's size, database host and port, and storage region and endpoint are
+        # set; every other default is empty, or off.
+        self.assertEqual(
+            {
+                PREFIX + "customer_size",
+                PREFIX + "customer_database_host",
+                PREFIX + "customer_database_port",
+                PREFIX + "customer_s3_region",
+                PREFIX + "customer_s3_endpoint",
+            },
+            # The switches (false) and the empty lists are off; the release-records inputs are
+            # empty text.
+            {k for k, v in defaults.items() if not (v == "" or v is False or v == [])},
+        )
         result = ArgumentSpecValidator(self.spec()).validate(defaults)
         self.assertFalse(result.error_messages)
 
@@ -457,6 +499,97 @@ class InterfaceTests(unittest.TestCase):
                 with self.subTest(name=name, text=text):
                     self.assertFalse(pattern.match(text))
 
+    def test_the_customer_stack_patterns_accept_and_refuse_what_the_controller_does(self) -> None:
+        values = role_vars()
+        accepted = {
+            "customer_size_pattern": ["small", "standard", "large"],
+            "customer_host_pattern": ["10.20.1.200", "db-1.example"],
+            "customer_region_pattern": ["hel1", "eu-west-2"],
+            "customer_origin_pattern": ["https://gw.example", "https://gw.example:8443"],
+            "customer_endpoint_pattern": [
+                "https://hel1.your-objectstorage.com",
+                "https://s3.example/prefix",
+            ],
+        }
+        refused = {
+            "customer_size_pattern": ["Small", "huge", "standard\n", "", "large "],
+            "customer_host_pattern": ["", "-db", "db name", "db.example/x", "db\n"],
+            "customer_region_pattern": ["HEL1", "", "eu west", "hel1\n"],
+            "customer_origin_pattern": [
+                "http://gw.example",
+                "https://gw.example/",
+                "https://gw.example/path",
+                "https://",
+            ],
+            "customer_endpoint_pattern": [
+                "https://s3.example/",
+                "http://s3.example",
+                "https://",
+                "https://s3.example/a b",
+                "https://s3.example\n",
+            ],
+        }
+        for name, good in accepted.items():
+            pattern = re.compile(str(values[PREFIX + name]))
+            for text in good:
+                with self.subTest(name=name, text=text):
+                    self.assertTrue(pattern.match(text))
+        for name, bad in refused.items():
+            pattern = re.compile(str(values[PREFIX + name]))
+            for text in bad:
+                with self.subTest(name=name, text=text):
+                    self.assertFalse(pattern.match(text))
+
+
+# The keys version 0.3.0 reads at each level (runConfig.ts TOP_KEYS; sshEntryConfig.ts REQUIRED_KEYS
+# and OPTIONAL_KEYS). A key outside these is refused by name, so a render with one is refused too.
+TOP_LEVEL_KEYS = {
+    "stateFile",
+    "approvalsFile",
+    "registerFile",
+    "source",
+    "database",
+    "hosts",
+    "sshEntry",
+    "dbEntry",
+    "edgeEntry",
+    "backupEnrolDir",
+    "retry",
+    "reportTimeoutMs",
+    "promotion",
+    "rollout",
+    "customerStack",
+    "storageGateway",
+}
+SSH_ENTRY_KEYS = {
+    "keyFile",
+    "knownHostsFile",
+    "jumpHops",
+    "target",
+    "inputs",
+    "sshConfigFile",
+    "sshProgram",
+    "timeoutMs",
+    "connectTimeoutSeconds",
+    "maxOutputBytes",
+    "maxPayloadBytes",
+    "requireImageBeforeDeploy",
+    "offlineAttestation",
+    "releaseRecord",
+}
+# Switched on, the rollout needs the release-records reader and the trusted keys
+# (sshEntry.releaseRecord).
+RELEASE_ON = {
+    PREFIX + "rollout_enabled": True,
+    PREFIX + "rollout_sites": ["alpha-site"],
+    PREFIX + "rollout_controller_uid": "1001",
+    PREFIX + "release_record_endpoint": "https://nbg1.your-objectstorage.com",
+    PREFIX + "release_record_bucket": "branchleft-release-records",
+    PREFIX + "release_record_region": "nbg1",
+    PREFIX + "release_record_credentials_file": "/root/.aws/release-reader",
+    PREFIX + "release_record_trusted_keys_file": "/etc/branchleft/release-keys.pub",
+}
+
 
 class ConfigTests(unittest.TestCase):
     """The controller's configuration, as the role renders it."""
@@ -481,6 +614,18 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config["approvalsFile"], values[PREFIX + "approvals_file"])
         self.assertEqual(config["registerFile"], values[PREFIX + "register_file"])
 
+    def test_the_backup_enrolment_is_off_in_the_config_unless_the_one_switch_is_on(self) -> None:
+        self.assertNotIn("backupEnrolDir", self.rendered())
+        self.assertNotIn("backupEnrolDir", self.rendered({"tenant_backup_enrol_enabled": False}))
+        on = self.rendered({"tenant_backup_enrol_enabled": True})
+        self.assertEqual(on["backupEnrolDir"], "/var/lib/branchleft/backup-enrol")
+        self.assertTrue(set(on) <= TOP_KEYS)
+
+    def test_the_unit_may_write_only_the_requests_directory_of_the_exchange(self) -> None:
+        text = SERVICE.read_text(encoding="utf-8")
+        self.assertIn("ReadWritePaths=-/var/lib/branchleft/backup-enrol/requests\n", text)
+        self.assertNotRegex(text, r"ReadWritePaths=-?/var/lib/branchleft/backup-enrol(/results)?\n")
+
     def test_switched_on_the_config_names_the_database_and_neither_file(self) -> None:
         values = role_vars()
         config = self.rendered(DATABASE_ON)
@@ -493,7 +638,7 @@ class ConfigTests(unittest.TestCase):
                 "port": values[PREFIX + "database_port"],
                 "name": DATABASE_ON[PREFIX + "database_name"],
                 "user": DATABASE_ON[PREFIX + "database_user"],
-                "passwordFile": values[PREFIX + "database_password_file"],
+                "passwordFile": values[PREFIX + "database_password_runtime_path"],
                 "tls": {},
             },
         )
@@ -507,6 +652,81 @@ class ConfigTests(unittest.TestCase):
         database = cast(dict[str, object], config["database"])
         self.assertEqual(database["tls"], {"caFile": "/etc/branchleft/ca.pem"})
 
+    def test_switched_off_the_customer_stack_is_not_written_whatever_its_values(self) -> None:
+        # With the switch off the file is the same text whatever the customer values are, and no
+        # customerStack key appears in it.
+        base = {
+            **role_vars(),
+            PREFIX + "edge1_jump_user": "jumpone",
+            PREFIX + "edget_jump_user": "jumptwo",
+        }
+        plain = render(CONFIG_TEMPLATE, base)
+        with_values = render(
+            CONFIG_TEMPLATE,
+            {
+                **base,
+                **CUSTOMER_ON,
+                PREFIX + "customer_gateway_address": "https://gw.example",
+                PREFIX + "customer_gateway_region": "eu-west-2",
+                PREFIX + "customer_media_address": "https://media.example",
+            },
+        )
+        self.assertNotIn("customerStack", plain)
+        self.assertEqual(plain, with_values)
+
+    def test_switched_on_the_rollout_renders_a_release_record_that_version_0_3_0_accepts(
+        self,
+    ) -> None:
+        config = self.rendered(RELEASE_ON)
+        self.assertLessEqual(set(config), TOP_LEVEL_KEYS)
+        self.assertEqual(
+            config["rollout"], {"enabled": True, "sites": ["alpha-site"], "controllerUid": 1001}
+        )
+        ssh = cast(dict[str, object], config["sshEntry"])
+        self.assertLessEqual(set(ssh), SSH_ENTRY_KEYS)
+        record = cast(dict[str, object], ssh["releaseRecord"])
+        self.assertEqual(set(record), {"store", "trustedKeysFile"})
+        store = cast(dict[str, object], record["store"])
+        self.assertEqual(set(store), {"endpoint", "bucket", "region", "credentialsFile"})
+        # The rules of invalidStoreSettings (offlineProof and sshEntryTransport, 0.3.0).
+        self.assertRegex(str(store["endpoint"]), r"^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$")
+        self.assertRegex(str(store["bucket"]), r"^[a-z0-9][a-z0-9.-]{2,62}$")
+        self.assertRegex(str(store["region"]), r"^[a-z0-9-]{2,32}$")
+        for path in (store["credentialsFile"], record["trustedKeysFile"]):
+            self.assertRegex(str(path), r"^/[A-Za-z0-9._@+/-]+$")
+            self.assertNotIn("..", str(path).split("/"))
+
+    def test_switched_on_the_customer_stack_names_the_required_keys_and_the_db_t1_host(
+        self,
+    ) -> None:
+        values = role_vars()
+        config = self.rendered({**DATABASE_ON, **CUSTOMER_ON})
+        customer = cast(dict[str, object], config["customerStack"])
+        self.assertEqual(CUSTOMER_REQUIRED, set(customer))
+        self.assertEqual("standard", customer["size"])
+        self.assertEqual(values[PREFIX + "db_t1_address"], customer["databaseHost"])
+        self.assertEqual(3306, customer["databasePort"])
+        self.assertEqual("hel1", customer["s3Region"])
+        self.assertEqual("https://hel1.your-objectstorage.com", customer["s3Endpoint"])
+
+    def test_switched_on_each_optional_customer_value_is_written_only_when_set(self) -> None:
+        on = {**DATABASE_ON, **CUSTOMER_ON}
+        optional = {
+            "gateway_address": ("gatewayAddress", "https://gw.example"),
+            "gateway_region": ("gatewayRegion", "eu-west-2"),
+            "media_address": ("mediaAddress", "https://media.example"),
+        }
+        bare = cast(dict[str, object], self.rendered(on)["customerStack"])
+        self.assertEqual(CUSTOMER_REQUIRED, set(bare))
+        for name, (key, value) in optional.items():
+            with self.subTest(name=name):
+                customer = cast(
+                    dict[str, object],
+                    self.rendered({**on, PREFIX + "customer_" + name: value})["customerStack"],
+                )
+                self.assertEqual(CUSTOMER_REQUIRED | {key}, set(customer))
+                self.assertEqual(value, customer[key])
+
     def test_switched_on_only_the_source_and_the_two_files_change(self) -> None:
         off = self.rendered()
         on = self.rendered(DATABASE_ON)
@@ -514,13 +734,13 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(on[key], off[key])
 
-    def test_the_edge_entry_is_off_and_absent_from_the_config(self) -> None:
-        self.assertIs(False, role_vars()[PREFIX + "edge_entry_enabled"])
-        self.assertNotIn("edgeEntry", self.rendered())
+    def test_switched_off_the_edge_entry_is_absent_from_the_config(self) -> None:
+        self.assertNotIn("edgeEntry", self.rendered({PREFIX + "edge_entry_enabled": False}))
 
-    def test_switched_on_the_edge_entry_is_reached_through_edge1_only(self) -> None:
+    def test_the_edge_entry_is_on_and_reached_through_edge1_only(self) -> None:
         values = role_vars()
-        config = self.rendered({PREFIX + "edge_entry_enabled": True})
+        self.assertIs(True, values[PREFIX + "edge_entry_enabled"])
+        config = self.rendered()
         self.assertEqual(
             config["edgeEntry"],
             {
@@ -541,7 +761,11 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(set(config) <= TOP_KEYS)
         ssh = cast(dict[str, object], config["sshEntry"])
         self.assertTrue(set(ssh) <= SSH_KEYS)
-        self.assertEqual(set(cast(dict[str, object], ssh["inputs"])), SSH_INPUT_KEYS)
+        # ownersFile is named only while its gate is on (vars/main.yml),
+        # so the expected set follows it.
+        gate_on = role_vars()[PREFIX + "owners_key_enabled"] is True
+        expected = SSH_INPUT_KEYS | ({"ownersFile"} if gate_on else set())
+        self.assertEqual(set(cast(dict[str, object], ssh["inputs"])), expected)
         for spec in cast(dict[str, dict[str, object]], config["hosts"]).values():
             self.assertTrue(set(spec) <= HOST_KEYS)
 
@@ -670,6 +894,9 @@ def refuses(task: dict[str, object], scope: dict[str, object]) -> bool:
     first one that reads false refuses. A statement after a failed one is not evaluated.
     """
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701 - text, not HTML
+    # Ansible's own test: a regular expression matched from the start, as re.match does. It turns a
+    # value that is not text into text first, so only an `is string` line refuses the number 5.
+    env.tests["match"] = lambda value, pattern: re.match(str(pattern), str(value)) is not None
     when = task.get("when")
     if when is not None and not bool(env.compile_expression(str(when))(**scope)):
         return False
@@ -679,6 +906,119 @@ def refuses(task: dict[str, object], scope: dict[str, object]) -> bool:
         [str(that)] if isinstance(that, str) else [str(s) for s in cast(list[object], that)]
     )
     return not all(bool(env.compile_expression(s)(**scope)) for s in statements)
+
+
+# What control_plane_db and control_plane hold when the one switch is on: read by this role by name.
+SWITCH_ON_OUTSIDE: dict[str, object] = {
+    "control_plane_db_controller_enabled": True,
+    "control_plane_controller_socket_dir": "/var/lib/example/socket-dir",
+    "control_plane_db_controller_credential_file": "/etc/example/login-password",
+}
+RUNTIME_DIR = "/run/credentials/provisioning-controller.service/"
+
+
+class OneSwitchTests(unittest.TestCase):
+    """The database switch is the one in control_plane_db, and off it renders nothing new."""
+
+    def test_the_roles_own_switch_is_off_with_no_other_role_in_the_play(self) -> None:
+        values = role_vars()
+        self.assertIs(False, values[PREFIX + "database_enabled"])
+        for name in ("host", "name", "user", "password_file"):
+            self.assertEqual("", values[PREFIX + "database_" + name], name)
+
+    def test_with_the_one_switch_on_every_connection_value_follows_it(self) -> None:
+        values = role_vars(SWITCH_ON_OUTSIDE)
+        self.assertIs(True, values[PREFIX + "database_enabled"])
+        self.assertEqual(values[PREFIX + "database_host"], "/var/lib/example/socket-dir")
+        self.assertEqual(values[PREFIX + "database_name"], "portal")
+        self.assertEqual(values[PREFIX + "database_user"], "portal_controller_login")
+        self.assertEqual(values[PREFIX + "database_password_file"], "/etc/example/login-password")
+
+    def test_the_switch_on_with_a_maker_missing_leaves_a_value_empty_and_the_role_refuses(
+        self,
+    ) -> None:
+        values = role_vars({"control_plane_db_controller_enabled": True})
+        self.assertEqual("", values[PREFIX + "database_host"])
+        self.assertEqual("", values[PREFIX + "database_password_file"])
+        scope = {
+            **values,
+            "provisioning_controller_host_database_secret_stat": {
+                "stat": {"exists": True, "isreg": True}
+            },
+        }
+        refusing = [task for task in database_refusals() if refuses(task, scope)]
+        self.assertEqual(2, len(refusing))
+
+    def test_a_socket_directory_names_tls_off_and_the_credential_copy_the_unit_hands_it(
+        self,
+    ) -> None:
+        values = role_vars(SWITCH_ON_OUTSIDE)
+        config = ConfigTests.rendered(
+            {
+                PREFIX + "database_enabled": True,
+                PREFIX + "database_host": values[PREFIX + "database_host"],
+                PREFIX + "database_name": values[PREFIX + "database_name"],
+                PREFIX + "database_user": values[PREFIX + "database_user"],
+            }
+        )
+        database = cast(dict[str, object], config["database"])
+        self.assertEqual("off", database["tls"])
+        self.assertEqual(
+            RUNTIME_DIR + str(values[PREFIX + "database_credential_id"]), database["passwordFile"]
+        )
+        self.assertEqual(
+            values[PREFIX + "database_password_runtime_path"], database["passwordFile"]
+        )
+        self.assertTrue(set(config) <= TOP_KEYS)
+
+    def test_a_network_host_keeps_verified_tls(self) -> None:
+        database = cast(dict[str, object], ConfigTests.rendered(DATABASE_ON)["database"])
+        self.assertEqual({}, database["tls"])
+
+    def test_the_service_unit_itself_knows_nothing_of_the_database(self) -> None:
+        text = SERVICE.read_text(encoding="utf-8")
+        for word in ("database", "LoadCredential=database", "control-plane"):
+            self.assertNotIn(word, text)
+        # The ssh key's own credential line is the only LoadCredential, as before.
+        self.assertEqual(1, text.count("LoadCredential="))
+
+    def test_the_drop_in_is_installed_only_while_on_and_removed_while_off(self) -> None:
+        by_name = {str(t["name"]): t for t in tasks()}
+        install = by_name[
+            "Install the drop-in that hands the controller its database login's password file"
+        ]
+        remove = by_name["Remove the drop-in on a host where the database switch is off"]
+        copy = cast(dict[str, object], install["ansible.builtin.copy"])
+        self.assertEqual(install["when"], "provisioning_controller_host_database_enabled")
+        self.assertIs(False, install["diff"])
+        self.assertEqual(remove["when"], "not provisioning_controller_host_database_enabled")
+        self.assertEqual(
+            cast(dict[str, object], remove["ansible.builtin.file"]),
+            {"path": "{{ provisioning_controller_host_database_dropin }}", "state": "absent"},
+        )
+        content = str(copy["content"])
+        self.assertEqual(
+            content,
+            "[Service]\nLoadCredential={{ provisioning_controller_host_database_credential_id }}"
+            ":{{ provisioning_controller_host_database_password_file }}\n",
+        )
+        self.assertEqual((copy["owner"], copy["group"], copy["mode"]), ("root", "root", "0644"))
+
+    def test_the_drop_in_and_the_runtime_path_agree_with_the_unit_the_drop_in_extends(self) -> None:
+        values = role_vars(SWITCH_ON_OUTSIDE)
+        unit = str(values[PREFIX + "service_unit"])
+        self.assertEqual(
+            values[PREFIX + "database_dropin"],
+            f"{values[PREFIX + 'unit_dir']}/{unit}.d/database.conf",
+        )
+        self.assertEqual(
+            values[PREFIX + "database_password_runtime_path"],
+            f"/run/credentials/{unit}/{values[PREFIX + 'database_credential_id']}",
+        )
+        # The credential's id is not the ssh key's, so the two never share a copy.
+        self.assertNotEqual(
+            values[PREFIX + "database_credential_id"], values[PREFIX + "ssh_key_id"]
+        )
 
 
 class DatabaseSwitchTests(unittest.TestCase):
@@ -767,6 +1107,161 @@ class DatabaseSwitchTests(unittest.TestCase):
         refusing = self.refusing(self.scope({PREFIX + "database_enabled": "yes"}))
         self.assertEqual(1, len(refusing))
         self.assertIn(PREFIX + "database_enabled", self.fail_msg(refusing[0]))
+
+
+def customer_refusals() -> list[dict[str, object]]:
+    """Return the role's assertions that concern the customer stack, by their names."""
+    return [
+        task
+        for task in tasks()
+        if "ansible.builtin.assert" in task and "customer" in str(task.get("name", "")).lower()
+    ]
+
+
+class CustomerStackRefusalTests(unittest.TestCase):
+    """The customer stack's refusals, evaluated from the real task files."""
+
+    base: dict[str, object]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.base = role_vars()
+
+    def scope(self, overrides: dict[str, object] | None = None) -> dict[str, object]:
+        """The role's variables with the switch and the customer values on, then the overrides."""
+        return {**self.base, **DATABASE_ON, **CUSTOMER_ON, **(overrides or {})}
+
+    def refusing(self, scope: dict[str, object]) -> list[dict[str, object]]:
+        """Return the customer assertions that refuse in this scope."""
+        return [task for task in customer_refusals() if refuses(task, scope)]
+
+    @staticmethod
+    def fail_msg(task: dict[str, object]) -> str:
+        return str(cast(dict[str, object], task["ansible.builtin.assert"])["fail_msg"])
+
+    def test_the_refusals_are_present_and_none_of_them_is_no_log(self) -> None:
+        found = customer_refusals()
+        self.assertEqual(8, len(found))
+        for task in found:
+            with self.subTest(name=task.get("name")):
+                self.assertIsNot(True, task.get("no_log"))
+
+    def test_switched_on_with_every_customer_input_set_nothing_refuses(self) -> None:
+        self.assertEqual([], self.refusing(self.scope()))
+
+    def test_the_storage_defaults_are_the_media_buckets_and_are_accepted(self) -> None:
+        defaults = YAML(typ="safe").load(DEFAULTS.read_text(encoding="utf-8"))
+        shipped = {name: defaults[name] for name in CUSTOMER_ON}
+        source = (ROOT.parent / "hetzner" / "mediaBuckets.ts").read_text(encoding="utf-8")
+        location = re.search(r"^export const MEDIA_LOCATION = '([^']+)';$", source, re.MULTILINE)
+        address = re.search(r"^export const MEDIA_ENDPOINT = `([^`]+)`;$", source, re.MULTILINE)
+        self.assertTrue(location and address, "hetzner/mediaBuckets.ts no longer states them")
+        location, address = cast(re.Match[str], location), cast(re.Match[str], address)
+        self.assertEqual(location.group(1), shipped[PREFIX + "customer_s3_region"])
+        self.assertEqual(
+            address.group(1).replace("${MEDIA_LOCATION}", location.group(1)),
+            shipped[PREFIX + "customer_s3_endpoint"],
+        )
+        self.assertEqual([], self.refusing(self.scope(shipped)))
+
+    def test_switched_on_with_the_optional_inputs_unset_nothing_refuses(self) -> None:
+        unset: dict[str, object] = {
+            PREFIX + "customer_gateway_address": "",
+            PREFIX + "customer_gateway_region": "",
+            PREFIX + "customer_media_address": "",
+        }
+        self.assertEqual([], self.refusing(self.scope(unset)))
+
+    def test_switched_off_nothing_refuses_whatever_the_customer_inputs(self) -> None:
+        bad = {
+            PREFIX + "database_enabled": False,
+            PREFIX + "customer_size": "huge",
+            PREFIX + "customer_database_host": "db 1",
+            PREFIX + "customer_database_port": 0,
+            PREFIX + "customer_s3_region": "",
+            PREFIX + "customer_s3_endpoint": "http://s3.example",
+            PREFIX + "customer_gateway_address": "http://gw.example",
+            PREFIX + "customer_gateway_region": "EU WEST",
+            PREFIX + "customer_media_address": "https://media.example/",
+        }
+        self.assertEqual([], self.refusing(self.scope(bad)))
+
+    def test_every_customer_check_is_written_to_run_only_while_the_switch_is_on(self) -> None:
+        found = customer_refusals()
+        self.assertEqual(8, len(found))
+        for task in found:
+            with self.subTest(name=task.get("name")):
+                self.assertEqual("provisioning_controller_host_database_enabled", task.get("when"))
+
+    def test_the_customer_checks_sit_beside_the_database_checks_before_any_change(self) -> None:
+        # The customer checks follow the database checks and come before the route inputs' count,
+        # and before the first task that changes the host, so a refusal costs nothing on the host.
+        all_tasks = tasks()
+        names = [str(task.get("name", "")) for task in all_tasks]
+        checks = [
+            index
+            for index, task in enumerate(all_tasks)
+            if "ansible.builtin.assert" in task and "customer" in names[index].lower()
+        ]
+        self.assertEqual(8, len(checks))
+        last_database_check = names.index(
+            "Refuse a database switch that is on with no database password file"
+        )
+        route_count = names.index("Count the route inputs that are set")
+        read_only = {"assert", "set_fact", "stat", "debug", "fail"}
+        first_change = min(
+            index for index, task in enumerate(all_tasks) if module_of(task) not in read_only
+        )
+        for index in checks:
+            with self.subTest(name=names[index]):
+                self.assertLess(last_database_check, index)
+                self.assertLess(index, route_count)
+                self.assertLess(index, first_change)
+
+    def test_each_required_customer_value_empty_or_wrong_is_refused_and_named(self) -> None:
+        cases: list[tuple[str, object]] = [
+            (PREFIX + "customer_size", "huge"),
+            (PREFIX + "customer_size", ""),
+            (PREFIX + "customer_size", "Standard"),
+            (PREFIX + "customer_database_host", ""),
+            (PREFIX + "customer_database_host", "db 1"),
+            (PREFIX + "customer_database_port", 0),
+            (PREFIX + "customer_database_port", 65536),
+            (PREFIX + "customer_database_port", "3306"),
+            (PREFIX + "customer_s3_region", ""),
+            (PREFIX + "customer_s3_region", "HEL1"),
+            (PREFIX + "customer_s3_endpoint", ""),
+            (PREFIX + "customer_s3_endpoint", "http://s3.example"),
+            (PREFIX + "customer_s3_endpoint", "https://s3.example/"),
+            # Not text at all: refused by name, not by an error from the pattern test.
+            (PREFIX + "customer_size", 5),
+            (PREFIX + "customer_database_host", 5),
+            (PREFIX + "customer_s3_region", 5),
+            (PREFIX + "customer_s3_endpoint", ["https://s3.example"]),
+        ]
+        for name, bad in cases:
+            with self.subTest(name=name, value=bad):
+                refusing = self.refusing(self.scope({name: bad}))
+                self.assertEqual(1, len(refusing))
+                self.assertIn(name, self.fail_msg(refusing[0]))
+
+    def test_each_optional_customer_value_set_with_the_wrong_shape_is_refused_and_named(
+        self,
+    ) -> None:
+        cases: list[tuple[str, object]] = [
+            (PREFIX + "customer_gateway_address", "http://gw.example"),
+            (PREFIX + "customer_gateway_address", "https://gw.example/path"),
+            (PREFIX + "customer_gateway_region", "EU WEST"),
+            (PREFIX + "customer_media_address", "https://media.example/"),
+            (PREFIX + "customer_gateway_address", 5),
+            (PREFIX + "customer_gateway_region", 5),
+            (PREFIX + "customer_media_address", 5),
+        ]
+        for name, bad in cases:
+            with self.subTest(name=name, value=bad):
+                refusing = self.refusing(self.scope({name: bad}))
+                self.assertEqual(1, len(refusing))
+                self.assertIn(name, self.fail_msg(refusing[0]))
 
 
 class RegisterTests(unittest.TestCase):

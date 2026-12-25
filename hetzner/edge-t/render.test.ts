@@ -251,3 +251,76 @@ describe('the tenant CrowdSec overlay', () => {
     );
   });
 });
+
+// Why: render.md, "Widget assets". The tenant site answers /bl-assets/* itself, after the
+// protections and before the route lookup, so a name the image does not hold is a 404 here
+// and never a proxied request. Each check below has a control that shows it can fail.
+const httpsBlock = (caddyfile: string): string => {
+  // A line of its own: the global options also name `servers :443 {`.
+  const start = caddyfile.indexOf('\n:443 {\n') + 1;
+  expect(start, 'the :443 block').toBeGreaterThan(0);
+  const end = caddyfile.indexOf('\n}\n', start);
+  return caddyfile.slice(start, end);
+};
+
+/** The directives of the :443 route that come before the widget matcher, and where it is. */
+function widgetRouteFacts(block: string): {
+  widgetAt: number;
+  beforeWidget: string;
+  proxyAt: number;
+  uploadAt: number;
+} {
+  return {
+    widgetAt: block.indexOf('\t\t@widget_assets {'),
+    beforeWidget: block.slice(0, Math.max(0, block.indexOf('\t\t@widget_assets {'))),
+    proxyAt: block.indexOf('\t\treverse_proxy {tenant_upstream}'),
+    uploadAt: block.indexOf('respond @active_upload_by_pattern 403'),
+  };
+}
+
+/** Returns the reasons the widget route is missing, out of place or shadowed; empty when it holds. */
+function widgetRouteProblems(caddyfile: string): string[] {
+  const block = httpsBlock(caddyfile);
+  const facts = widgetRouteFacts(block);
+  const problems: string[] = [];
+  if (facts.widgetAt < 0) return ['no @widget_assets matcher in the :443 block'];
+  if (!block.includes('\t\t\tpath /bl-assets/*')) problems.push('matcher is not /bl-assets/*');
+  if (!block.includes('\t\t\tmethod GET HEAD')) problems.push('matcher is not GET and HEAD');
+  if (!block.includes('\t\tfile_server @widget_assets {\n\t\t\troot /srv\n\t\t}'))
+    problems.push('file_server is not rooted at /srv');
+  if (facts.uploadAt < 0 || facts.uploadAt > facts.widgetAt)
+    problems.push('not after the upload guard');
+  if (facts.proxyAt < 0 || facts.proxyAt < facts.widgetAt) problems.push('not before the proxy');
+  // Shadowing: an unconditional respond, redir, handle or proxy before the matcher answers
+  // every path, so the widget route could never be reached.
+  const unconditional = facts.beforeWidget
+    .split('\n')
+    .filter((line) => /^\t\t(respond|redir|handle|reverse_proxy|file_server|abort)\b/.test(line))
+    .filter((line) => !/^\t\t(respond|redir) @/.test(line) && !/^\t\thandle @/.test(line));
+  if (unconditional.length > 0) problems.push(`shadowed by: ${unconditional.join(' | ')}`);
+  return problems;
+}
+
+describe('the tenant edge serves /bl-assets/ itself', () => {
+  it('holds the route in the :443 block, in the order render.md gives', () => {
+    expect(widgetRouteProblems(renderTenantCaddyfile())).toEqual([]);
+  });
+
+  it('control: a Caddyfile without the route is reported', () => {
+    const without = renderTenantCaddyfile().replace(/\t\t@widget_assets \{[\s\S]*?\n\t\t\}\n/, '');
+    expect(widgetRouteProblems(without)).toContain('no @widget_assets matcher in the :443 block');
+  });
+
+  it('control: a route placed before the proxy-shadowing response is reported', () => {
+    const shadowed = renderTenantCaddyfile().replace(
+      '\t\t@widget_assets {',
+      '\t\trespond "x" 404\n\t\t@widget_assets {'
+    );
+    expect(widgetRouteProblems(shadowed).some((p) => p.startsWith('shadowed by'))).toBe(true);
+  });
+
+  it('serves no directory listing and has no browse directive', () => {
+    expect(httpsBlock(renderTenantCaddyfile())).not.toMatch(/\bbrowse\b/);
+    expect(httpsBlock(renderTenantCaddyfile())).not.toMatch(/\bpass_thru\b/);
+  });
+});

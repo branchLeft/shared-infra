@@ -130,7 +130,7 @@ class PinTests(unittest.TestCase):
         # provision_tenant_db.py has one home here; if the other role ever pins it too, the two must agree.
         if "provision_tenant_db.py" in theirs:
             self.assertEqual(ours["provision_tenant_db.py"], theirs["provision_tenant_db.py"])
-        self.assertEqual(VARS["db1_grants_source_commit"], yaml.safe_load(SIBLING_VARS.read_text())["db1_backup_timers_ghost_commit"])
+        self.assertEqual(VARS["db1_grants_source_commit"], yaml.safe_load(SIBLING_VARS.read_text())["db1_backup_timers_source_sha"])
 
 
 class ProgramRuleTests(unittest.TestCase):
@@ -189,6 +189,14 @@ class GrantSetTests(unittest.TestCase):
             sorted(VARS["db1_grants_backup_privileges"]),
             sorted(["SELECT", "PROCESS", "LOCK TABLES", "REPLICATION CLIENT", "SHOW VIEW", "EVENT", "TRIGGER", "BACKUP_ADMIN"]),
         )
+
+    def test_the_dump_account_is_created_from_its_own_key_and_before_its_grants(self) -> None:
+        self.assertEqual(VARS["db1_grants_dump_key"], "DB_DUMP_MYSQL_PWD")
+        apply_text = (TASKS / "_apply.yml").read_text(encoding="utf-8")
+        create_at = apply_text.index('~ db1_grants_backup_account ~ " IDENTIFIED BY')
+        grant_at = apply_text.index("'GRANT ' ~ (db1_grants_drift.backup_missing")
+        self.assertLess(create_at, grant_at, "the grants of the dump account must follow its creation in one batch")
+        self.assertNotIn("backup-absent", apply_text + (TASKS / "_checks.yml").read_text(encoding="utf-8"))
 
     def test_the_ops1_account_holds_exactly_the_approved_set(self) -> None:
         self.assertEqual(

@@ -48,6 +48,37 @@
   when: demo1_build_release_dir_stat.stat.exists
   diff: false
 
+# render_demo_site.py is vendored, built output that nobody reads in a plan, and its diff is most of
+# what the plan would show of the release. So its diff is not shown (ANS-16: diff: false), and the
+# task after the copy shows it by its size and sha256 in place of the diff, which is what an
+# approver checks against the pin. Reading is not a change, so the look runs in check mode and on a
+# host with no release yet. The line holds no `:` or `=` after a file name.
+- name: Look at the render_demo_site program on the controller, without following links
+  ansible.builtin.stat:
+    path: '{{ demo1_build_render_demo_site_src }}'
+    follow: false
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  check_mode: false
+  register: demo1_build_render_demo_site_local
+
+- name: Copy the render_demo_site program into the release, its diff not shown
+  ansible.builtin.copy:
+    src: '{{ demo1_build_render_demo_site_src }}'
+    dest: '{{ demo1_build_release_dir }}/demo-host/provision/render_demo_site.py'
+    owner: root
+    group: root
+    mode: '0644'
+  when: demo1_build_release_dir_stat.stat.exists
+  diff: false
+
+- name: Show render_demo_site by its size and sha256, in place of its diff
+  ansible.builtin.debug:
+    msg: >-
+      {{ demo1_build_render_demo_site_src }} {{ demo1_build_render_demo_site_local.stat.size }} bytes
+      sha256 {{ demo1_build_render_demo_site_local.stat.checksum }}
+
 - name: Copy each other vendored program into the release
   ansible.builtin.copy:
     src: '{{ demo1_build_vendored_root }}/{{ item.path }}'
@@ -55,7 +86,7 @@
     owner: root
     group: root
     mode: '0644'
-  loop: "{{ demo1_build_release_files | rejectattr('path', 'in', demo1_build_release_paths_hidden) | list }}"
+  loop: "{{ demo1_build_release_files | rejectattr('path', 'in', demo1_build_release_paths_unshown) | list }}"
   loop_control:
     label: '{{ item.path }}'
   when: demo1_build_release_dir_stat.stat.exists

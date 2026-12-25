@@ -35,8 +35,8 @@ reason_a=routine: ...   one line per delivered host, none missing
 A list with no host prints the reserved word `none`, never an empty value: downstream, an empty
 `only-hosts` means every host. A reason is one printable line, so nothing a GitHub answer holds can
 start another output line. A host address is never read or printed. Only the hosts of
-`delivered_hosts.json` `delivered` section can appear; `mx1` and `micros1` never can: a second lock
-(`NEVER_HOSTS`) refuses the run, with no list, if either is among the hosts or the answer.
+`delivered_hosts.json` `delivered` section can appear; `micros1` never can: a second lock
+(`NEVER_HOSTS`) refuses the run, with no list, if it is among the hosts or the answer.
 
 ## Where a host goes
 
@@ -63,7 +63,16 @@ of `risk_class.py --host`) over the range from its tag to the target:
   goes to `later_hosts`, which the day run takes and nobody is asked about.
 
 A host already at the target has an empty range and is routine: the plan still runs, so drift is
-healed.
+healed. Except an always-held host, which is held (below).
+
+**mx1 is always held.** Its delivery is the owner's approval, so every release decision for it is
+held, whatever its class, its window, its tag, or whether it is at its target. `ALWAYS_HELD_HOSTS`
+rewrites each decision for it to held and keeps its state; the reason says every change to the host
+waits for the owner. At its target the reason is the at-target detail followed by the owner's
+sentence, and `release_steps.py` reads that sentence back: a run where mx1 is the only held host and
+it is at its target, and every other host is at its target, is unchanged. Any other held reason for
+mx1 is a change. `refuse_unheld_always` refuses any run that leaves mx1 anywhere but held: the lock
+behind the rewrite.
 
 `GO_LIVE` in `go_live.py` (False in the committed tree, owner-only) is the one switch for go-live.
 While it is True, `place_by_window` sends every host with changes to held, in both windows, so the
@@ -89,8 +98,20 @@ constant to add if the owner accepts it.
 ## The target
 
 `split` refuses (exit 1, a message on standard error, nothing on standard output) unless the ref is
-`refs/heads/main` and the target is the full id of `refs/remotes/origin/main`, main's tip. The ref
-and tip rules are `release_cut`'s own (`_check_ref`, `_check_commit`, `_rev_parse`).
+`refs/heads/main` and the target is a full commit id on main: either the tip of
+`refs/remotes/origin/main`, or an ancestor of it (`_check_on_main`). A commit off main is refused.
+The ref, commit and on-main rules are `release_cut`'s own (`_check_ref`, `_check_commit`,
+`_check_on_main`).
+
+Why an ancestor is safe. A run is started on a commit that was main's tip when it began; main can
+move on before `decide` reads it, and refusing then (the old tip-only rule) dropped the merge
+until the next start. Accepting an ancestor delivers the run's own commit, which is still on main,
+and the follow-on starts a run of the newer tip. Nothing downstream can apply a commit that is off
+main or older than a host's floor: a pull host refuses a commit that is not an ancestor of main it
+fetched, and one older than its last applied commit (`pull_trigger.py`, `require_ancestor_of_main`,
+`RollbackError`); the gated apply applies only the commit it planned; `demo1` takes the run's
+checkout's main, which contains the target. So a target behind the tip can at worst make a host
+refuse with a red run, never a wrong commit reaching it.
 
 ## recheck
 
@@ -140,8 +161,8 @@ printed, `github-actions[bot]` accepted as approver, an unknown merger or approv
 owner's merge not counted as the approval, a missing approval accepted, an approval of an older head
 accepted, a dismissal ignored, an owner's standing change request ignored, an unknown review state
 let through, actors matched by login, a commit with no pull request accepted, an untagged host
-routine, an unreadable answer let through, an unprovable host routine at night, `mx1` or `micros1`
-added, a target that is not main's tip accepted by `split`, and, for `recheck`: a changed tag
+routine, an unreadable answer let through, an unprovable host routine at night, a barred host
+added, an always-held host routine, a target off main accepted by `split`, a ref that is not main accepted by `split`, and, for `recheck`: a changed tag
 ignored, main moving on refused, a target off main accepted, an unreadable remote let through, a
 `none` that hides held hosts accepted, and a ref that is not main accepted. `RealClassifier` runs
 the real `risk_class` over a small tree with a locked role. The suite runs in the checks leg of

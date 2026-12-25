@@ -521,3 +521,75 @@ class ParamTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PasswordFormatTests(unittest.TestCase):
+    """The controller's credential is a bare password, not a URL, and is otherwise kept the same."""
+
+    def prepare(self, files: Files, fake: Fake, *, reissue: bool = False) -> new_login.Outcome:
+        params = {**files.params(), "credential_format": "password"}
+        extra = {"reissue": True} if reissue else {}
+        return new_login.prepare(
+            params,
+            "docker",
+            fake,
+            check_mode=False,
+            credential=files.credential,
+            staged=files.staged,
+            **extra,
+        )
+
+    def test_an_absent_login_gets_the_bare_password_and_the_same_one_staged(self) -> None:
+        files = Files(self)
+        outcome = self.prepare(files, Fake(exists=False))
+        self.assertTrue(outcome.absent)
+        text = files.credential.read_text(encoding="utf-8")
+        self.assertRegex(text, r"\A[A-Za-z0-9._~-]{24,}\n\Z")
+        self.assertNotIn("postgres://", text)
+        self.assertEqual(text, files.staged.read_text(encoding="utf-8"))
+
+    def test_the_file_is_private_while_it_is_written(self) -> None:
+        files = Files(self)
+        self.prepare(files, Fake(exists=False))
+        self.assertEqual(0o600, files.credential.stat().st_mode & 0o777)
+
+    def test_a_kept_bare_password_is_reused_and_a_second_run_writes_nothing_new(self) -> None:
+        files = Files(self)
+        files.credential.write_text(KEPT + "\n", encoding="utf-8")
+        outcome = self.prepare(files, Fake(exists=False))
+        self.assertEqual(KEPT + "\n", files.staged.read_text(encoding="utf-8"))
+        self.assertEqual(KEPT + "\n", files.credential.read_text(encoding="utf-8"))
+        self.assertTrue(all("made the credential" not in a for a in outcome.actions))
+
+    def test_a_url_in_the_file_is_not_taken_for_the_password(self) -> None:
+        files = Files(self)
+        files.credential.write_text(
+            new_login.credential_url(LOGIN, KEPT, HOST, DATABASE), encoding="utf-8"
+        )
+        self.assertIsNone(
+            new_login.kept_password(files.credential, LOGIN, HOST, DATABASE, "password")
+        )
+
+    def test_a_login_that_exists_is_untouched_and_one_without_a_file_is_reissued_bare(self) -> None:
+        files = Files(self)
+        fake = Fake(exists=True)
+        self.assertFalse(self.prepare(files, fake).absent)
+        self.assertFalse(files.credential.exists())
+        outcome = self.prepare(files, fake, reissue=True)
+        self.assertTrue(outcome.reissued)
+        self.assertRegex(
+            files.credential.read_text(encoding="utf-8"), r"\A[A-Za-z0-9._~-]{24,}\n\Z"
+        )
+        self.assertEqual(1, len(fake.alters()))
+        self.assertFalse(files.staged.exists())
+
+    def test_the_default_format_is_still_the_url_and_an_unknown_one_is_refused(self) -> None:
+        files = Files(self)
+        new_login.check_params(files.params())
+        with self.assertRaises(new_login.NewLoginError):
+            new_login.check_params({**files.params(), "credential_format": "json"})
+        self.prepare_default = new_login.prepare(
+            files.params(), "docker", Fake(exists=False),
+            check_mode=False, credential=files.credential, staged=files.staged,
+        )  # fmt: skip
+        self.assertTrue(files.credential.read_text(encoding="utf-8").startswith("postgres://"))

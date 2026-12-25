@@ -1,0 +1,367 @@
+---
+# The sequence the estate lives through, on one host with the real accounts, owners and modes, the real
+# systemd units, the real root program, the real enrolment and the real nightly run. Only three things
+# are stand-ins: the object store (files/fake_s3.py), Percona's mysqldump (files/mysqldump, the one
+# program that dials the database host) and the controller's Node program (files/controller_standin.py,
+# run through the controller's real unit as its real account).
+- name: Verify the instance
+  hosts: all
+  gather_facts: false
+  vars_files:
+    - '{{ playbook_dir }}/../../../backup_worker/molecule/default/vars/test.yml'
+    - vars/test.yml
+    - inputs/release.json
+  tasks:
+    # ---- the layout and the modes ----
+    - name: Look at the exchange directories
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /var/lib/branchleft/backup-enrol
+        - /var/lib/branchleft/backup-enrol/requests
+        - /var/lib/branchleft/backup-enrol/results
+        - /etc/branchleft/restore-drill/identities
+        - /etc/branchleft/sealed
+      register: tenant_backup_enrol_verify_dirs
+
+    - name: Assert who owns what
+      ansible.builtin.assert:
+        that:
+          - tenant_backup_enrol_verify_dirs.results[0].stat.pw_name == 'root' and tenant_backup_enrol_verify_dirs.results[0].stat.mode == '0755'
+          - >-
+            tenant_backup_enrol_verify_dirs.results[1].stat.pw_name == 'provisioning-controller'
+            and tenant_backup_enrol_verify_dirs.results[1].stat.mode == '0700'
+          - tenant_backup_enrol_verify_dirs.results[2].stat.pw_name == 'root' and tenant_backup_enrol_verify_dirs.results[2].stat.mode == '0755'
+          - tenant_backup_enrol_verify_dirs.results[3].stat.pw_name == 'root' and tenant_backup_enrol_verify_dirs.results[3].stat.mode == '0700'
+          - tenant_backup_enrol_verify_dirs.results[4].stat.pw_name == 'root'
+        quiet: true
+        fail_msg: An exchange or key directory has the wrong owner or mode.
+
+    - name: Ask the units and the timer to verify
+      ansible.builtin.command:
+        argv:
+          - systemd-analyze
+          - verify
+          - /etc/systemd/system/branchleft-enrol-tenant-backup.path
+          - /etc/systemd/system/branchleft-enrol-tenant-backup.timer
+          - /etc/systemd/system/branchleft-enrol-tenant-backup.service
+          - /etc/systemd/system/branchleft-backup-worker-first-dump@.service
+      register: tenant_backup_enrol_verify_analyze
+      changed_when: false
+      failed_when: "'Unknown key' in tenant_backup_enrol_verify_analyze.stderr or 'Unknown section' in tenant_backup_enrol_verify_analyze.stderr"
+
+    - name: Look at the units the role keeps running
+      ansible.builtin.systemd_service:
+        name: '{{ item }}'
+      loop:
+        - branchleft-enrol-tenant-backup.path
+        - branchleft-enrol-tenant-backup.timer
+      register: tenant_backup_enrol_verify_units
+
+    - name: Assert the watcher and the timer are on
+      ansible.builtin.assert:
+        that:
+          - item.status.ActiveState == 'active'
+          - item.status.UnitFileState == 'enabled'
+        quiet: true
+      loop: '{{ tenant_backup_enrol_verify_units.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    # ---- what the controller's account may and may not do ----
+    - name: Ask the controller stand-in to probe
+      ansible.builtin.copy:
+        content: probe
+        dest: /run/scenario/controller-command
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Run the controller's unit
+      ansible.builtin.systemd_service:
+        name: provisioning-controller.service
+        state: started
+
+    - name: Read the probe
+      ansible.builtin.slurp:
+        src: /run/scenario/controller.out
+      register: tenant_backup_enrol_verify_probe
+
+    - name: Assert the controller can write only its own request
+      ansible.builtin.assert:
+        that:
+          - "'PROBE write-a-result denied' in (tenant_backup_enrol_verify_probe.content | b64decode)"
+          - "'PROBE write-in-the-base denied' in (tenant_backup_enrol_verify_probe.content | b64decode)"
+          - "'PROBE replace-the-requests-dir denied' in (tenant_backup_enrol_verify_probe.content | b64decode)"
+          - "'PROBE list-the-identities denied' in (tenant_backup_enrol_verify_probe.content | b64decode)"
+          - "'PROBE read-the-worker-env denied' in (tenant_backup_enrol_verify_probe.content | b64decode)"
+          - "'PROBE read-the-spare-key denied' in (tenant_backup_enrol_verify_probe.content | b64decode)"
+          - "'PROBE write-a-request allowed' in (tenant_backup_enrol_verify_probe.content | b64decode)"
+        quiet: true
+        fail_msg: The controller's account can do something it must not, or cannot write its request.
+
+    # ---- two customers, one after the other ----
+    - name: Enrol the first customer
+      ansible.builtin.include_tasks: tasks/request.yml
+      vars:
+        tenant_backup_enrol_verify_slug: alpha
+
+    - name: Wait for the first customer
+      ansible.builtin.include_tasks: tasks/await_result.yml
+      vars:
+        tenant_backup_enrol_verify_slug: alpha
+        tenant_backup_enrol_verify_status: enrolled
+
+    - name: Hold the first customer's result
+      ansible.builtin.set_fact:
+        tenant_backup_enrol_verify_alpha: '{{ tenant_backup_enrol_verify_result }}'
+
+    - name: Check the first customer
+      ansible.builtin.include_tasks: tasks/enrolled_customer.yml
+      vars:
+        tenant_backup_enrol_verify_slug: alpha
+
+    - name: Assert the result answers this request
+      ansible.builtin.assert:
+        that:
+          - tenant_backup_enrol_verify_alpha.id == tenant_backup_enrol_verify_request_id
+        quiet: true
+
+    - name: Enrol the second customer
+      ansible.builtin.include_tasks: tasks/request.yml
+      vars:
+        tenant_backup_enrol_verify_slug: bravo
+
+    - name: Wait for the second customer
+      ansible.builtin.include_tasks: tasks/await_result.yml
+      vars:
+        tenant_backup_enrol_verify_slug: bravo
+        tenant_backup_enrol_verify_status: enrolled
+
+    - name: Check the second customer
+      ansible.builtin.include_tasks: tasks/enrolled_customer.yml
+      vars:
+        tenant_backup_enrol_verify_slug: bravo
+
+    # ---- a customer whose first dump fails, healed by the next run with no new request ----
+    - name: Make the third customer's dump fail
+      ansible.builtin.file:
+        path: /run/scenario-dump-fails/charlie
+        state: touch
+        mode: '0644'
+        modification_time: preserve
+        access_time: preserve
+
+    - name: Enrol the third customer
+      ansible.builtin.include_tasks: tasks/request.yml
+      vars:
+        tenant_backup_enrol_verify_slug: charlie
+
+    - name: Keep the third customer's request id
+      ansible.builtin.set_fact:
+        tenant_backup_enrol_verify_charlie_id: '{{ tenant_backup_enrol_verify_request_id }}'
+
+    - name: Wait for the third customer's run to say incomplete
+      ansible.builtin.include_tasks: tasks/await_result.yml
+      vars:
+        tenant_backup_enrol_verify_slug: charlie
+        tenant_backup_enrol_verify_status: incomplete
+
+    - name: Assert it is incomplete for the first dump, and listed so the nightly run keeps it
+      ansible.builtin.assert:
+        that:
+          - tenant_backup_enrol_verify_result.code == 5
+          - tenant_backup_enrol_verify_result.id == tenant_backup_enrol_verify_charlie_id
+        quiet: true
+
+    # Only the timer may start the next run: the path unit is stopped, and no request is written.
+    - name: Stop the request watcher, so only the timer can start the next run
+      ansible.builtin.systemd_service:
+        name: branchleft-enrol-tenant-backup.path
+        state: stopped
+
+    - name: Let the dump work again
+      ansible.builtin.file:
+        path: /run/scenario-dump-fails/charlie
+        state: absent
+
+    - name: Make the timer's drop-in directory
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-enrol-tenant-backup.timer.d
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Make the timer quick for the test
+      ansible.builtin.copy:
+        content: |
+          [Timer]
+          OnBootSec=
+          OnUnitInactiveSec=
+          OnUnitInactiveSec=5s
+        dest: /etc/systemd/system/branchleft-enrol-tenant-backup.timer.d/scenario.conf
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Restart the timer with its quick settings
+      ansible.builtin.systemd_service:
+        name: branchleft-enrol-tenant-backup.timer
+        state: restarted
+        daemon_reload: true
+
+    - name: Start the service once, as the timer would, to arm the interval
+      ansible.builtin.systemd_service:
+        name: branchleft-enrol-tenant-backup.service
+        state: started
+
+    - name: Wait for the third customer to be completed by a later run
+      ansible.builtin.include_tasks: tasks/await_result.yml
+      vars:
+        tenant_backup_enrol_verify_slug: charlie
+        tenant_backup_enrol_verify_status: enrolled
+
+    - name: Check the third customer
+      ansible.builtin.include_tasks: tasks/enrolled_customer.yml
+      vars:
+        tenant_backup_enrol_verify_slug: charlie
+
+    - name: Assert it is the same request, answered later
+      ansible.builtin.assert:
+        that:
+          - tenant_backup_enrol_verify_result.id == tenant_backup_enrol_verify_charlie_id
+        quiet: true
+
+    - name: Put the timer and the watcher back as shipped
+      ansible.builtin.file:
+        path: /etc/systemd/system/branchleft-enrol-tenant-backup.timer.d
+        state: absent
+
+    - name: Start the watcher and the shipped timer
+      ansible.builtin.systemd_service:
+        name: '{{ item }}'
+        state: restarted
+        daemon_reload: true
+      loop:
+        - branchleft-enrol-tenant-backup.timer
+        - branchleft-enrol-tenant-backup.path
+
+    # ---- a request that arrives while a run is going ----
+    - name: Make the fourth customer's dump slow
+      ansible.builtin.file:
+        path: /run/scenario-dump-slow/delta
+        state: touch
+        mode: '0644'
+        modification_time: preserve
+        access_time: preserve
+
+    - name: Enrol the fourth customer
+      ansible.builtin.include_tasks: tasks/request.yml
+      vars:
+        tenant_backup_enrol_verify_slug: delta
+
+    - name: Wait until the fourth customer's first dump is running
+      ansible.builtin.command:
+        argv:
+          - systemctl
+          - show
+          - --property=ActiveState
+          - --value
+          - branchleft-backup-worker-first-dump@delta.service
+      register: tenant_backup_enrol_verify_delta_state
+      until: tenant_backup_enrol_verify_delta_state.stdout in ['activating', 'active']
+      retries: 40
+      delay: 1
+      changed_when: false
+
+    - name: Enrol the fifth customer while that run is going
+      ansible.builtin.include_tasks: tasks/request.yml
+      vars:
+        tenant_backup_enrol_verify_slug: echo
+
+    - name: Wait for the fourth customer
+      ansible.builtin.include_tasks: tasks/await_result.yml
+      vars:
+        tenant_backup_enrol_verify_slug: delta
+        tenant_backup_enrol_verify_status: enrolled
+
+    - name: Wait for the fifth customer, who asked during the run
+      ansible.builtin.include_tasks: tasks/await_result.yml
+      vars:
+        tenant_backup_enrol_verify_slug: echo
+        tenant_backup_enrol_verify_status: enrolled
+
+    - name: Check the fifth customer
+      ansible.builtin.include_tasks: tasks/enrolled_customer.yml
+      vars:
+        tenant_backup_enrol_verify_slug: echo
+
+    # ---- the next apply keeps every enrolled customer ----
+    - name: Apply the backup worker again, as the next release does
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../../../backup_worker' # noqa: role-name[path]
+        public: true
+
+    - name: Read the two lists after the apply
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - /etc/branchleft/backup-worker-tenants
+        - /etc/branchleft/backup-worker-recipients
+      register: tenant_backup_enrol_verify_after_apply
+
+    - name: Assert nobody was dropped
+      ansible.builtin.assert:
+        that:
+          - >-
+            (tenant_backup_enrol_verify_after_apply.results[0].content | b64decode).splitlines() | sort
+            == ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'tenant-one', 'tenant-two']
+          - >-
+            (tenant_backup_enrol_verify_after_apply.results[1].content | b64decode).splitlines() | map('regex_replace', ' .*$', '') | sort
+            == ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'tenant-one', 'tenant-two']
+        quiet: true
+        fail_msg: An apply of the backup worker dropped an enrolled customer.
+
+    # ---- the nightly run, with all six ----
+    - name: Count each customer's dumps before the nightly run
+      ansible.builtin.find:
+        paths: /srv/s3/example-bucket/dumps
+        recurse: true
+        patterns: '*.sql.age'
+      register: tenant_backup_enrol_verify_before_nightly
+
+    - name: Run the nightly backup, as its own account, with the key directory closed to it
+      ansible.builtin.systemd_service:
+        name: branchleft-backup-worker.service
+        state: started
+
+    - name: Count each customer's dumps after the nightly run
+      ansible.builtin.find:
+        paths: /srv/s3/example-bucket/dumps
+        recurse: true
+        patterns: '*.sql.age'
+      register: tenant_backup_enrol_verify_after_nightly
+
+    - name: Assert every customer, old and new, got exactly one more dump from the nightly run
+      ansible.builtin.assert:
+        that:
+          - >-
+            tenant_backup_enrol_verify_after_nightly.files | map(attribute='path') | map('dirname') | map('basename') | list | sort
+            == (tenant_backup_enrol_verify_before_nightly.files | map(attribute='path') | map('dirname') | map('basename') | list
+            + ['alpha', 'bravo', 'charlie', 'delta', 'echo', 'tenant-one', 'tenant-two']) | sort
+        quiet: true
+        fail_msg: The nightly run left a customer without its dump.
+
+    - name: Try to read the key directory as the backup account
+      ansible.builtin.command:
+        argv:
+          - runuser
+          - -u
+          - backup-worker
+          - --
+          - ls
+          - /etc/branchleft/restore-drill/identities
+      register: tenant_backup_enrol_verify_identities_closed
+      failed_when: tenant_backup_enrol_verify_identities_closed.rc == 0
+      changed_when: false

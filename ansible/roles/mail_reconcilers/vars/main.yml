@@ -144,9 +144,40 @@ mail_reconcilers_program_environment:
 
 # The lines of a program's output a failed step may show: its prefix, then one of its own
 # refusal words. An API failure line (which echoes the error body) matches none of these.
-mail_reconcilers_refusal_line_pattern: '^[a-z_]+: (REFUSED, nothing written|WARNING --|DRY RUN, nothing written)'
+mail_reconcilers_refusal_line_pattern: >-
+  ^([a-z_]+: (REFUSED, nothing written|WARNING --|DRY RUN, nothing written)|provision_sending_domain: (refused: |could not reach the
+  Stalwart API ))
+
+# The lines of the collector's real run that report a write, including a restart that finishes an
+# earlier run's changes (the restart alone changes Stalwart). Any one of them makes the step changed;
+# a repeat run prints none of them and reports no change. A unit test holds each to the program's text.
+mail_reconcilers_collector_write_pattern: >-
+  (?m)^provision_collector_submission_credential: (set |created the account |created the credential |restarted stalwart to finish )
+
+# The sites_key step's one sending domain and its one DKIM selector: constants, so no input
+# can change them. The record it shows is held whole: the name exactly, the type, and a value
+# that ends where the key ends.
+mail_reconcilers_sites_key_program: provision_sending_domain.py
+mail_reconcilers_sites_key_domain: sites.publicpress.co.uk
+mail_reconcilers_sites_key_selector: bl
+mail_reconcilers_sites_key_record_name: 'bl._domainkey.sites.publicpress.co.uk'
+mail_reconcilers_sites_key_value_pattern: '^v=DKIM1; k=rsa; h=sha256; p=[A-Za-z0-9+/]+={0,2}\Z'
+# The public half of the key, written as one ssh line for the zone's check. An RSA-2048 key with
+# exponent 65537 is 279 bytes, so 372 characters with no padding: the 30 characters of the fixed
+# prefix, then 342 more. ssh-keygen -y gives exactly this line (the unit tests prove it).
+mail_reconcilers_sites_key_public_dir: /etc/branchleft/mail-sending
+mail_reconcilers_sites_key_public_file: /etc/branchleft/mail-sending/sites-dkim.pub
+mail_reconcilers_sites_key_public_pattern: '^ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABAQ[A-Za-z0-9+/]{342}\Z'
+mail_reconcilers_sites_key_zone_name: 'bl._domainkey.sites'
 
 # Those lines of the last program run's output, each cut to 200 characters.
 mail_reconcilers_shown_lines: >-
   {{ (mail_reconcilers_run.stdout_lines + mail_reconcilers_run.stderr_lines)
      | select('match', mail_reconcilers_refusal_line_pattern) | map('truncate', 200) | list }}
+
+# The delivery report mailboxes: the program that makes them and the two addresses it answers with,
+# in its order. The answer is checked whole against these before any of it is used.
+mail_reconcilers_return_path_program: provision_mailboxes.py
+mail_reconcilers_return_path_addresses:
+  - outcomes@trypublicpress.co.uk
+  - outcomes@sites.publicpress.co.uk

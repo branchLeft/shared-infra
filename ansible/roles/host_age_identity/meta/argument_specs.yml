@@ -55,6 +55,11 @@ argument_specs:
         required: false
         default: root
         description: Group of the identity and its published public half.
+      host_age_identity_status_file:
+        type: str
+        required: false
+        default: /etc/branchleft/sealed-status
+        description: One line per listed sealed value (name, state, new|kept|none), written atomically, root:root 0644.
       host_age_identity_sealed:
         type: list
         required: false

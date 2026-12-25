@@ -49,17 +49,19 @@ more reads one JSON object on stdin, at most 64 KiB, whose keys are exactly the 
 slug must match the volume program's own rule (a lower-case letter first, then letters, digits and
 hyphens, 26 characters at most); the volume program stays the authority on reserved names.
 
-| Verb       | Stdin                                                                                    | What it does                                                                                                                                                                                                                                                                                                                                                        | Needs first             |
-| ---------- | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
-| `status`   | none, or one tenant image reference (`ghcr.io/branchleft/ghost-tenant@sha256:<64 hex>`)  | Reports how far one slug has got. A slug this entry point never claimed reports only that. With an image reference on stdin it adds one line, `image=yes` or `image=no`, read from the local image store with no network call. Empty stdin adds nothing.                                                                                                            | nothing                 |
-| `prefetch` | one tenant image reference (`ghcr.io/branchleft/ghost-tenant@sha256:<64 hex>`), one line | Pulls that digest with the registry read key the compose unit uses (`DOCKER_CONFIG`), and prints `prefetch=done`. A tag, another repository, extra text or a wrong digest shape is refused before anything runs. It changes no site, no pin and no stack. It has its own limit of 540 seconds; every other verb keeps 120. A stopped pull is run again and resumes. | nothing                 |
-| `claim`    | none                                                                                     | Takes the lowest free uid in 30000 to 30999 and the first free block of four ports from 40000, writes the slug's marker, and asks the volume program to make the volumes and claim the uid. Prints the uid and the three ports (colour a, colour b, health router).                                                                                                 | the slug exists nowhere |
-| `secrets`  | `template`, `values`                                                                     | Writes the template to a closed temporary file and passes the values on the secrets program's stdin. The program writes the tenant's secrets file.                                                                                                                                                                                                                  | `claim`                 |
-| `stack`    | `size`, `mail`, `environment`                                                            | Builds `compose.yml` from the host's template, the claim's uid and ports and these parameters, judges it with the judge `tenant_compose` runs and, only if it passes, writes it. No pin. The same parameters again succeed; never over a different file, never outside the slot.                                                                                    | `secrets` file in place |
-| `restack`  | `size`, `mail`, `environment`                                                            | For a tenant already live: rebuilds `compose.yml` the same way `stack` does, judges it, and only if the judge passes replaces the file in one rename. Then queues a restart of the unit if it is running (never starts one). A retry finds the file in place and restarts again.                                                                                    | `enable` and `stack`    |
-| `enable`   | none                                                                                     | Enables the tenant's compose unit, never starts it: the unit has no image pin until its first deploy, and without one it stays inactive.                                                                                                                                                                                                                            | `secrets` file in place |
-| `key`      | `public_key`                                                                             | Grants the slug's deploy slot to one ed25519 public key through the slot program, once. A slot that exists is never replaced.                                                                                                                                                                                                                                       | `enable`                |
-| `owner`    | `colour`, `name`, `site_url`, `site_title`                                               | Finds the running colour's container and runs the platform's own owner script, so the Ghost owner exists before the hostname is served.                                                                                                                                                                                                                             | `enable`                |
+| Verb         | Stdin                                                                                    | What it does                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                           | Needs first             |
+| ------------ | ---------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------- |
+| `status`     | none, or one tenant image reference (`ghcr.io/branchleft/ghost-tenant@sha256:<64 hex>`)  | Reports how far one slug has got. A slug this entry point never claimed reports only that. With an image reference on stdin it adds one line, `image=yes` or `image=no`, read from the local image store with no network call. Empty stdin adds nothing.                                                                                                                                                                                                                                                                                                                                                               | nothing                 |
+| `prefetch`   | one tenant image reference (`ghcr.io/branchleft/ghost-tenant@sha256:<64 hex>`), one line | Pulls that digest with the registry read key the compose unit uses (`DOCKER_CONFIG`), and prints `prefetch=done`. A tag, another repository, extra text or a wrong digest shape is refused before anything runs. It changes no site, no pin and no stack. It has its own limit of 540 seconds; every other verb keeps 120. A stopped pull is run again and resumes.                                                                                                                                                                                                                                                    | nothing                 |
+| `claim`      | none                                                                                     | Takes the lowest free uid in 30000 to 30999 and the first free block of four ports from 40000, writes the slug's marker, and asks the volume program to make the volumes and claim the uid. Prints the uid and the three ports (colour a, colour b, health router).                                                                                                                                                                                                                                                                                                                                                    | the slug exists nowhere |
+| `secrets`    | `template`, `values`                                                                     | Writes the template to a closed temporary file and passes the values on the secrets program's stdin. The program writes the tenant's secrets file.                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | `claim`                 |
+| `stack`      | `size`, `mail`, `environment`                                                            | Builds `compose.yml` from the host's template, the claim's uid and ports and these parameters, judges it with the judge `tenant_compose` runs and, only if it passes, writes it. No pin. The same parameters again succeed; never over a different file, never outside the slot.                                                                                                                                                                                                                                                                                                                                       | `secrets` file in place |
+| `restack`    | `size`, `mail`, `environment`                                                            | For a tenant already live: rebuilds `compose.yml` the same way `stack` does, judges it, and only if the judge passes replaces the file in one rename. Then queues a restart of the unit if it is running (never starts one). A retry finds the file in place and restarts again.                                                                                                                                                                                                                                                                                                                                       | `enable` and `stack`    |
+| `enable`     | none                                                                                     | Enables the tenant's compose unit, never starts it: the unit has no image pin until its first deploy, and without one it stays inactive.                                                                                                                                                                                                                                                                                                                                                                                                                                                                               | `secrets` file in place |
+| `key`        | `public_key`                                                                             | Grants the slug's deploy slot to one ed25519 public key through the slot program, once. A slot that exists is never replaced.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          | `enable`                |
+| `owner`      | `colour`, `name`, `site_url`, `site_title`                                               | Finds the running colour's container and runs the platform's own owner script, so the Ghost owner exists before the hostname is served.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                | `enable`                |
+| `import-key` | `promotion`, `attempt`                                                                   | Makes one private age key for this slug, this promotion and this attempt, on the host, and prints only its public half. The private half stays here, root-only (0600) in `import_dir`. The same promotion and attempt asked again returns the same public key while that key lives, so a controller that died before recording it loses nothing. A live key of the slug for any other promotion or attempt is never replaced: it is refused `key-in-use` until it is used or expires. Refuses `no-awaiting-record` unless the record says this promotion is awaiting. Refuses `age-missing` when age is not installed. |
+| `import`     | a header line, then the encrypted bundle                                                 | Imports one promotion's bundle into the running colour, once. The bundle is received before the register's lock is taken (see below). Under the lock it checks the record, the key of this promotion and attempt, the site's stack and its runner, and the site's own start marker, then decrypts in memory and pipes the plaintext into the runner on stdin. Prints `counts posts= pages= members=` and `uploads N`, nothing else.                                                                                                                                                                                    |
 
 The order is enforced by the program, not by the caller: a later verb on a slug that has not passed
 the earlier step is refused by name (`secrets-first`, `enable-first`). The secrets file is in place
@@ -78,7 +80,7 @@ tenant compose with more than one `ghost-*` service. The caller chooses three:
 - `size`: `small`, `standard` or `large`, which the host maps to its own cpu, process and file caps
   (`SIZES`, the same numbers as the platform's renderer states).
 - `mail`: true or false, whether the Ghost joins the spool's network for this uid.
-- `environment`: 1 to 137 names and values (`MAX_ENVIRONMENT`, the size of `ENVIRONMENT_NAMES`).
+- `environment`: 1 to 139 names and values (`MAX_ENVIRONMENT`, the size of `ENVIRONMENT_NAMES`).
   A name is one the platform's renderer produces (the
   set `ENVIRONMENT_NAMES` in the program) and no other; any other name is `field-environment`. A value is a number, a boolean, text of printable ASCII with no `$` (so no compose
   reference), or `{"secret": "GHOST_NAME"}`, which the host writes as a reference to that key of
@@ -114,9 +116,16 @@ same three parameters as `stack`, builds the file from the same template and the
 same judge before anything is written, so a judge refusal (`judge-refused`) leaves the file on disk
 byte for byte as it was. It refuses `stack-first` when no compose file is in place, and
 `enable-first` when the unit is not enabled. After the first `stack`, a restack changes only the settings in `RESTACKABLE_SETTINGS` and
-`size`. Every other setting holds its installed value: an omitted one keeps it, an equal one passes,
+`size`. One of those that the request leaves out keeps its installed value. The two caps and the
+federation lock (`hostSettings__limits__limitSocialWeb__disabled`) are removed by the explicit value
+`null`, and nothing else can be removed. The values the site would then run are judged by the rules of a
+new request, so an installed value those rules refuse is refused (`field-environment`) unless the same
+request replaces it. Every other setting holds its installed value: an omitted one keeps it, an equal one passes,
 and a changed, added or dropped one is refused as `frozen-setting`, naming the settings and never a
-value. `mail` is held the same way. It queues a restart of the running unit with
+value. `mail` is held the same way. `mail__transport` is held the same way, with one exception: it
+may change from `stub` to `SMTP`, and only when this slug's awaiting-import record says `passed`.
+The request carries no new field for it; a missing or `awaiting` record refuses the change, and so
+does any other change to `mail__transport`. It queues a restart of the running unit with
 `systemctl try-restart --no-block`, so the colour reads the new environment. `try-restart` acts only
 on a running unit, so a unit that is down is never started, and the reply says
 `not restarted: not running`. The `--no-block` queue returns at once: a unit still starting or
@@ -128,6 +137,63 @@ deactivating or reloading), so it does not by itself mean the unit is still star
 fails after a deferred reply is not in that reply: a later `status` prints `unit=` with the unit's
 own state (`unit=failed`), which is the read that shows it. Restart in place is the MVP's; the colour-swap apply replaces it when it lands. The
 verb takes no uid, port, compose text or pin.
+
+### The promotion import: one key, one bundle
+
+`import-key` and `import` carry a promotion from a demo into the tenant's own site.
+Nothing secret leaves the host: the public half of a key is the only output of `import-key`, and the
+demo encrypts its bundle to that public half. The controller must take the public half over its
+pinned SSH connection to this host, and the demo must accept it only with the approved promotion's
+record. The export side checks both before it encrypts.
+
+The `import` stream is one header line, then exactly `length` bytes, then the end of the stream. The
+header is one JSON object with `{"promotion", "attempt", "colour", "demo_origin", "sha256", "length"}`,
+all six and no other, and no field may repeat. The request reads the header and the bundle before it
+takes the register's lock, so a sender that stalls holds no lock another tenant needs:
+
+- The bundle is spooled to a new file in `import_dir`, still encrypted, in chunks. The spool is
+  removed on every exit; a crash can leave it, and the tmpfiles rule removes it after 8 days.
+- A sender that goes quiet for longer than 30 seconds (`idle_seconds`) is refused `stream-idle`; a
+  bundle that takes longer than 600 seconds in all (`total_seconds`) is refused `stream-total`.
+  The sender must close its side of the stream when the bundle ends: an end that does not come
+  within the idle limit is refused.
+- Before any byte is received, the free space in `import_dir` must cover `length` plus 256 MiB, or
+  the request is refused `disk-full`.
+- The size ceiling is one role default, `MAX_BUNDLE_BYTES`, 64 MiB. It is set low until
+  ghost-platform#1528 reports the largest bundle its import has proved; a larger header is refused
+  `field-length`.
+- Length and SHA-256 are checked against the spooled bytes before anything decrypts them. A short,
+  long or altered stream is refused (`stream-short`, `stream-long`, `stream-sha256`).
+
+The media base and the site address come from the stack this host rendered, never from the request.
+The site's address is its `url`. The media base is the rendered object-storage address of the media
+feature, `storage__media__wrappedConfig__cdnUrl` (or `storage__media__cdnUrl`), with the tenant's
+prefix after it when one is set (`storage__media__wrappedConfig__tenantPrefix`, or
+`storage__media__tenantPrefix`), built the way the platform builds a tenant's media address.
+`staticFileURLPrefix` is a key prefix (`content/media`), not an address. The container's user must be
+the claim's uid (`stack-user` if the rendered stack says otherwise), and every command in the
+container runs as that user, never as `node`.
+
+The plaintext is held in memory and passed to the site's runner on its stdin (`--bundle /dev/stdin`);
+no plaintext is written to any disk, here or in the container. The import runs under the lock for up to
+30 minutes (`IMPORT_TIMEOUT_SECONDS`). If that run is killed or times out, or the verb is terminated,
+the program in the container is stopped (TERM, then KILL after 10 seconds) and the verb proves that no
+process with the runner's path is left before it replies. A program still running then is `failed: stop`.
+
+The site's own start marker (`/var/lib/ghost/content/data/site-import.marker`) decides what a repeated
+import does. The host gives the runner the promotion, the attempt and the bundle's sha256 (`--promotion`,
+`--attempt`, `--sha256`), and the runner writes them into the marker with its pass. A pass counts only when all
+three match this header; a pass for another attempt or another bundle is refused `marker-other-attempt`, so a
+crash after the site's import cannot make a later attempt's import look passed. No marker: the import runs. A marker that says this promotion passed (`state` `passed`,
+`promotion`, `counts`, `uploads`): nothing runs, and the record moves to passed from the marker's
+report. Any other marker, including an empty one, is refused `marker-present`, and no import runs over
+it. The runner must write that pass into the marker before it exits (ghost-platform#1528).
+
+The verb removes the key after a pass, and writes the pass to the record before it removes the key. A
+key of another promotion or attempt is never used.
+
+A key lives 7 days. Expired keys are removed by any `import-key` or `import` on the host, and the
+`/etc/tmpfiles.d/branchleft-tenant-entry-import.conf` rule removes whatever is left after 8 days.
 
 ### The first pin, and a unit with no pin
 
@@ -285,7 +351,9 @@ because they live in files a role change may not edit (`ansible/checks/`, `ansib
   `tests/unit/contract/tenant-entry.json` (this role may not import it, ANS-12). The unit tests hold
   `ENVIRONMENT_NAMES` and `SIZES` equal to that copy in both directions. When the platform's file
   changes, copy the new file over the old one and bring the program to it in the same change; never
-  edit the copy in place.
+  edit the copy in place. The file also names the controller's verbs (`entryVerbs`), the five exit
+  codes (`entryExitCodes`) and the status keys it reads (`entryStatusKeys`); the unit tests hold the
+  program to those too.
 - A bump of the ghost-platform pin moves the commit and the digest together, and the volume program
   at the new commit must still be the one `tenant_onboarding` pins, because the secrets program
   imports it.
@@ -375,6 +443,14 @@ same parameters again succeed.
   cannot start `program-missing`. A node that runs and finds no script exits non-zero, and the
   program reports that step as `failed: owner` with node's own message. The scenario shows both,
   and that the role puts each back.
+- **The import is not proved against a real site.** The unit tests use a fake age, because no age
+  binary can run on the workstation that wrote them. The container test
+  (`ContainerImportTests`, `BRANCHLEFT_TENANT_ENTRY_DOCKER=1`) starts a container from the rendered
+  compose file, with a stand-in runner in ghost's image, and runs the real verb against it. The real
+  runner (ghost-platform#1528) and real age are not run here. The import's time limit is not measured.
+- **The import holds the register's lock while the program runs.** Only receiving is outside the lock.
+  A run of up to 30 minutes blocks other tenants' verbs for its length; splitting the run from the lock
+  is not built.
 - **The role is in no host's list yet.** `tenant_entry` is not in `ansible/checks/host_roles/appt1.yml`
   or any playbook; adding it is the owner's merge (Owner steps, 1).
 - **A port assigned by hand inside the reserved range is not seen.** The program knows only the

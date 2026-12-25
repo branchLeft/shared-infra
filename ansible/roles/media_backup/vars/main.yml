@@ -12,11 +12,19 @@ media_backup_service_unit: branchleft-media-backup.service
 media_backup_timer_unit: branchleft-media-backup.timer
 
 # The files the owner places and the role reads only by stat. The recipients
-# file is the nightly worker's: the role looks at it and never writes it.
+# file is the nightly worker's: the role looks at it and never writes it. The
+# signing key is the one file here the role makes itself (tasks/main.yml), once.
 media_backup_env_file: /etc/branchleft/media-backup.env
 media_backup_folders_file: /etc/branchleft/backup-worker-media-folders
 media_backup_recipients_file: /etc/branchleft/backup-worker-recipients
 media_backup_signing_key_file: /etc/branchleft/media-backup-manifest-signing-key
+# The public half, made by the role beside the key and published at a fixed path (the pattern of
+# host_age_identity and the approval-signing key). The restore program reads it; copying it to a
+# restoring host is the owner's step, not the role's.
+media_backup_signing_public_file: /etc/branchleft/media-backup-manifest-signing-key.pub
+# The Debian package that provides ssh-keygen, which makes the key. The role installs it, so a host or
+# test image without it still gets the key tool.
+media_backup_ssh_package: openssh-client
 
 # The owner, group and mode of each owner-placed file: the one home of those
 # values. Only attributes are here, never content. Each is found by path below.

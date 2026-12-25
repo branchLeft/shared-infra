@@ -1,0 +1,88 @@
+---
+# Internal to the role, apply only. Reads the unit and the running container and asserts what
+# the posture depends on. It reads only. The reading commands do not fail on their own: the
+# asserts below decide, and each names what it found.
+- name: Ask systemd for the spool's unit
+  ansible.builtin.systemd_service:
+    name: '{{ tenant_mail_spool_compose_unit }}'
+  register: tenant_mail_spool_unit_state
+
+- name: Refuse a spool unit that is not active, not enabled for boot, or not ordered after the policy unit
+  ansible.builtin.assert:
+    that:
+      - tenant_mail_spool_unit_state.status.ActiveState == 'active'
+      - tenant_mail_spool_unit_state.status.UnitFileState == 'enabled'
+      - tenant_mail_spool_policy_unit in (tenant_mail_spool_unit_state.status.After | default('')).split()
+    quiet: true
+    fail_msg: >-
+      {{ tenant_mail_spool_compose_unit }} is not active, is not enabled for boot, or is not ordered after the
+      DOCKER-USER policy unit. The start said: {{ tenant_mail_spool_start.msg | default('nothing') }}.
+      A failed image pull is not fatal to the start; the image may not be on the host.
+
+- name: Read the container
+  ansible.builtin.command:
+    argv: ['{{ tenant_mail_spool_docker }}', inspect, '{{ tenant_mail_spool_container }}']
+  register: tenant_mail_spool_container_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Read the container's published ports
+  ansible.builtin.command:
+    argv: ['{{ tenant_mail_spool_docker }}', port, '{{ tenant_mail_spool_container }}']
+  register: tenant_mail_spool_container_port_read
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+# A container that is missing has no inspect answer; the empty shape below lets the asserts
+# name that, and not an undefined variable.
+- name: Work out what the host reports about the container
+  ansible.builtin.set_fact:
+    tenant_mail_spool_inspected: >-
+      {{ (tenant_mail_spool_container_inspect.stdout | from_json)[0]
+      if tenant_mail_spool_container_inspect.rc == 0
+      else {'Config': {'Image': ''}, 'State': {}, 'NetworkSettings': {'Networks': {}}} }}
+
+- name: Refuse a spool whose container is missing
+  ansible.builtin.assert:
+    that:
+      - tenant_mail_spool_container_inspect.rc == 0
+    quiet: true
+    fail_msg: >-
+      The container {{ tenant_mail_spool_container }} is missing. The host could not pull the image
+      {{ tenant_mail_spool_golden.services[tenant_mail_spool_service].image }}: the apply fails here, by this name.
+
+- name: Refuse a container that runs another image than the golden names, or that has no healthy status
+  ansible.builtin.assert:
+    that:
+      - tenant_mail_spool_inspected.Config.Image == tenant_mail_spool_golden.services[tenant_mail_spool_service].image
+      - ((tenant_mail_spool_inspected.State | default({}, true)).Health | default({}, true)).Status | default('', true) == 'healthy'
+    quiet: true
+    fail_msg: >-
+      The container {{ tenant_mail_spool_container }} does not run the golden's image
+      {{ tenant_mail_spool_golden.services[tenant_mail_spool_service].image }}, or it has no healthy status
+      (it has {{ ((tenant_mail_spool_inspected.State | default({}, true)).Health | default({}, true)).Status | default('none', true) }}).
+
+- name: Refuse a container whose drain token hash is not the one the host holds
+  ansible.builtin.assert:
+    that:
+      - ('SHIM_DRAIN_TOKEN_SHA256=' ~ tenant_mail_spool_drain_token_sha256) in (tenant_mail_spool_inspected.Config.Env | default([]))
+    quiet: true
+    fail_msg: >-
+      The container {{ tenant_mail_spool_container }} runs with a drain token hash that is not the one
+      the host holds. The hash is not shown.
+
+- name: Refuse a container that publishes anything but the drain port on 127.0.0.1
+  ansible.builtin.assert:
+    that:
+      - tenant_mail_spool_container_port_read.stdout_lines == [tenant_mail_spool_container_port ~ '/tcp -> 127.0.0.1:' ~ tenant_mail_spool_drain_port]
+    quiet: true
+    fail_msg: docker port for {{ tenant_mail_spool_container }} is not exactly the drain port on 127.0.0.1.
+
+- name: Refuse a container on any network but the drain network and the 64 slot networks
+  ansible.builtin.assert:
+    that:
+      - tenant_mail_spool_inspected.NetworkSettings.Networks | list | sort == ([tenant_mail_spool_drain_network] + tenant_mail_spool_slot_networks) | sort
+    quiet: true
+    fail_msg: The container's networks are not exactly the drain network and the 64 slot networks.
