@@ -211,6 +211,7 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-tenant-metrics-reader.timer",
     "branchleft-tenant-scrape.service",
     "content-safety.service",
+    "content-safety-local.service",
     "mail-collector.service",
     "picture-reader.service",
     "restore-drill-failed.service",

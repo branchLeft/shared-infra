@@ -924,7 +924,7 @@ class LocalAnswerOnTests(unittest.TestCase):
         ]
         names = [str(entry["role"]) for entry in roles]
         self.assertEqual(names, ["../roles/safety_service", "../roles/safety_channel_key"])
-        # R2: the key owner and group are the owner's values in owner_vars/micros1.yml.
+        # R2: the play sets neither the key owner nor its group.
         key_entry = roles[1]
         self.assertNotIn("safety_channel_key_owner", key_entry.get("vars", {}))
         self.assertNotIn("safety_channel_key_group", key_entry.get("vars", {}))
@@ -987,9 +987,21 @@ class LocalAnswerOnTests(unittest.TestCase):
         )
         facts = task["ansible.builtin.set_fact"]
         account = "{{ safety_service_account }}"
-        self.assertEqual(facts["safety_channel_key_owner"], account)
-        self.assertEqual(facts["safety_channel_key_group"], account)
+        self.assertEqual(facts, {"safety_service_key_account": account})
         self.assertEqual(task["when"], "safety_service_local_answer_enabled | bool")
+
+    def test_the_key_role_takes_the_published_account_and_root_without_it(self) -> None:
+        defaults = YAML(typ="safe").load(
+            (ROLES / "safety_channel_key" / "defaults" / "main.yml").read_text(encoding="utf-8")
+        )
+        # Plain Jinja: Ansible's own `default` filter does not read Jinja's undefined value.
+        environment = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701
+        for name in ("safety_channel_key_owner", "safety_channel_key_group"):
+            template = environment.from_string(str(defaults[name]))
+            self.assertEqual(template.render(), "root")
+            self.assertEqual(
+                template.render(safety_service_key_account="content-safety"), "content-safety"
+            )
 
     def test_the_mount_is_installed_and_removed_by_the_switch(self) -> None:
         install = named("Install the local answer's folder mount while its switch is on")
