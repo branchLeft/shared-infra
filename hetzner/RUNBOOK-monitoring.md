@@ -1425,6 +1425,17 @@ its metrics level reconfigured, then correct the metric names in
 `monitoring/alert_rules_test.yml`, so a name change should be made there
 first and watched to fail.
 
+**`MailDeliveryFailuresPersist`** -- three or more permanent delivery failures
+(`delivery_dsn_perm_fail`) in six hours. One bounce never fires it: a single
+bounce is one message, and the floor of three is what makes it a pattern. Check
+which messages are bouncing before assuming a recipient-list problem.
+
+**`MailDeliveriesStopped`** -- mx1 completed no delivery in 24 hours
+(`delivery_completed` flat) while its scrape is up. A quiet night does not fire
+it, because the 24-hour window still holds the day's deliveries. A genuinely
+quiet day would fire it, and nothing on main tells that apart from a stop yet.
+Check the queue on mx1 and whether Stalwart accepts mail.
+
 **`MailDeliveryDeferred`** -- a remote server deferred mx1 more than 5 times
 in six hours (`queue_rescheduled`), against a baseline of 0-2 a day.
 **`MailDelayNotified`** -- mx1 sent a sender a delay notice

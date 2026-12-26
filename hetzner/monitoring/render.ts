@@ -1641,6 +1641,38 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            Gated on up == 1 so a scrape outage pages once, as',
     '            HostOrServiceDown, rather than twice here as well.',
     '',
+    // One bounce is quiet: a single permanent failure is one message, and the
+    // floor of three is what separates a pattern from a message. See
+    // alert_rules_test.yml, which pins both directions.
+    '      - alert: MailDeliveryFailuresPersist',
+    '        expr: sum(increase(delivery_dsn_perm_fail[6h])) >= 3',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "mx1 permanently failed at least 3 deliveries in the last 6 hours."',
+    '          description: >-',
+    '            Three or more delivery_dsn_perm_fail bounces in six hours is a',
+    '            pattern, not a single message: mx1 keeps failing to deliver and',
+    '            keeps bouncing senders. Check which messages are bouncing before',
+    '            assuming a recipient list problem. See RUNBOOK-monitoring.md.',
+    '',
+    // A day with no completed delivery while the scrape answers. The 24-hour
+    // window still holds the morning of a quiet night, so a quiet night does
+    // not fire. The `up` gate leaves a scrape outage to HostOrServiceDown.
+    '      - alert: MailDeliveriesStopped',
+    '        expr: >-',
+    '          sum(increase(delivery_completed[24h])) == 0',
+    '          and on() (up{job="stalwart"} == 1)',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "mx1 has completed no delivery in the last 24 hours while its scrape is up."',
+    '          description: >-',
+    '            The scrape answers but delivery_completed has not moved for a',
+    '            full day. A quiet night does not fire this: the window still',
+    '            holds the day\'s deliveries. Check the queue on mx1 and whether',
+    '            Stalwart accepts mail. See RUNBOOK-monitoring.md.',
+    '',
     // Both deferral rules carry `notify: on-host`. The provider deferring mx1
     // is most often the one hosting ALERT_RECIPIENT_EMAIL, so an alert routed
     // there would queue behind the mail it reports on, and every retry would
