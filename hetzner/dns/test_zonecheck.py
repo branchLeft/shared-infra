@@ -1134,6 +1134,22 @@ class SitesNameTrapTest(unittest.TestCase):
         })
         self.assertEqual(zonecheck.sites_name_traps(zone), [])
 
+    def test_the_entry_point_refuses_a_zone_file_with_a_trap(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        zone_file = write_zone(tmp, {
+            ("sites", "A"): (3600, ["192.0.2.60"]),
+            ("_dmarc.alice.sites", "TXT"): (3600, ['"v=DMARC1; p=none"']),
+        }, [])
+        transcript = tmp / "dig.txt"
+        transcript.write_text("")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = zonecheck.main(
+                ["check-capture", "--zone-file", str(zone_file), "--transcript", str(transcript)]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("_dmarc.alice.sites", err.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()

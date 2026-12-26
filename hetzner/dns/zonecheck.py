@@ -638,6 +638,16 @@ def main(argv: list[str] | None = None, run: Runner = _run_dig) -> int:
         return 0
     try:
         existing = load_zone(args.zone_file)
+        if args.command in ("check-capture", "compare"):
+            traps = sites_name_traps(existing)
+            if traps:
+                for name in traps:
+                    print(
+                        f"REFUSED {name}: a record at or below a customer's sites name stops *.sites "
+                        f"answering for it (RFC 4592); remove it from {args.zone_file.name}",
+                        file=sys.stderr,
+                    )
+                return 1
         if args.command == "check-capture":
             problems = check_capture(args.transcript.read_text(), existing)
             for problem in problems:
