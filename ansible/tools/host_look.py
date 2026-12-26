@@ -681,6 +681,9 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # Read for each approval's final event and its step counts, never printed: a line's text, an
     # approval id, a step key and a reason stay on the host (see `_run_state`).
     "run-state": ("/var/lib/branchleft/provisioning-controller/run-state.jsonl",),
+    # ops1: the controller's configuration (mode 0600, root reads it). Read for whether the database
+    # switch is on and which customer-stack settings are set, as yes or no; no value is printed.
+    "controller-config": ("/etc/branchleft/provisioning-controller/config.json",),
     # demo1: the staged candidate of the demo edge's one combined site file, read for how many site
     # blocks it has and what it routes for ActivityPub, WebFinger and NodeInfo.
     "demo-edge": ("/var/lib/branchleft/demo-candidates/Caddyfile",),
@@ -1929,6 +1932,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         _journal_unit("ssh.service", 100),
         Fact("tenant-ids"),
         Fact("run-state"),
+        Fact("controller-config"),
         Run(PORTAL_DB_ARGV),
         _journal_owner(),
     ),
@@ -2518,6 +2522,15 @@ TENANT_SLUG: Final = re.compile(r"[a-z0-9-]{1,63}\Z")
 OTHER: Final = "other"
 # What a named read says of a file: it was read, or one word for why it was not.
 READ_STATUS: Final = ("ok", "absent", "unreadable", "not-regular", "too-large")
+# The required customer-stack settings of the controller's configuration, as (the name printed, the
+# key in `customerStack`). The role's template writes these keys; a test holds them to it.
+CUSTOMER_STACK_SETTINGS: Final[tuple[tuple[str, str], ...]] = (
+    ("size", "size"),
+    ("database_host", "databaseHost"),
+    ("database_port", "databasePort"),
+    ("s3_region", "s3Region"),
+    ("s3_endpoint", "s3Endpoint"),
+)
 PARSE: Final = ("ok", "unreadable")
 PATH_KIND: Final = ("file", "dir", "link", OTHER, "none")
 # A default route's gateway, by kind of address: never the address.
@@ -3633,6 +3646,12 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             # The controller's count of the approvals its database role can read, from the line it
             # prints on each pass: a number, or the fixed word when it could not be read.
             "readable_approvals": _READABLE,
+            # The controller's configuration: whether the database switch is on, and for the
+            # customer stack its required settings, each as yes or no (`_customer_stack`).
+            "controller_config_status": _enum(*READ_STATUS, "malformed"),
+            "controller_database_switch": _BOOL,
+            "controller_customer_stack_present": _BOOL,
+            **{f"controller_customer_{name}_set": _BOOL for name, _ in CUSTOMER_STACK_SETTINGS},
             **{f"controller_errors_{name}": _INT for name in _CONTROLLER_ERRORS.values()},
             "controller_run_#_status": _enum(*RUN_STATUS),
             "controller_run_#_ran": _INT,
@@ -6206,6 +6225,33 @@ def _named_id(value: object) -> bool:
     return isinstance(value, str) and value != ""
 
 
+def _customer_setting_set(value: object) -> bool:
+    """Whether a setting holds a value: a non-empty text, or a number (never a boolean)."""
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int) or (isinstance(value, str) and value != "")
+
+
+def _customer_stack(out: Out, raw: Raw) -> None:
+    """Whether the controller's configuration switches the database on, and for its customer stack
+    whether each required setting is set. Yes or no only: no value, host, region, endpoint or path
+    of the file is printed. A file that is not an object prints its state word alone."""
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    document = _json_object(state, text)
+    if document is None:
+        status = "malformed" if state == "ok" else _pick(state, READ_STATUS, "unreadable")
+        out.put("controller_config_status", status)
+        return
+    stack = document.get("customerStack")
+    settings = stack if isinstance(stack, dict) else {}
+    out.put("controller_config_status", "ok")
+    out.put("controller_database_switch", document.get("source") == "database")
+    out.put("controller_customer_stack_present", isinstance(stack, dict))
+    for name, key in CUSTOMER_STACK_SETTINGS:
+        out.put(f"controller_customer_{name}_set", _customer_setting_set(settings.get(key)))
+
+
 def _signin_settings(out: Out, raw: Raw) -> None:
     """Whether the sign-up application's org and client ids are named, and how many tenant ids the
     sign-in settings name. Only these are printed: a file that is not an object with a tenant map
@@ -8118,9 +8164,12 @@ def fmt_demo_egress_chain(out: Out, results: Sequence[Raw]) -> None:
 
 def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     """The controller's runs by position and the counts of each journal that shows its pass."""
-    unit, relay, entry, db_entry, ssh, tenant_ids, run_state, portal_db, owner_window = results
+    unit, relay, entry, db_entry, ssh, tenant_ids, run_state, config, portal_db, owner_window = (
+        results
+    )
     _tenant_ids(out, tenant_ids)
     _run_state(out, run_state, Raw(0, tenant_ids.lines[:2]))
+    _customer_stack(out, config)
     _controller(out, unit, run_state)
     _relay_results(out, relay)
     _entry_results(out, entry)

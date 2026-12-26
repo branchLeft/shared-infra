@@ -1007,6 +1007,7 @@ class HostileFiles(look.Files):
             "signin-settings": ("ok", SIGNIN_PLANTED),
             "identity-outcome": ("ok", _outcome_text(OUTCOME_CANARY, [OUTCOME_CANARY], 3)),
             "identity-check": ("ok", IDENTITY_CHECK_PLANTED),
+            "controller-config": ("ok", CUSTOMER_CONFIG_TEXT),
             "host-age-public": ("ok", AGE_PUBLIC_KEY + "\n"),
             "host-age-sealed": ("absent",),
             "approval-signing-public": ("ok", SSH_PUBLIC_KEY + "\n"),
@@ -3361,6 +3362,7 @@ class NamedReadGuardTests(unittest.TestCase):
             "/var/lib/branchleft/control-plane/provisioning/state.json",
         ),
         "run-state": ("/var/lib/branchleft/provisioning-controller/run-state.jsonl",),
+        "controller-config": ("/etc/branchleft/provisioning-controller/config.json",),
         "demo-edge": ("/var/lib/branchleft/demo-candidates/Caddyfile",),
         "resolver": ("/etc/resolv.conf",),
         "routes": ("/proc/net/route", "/proc/net/ipv6_route"),
@@ -3632,6 +3634,7 @@ class NewFieldSabotageTests(unittest.TestCase):
                 counts = {
                     "tenant-ids": 6,
                     "run-state": 2,
+                    "controller-config": 2,
                     "demo-edge": 2,
                     "routes": 4,
                     "resolver": 2,
@@ -11135,3 +11138,76 @@ class ControllerReleaseTests(unittest.TestCase):
         self.assertIn("controller-release", look.CHECKS)
         workflow = (ROOT / ".github/workflows/host-look.yml").read_text(encoding="utf-8")
         self.assertIn("          - controller-release\n", workflow)
+
+
+CUSTOMER_CONFIG_TEXT = json.dumps(
+    {
+        "source": "database",
+        "stateFile": "/var/lib/branchleft/provisioning-controller/run-state.jsonl",
+        "customerStack": {
+            "size": "standard",
+            "databaseHost": "CANARY-DB-HOST",
+            "databasePort": 3306,
+            "s3Region": "CANARY-REGION",
+            "s3Endpoint": "https://CANARY-ENDPOINT.example.test",
+        },
+    }
+)
+
+
+class ControllerConfigFiles(HostileFiles):
+    """The planted files, with the controller's configuration replaced by a test's own."""
+
+    def __init__(self, config: tuple[str, ...]) -> None:
+        self.config = config
+
+    def fact(self, name: str) -> look.Raw:
+        if name == "controller-config":
+            return look.Raw(0, self.config)
+        return super().fact(name)
+
+
+def _config_fields(*config: str) -> dict[str, str]:
+    return _fields("controller-pass", ControllerConfigFiles(config))
+
+
+class ControllerCustomerStackTests(unittest.TestCase):
+    SETTINGS = ("size", "database_host", "database_port", "s3_region", "s3_endpoint")
+
+    def test_the_configuration_file_is_the_controllers_one_fixed_path(self) -> None:
+        self.assertEqual(
+            look.FACT_FILES["controller-config"],
+            ("/etc/branchleft/provisioning-controller/config.json",),
+        )
+
+    def test_the_switch_and_each_customer_setting_print_as_yes_or_no(self) -> None:
+        got = _config_fields("ok", CUSTOMER_CONFIG_TEXT)
+        self.assertEqual(got["controller_config_status"], "ok")
+        self.assertEqual(got["controller_database_switch"], "true")
+        self.assertEqual(got["controller_customer_stack_present"], "true")
+        for name in self.SETTINGS:
+            self.assertEqual(got[f"controller_customer_{name}_set"], "true", name)
+
+    def test_no_value_host_region_or_endpoint_of_the_file_is_printed(self) -> None:
+        text = _look("controller-pass", ControllerConfigFiles(("ok", CUSTOMER_CONFIG_TEXT)))
+        for canary in ("CANARY-DB-HOST", "CANARY-REGION", "CANARY-ENDPOINT", "standard"):
+            self.assertNotIn(canary, text)
+
+    def test_a_switched_off_configuration_has_no_customer_stack(self) -> None:
+        got = _config_fields("ok", json.dumps({"approvalsFile": "/x"}))
+        self.assertEqual(got["controller_database_switch"], "false")
+        self.assertEqual(got["controller_customer_stack_present"], "false")
+        self.assertEqual(got["controller_customer_s3_region_set"], "false")
+
+    def test_an_empty_or_missing_setting_is_not_set(self) -> None:
+        stack = {"size": "standard", "databaseHost": "", "s3Region": "nbg1"}
+        got = _config_fields("ok", json.dumps({"source": "database", "customerStack": stack}))
+        self.assertEqual(got["controller_customer_database_host_set"], "false")
+        self.assertEqual(got["controller_customer_database_port_set"], "false")
+        self.assertEqual(got["controller_customer_s3_region_set"], "true")
+
+    def test_an_absent_or_malformed_file_prints_its_state_only(self) -> None:
+        self.assertEqual(_config_fields("absent")["controller_config_status"], "absent")
+        got = _config_fields("ok", "{not json")
+        self.assertEqual(got["controller_config_status"], "malformed")
+        self.assertNotIn("controller_customer_stack_present", got)
