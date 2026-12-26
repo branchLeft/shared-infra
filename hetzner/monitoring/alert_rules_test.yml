@@ -4249,3 +4249,57 @@ tests:
       - expr: ALERTS{alertname="NoFreeDemoSlot", alertstate="firing"}
         eval_time: 25m
         exp_samples: []
+
+  # DemoSlotUnhealthy: the demo lifecycle heartbeat's unhealthy-slot count (branchleft_demo_lifecycle_unhealthy_slots)
+  # counts candidate slots the broker did not answer healthy, held or not. It fires after 15 minutes above zero with
+  # a fresh heartbeat. It stays silent at zero, when the gauge is absent, and when the heartbeat is frozen (a stopped
+  # worker, which DemoLifecycleStale covers).
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_demo_lifecycle_unhealthy_slots{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '1x40'
+      - series: 'branchleft_demo_lifecycle_last_pass_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0+60x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="DemoSlotUnhealthy", alertstate="firing"}
+        eval_time: 10m
+        exp_samples: []
+      - expr: ALERTS{alertname="DemoSlotUnhealthy", alertstate="firing"}
+        eval_time: 25m
+        exp_samples:
+          - labels: 'ALERTS{alertname="DemoSlotUnhealthy", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1"}'
+            value: 1
+
+  # Every candidate slot answers healthy (count 0): silent.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_demo_lifecycle_unhealthy_slots{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0x40'
+      - series: 'branchleft_demo_lifecycle_last_pass_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0+60x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="DemoSlotUnhealthy", alertstate="firing"}
+        eval_time: 25m
+        exp_samples: []
+
+  # Unhealthy count above zero but a frozen heartbeat (worker stopped): silent, DemoLifecycleStale covers that case.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_demo_lifecycle_unhealthy_slots{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '1x40'
+      - series: 'branchleft_demo_lifecycle_last_pass_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="DemoSlotUnhealthy", alertstate="firing"}
+        eval_time: 35m
+        exp_samples: []
+
+  # Before the metric exists (no unhealthy-slot series, heartbeat fresh): silent.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_demo_lifecycle_last_pass_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0+60x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="DemoSlotUnhealthy", alertstate="firing"}
+        eval_time: 25m
+        exp_samples: []
