@@ -504,6 +504,9 @@ class DestroyTests(Base):
         self.up_and_check()
 
         class NotVisible:
+            def list_buckets(self) -> list[str]:
+                return []
+
             def list_versions(self, bucket: str) -> list[object]:
                 raise S3Error("NoSuchBucket", "The specified bucket does not exist", 404)
 
