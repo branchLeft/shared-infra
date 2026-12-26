@@ -34,8 +34,8 @@ const EDGE_BAN_PAGING: readonly PageRegisterEntry[] = PAGE_REGISTER.map((entry) 
 );
 
 describe('PAGE_REGISTER', () => {
-  it('has exactly ten entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
-    expect(PAGE_REGISTER).toHaveLength(10);
+  it('has exactly eleven entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
+    expect(PAGE_REGISTER).toHaveLength(11);
     expect(PAGE_REGISTER.map((entry) => entry.id)).toEqual([
       'tier2-safety-match',
       'tenant-failed-unsafe',
@@ -47,10 +47,11 @@ describe('PAGE_REGISTER', () => {
       'abuse-report',
       'stopped-demo-reaper',
       'secret-scanning-alert',
+      'sweego-newsletter-wait-28-days',
     ]);
   });
 
-  it('routes seven entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
+  it('routes eight entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
     const byPath = (path: PageRegisterEntry['deliveryPath']) =>
       PAGE_REGISTER.filter((entry) => entry.deliveryPath === path).map((entry) => entry.id);
     expect(byPath('alertmanager')).toEqual([
@@ -61,6 +62,7 @@ describe('PAGE_REGISTER', () => {
       'edge-ban',
       'edge-ban-owner-stale',
       'stopped-demo-reaper',
+      'sweego-newsletter-wait-28-days',
     ]);
     expect(byPath('healthchecks')).toEqual(['drain-worker-stopped']);
     expect(byPath('ntfy_direct')).toEqual(['abuse-report']);
@@ -135,7 +137,7 @@ describe('the secret-scanning-alert entry', () => {
   const withoutSecretEntry = PAGE_REGISTER.filter((entry) => entry.id !== SECRET_ENTRY_ID);
   const secretEntries = PAGE_REGISTER.filter((entry) => entry.id === SECRET_ENTRY_ID);
   const alertmanagerRouteMatcher =
-    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead)$"';
+    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|SweegoNewsletterWaitOver28Days)$"';
 
   it('is delivered by a workflow, with no Alertmanager alertname, live and not tenant-scoped', () => {
     const entry = PAGE_REGISTER.find((candidate) => candidate.id === SECRET_ENTRY_ID);
@@ -197,6 +199,7 @@ describe('pageAlertNames', () => {
       'TenantFailedUnsafe',
       'ReadersCannotRead',
       'EdgeBanOwnerStale',
+      'SweegoNewsletterWaitOver28Days',
     ]);
   });
 
@@ -232,11 +235,11 @@ describe('pageAlertNames', () => {
 });
 
 describe('renderPageRoute', () => {
-  it('renders exactly the four live Alertmanager entries into the matcher, from the register and nothing else', () => {
+  it('renders exactly the five live Alertmanager entries into the matcher, from the register and nothing else', () => {
     const route = renderPageRoute(PAGE_REGISTER);
     expect(route).toContain('severity = "page"');
     expect(route).toContain(
-      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale)$"'
+      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SweegoNewsletterWaitOver28Days)$"'
     );
     // An edge ban is a warning now (owner ruling 26 Nov): no page route names it.
     expect(route).not.toContain('EdgeBanIssued');
@@ -683,7 +686,7 @@ describe('renderAlertmanagerTemplate wired to the page register', () => {
   it('renders every live register entry into the page route while the classifier is installed', () => {
     const rendered = renderAlertmanagerTemplate(PAGE_REGISTER, true);
     expect(rendered).toContain(
-      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale)$"'
+      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SweegoNewsletterWaitOver28Days)$"'
     );
     expect(rendered).toContain(`name: ${PAGE_RECEIVER_NAME}`);
   });

@@ -242,6 +242,20 @@
     {
       "host": "ops1",
       "kind": "unit",
+      "name": "branchleft-mail-collector-metrics.service",
+      "reason": "off on ops1: mail_collector_metrics_enabled defaults to false and owner_vars/ops1.yml does not set it, so the service is installed but nothing starts it; its timer is held off",
+      "file": "ansible/roles/mail_collector_metrics/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-mail-collector-metrics.timer",
+      "reason": "off on ops1: mail_collector_metrics_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is held disabled and stopped",
+      "file": "ansible/roles/mail_collector_metrics/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
       "name": "node-exporter.service",
       "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
       "file": "ansible/roles/node_exporter/files/node-exporter.service"
