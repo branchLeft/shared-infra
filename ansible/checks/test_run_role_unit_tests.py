@@ -293,6 +293,82 @@ class RoleUnitTestScript(unittest.TestCase):
         self.assertIn("usage: run_role_unit_tests.py", result.stderr)
 
 
+class EveryRoleInOnePart(unittest.TestCase):
+    """The two parts of the role unit tests are every role exactly once (the lint job runs them
+    in two legs). Imports the runner, as test_run_check_tests.py imports its runner."""
+
+    def setUp(self) -> None:
+        import run_role_unit_tests as rrut
+
+        self.rrut = rrut
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.ansible = Path(self.tmp.name) / "ansible"
+        self.units = [
+            role_with_test(self.ansible, name, PASSING) / "tests" / "unit"
+            for name in ("alpha", "beta", "control_plane", "deploy_tooling")
+        ]
+
+    def test_every_role_of_the_real_tree_is_in_exactly_one_part(self) -> None:
+        units = self.rrut.discover(str(ROOT / "ansible"))
+        self.assertGreater(len(units), 0)
+        self.assertEqual([], self.rrut.split_problems(units, self.rrut.split(units)))
+
+    def test_the_heavy_names_are_roles_that_exist(self) -> None:
+        names = {unit.parent.parent.name for unit in self.rrut.discover(str(ROOT / "ansible"))}
+        self.assertEqual([], sorted(self.rrut.HEAVY_ROLES - names))
+
+    def test_the_two_parts_are_the_heavy_names_and_the_rest(self) -> None:
+        parts = self.rrut.split(self.units)
+        self.assertEqual(
+            ["control_plane", "deploy_tooling"],
+            sorted(unit.parent.parent.name for unit in parts["heavy"]),
+        )
+        self.assertEqual(
+            ["alpha", "beta"], sorted(unit.parent.parent.name for unit in parts["light"])
+        )
+
+    def test_a_role_omitted_from_both_parts_is_red(self) -> None:
+        parts = self.rrut.split(self.units)
+        parts["light"] = [unit for unit in parts["light"] if unit.parent.parent.name != "beta"]
+        self.assertEqual(
+            ["beta runs in 0 parts, not one"], self.rrut.split_problems(self.units, parts)
+        )
+
+    def test_a_role_in_both_parts_is_red(self) -> None:
+        parts = self.rrut.split(self.units)
+        parts["light"] = parts["light"] + [self.units[2]]
+        self.assertEqual(
+            ["control_plane runs in 2 parts, not one"],
+            self.rrut.split_problems(self.units, parts),
+        )
+
+    def test_an_unknown_part_name_fails_the_run(self) -> None:
+        result = subprocess.run(  # noqa: S603 - the fixed script in this repository
+            [str(SCRIPT), str(self.ansible)],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHON": sys.executable, "ROLE_UNIT_PART": "middling"},
+            check=False,
+        )
+        self.assertEqual(1, result.returncode, result.stdout + result.stderr)
+        self.assertIn("ROLE_UNIT_PART must be one of light, heavy", result.stderr)
+
+    def test_a_part_runs_only_its_roles(self) -> None:
+        result = subprocess.run(  # noqa: S603 - the fixed script in this repository
+            [str(SCRIPT), str(self.ansible)],
+            capture_output=True,
+            text=True,
+            env={**os.environ, "PYTHON": sys.executable, "ROLE_UNIT_PART": "heavy"},
+            check=False,
+        )
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+        self.assertIn("control_plane: 1 unit tests passed", result.stdout)
+        self.assertIn("deploy_tooling: 1 unit tests passed", result.stdout)
+        self.assertNotIn("alpha", result.stdout)
+        self.assertIn("Ran the unit tests of 2 role(s)", result.stdout)
+
+
 class WorkflowCallsTheScript(unittest.TestCase):
     def setUp(self) -> None:
         self.text = WORKFLOW.read_text(encoding="utf-8")
