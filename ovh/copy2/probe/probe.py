@@ -356,59 +356,6 @@ def _purge(ctx: Context, stack: ProbeStack, suffix: str) -> list[str]:
     return notes
 
 
-PROBE_BUCKET = re.compile(r"zz-probe-[abc]-r\d{1,12}a\d{1,3}")
-
-
-def sweep_orphans(admin: Ops, in_state: set[str]) -> list[str]:
-    """Removes empty probe buckets of earlier runs that the stack no longer holds.
-
-    Only a name that fully matches the probe's own pattern is considered. A
-    bucket that is not empty, or cannot be listed, is reported and kept.
-    """
-    notes: list[str] = []
-    try:
-        names = admin.list_buckets()
-    except Exception as exc:  # noqa: BLE001 - noted; nothing is deleted
-        return [f"could not list buckets to sweep old probe buckets: {type(exc).__name__}"]
-    for name in names:
-        if not PROBE_BUCKET.fullmatch(name) or name in in_state:
-            continue
-        try:
-            versions = admin.list_versions(name)
-        except Exception as exc:  # noqa: BLE001 - kept and reported
-            notes.append(
-                f"old probe bucket {name} could not be listed, so it was not deleted: {type(exc).__name__}"
-            )
-            continue
-        if versions:
-            notes.append(f"old probe bucket {name} is not empty, so it was not deleted")
-            continue
-        try:
-            admin.delete_bucket(name)
-        except Exception as exc:  # noqa: BLE001 - kept and reported
-            notes.append(
-                f"old probe bucket {name} could not be deleted: {type(exc).__name__}"
-            )
-    return notes
-
-
-def _sweep_old_buckets(ctx: Context, stack: ProbeStack, before: list[StackResource]) -> list[str]:
-    try:
-        outputs = stack.outputs()
-        admin_id, admin_secret = _credentials(outputs, ADMIN_USER)
-        ctx.mask(admin_id, admin_secret)
-        endpoint = str(next(iter(outputs["s3Endpoints"].values())))
-        admin = ctx.connect(endpoint, REGION, admin_id, admin_secret)
-    except Exception as exc:  # noqa: BLE001 - noted; destroy goes on without it
-        if not before:
-            # No stack resources and no outputs: nothing this run made, and no
-            # credential to sweep with. Known gap, see the commit message.
-            return []
-        return [f"old probe buckets were not swept: {type(exc).__name__}"]
-    in_state = {item.cloud_name or item.name for item in before}
-    return sweep_orphans(admin, in_state)
-
-
 def destroy(ctx: Context) -> int:
     if not ctx.run_file.exists():
         ctx.summary(
@@ -440,8 +387,6 @@ def destroy(ctx: Context) -> int:
     except (PulumiError, ValueError):
         before = []
         notes.append("the stack's resources could not be listed before destroying")
-
-    notes.extend(_sweep_old_buckets(ctx, stack, before))
 
     leftovers: list[Leftover] = []
     for attempt in range(DESTROY_ATTEMPTS):
