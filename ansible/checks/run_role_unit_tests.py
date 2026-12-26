@@ -11,11 +11,33 @@ import re
 import subprocess
 import sys
 import time
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SUMMARY = re.compile(r"Ran ([0-9]+) tests? in [0-9.]+s")
 RESULT = re.compile(r"(OK|FAILED)( \(.*\))?")
+
+# The lint job runs the roles in two legs: `light` (every role not named here) and `heavy` (the
+# roles named here, the ones whose suites took longest in a run on main). ROLE_UNIT_PART names
+# the leg; unset, every role runs, as before. Every role is in exactly one part (split_problems).
+HEAVY_ROLES = frozenset(
+    {
+        "broker_deploy",
+        "ci_jump",
+        "control_plane",
+        "control_plane_db",
+        "db_t1",
+        "deploy_tooling",
+        "demo1_build",
+        "edge_stack",
+        "mail_collector",
+        "pull_trigger",
+        "ring_controller_host",
+        "storage_gateway",
+    }
+)
+PARTS = ("light", "heavy")
 
 
 def discover(ansible_dir: str) -> list[Path]:
@@ -33,6 +55,24 @@ def discover(ansible_dir: str) -> list[Path]:
         if os.path.lexists(unit):
             units.append(unit)
     return units
+
+
+def split(units: list[Path]) -> dict[str, list[Path]]:
+    """The roles of each part: `heavy` is HEAVY_ROLES, and `light` is every other role."""
+    return {
+        "light": [unit for unit in units if unit.parent.parent.name not in HEAVY_ROLES],
+        "heavy": [unit for unit in units if unit.parent.parent.name in HEAVY_ROLES],
+    }
+
+
+def split_problems(units: list[Path], parts: dict[str, list[Path]]) -> list[str]:
+    """Each role that runs in other than exactly one part; empty when the split is whole."""
+    counted = Counter(unit.parent.parent.name for part in parts.values() for unit in part)
+    return [
+        f"{unit.parent.parent.name} runs in {counted[unit.parent.parent.name]} parts, not one"
+        for unit in units
+        if counted[unit.parent.parent.name] != 1
+    ]
 
 
 def run_suites(role: Path, python: str) -> tuple[int, str]:
@@ -147,6 +187,26 @@ def main(argv: list[str]) -> int:
             "so no role unit test would run."
         )
         return 1
+    parts = split(units)
+    problems = split_problems(units, parts)
+    if problems:
+        print("run_role_unit_tests.py: the parts are not every role exactly once:")
+        for problem in problems:
+            print(f"  {problem}")
+        return 1
+    part = os.environ.get("ROLE_UNIT_PART", "")
+    if part:
+        if part not in PARTS:
+            print(
+                f"run_role_unit_tests.py: ROLE_UNIT_PART must be one of {', '.join(PARTS)}, "
+                f"not {part!r}",
+                file=sys.stderr,
+            )
+            return 1
+        units = parts[part]
+        if not units:
+            print(f"No role runs in the {part} part, so no role unit test would run.")
+            return 1
 
     # The roles run side by side, so the step takes as long as its slowest role and not the sum
     # of them all. Each role keeps its own log, and the logs are printed in role order once the
