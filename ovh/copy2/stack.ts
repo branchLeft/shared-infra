@@ -178,7 +178,11 @@ function registerBucket(
       objectLock:
         config.objectLock === undefined
           ? undefined
-          : { mode: config.objectLock.mode, retentionDays: config.objectLock.retentionDays },
+          : {
+              status: 'enabled',
+              mode: config.objectLock.mode,
+              retentionDays: config.objectLock.retentionDays,
+            },
       ownerUserId: owner?.id,
     },
     // A probe bucket is built to be destroyed in the same job. Every other

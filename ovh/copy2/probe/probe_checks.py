@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import TypeVar
 
 from probe_report import CheckResult, Status
-from probe_s3 import Ops, S3Error
+from probe_s3 import LockConfig, Ops, S3Error
 
 T = TypeVar("T")
 
@@ -126,6 +126,19 @@ class Probe:
         if location and location.lower() != LONDON_REGION:
             return _result(
                 code, TITLES[code], Status.FAIL, f"bucket A reports location {location}"
+            )
+        try:
+            lock = self._settled(lambda: self._rw.get_lock_config(self._t.bucket_a))
+        except S3Error as error:
+            if error.code != NO_LOCK_CODE:
+                raise
+            lock = LockConfig(False)
+        if not (lock.enabled and lock.mode == "GOVERNANCE" and lock.days == 1):
+            return _result(
+                code,
+                TITLES[code],
+                Status.FAIL,
+                f"bucket A lock after create: enabled={lock.enabled}, mode={lock.mode}, days={lock.days}",
             )
         return _result(
             code,

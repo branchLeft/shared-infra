@@ -15,7 +15,7 @@ from typing import Any, ClassVar
 
 import probe
 from fake_s3 import NOW, FakeOps, World
-from probe_s3 import Ops
+from probe_s3 import Ops, S3Error
 from probe_stack import Completed
 
 RW_ID, RW_SECRET = "AKRWKEY0001", "rw-secret-value-0001"
@@ -497,6 +497,22 @@ class DestroyTests(Base):
         self.ctx.connect = broken
         self.assertEqual(1, probe.destroy(self.ctx))
         self.assertIn("bucket A is in the stack but was not emptied first", self.ctx.summaries[0])
+        self.assertEqual(1, self.pulumi.destroys)
+
+    def test_a_bucket_not_yet_visible_is_destroyed_and_is_not_a_red_note(self) -> None:
+        # Create accepted, bucket not yet visible: list answers NoSuchBucket 404.
+        self.up_and_check()
+
+        class NotVisible:
+            def list_buckets(self) -> list[str]:
+                return []
+
+            def list_versions(self, bucket: str) -> list[object]:
+                raise S3Error("NoSuchBucket", "The specified bucket does not exist", 404)
+
+        self.ctx.connect = lambda *_args: NotVisible()  # type: ignore[assignment,return-value]
+        self.assertEqual(0, probe.destroy(self.ctx))
+        self.assertNotIn("was not emptied first", self.ctx.everything())
         self.assertEqual(1, self.pulumi.destroys)
 
     def _unreadable_outputs(self) -> None:

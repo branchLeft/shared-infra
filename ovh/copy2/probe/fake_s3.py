@@ -137,6 +137,13 @@ class FakeOps:
             return
         raise S3Error("NoSuchVersion", "", 404)
 
+    def list_buckets(self) -> list[str]:
+        return []  # the fake account holds no buckets beyond the probe's own
+
+    def delete_bucket(self, bucket: str) -> None:
+        self._enter("delete_bucket", bucket)
+        raise denied()
+
     def get_lock_config(self, bucket: str) -> LockConfig:
         self._enter("get_lock_config", bucket)
         lock = self.world.locks[bucket]
