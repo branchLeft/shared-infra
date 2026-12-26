@@ -105,6 +105,19 @@
     - (monitoring_stack_heartbeat_raw.content | b64decode | trim) | length > 0
     - not ansible_check_mode or monitoring_stack_env_stat.stat.exists
 
+# A sealed value that is removed, or emptied, must take the heartbeat off too: the line
+# goes from monitoring.env, and the fingerprint below then restarts the stack once.
+- name: Drop the mail heartbeat address when the sealed value is gone
+  ansible.builtin.lineinfile:
+    path: '{{ monitoring_stack_env_file }}'
+    regexp: '^MAIL_HEARTBEAT_ADDRESS='
+    state: absent
+  no_log: true
+  diff: false
+  when:
+    - not monitoring_stack_heartbeat_sealed.stat.exists or (monitoring_stack_heartbeat_raw.content | b64decode | trim) | length == 0
+    - not ansible_check_mode or monitoring_stack_env_stat.stat.exists
+
 # One read of the pager's secrets file, which ntfy_pager writes and this role only
 # reads. The module returns the names of the keys that lack a value and one flag,
 # never a line, so no value reaches a variable or a log. A file that is not there
