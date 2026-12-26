@@ -4022,20 +4022,28 @@ class ImportResetTests(EntryTestCase):
         # The import passed in the site, then the host stopped before the record said so. Attempt 2
         # asks to reset: the site's marker is the pass, and it is emptied as an unpublished import.
         self.awaiting_record()
-        self.host.marker_text = marker_from_run(
-            ["--promotion", PROMOTION, "--attempt", "attempt-1", "--sha256", "a" * 64]
-        )
+        self.host.marker_text = runner_marker(PROMOTION)
         code, out, err = self.reset()
         self.assertEqual((code, err), (entry.EXIT_DONE, ""))
         self.assertEqual(out, f"import-reset promotion={PROMOTION} state=awaiting\n")
         self.assertEqual(len(self.host.reset_argv), 1)
         self.assertEqual(json.loads(self.record_file.read_text())["state"], "awaiting")
 
+    def test_a_stranded_pass_whose_site_counts_changed_is_used_and_refused(self) -> None:
+        # The stranded pass's marker holds the counts it left; the site now holds other counts.
+        self.awaiting_record()
+        self.host.marker_text = runner_marker(PROMOTION)
+        self.host.state_out = (
+            json.dumps(
+                {"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
+            )
+            + "\n"
+        )
+        self.assert_nothing_changed(self.reset(), "site-used")
+
     def test_an_awaiting_reset_with_another_promotions_marker_answers_none(self) -> None:
         self.awaiting_record()
-        self.host.marker_text = marker_from_run(
-            ["--promotion", "promo-2", "--attempt", "attempt-1", "--sha256", "a" * 64]
-        )
+        self.host.marker_text = runner_marker("promo-2")
         code, out, err = self.reset()
         self.assertEqual((code, err), (entry.EXIT_DONE, ""))
         self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
@@ -4360,6 +4368,20 @@ class ImportResetTests(EntryTestCase):
         record = self.record()
         del record["passed_at"]
         self.write_record(record)
+        self.assert_nothing_changed(self.reset(), "record-unreadable")
+
+    def test_a_passed_record_without_its_newest_change_time_is_unreadable(self) -> None:
+        # A pass kept before the newest change time was recorded. The site has no newest time
+        # either, so the compare alone would match: the record itself must be refused.
+        record = self.record()
+        del record["site_newest"]
+        self.write_record(record)
+        self.host.state_out = (
+            json.dumps(
+                {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
+            )
+            + "\n"
+        )
         self.assert_nothing_changed(self.reset(), "record-unreadable")
 
     def test_a_reset_retires_the_failed_attempts_key_so_the_next_attempt_has_one_at_once(
@@ -4705,6 +4727,19 @@ def marker_from_run(args: list[str]) -> str:
             "sha256": value("--sha256"),
             "counts": {"posts": 2, "pages": 2, "members": 2},
             "uploads": {"images/a.png": "https://m/a"},
+        }
+    )
+
+
+def runner_marker(promotion: str) -> str:
+    """The start marker ghost-platform's runner leaves on a pass: `passed` holds the counts."""
+    return json.dumps(
+        {
+            "version": 1,
+            "promotion": promotion,
+            "baseline": {"posts": [], "tags": [], "newsletters": [], "labels": [], "files": []},
+            "passed": {"posts": 2, "pages": 2, "members": 2},
+            "resetting": None,
         }
     )
 

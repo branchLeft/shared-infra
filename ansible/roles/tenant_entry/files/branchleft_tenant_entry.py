@@ -2843,7 +2843,8 @@ def stranded_pass(host: Host, slug: str, record: Mapping[str, object]) -> dict[s
         return None
     user = f"{claim['uid']}:{claim['uid']}"
     marker = read_start_marker(host, container, user)
-    if marker is None or marker.get("state") != "passed":
+    # The runner's marker: `passed` holds the counts the pass left, and is null until it has passed.
+    if marker is None or not isinstance(marker.get("passed"), dict):
         return None
     if marker.get("promotion") != record["promotion"]:
         return None
@@ -2939,7 +2940,7 @@ def step_import_reset(host: Host, slug: str) -> list[str]:
             newest_text = newest.isoformat() if newest is not None else None
             if counts != recorded_count or newest_text != recorded_newest:
                 refuse("site-used")
-        elif marker is not None and counts != count_map(marker.get("counts"), "marker-present"):
+        elif marker is not None and counts != count_map(marker.get("passed"), "marker-present"):
             refuse("site-used")
         # Written before anything is emptied, with the counts it was judged against.
         try:
