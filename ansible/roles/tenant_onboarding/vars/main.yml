@@ -25,7 +25,6 @@ tenant_onboarding_ghost_raw_base: 'https://raw.githubusercontent.com/branchLeft/
 tenant_onboarding_program_sha256: ce71b9ae1a0a55f81abe9f79d62ea190cd5b63a409c670ff81c81f6adbcd3cce
 tenant_onboarding_register_sha256: a214a4242883f32e4e9868995174f096ffc0ac54aaa4a08a2ca7656fede45934
 
-
 # A step id is a name written into a confirmation: capitals, digits and underscore,
 # starting with a capital. \Z, not $, so a trailing line break does not pass.
 tenant_onboarding_step_id_pattern: '^[A-Z][A-Z0-9_]*\Z'
