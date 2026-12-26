@@ -189,9 +189,7 @@ NAMES: list[Case] = [
     Case("a name that is another host's", "names db1, not edge1", named("db1/2026.12.08.1")),
 ]
 HOST_RULES: list[Case] = [
-    Case(
-        "a host not enrolled", "zed9 is not a delivered host", named("zed9/2026.12.08.1", "zed9")
-    ),
+    Case("a host not enrolled", "zed9 is not a delivered host", named("zed9/2026.12.08.1", "zed9")),
     Case("a host that is no host", "not a delivered host", named("ghost/2026.12.08.1", "ghost")),
     Case("a prefix of two hosts", "not a delivered host", named("edge/2026.12.08.1", "edge")),
     Case(
