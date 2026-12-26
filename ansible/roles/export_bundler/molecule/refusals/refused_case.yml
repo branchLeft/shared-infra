@@ -32,6 +32,16 @@
 
     - name: Apply the role and catch a refusal
       block:
+        - name: Apply the whole role, with the case's own release list when it has one
+          ansible.builtin.include_role:
+            name: branchleft.export_bundler
+          vars:
+            export_bundler_vendored_root: '{{ converge_case.root }}'
+            export_bundler_dir: '{{ converge_case.dir }}'
+            export_bundler_state_dir: '{{ converge_case.state_dir }}'
+            export_bundler_release_files: '{{ converge_case.release_files }}'
+          when: converge_case.release_files is defined
+
         - name: Apply the whole role
           ansible.builtin.include_role:
             name: branchleft.export_bundler
@@ -39,6 +49,7 @@
             export_bundler_vendored_root: '{{ converge_case.root }}'
             export_bundler_dir: '{{ converge_case.dir }}'
             export_bundler_state_dir: '{{ converge_case.state_dir }}'
+          when: converge_case.release_files is not defined
       rescue:
         # A refusal in a looped task is reported with the items' messages under results.
         - name: Keep what the role said
@@ -79,6 +90,23 @@
         quiet: true
         fail_msg: The pristine copy was accepted and the bundler or the state directory is not there.
       when: converge_case.accepted | default(false)
+
+    - name: Look at the file one folder below dist, when the case has one
+      ansible.builtin.stat:
+        path: '{{ converge_case.dir }}/{{ converge_case.subdir_file }}'
+        follow: false
+      register: export_bundler_converge_subfile
+      when: converge_case.subdir_file is defined and (converge_case.accepted | default(false))
+
+    - name: Assert the file under the folder is a plain root-only file with mode 0600
+      ansible.builtin.assert:
+        that:
+          - export_bundler_converge_subfile.stat.isreg
+          - export_bundler_converge_subfile.stat.pw_name == 'root'
+          - export_bundler_converge_subfile.stat.mode == '0600'
+        quiet: true
+        fail_msg: The accepted case did not write {{ converge_case.subdir_file }} under its bundler directory.
+      when: converge_case.subdir_file is defined and (converge_case.accepted | default(false))
 
     - name: Assert a refused case wrote nothing, before or after the refusal
       ansible.builtin.assert:
