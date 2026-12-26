@@ -539,7 +539,8 @@ def run_command(
     """Run one fixed argument list with a clean environment, a timeout and no shell."""
     try:
         done = subprocess.run(  # noqa: S603  # argv holds fixed program paths and checked words.
-            # As bytes, so that this process's own locale does not decide whether a word can be passed.
+            # As bytes, so that this process's own locale does not decide whether a word can be
+            # passed.
             [word.encode("utf-8") for word in argv],
             input=stdin,
             stdin=None if stdin is not None else subprocess.DEVNULL,
