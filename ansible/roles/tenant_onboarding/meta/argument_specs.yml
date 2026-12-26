@@ -40,20 +40,6 @@ argument_specs:
     short_description: Make the machine's hop group and volume, and a directory for each slot already held
     description: >-
       The plain apply's share of the hop set-up, imported untagged by main. It reads the UID
-      claims the tenant program holds, when the program is on the host, and imports hop_slots
+      claims the tenant program holds, when the program is on the host, and includes the verdict_hop role
       with them. It takes no option of its own.
     author: branchLeft
-  hop_slots:
-    short_description: Make the hop group, the hop volume and one directory per slot in it
-    description: >-
-      Imported by hop with every UID the tenant program holds, and by the guarded
-      PROVISION_TENANT_VOLUMES step with the one UID it has just claimed.
-    author: branchLeft
-    options:
-      tenant_onboarding_hop_uids:
-        type: list
-        elements: raw
-        description: >-
-          The slot UIDs whose directories are made. Set as a fact by the importing file,
-          never given on a command line. An empty list makes the group and the volume only.
-        default: []
