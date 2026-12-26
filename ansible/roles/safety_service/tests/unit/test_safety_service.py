@@ -669,7 +669,7 @@ class TaskTests(unittest.TestCase):
 
 LOCAL_IMAGE = (
     "ghcr.io/branchleft/content-safety@sha256:"
-    "1efa9ebecb8b8fe487a52e0d2a6be135ea65ac7cf3167fd11f1f220ebb26bd54"
+    "c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066"
 )
 LOCAL_UNIT = ROLE / "files" / "content-safety-local.service"
 MOUNT_TEMPLATE = ROLE / "templates" / "safety-answer.mount.j2"
@@ -747,25 +747,19 @@ class LocalAnswerOffTests(unittest.TestCase):
         )
         self.assertIs(role_defaults()["safety_service_local_answer_enabled"], False)
 
-    def test_micros1_pins_its_image_in_its_playbook_and_ops1_keeps_the_default(self) -> None:
+    def test_micros1_sets_no_image_in_its_playbook_and_ops1_keeps_the_default(self) -> None:
+        # R2: per-host image pins belong to the owner's owner_vars file, not the playbook.
         playbooks = ROLES.parent / "playbooks"
         micros1 = cast(list[dict[str, object]], load(playbooks / "micros1.yml"))[0]
         ops1 = cast(list[dict[str, object]], load(playbooks / "ops1.yml"))[0]
-        micros1_vars = cast(dict[str, object], micros1["vars"])
-        self.assertEqual(
-            micros1_vars["safety_service_image"],
-            "ghcr.io/branchleft/content-safety@sha256:"
-            "c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066",
-        )
+        self.assertNotIn("safety_service_image", cast(dict[str, object], micros1.get("vars", {})))
         self.assertNotIn("safety_service_image", cast(dict[str, object], ops1.get("vars", {})))
 
-    def test_micros1_pins_the_local_answer_image_to_the_same_build(self) -> None:
+    def test_micros1_takes_the_local_answer_image_from_the_role_default(self) -> None:
+        # R2: the playbook sets no local-answer image; the role default is the accepting build.
         micros1 = cast(list[dict[str, object]], load(ROLES.parent / "playbooks" / "micros1.yml"))[0]
-        micros1_vars = cast(dict[str, object], micros1["vars"])
-        self.assertEqual(
-            micros1_vars["safety_service_local_answer_image"],
-            "ghcr.io/branchleft/content-safety@sha256:"
-            "c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066",
+        self.assertNotIn(
+            "safety_service_local_answer_image", cast(dict[str, object], micros1.get("vars", {}))
         )
 
     def test_the_local_image_is_the_signed_build_with_the_local_answer(self) -> None:
@@ -928,13 +922,10 @@ class LocalAnswerOnTests(unittest.TestCase):
         ]
         names = [str(entry["role"]) for entry in roles]
         self.assertEqual(names, ["../roles/safety_service", "../roles/safety_channel_key"])
+        # R2: the key owner and group are the owner's values in owner_vars/micros1.yml.
         key_entry = roles[1]
-        self.assertEqual(
-            key_entry.get("vars", {}).get("safety_channel_key_owner"), "content-safety"
-        )
-        self.assertEqual(
-            key_entry.get("vars", {}).get("safety_channel_key_group"), "content-safety"
-        )
+        self.assertNotIn("safety_channel_key_owner", key_entry.get("vars", {}))
+        self.assertNotIn("safety_channel_key_group", key_entry.get("vars", {}))
 
     def test_the_answer_folder_is_a_small_tmpfs_the_group_enters_and_nothing_else_can(self) -> None:
         text = render_as_ansible(MOUNT_TEMPLATE.read_text(encoding="utf-8"), local_vars())
