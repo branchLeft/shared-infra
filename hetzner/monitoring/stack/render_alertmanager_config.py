@@ -38,6 +38,18 @@ NTFY_DISABLED_VALUE = "ntfy-not-configured"
 # heartbeat receiver posts there; the deadman receiver posts the /fail address.
 MAILHOST_OK_PLACEHOLDER = "__MAILHOST_PING_OK_URL__"
 MAILHOST_FAIL_SUFFIX = "/fail"
+# With the heartbeat off, its route goes to the template's `discard` receiver and
+# its receiver block is removed. Left as it is, MailHostHeartbeat (severity none)
+# would fall through to the `email` route and mail the owner once a day.
+HEARTBEAT_ROUTE_ON = "      receiver: mailhost-heartbeat\n"
+HEARTBEAT_ROUTE_OFF = "      receiver: discard\n"
+HEARTBEAT_RECEIVER_BLOCK = (
+    "  - name: mailhost-heartbeat\n"
+    "    webhook_configs:\n"
+    f"      - url: '{MAILHOST_OK_PLACEHOLDER}'\n"
+    "        send_resolved: false\n"
+    "\n"
+)
 
 # The mail host's publish-only token is optional, unlike the four above: an absent
 # or unusable one leaves the pager and every other grant as they were and only
@@ -67,14 +79,19 @@ PROMETHEUS_PASSWORD_VAR = "STALWART_PROMETHEUS_SECRET"
 PROMETHEUS_PASSWORD_PATH = ("prometheus", "mx1-metrics-password")
 
 
-def mailhost_ok_url(fail_url: str) -> str:
-    """The success address for a MAILHOST_PING_URL. Refuses any other shape, so a
-    mistyped variable cannot turn the heartbeat into pings to the wrong place."""
+def mailhost_heartbeat_problem(fail_url: str) -> str | None:
+    """Why the recovery heartbeat must be off, or None when it can run. The URL itself is
+    never echoed: a mistyped value must not reach the logs."""
     if not fail_url.endswith(MAILHOST_FAIL_SUFFIX):
-        raise ValueError(
-            "MAILHOST_PING_URL must end in /fail (the check's failure address) -- "
-            "set it in /etc/branchleft/monitoring.env"
-        )
+        return "MAILHOST_PING_URL does not end in /fail"
+    return None
+
+
+def mailhost_ok_url(fail_url: str) -> str:
+    """The success address for a MAILHOST_PING_URL. Only valid when
+    `mailhost_heartbeat_problem` is None."""
+    if mailhost_heartbeat_problem(fail_url) is not None:
+        raise ValueError("MAILHOST_PING_URL does not end in /fail")
     return fail_url[: -len(MAILHOST_FAIL_SUFFIX)]
 
 
@@ -96,7 +113,10 @@ def render(template: str, env: dict[str, str]) -> str:
     rendered = template
     for placeholder, var in PLACEHOLDERS.items():
         rendered = rendered.replace(placeholder, env[var])
-    rendered = rendered.replace(MAILHOST_OK_PLACEHOLDER, mailhost_ok_url(env["MAILHOST_PING_URL"]))
+    if mailhost_heartbeat_problem(env["MAILHOST_PING_URL"]) is None:
+        rendered = rendered.replace(MAILHOST_OK_PLACEHOLDER, mailhost_ok_url(env["MAILHOST_PING_URL"]))
+    else:
+        rendered = rendered.replace(HEARTBEAT_ROUTE_ON, HEARTBEAT_ROUTE_OFF).replace(HEARTBEAT_RECEIVER_BLOCK, "")
     for placeholder, value in ntfy_values.items():
         rendered = rendered.replace(placeholder, value)
     if not problems and env.get(NTFY_MX1_VAR) and not mx1_token_problems(env):
@@ -311,6 +331,15 @@ def main(argv: list[str]) -> int:
     # ntfy runs as root inside its container, so a root-owned 0600 file is
     # readable by the one process it exists for and by nothing else: no chown.
     ntfy_dir = stack_dir / "ntfy"
+    heartbeat_problem = mailhost_heartbeat_problem(os.environ["MAILHOST_PING_URL"])
+    if heartbeat_problem is not None:
+        print(
+            "render_alertmanager_config: WARNING the mail check's recovery heartbeat is OFF, "
+            "so its pings are not sent and the check cannot turn green (alerting is "
+            "otherwise unaffected): " + heartbeat_problem
+            + " -- set it in /etc/branchleft/monitoring.env",
+            file=sys.stderr,
+        )
     ntfy_template = (ntfy_dir / NTFY_TEMPLATE_NAME).read_text()
     problems = ntfy_problems(dict(os.environ))
     if problems:
