@@ -396,10 +396,7 @@ class ControlPlaneStackTests(unittest.TestCase):
             with self.subTest(service=name):
                 self.assertEqual(published_ports(blocks[name]), [f"{OPS1_PRIVATE_IP}:{port}:{port}"])
                 self.assertIn(f"PORT: '{port}'", "\n".join(blocks[name]))
-                # The front door's sites.ts entry is removed until it is switched on (workspace#4823);
-                # its compose service is held, not routed, so only the two live applications are routed.
-                if name != "frontdoor":
-                    self.assertIn(f"port: {port}", sites, "sites.ts no longer routes this port")
+                self.assertIn(f"port: {port}", sites, "sites.ts no longer routes this port")
 
     def test_the_applications_trust_the_edge_as_their_one_proxy(self):
         """The compose gives each application its proxy list, and the list is the edge alone.
