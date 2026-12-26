@@ -153,6 +153,19 @@
           "prefix": "services/warmup-controller/warmup_controller/"
         }
       ]
+    },
+    {
+      "name": "nextcloud_backup",
+      "host": "ops1",
+      "commit": {
+        "file": "ansible/roles/nextcloud_backup/defaults/main.yml",
+        "key": "nextcloud_backup_source_sha"
+      },
+      "sources": [
+        {
+          "path": "control/provision/nextcloud_backup.py"
+        }
+      ]
     }
   ]
 }

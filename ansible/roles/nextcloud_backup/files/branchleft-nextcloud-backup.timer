@@ -1,0 +1,12 @@
+[Unit]
+Description=Nightly trigger for branchleft-nextcloud-backup.service
+
+[Timer]
+# After the control-plane backup's 03:40 UTC state copy, so the nightly runs never
+# share the control host's disk at once.
+OnCalendar=*-*-* 04:10:00
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target
