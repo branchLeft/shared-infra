@@ -10,7 +10,7 @@ import yaml  # type: ignore[import-untyped]
 TASKS = Path(__file__).resolve().parents[2] / "tasks" / "main.yml"
 KEY_TASK = "Make ops1's request-signing key, once, on the host"
 PROGRAM_BLOCK = "Install the push program by checksum"
-PIN_CHECK = "Refuse a program whose bytes are not the pinned sha256"
+PIN_CHECK = "Refuse a program source whose bytes are not the pinned sha256"
 
 
 def _dict(value: object) -> dict[str, object]:
@@ -58,10 +58,10 @@ class ProgramIsHeldToItsPin(unittest.TestCase):
 
     def test_the_installed_bytes_are_compared_with_the_pin(self) -> None:
         checks = [task for task in self.block if task.get("name") == PIN_CHECK]
-        self.assertEqual(len(checks), 1, "the read-back pin check is missing")
+        self.assertEqual(len(checks), 1, "the source pin check is missing")
         that = _list(_dict(_dict(checks[0]["ansible.builtin.assert"]))["that"])
         self.assertIn(
-            "ops1_image_push_program_stat.stat.checksum == ops1_image_push_program_sha256",
+            "ops1_image_push_program_source_stat.stat.checksum == ops1_image_push_program_sha256",
             that,
         )
 

@@ -51,27 +51,39 @@
         fail_msg: ops1_image_push_program_sha256 must be the 64-character sha256 of the program.
         quiet: true
 
-    - name: Copy the program to the host
+    # The source is held to its pin before anything is written, so a wrong pin never leaves
+    # unverified bytes at the destination. The stat runs on the control node, where the source is.
+    - name: Read the sha256 of the program source
+      ansible.builtin.stat:
+        path: '{{ ops1_image_push_program_src }}'
+        checksum_algorithm: sha256
+        get_checksum: true
+      delegate_to: localhost
+      become: false
+      register: ops1_image_push_program_source_stat
+
+    - name: Refuse a program source whose bytes are not the pinned sha256
+      ansible.builtin.assert:
+        that:
+          - ops1_image_push_program_source_stat.stat.checksum == ops1_image_push_program_sha256
+        fail_msg: The push program source does not match its pinned sha256; nothing is installed.
+        quiet: true
+
+    - name: Make the directory the push program is installed in
+      ansible.builtin.file:
+        path: '{{ ops1_image_push_program_dest | dirname }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Copy the verified program to the host
       ansible.builtin.copy:
         src: '{{ ops1_image_push_program_src }}'
         dest: '{{ ops1_image_push_program_dest }}'
         owner: root
         group: root
         mode: '0644'
-
-    - name: Read back the sha256 of the installed program
-      ansible.builtin.stat:
-        path: '{{ ops1_image_push_program_dest }}'
-        checksum_algorithm: sha256
-        get_checksum: true
-      register: ops1_image_push_program_stat
-
-    - name: Refuse a program whose bytes are not the pinned sha256
-      ansible.builtin.assert:
-        that:
-          - ops1_image_push_program_stat.stat.checksum == ops1_image_push_program_sha256
-        fail_msg: The installed push program does not match its pinned sha256; the run stops here.
-        quiet: true
 
 - name: Off until switched on
   when: ops1_image_push_command | default([]) | length > 0
