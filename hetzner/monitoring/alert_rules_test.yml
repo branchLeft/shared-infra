@@ -4184,8 +4184,9 @@ tests:
           - labels: 'ALERTS{alertname="DemoLifecycleStale", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1"}'
             value: 1
 
-  # No heartbeat series at all (the textfile is never scraped, or the worker has never completed a pass):
-  # absent() fires the same warning, so a missing wire cannot pass as a healthy worker.
+  # No heartbeat series at all, before the worker is delivered (the textfile directory is not yet read,
+  # or the worker has never run): the absence clause is off until DEMO_LIFECYCLE_HEARTBEAT_EXPECTED is
+  # flipped in render.ts, so the rule stays silent rather than paging on a host that was never wired.
   - interval: 1m
     input_series:
       - series: 'up{job="node", instance="10.20.1.50:9100", host="ops1"}'
@@ -4193,6 +4194,4 @@ tests:
     promql_expr_test:
       - expr: ALERTS{alertname="DemoLifecycleStale", alertstate="firing"}
         eval_time: 5m
-        exp_samples:
-          - labels: 'ALERTS{alertname="DemoLifecycleStale", alertstate="firing", severity="warning"}'
-            value: 1
+        exp_samples: []
