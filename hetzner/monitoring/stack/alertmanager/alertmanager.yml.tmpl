@@ -66,7 +66,7 @@ route:
       receiver: discard
     - matchers:
         - severity = "page"
-        - alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead)$"
+        - alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|ScannerFreezeIncomplete)$"
       receiver: ntfy-page
       group_by: ['tenant']
       group_wait: 10s

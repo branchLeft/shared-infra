@@ -1383,6 +1383,26 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            owner sets the targets that would add a rate or an age',
     '            bound. One alert per kind (timeout, error) per tenant.',
     '',
+    // Paged, not a digest item: a copy still served is live exposure. The first
+    // clause catches every increase; the second catches a series that first appears
+    // above zero, which increase() cannot see (no earlier sample to rise from). The
+    // 15m window bounds how long it fires, and the page register owns the route.
+    '      - alert: ScannerFreezeIncomplete',
+    '        expr: >-',
+    `          increase(scanning_storage_freeze_incomplete_total{${SCANNER_SELECTOR}}[15m]) > 0`,
+    `          or (scanning_storage_freeze_incomplete_total{${SCANNER_SELECTOR}} > 0`,
+    `            unless scanning_storage_freeze_incomplete_total{${SCANNER_SELECTOR}} offset 15m)`,
+    '        labels:',
+    '          severity: page',
+    '        annotations:',
+    '          summary: "{{ $labels.tenant }} has a refused file that could not be fully taken out of public view."',
+    '          description: >-',
+    '            A copy of a refused file could not be taken out of the place it',
+    '            is served from, so it may still be public. The adapter counts each',
+    '            copy it could not remove. Open adapters/scanning-storage/src/policy.md',
+    '            in branchLeft/ghost-platform first, then act on the tenant named in',
+    '            this page. Act now: the copy stays served until it is removed.',
+    '',
     // The storage gateway host's own probe, written as a node_exporter textfile
     // (ansible/roles/storage_gateway). Every rule is scoped to expected_up="true" on the
     // host's node target, so the group is silent until the host exists, is in

@@ -140,6 +140,17 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     tenantScoped: false,
   },
   {
+    id: 'incomplete-freeze',
+    name: 'A refused file not fully taken out of public view',
+    reason:
+      'A copy of a refused file still served from a place the adapter cannot reach is live ' +
+      'exposure, so it cannot wait for a digest. The page names only the tenant.',
+    alertName: 'ScannerFreezeIncomplete',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: true,
+  },
+  {
     id: 'secret-scanning-alert',
     name: 'A secret-scanning alert',
     reason:

@@ -4148,4 +4148,53 @@ tests:
     promql_expr_test:
       - expr: ALERTS{alertname="MailCollectorHeldOff", alertstate="firing"}
         eval_time: 15m
+  # ScannerFreezeIncomplete: a page for any increase of the incomplete-freeze counter, and for a series
+  # that first appears above zero (increase() cannot see that, so the offset clause does).
+  # tenant-a's counter rises from 0 to 1 at 2m: the rise fires it, and it stays for the 15m window.
+  # tenant-b and tenant-c first appear above zero: they fire at once, and go silent once a sample
+  # 15m old exists. tenant-c is the unchanged case, flat at 2 from the start.
+  # tenant-d is flat at 0: the clean case. tenant-e is on a host not yet expected up: nothing.
+  - interval: 30s
+    input_series:
+      - series: 'scanning_storage_freeze_incomplete_total{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+        values: '0 0 0 0 1x60'
+      - series: 'scanning_storage_freeze_incomplete_total{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-b"}'
+        values: '1x60'
+      - series: 'scanning_storage_freeze_incomplete_total{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-c"}'
+        values: '2x60'
+      - series: 'scanning_storage_freeze_incomplete_total{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-d"}'
+        values: '0x60'
+      - series: 'scanning_storage_freeze_incomplete_total{job="node", instance="10.20.1.31:9100", host="app2", expected_up="false", tenant="tenant-e"}'
+        values: '0 0 0 0 1x60'
+      - series: 'scanning_storage_freeze_incomplete_total{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-f"}'
+        values: '0x40 1x20'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ScannerFreezeIncomplete", alertstate="firing"}
+        eval_time: 22m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ScannerFreezeIncomplete", alertstate="firing", severity="page", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-f"}'
+            value: 1
+      - expr: ALERTS{alertname="ScannerFreezeIncomplete", alertstate="firing"}
+        eval_time: 2m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ScannerFreezeIncomplete", alertstate="firing", severity="page", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+            value: 1
+          - labels: 'ALERTS{alertname="ScannerFreezeIncomplete", alertstate="firing", severity="page", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-b"}'
+            value: 1
+          - labels: 'ALERTS{alertname="ScannerFreezeIncomplete", alertstate="firing", severity="page", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-c"}'
+            value: 1
+      - expr: ALERTS{alertname="ScannerFreezeIncomplete", alertstate="firing"}
+        eval_time: 10m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ScannerFreezeIncomplete", alertstate="firing", severity="page", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+            value: 1
+          - labels: 'ALERTS{alertname="ScannerFreezeIncomplete", alertstate="firing", severity="page", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-b"}'
+            value: 1
+          - labels: 'ALERTS{alertname="ScannerFreezeIncomplete", alertstate="firing", severity="page", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-c"}'
+            value: 1
+      - expr: ALERTS{alertname="ScannerFreezeIncomplete", alertstate="firing"}
+        eval_time: 20m
+        exp_samples: []
+      - expr: ALERTS{alertname="ScannerFreezeIncomplete", alertstate="firing"}
+        eval_time: 40m
         exp_samples: []
