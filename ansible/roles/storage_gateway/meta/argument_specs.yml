@@ -10,8 +10,8 @@ argument_specs:
       spool is inside the state directory), and installs the health and outside-reachability probe with its timer. Holds the gateway enabled
       and started only when its five secret files are on the host. No
       input is a secret: the master secret and the upstream key are opened by host_age_identity from
-      sealed values (all three or none), and the TLS key and certificate are files the owner places,
-      in a fixed directory under fixed names.
+      sealed values (all three or none), and the role makes the TLS key and certificate (a pair placed
+      by hand is left alone), in a fixed directory under fixed names.
     author: branchLeft
     options:
       storage_gateway_image:

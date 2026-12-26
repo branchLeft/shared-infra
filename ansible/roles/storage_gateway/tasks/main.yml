@@ -4,8 +4,8 @@
 # tenant port's input rule, the two environment files of public values, the unit, and the probe
 # with its timer. It writes the master secret and the upstream key only from the three values that
 # host_age_identity opened on this host, all three or none (_sealed_values.yml). The TLS key and
-# certificate are files the owner places, never written here, and the role holds the unit off until
-# all five are on the host.
+# certificate are the role's own (_tls.yml); a pair placed by hand is left alone. The role holds the
+# unit off until all five files are on the host.
 #
 # It touches only its own paths (vars/main.yml). Which host may apply it is the owner's list
 # (checks/host_roles/, R9); an in-role host test would be no control, because under the pull
