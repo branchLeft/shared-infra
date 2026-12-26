@@ -700,6 +700,53 @@ class ConfigTests(unittest.TestCase):
             self.assertRegex(str(path), r"^/[A-Za-z0-9._@+/-]+$")
             self.assertNotIn("..", str(path).split("/"))
 
+    def test_the_offline_attestation_is_not_written_by_default(self) -> None:
+        self.assertFalse(role_vars()[PREFIX + "offline_attestation_enabled"])
+        self.assertNotIn("offlineAttestation", cast(dict[str, object], self.rendered()["sshEntry"]))
+        self.assertNotIn(
+            "offlineAttestation",
+            cast(dict[str, object], self.rendered(RELEASE_ON)["sshEntry"]),
+        )
+
+    def test_switched_on_the_offline_attestation_names_the_release_records_reader(self) -> None:
+        values = role_vars()
+        config = self.rendered({**RELEASE_ON, PREFIX + "offline_attestation_enabled": True})
+        ssh = cast(dict[str, object], config["sshEntry"])
+        self.assertLessEqual(set(ssh), SSH_ENTRY_KEYS)
+        attestation = cast(dict[str, object], ssh["offlineAttestation"])
+        self.assertEqual(
+            attestation,
+            {
+                "endpoint": RELEASE_ON[PREFIX + "release_record_endpoint"],
+                "bucket": RELEASE_ON[PREFIX + "release_record_bucket"],
+                "region": RELEASE_ON[PREFIX + "release_record_region"],
+                "credentialsFile": values[PREFIX + "release_records_reader_file"],
+            },
+        )
+        # The rules of invalidStoreSettings (sshEntryTransport.ts, 0.3.0).
+        self.assertRegex(str(attestation["endpoint"]), r"^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$")
+        self.assertRegex(str(attestation["bucket"]), r"^[a-z0-9][a-z0-9.-]{2,62}$")
+        self.assertRegex(str(attestation["region"]), r"^[a-z0-9-]{2,32}$")
+        self.assertRegex(str(attestation["credentialsFile"]), r"^/[A-Za-z0-9._@+/-]+$")
+
+    def test_the_offline_attestation_is_refused_without_its_store_inputs_in_the_tasks(self) -> None:
+        # The store's endpoint, bucket and region come from the release-record inputs; the
+        # role's task must refuse the switch on when any of them is unset, by name.
+        text = (ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "Refuse the offline attestation switch on without its release-records store", text
+        )
+        block = text.split(
+            "Refuse the offline attestation switch on without its release-records store", 1
+        )[1]
+        block = block.split("- name:", 1)[0]
+        for name in (
+            "release_record_endpoint",
+            "release_record_bucket",
+            "release_record_region",
+        ):
+            self.assertIn(PREFIX + name, block)
+
     def test_switched_on_the_customer_stack_names_the_required_keys_and_the_db_t1_host(
         self,
     ) -> None:
