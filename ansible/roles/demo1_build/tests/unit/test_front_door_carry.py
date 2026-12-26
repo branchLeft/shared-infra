@@ -30,7 +30,7 @@ NOT_A_MAPPING = "a role variables file is not a mapping"
 DNS = "dns hetzner {file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}"
 PINNED = {
     "branchleft_slot.py": "f27e44902c842be96f76ba91c3d88cdd8eca9d830b6e92c97988c9cec1f63f1d",
-    "render_demo_site.py": "4c9fea3bc9d11fb4fe79031fe4620969210377b2ceda01e53c85c45847689fe5",
+    "render_demo_site.py": "7390eaba80e7d32252ca058cc5fd9fb876e5f6b1bfdce99ba4f46dff6558ace9",
     "demo_go_live.py": "b350298ea56b4b160d80d3596a9b367716db082fa593380228a5882c188da73b",
 }
 # The values the broker's render gives every demo slot today, copied here with the source of each.

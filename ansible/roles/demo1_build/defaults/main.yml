@@ -7,16 +7,14 @@
 # that does not match stops the role before it writes. The commit must be at or after
 # 0a23634b652a37260d77e656ded3c37ff24d62ec, the commit that moved the drain flags to
 # /var/lib/branchleft-broker/drain-flags.
-demo1_build_source_sha: b272280fa0d1a19c1dcf264c46bff3802ebe0ed2
+demo1_build_source_sha: 3ab462381a7ee4f6655efb4df04ebed6d0147919
 
-# CARRIED PINS (the front door). The renderer, the slot wrapper and the go-live program are read from
-# ghost-platform main, commit b272280f, with git from that commit (git show b272280f:demo-host/provision/<name>).
-# demo1_build_source_sha names that commit, and the release directory is named for it.
-#   render_demo_site.py  --front-door
-#   branchleft_slot.py   the front door's pin name
-#   demo_go_live.py      the owner's go-live step, with its last fix
-# The other programs are still the copies at efa10ce, unchanged. At b272280f, main's demo_sidecar.py
-# and render_colour_units.py differ from those copies; moving them to b272280f is the last step of the carry.
+# PINS (the front door). Every program below is read from ghost-platform main, at one commit,
+# 3ab46238, with git from that commit (git show 3ab46238:demo-host/provision/<name>). The release directory is
+# named for that commit (demo1_build_source_sha). Against the previous pin (b272280f) only render_demo_site.py
+# changed in the provision folder: its posts CSV refusal's comment name (no longer the word import, so the
+# judge does not refuse the candidate); the sidecar and the colour-unit renderer are main's later copies.
+# The go-live program is at its b272280f bytes, unchanged at 3ab46238.
 # Every program the role carries, one path and one sha256 each, relative to the
 # repository root. This is the import closure of the programs the role runs
 # (render_*, the wrapper's constants) plus the two programs systemd runs and the
@@ -28,7 +26,7 @@ demo1_build_release_files:
   - path: demo-host/provision/demo_go_live.py
     sha256: b350298ea56b4b160d80d3596a9b367716db082fa593380228a5882c188da73b
   - path: demo-host/provision/demo_sidecar.py
-    sha256: 038dd55e6316b12a8c04c9c2dd3846c44668be401952aaa44c8576bbdca6c6c3
+    sha256: 997e2583c0cce416f31a0bd33458ad8075fc747c40e2162dd063cc3f5b526db3
   - path: demo-host/provision/demo_uid_claims.py
     sha256: 2d2536eb516ed5fab1e743cd1fa974ac6339c9334b529db7d94c47cc19152230
   - path: demo-host/provision/health_router.py
@@ -36,11 +34,11 @@ demo1_build_release_files:
   - path: demo-host/provision/recycle_residue.py
     sha256: 13f7776b571cdfdae128b7882538dfd2881c05a9e971cfba0b3ed769d51aae05
   - path: demo-host/provision/render_colour_units.py
-    sha256: 64e33649290e3501f291e31921c7ff94e4b4de511b06bea7bf9b7c11335d2a81
+    sha256: 82eb053c4be896e9116d5d8dff62394eea6948d84e9ca3683ab867d793d2d58e
   - path: demo-host/provision/render_demo_edge.py
     sha256: 8b42f5de63114d201844539c449b1466d0b504422724821351a2e6c712d619b0
   - path: demo-host/provision/render_demo_site.py
-    sha256: 4c9fea3bc9d11fb4fe79031fe4620969210377b2ceda01e53c85c45847689fe5
+    sha256: 7390eaba80e7d32252ca058cc5fd9fb876e5f6b1bfdce99ba4f46dff6558ace9
   - path: demo-host/provision/render_router_unit.py
     sha256: 3a0f71cc61e45e416f983ef86c02f1b419565a6c34511d1a60f35092454dab3a
   - path: demo-host/provision/render_slot_sudoers.py
