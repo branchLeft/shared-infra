@@ -1,22 +1,20 @@
-"""Tests of the front door's carry into demo1 (the front door).
+"""Tests of the front door's carry into demo1.
 
-The role carries two programs from pull-request heads and pins each by sha256; it stages one static
-front door from the slot list in demo1_build_edge_slots, and writes the front door's image pin the
-slot wrapper and the edge unit read. These tests hold that to the vendored copies and run the
-renderer the role runs, so a pin that drifts, a slot outside the list in the candidate, or a pin
-file
-that the wrapper would not read is red here, not on demo1.
+The role carries two programs and pins each by sha256; it stages one static front door from the slot
+list in demo1_build_edge_slots, with one fixed policy file the release ships, and writes the front
+door's image pin the slot wrapper and the edge unit read. These tests hold that to the vendored
+copies and to the broker's own values, and run the renderer the role runs, so a pin that drifts,
+a slot outside the list in the candidate, an owner edge input read by the front door, or a pin file
+the wrapper would not read is red here, not on demo1.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
-import os
 import re
 import subprocess
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 
@@ -26,21 +24,36 @@ import yaml
 ROLE = Path(__file__).resolve().parent.parent.parent
 PROVISION = ROLE / "files" / "ghost-platform" / "demo-host" / "provision"
 TASKS = ROLE / "tasks"
+POLICY_FILE = ROLE / "files" / "front_door_policy.json"
 PIN_PATH = "/etc/branchleft/demo-edge.image.env"
 NOT_A_MAPPING = "a role variables file is not a mapping"
 DNS = "dns hetzner {file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}"
-# The shape of render-core's EdgeSiteBlock policy fields (render-core/test/golden/demo.edge.json).
-POLICY = {
-    "displayHostname": "k7m-vale-bright.demo-domain.example.test",
-    "admittedHostname": None,
-    "gate": {"kind": "passphrase", "argon2idHash": "$argon2id$v=19$m=65536,t=3,p=4$c2FsdA$aGFzaA"},
-    "requestBodyMaxSize": "64MiB",
-    "contentSecurityPolicy": "default-src 'self'; script-src 'self'; frame-ancestors 'self'",
-    "contentSecurityPolicyMode": "report-only",
-}
 PINNED = {
     "branchleft_slot.py": "f27e44902c842be96f76ba91c3d88cdd8eca9d830b6e92c97988c9cec1f63f1d",
     "render_demo_site.py": "4c9fea3bc9d11fb4fe79031fe4620969210377b2ceda01e53c85c45847689fe5",
+    "demo_go_live.py": "b350298ea56b4b160d80d3596a9b367716db082fa593380228a5882c188da73b",
+}
+# The values the broker's render gives every demo slot today, copied here with the source of each.
+# The test below holds the role's file to them, so a change on either side is red.
+#  gate.kind "passphrase": services/broker/src/controlPlaneDemoDescriptor.ts:111. The renderer
+#    refuses any other kind (render_demo_site.py, render_policy). The per-trial argon2id hash is not
+#    a policy field and the front door does not read it, so it is not in the file: no fixed value.
+#  requestBodyMaxSize "64MiB": render-core/src/runtime.ts:69, `${uploadCeilingMib / 2}MiB` with the
+#    default ceiling of 128 (runtime.ts:28), passed to every render by render-core/src/render.ts:268
+#    (the render call).
+#    The renderer caps a demo's body at 10MiB (render_demo_site.py, DEMO_BODY_LIMIT): the limit a
+#    demo gets today.
+#  contentSecurityPolicy: render-core/src/edge.ts:175-182, the default policy with no theme policy
+#    and no payments (THEME_CSP_UNAVAILABLE, edge.ts:56; PAYMENTS_CSP_NONE, edge.ts:69).
+#  contentSecurityPolicyMode "report-only": edge.ts:183, because no theme policy is computed.
+BROKER_POLICY: dict[str, object] = {
+    "gate": {"kind": "passphrase"},
+    "requestBodyMaxSize": "64MiB",
+    "contentSecurityPolicy": (
+        "default-src 'self'; img-src 'self' data: https:; style-src 'self' 'unsafe-inline'; "
+        "script-src 'self'; frame-ancestors 'self'"
+    ),
+    "contentSecurityPolicyMode": "report-only",
 }
 
 
@@ -56,8 +69,8 @@ def load_role(name: str) -> dict[str, object]:
     return raw
 
 
-def render_front_door(slots: str, policy_path: Path) -> subprocess.CompletedProcess[str]:
-    """Run the vendored renderer as the role's argv has it, with the slot list given.
+def render_front_door(slots: str) -> subprocess.CompletedProcess[str]:
+    """Run the vendored renderer as the role's argv has it, with the slot list and the fixed policy.
 
     Returns:
         The finished process; its stdout is the candidate.
@@ -74,11 +87,13 @@ def render_front_door(slots: str, policy_path: Path) -> subprocess.CompletedProc
         "--slots",
         slots,
         "--policy",
-        str(policy_path),
+        str(POLICY_FILE),
         "--dns-directive",
         DNS,
     ]
-    return subprocess.run(argv, cwd=PROVISION, capture_output=True, text=True, check=False)  # noqa: S603
+    # A fixed argv, no shell, built from this test's own paths and the slot list.
+    done = subprocess.run(argv, cwd=PROVISION, capture_output=True, text=True, check=False)  # noqa: S603
+    return done
 
 
 class CarriedPins(unittest.TestCase):
@@ -98,6 +113,38 @@ class CarriedPins(unittest.TestCase):
             hits = [e for e in entries if e.get("path") == f"demo-host/provision/{name}"]
             self.assertEqual(len(hits), 1, name)
             self.assertEqual(hits[0].get("sha256"), pin, name)
+
+
+class BrokerPolicy(unittest.TestCase):
+    """The fixed policy is the broker's values, pinned, and is no owner input."""
+
+    def test_the_policy_file_equals_the_broker_values(self) -> None:
+        self.assertEqual(json.loads(POLICY_FILE.read_text(encoding="utf-8")), BROKER_POLICY)
+
+    def test_the_policy_file_is_held_to_its_pin(self) -> None:
+        digest = hashlib.sha256(POLICY_FILE.read_bytes()).hexdigest()
+        self.assertEqual(load_role("vars")["demo1_build_front_door_policy_sha256"], digest)
+
+    def test_the_front_door_is_staged_with_no_owner_edge_input(self) -> None:
+        text = (TASKS / "_front_door.yml").read_text(encoding="utf-8")
+        for owner_input in ("demo1_build_site_edge_input", "demo1_build_site_occupied", "{slot}"):
+            self.assertNotIn(owner_input, text, owner_input)
+        self.assertIn("'--policy', demo1_build_front_door_policy,", text)
+
+    def test_the_policy_is_copied_into_the_release_and_read_from_there(self) -> None:
+        release = (TASKS / "_release.yml").read_text(encoding="utf-8")
+        self.assertIn("src: '{{ demo1_build_front_door_policy_src }}'", release)
+        self.assertIn("dest: '{{ demo1_build_front_door_policy }}'", release)
+        self.assertEqual(
+            load_role("vars")["demo1_build_front_door_policy"],
+            "{{ demo1_build_provision_dir }}/front_door_policy.json",
+        )
+
+    def test_renderer_stages_the_front_door_with_no_owner_edge_input(self) -> None:
+        # No /etc/branchleft/demo-*.edge.json is read: the renderer gets the fixed file alone.
+        empty = render_front_door("")
+        self.assertEqual(empty.returncode, 0, empty.stderr)
+        self.assertNotIn("@frontSlot", empty.stdout)
 
 
 class EdgeSlots(unittest.TestCase):
@@ -121,24 +168,15 @@ class EdgeSlots(unittest.TestCase):
         self.assertNotIn("demo1_build_slots", segment)
 
     def test_renderer_routes_only_the_listed_slots(self) -> None:
-        with tempfile.TemporaryDirectory() as scratch:
-            policy = Path(scratch) / "policy.json"
-            policy.write_text(json.dumps(POLICY), encoding="utf-8")
-            done = render_front_door("0,3", policy)
-            self.assertEqual(done.returncode, 0, done.stderr)
-            self.assertIn("@frontSlot0 ", done.stdout)
-            self.assertIn("@frontSlot3 ", done.stdout)
-            for other in ("1", "2", "4", "5", "6"):
-                self.assertNotIn(f"@frontSlot{other} ", done.stdout)
-            empty = render_front_door("", policy)
-            self.assertEqual(empty.returncode, 0, empty.stderr)
-            self.assertNotIn("@frontSlot", empty.stdout)
+        done = render_front_door("0,3")
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn("@frontSlot0 ", done.stdout)
+        self.assertIn("@frontSlot3 ", done.stdout)
+        for other in ("1", "2", "4", "5", "6"):
+            self.assertNotIn(f"@frontSlot{other} ", done.stdout)
 
     def test_renderer_refuses_a_slot_outside_the_table(self) -> None:
-        with tempfile.TemporaryDirectory() as scratch:
-            policy = Path(scratch) / "policy.json"
-            policy.write_text(json.dumps(POLICY), encoding="utf-8")
-            self.assertNotEqual(render_front_door("7", policy).returncode, 0)
+        self.assertNotEqual(render_front_door("7").returncode, 0)
 
 
 class EdgePin(unittest.TestCase):
@@ -178,7 +216,6 @@ class EdgePin(unittest.TestCase):
         self.assertIn(
             "when: demo1_build_caddy_image is match(demo1_build_caddy_image_pattern)", text
         )
-        self.assertTrue(os.path.isfile(PROVISION / "branchleft_slot.py"))
 
 
 if __name__ == "__main__":
