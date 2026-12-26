@@ -85,5 +85,9 @@
     tenant_onboarding_hop_uids: ['{{ tenant_onboarding_uid | string }}']
   no_log: true
 
+# The shared role's own vars and defaults load with it; the claimed UID is passed as its input.
 - name: Make the claimed slot's hop directory
-  ansible.builtin.import_tasks: hop_slots.yml
+  ansible.builtin.include_role:
+    name: verdict_hop
+  vars:
+    verdict_hop_uids: '{{ tenant_onboarding_hop_uids }}'

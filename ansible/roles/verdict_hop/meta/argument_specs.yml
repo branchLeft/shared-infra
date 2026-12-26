@@ -1,0 +1,18 @@
+---
+# verdict_hop is a capability role (ANS-12): a role may include it because it declares its input
+# here, owns no service, restarts nothing, and its README names each caller.
+argument_specs:
+  main:
+    short_description: Make the machine's verdict hop group, its hop volume, and a directory for each slot UID given
+    description: >-
+      Makes the machine's hop group with its fixed gid, the hop volume, and one setgid directory
+      per slot UID in verdict_hop_uids. Included by tenant_onboarding, which passes the UIDs its
+      program holds, and by demo1, which has no slots and passes none.
+    author: branchLeft
+    options:
+      verdict_hop_uids:
+        type: list
+        elements: int
+        default: []
+        description: >-
+          The tenant UIDs whose slot directories are made. Empty when the caller holds no slot.

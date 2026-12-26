@@ -23,5 +23,9 @@
          if tenant_onboarding_hop_program.stat.exists else [] }}
   no_log: true
 
+# The shared role's own vars and defaults load with it; the UID list is passed as its input.
 - name: Make the hop group, the hop volume and each held slot's directory
-  ansible.builtin.import_tasks: hop_slots.yml
+  ansible.builtin.include_role:
+    name: verdict_hop
+  vars:
+    verdict_hop_uids: '{{ tenant_onboarding_hop_uids }}'
