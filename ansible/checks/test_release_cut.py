@@ -189,9 +189,7 @@ NAMES: list[Case] = [
     Case("a name that is another host's", "names db1, not edge1", named("db1/2026.12.08.1")),
 ]
 HOST_RULES: list[Case] = [
-    Case(
-        "a host not enrolled", "micros1 is not enrolled", named("micros1/2026.12.08.1", "micros1")
-    ),
+    Case("a host not enrolled", "zed9 is not a delivered host", named("zed9/2026.12.08.1", "zed9")),
     Case("a host that is no host", "not a delivered host", named("ghost/2026.12.08.1", "ghost")),
     Case("a prefix of two hosts", "not a delivered host", named("edge/2026.12.08.1", "edge")),
     Case(
@@ -663,12 +661,13 @@ class DeliveredList(unittest.TestCase):
                 "demo1": "push",
                 "edge1": "pull",
                 "edget": "pull",
+                "micros1": "pull",
                 "mx1": "pull",
                 "ops1": "pull",
             },
         )
         self.assertEqual(sorted(found.excluded), [])
-        self.assertEqual(sorted(found.not_enrolled), ["micros1"])
+        self.assertEqual(sorted(found.not_enrolled), [])
 
     def test_every_playbook_is_in_one_section_and_every_host_has_a_playbook(self) -> None:
         self.assertEqual(rc.playbook_problems(ROOT, rc.read_delivered()), [])
@@ -698,9 +697,9 @@ class DeliveredList(unittest.TestCase):
         )
         self.assertEqual(pushed, sorted(bundle))
 
-    def test_mx1_is_a_pull_host_and_micros1_is_still_not_delivered(self) -> None:
+    def test_mx1_and_micros1_are_pull_hosts(self) -> None:
         self.assertEqual("pull", rc.read_delivered().routes["mx1"])
-        self.assertNotIn("micros1", rc.read_delivered().routes)
+        self.assertEqual("pull", rc.read_delivered().routes["micros1"])
 
     def test_a_list_that_is_wrong_is_refused(self) -> None:
         good_text = (ROOT / "ansible/checks/delivered_hosts.json").read_text(encoding="utf-8")
@@ -718,9 +717,6 @@ class DeliveredList(unittest.TestCase):
                 '{"schema": 1, "delivered": {}, "excluded": {}, "not_enrolled": {}}'
             ),
             "a section missing": '{"schema": 1, "delivered": {"a": "pull"}, "excluded": {}}',
-            "a reason that is empty": good_text.replace(
-                '"not enrolled for delivery yet; enrolling it adds one line to delivered"', '""'
-            ),
         }
         for label, text in bad.items():
             with self.subTest(label), self.assertRaises(rc.DeliveredError):
