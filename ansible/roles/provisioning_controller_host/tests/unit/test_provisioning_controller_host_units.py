@@ -1028,7 +1028,8 @@ def refuses(task: dict[str, object], scope: dict[str, object]) -> bool:
     # Ansible's own test: a regular expression matched from the start, as re.match does. It turns a
     # value that is not text into text first, so only an `is string` line refuses the number 5.
     env.tests["match"] = lambda value, pattern: re.match(str(pattern), str(value)) is not None
-    # Ansible's bool and trim filters, as the role's switches and key checks read them (see role_vars).
+    # Ansible's bool and trim filters, as the role's switches and key checks read them
+    # (see role_vars).
     env.filters["bool"] = lambda v: str(v).strip().lower() in ("true", "yes", "1")
     env.filters["trim"] = lambda v: str(v).strip()
     when = task.get("when")
