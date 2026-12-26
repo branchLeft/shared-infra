@@ -235,6 +235,13 @@
     {
       "host": "ops1",
       "kind": "unit",
+      "name": "content-safety-local.service",
+      "reason": "not installed on ops1: the role installs it only while safety_service_local_answer_enabled is true; the default is false and owner_vars/ops1.yml does not set it",
+      "file": "ansible/roles/safety_service/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
       "name": "mail-collector.service",
       "reason": "off on ops1: mail_collector_run needs an image other than the placeholder and an SMTP host; the defaults hold the placeholder image and owner_vars/ops1.yml sets neither, so the unit is held stopped and disabled",
       "file": "ansible/roles/mail_collector/tasks/main.yml"
