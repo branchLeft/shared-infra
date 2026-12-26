@@ -98,6 +98,9 @@ provisioning_controller_host_rollout_dropin: /etc/systemd/system/provisioning-co
 # name its own credential paths; the service unit keeps the files above.
 provisioning_controller_host_rollout_config_file: /etc/branchleft/provisioning-controller/config-rollout.json
 provisioning_controller_host_rollout_ssh_config_file: /etc/branchleft/provisioning-controller/ssh_config-rollout
+# The release-record trusted keys file: the role's own path (not an input), owned by the account. Written
+# only with the rollout on (tasks/main.yml). The controller reads it in sshEntry.releaseRecord.
+provisioning_controller_host_release_record_trusted_keys_file: /etc/branchleft/provisioning-controller/release-record-trusted-keys.pem
 provisioning_controller_host_rollout_database_password_runtime_path: /run/credentials/provisioning-controller-rollout.service/database-login
 provisioning_controller_host_rollout_ssh_key_runtime_path: /run/credentials/provisioning-controller-rollout.service/ssh-key
 # A CA file for verified TLS; empty means the system's authorities. Unused for a socket directory.
@@ -266,7 +269,7 @@ provisioning_controller_host_recorder_sha256: e0c4df429d25da61ce361dabe66700015f
 # host_age_identity_sealed with this dest). The role refuses by name while it is absent. Its value is
 # never read or shown here.
 provisioning_controller_host_offline_attestation_enabled: false
-provisioning_controller_host_release_records_reader_file: '{{ provisioning_controller_host_inputs_dir }}/release-records-reader.credentials'
+provisioning_controller_host_release_records_reader_file: /etc/branchleft/sealed/release-records-reader
 
 # --- The storage gateway's admin key and configuration section. Off by default: the two inputs
 # (defaults/main.yml) are empty, and then nothing below is made and the rendered configuration is

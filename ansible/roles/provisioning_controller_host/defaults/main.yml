@@ -40,12 +40,12 @@ provisioning_controller_host_storage_gateway_ca_certificate: ''
 
 # The site rollout (ghost-platform services/provisioning-controller, rolloutConfig.ts): the controller's
 # `rollout` section. Off, and the section is not written, because a bundle that does not read it refuses
-# its whole configuration on an unknown top-level key. Switched on, the sites and the controller's uid
-# are required with it (tasks/main.yml). Host inputs, set with the switch in the same change that moves
-# the bundle digest to a release that reads the section.
+# its whole configuration on an unknown top-level key. Switched on, the sites are required with it
+# (tasks/main.yml). The controller's uid is not an input: the role reads it from the host's account
+# database (tasks/main.yml, "Read the service account's uid"). Host inputs, set with the switch in the
+# same change that moves the bundle digest to a release that reads the section.
 provisioning_controller_host_rollout_enabled: false
 provisioning_controller_host_rollout_sites: []
-provisioning_controller_host_rollout_controller_uid: ''
 
 # The release-records reader the controller needs with the rollout on (sshEntry.releaseRecord, read only
 # when the switch above is on). Owner-set with the rollout, in the same change. The store is the object
@@ -54,4 +54,5 @@ provisioning_controller_host_release_record_endpoint: ''
 provisioning_controller_host_release_record_bucket: ''
 provisioning_controller_host_release_record_region: ''
 provisioning_controller_host_release_record_credentials_file: ''
-provisioning_controller_host_release_record_trusted_keys_file: ''
+# The trusted public keys' text, written to the trusted keys file with the rollout on. Public, not a secret.
+provisioning_controller_host_release_record_public_keys: ''

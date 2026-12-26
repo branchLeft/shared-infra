@@ -153,12 +153,6 @@
     quiet: true
     fail_msg: provisioning_controller_host_rollout_sites must be a list of site slugs when the rollout is on.
 
-- name: Refuse a rollout switched on with a controller uid that is not a number
-  ansible.builtin.assert:
-    that: not (provisioning_controller_host_rollout_enabled | bool) or ((provisioning_controller_host_rollout_controller_uid | string) is match('^[0-9]+$'))
-    quiet: true
-    fail_msg: provisioning_controller_host_rollout_controller_uid must be the controller account's uid when the rollout is on.
-
 # The release-records reader is written with the rollout (config.json.j2) and version 0.3.0 refuses a
 # releaseRecord it cannot read, so the rollout on needs each of its five inputs in the shape 0.3.0 reads.
 - name: Refuse a rollout switched on with a release-records reader that is not set or has the wrong shape
@@ -170,8 +164,6 @@
       - not (provisioning_controller_host_rollout_enabled | bool) or (provisioning_controller_host_release_record_region is match('^[a-z0-9-]{2,32}$'))
       - not (provisioning_controller_host_rollout_enabled | bool) or
         (provisioning_controller_host_release_record_credentials_file is match('^/[A-Za-z0-9._@+/-]+$'))
-      - not (provisioning_controller_host_rollout_enabled | bool) or
-        (provisioning_controller_host_release_record_trusted_keys_file is match('^/[A-Za-z0-9._@+/-]+$'))
     quiet: true
     fail_msg:
       the release-records reader inputs (endpoint, bucket, region, credentials file, trusted keys file)
@@ -211,6 +203,17 @@
       region is not in the shape the controller reads (an https:// origin, a bucket name and a region name). Set
       them in that shape, then apply again. No value is shown.
   when: provisioning_controller_host_offline_attestation_enabled | bool
+
+# The offline attestation store is written only with the rollout on. Refused after the store checks above,
+# so a bad store still names its own input, and before the reader key check.
+- name: Refuse the offline attestation switch on while the rollout is off
+  ansible.builtin.assert:
+    that:
+      - not (provisioning_controller_host_offline_attestation_enabled | bool) or (provisioning_controller_host_rollout_enabled | bool)
+    quiet: true
+    fail_msg: >-
+      provisioning_controller_host_offline_attestation_enabled needs provisioning_controller_host_rollout_enabled on;
+      the offline attestation store is written only with the rollout.
 
 - name: Refuse the offline attestation switch on while the reader key is absent from the host
   ansible.builtin.assert:
@@ -448,6 +451,15 @@
     quiet: true
     fail_msg: The storage gateway needs the route. Set the route inputs first; the gateway section is not written without them.
 
+# The trusted public keys must be set when the rollout is on. Refused here, before any host change.
+- name: Refuse a rollout switched on with no trusted public keys
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_release_record_public_keys | trim | length > 0
+    quiet: true
+    fail_msg: provisioning_controller_host_release_record_public_keys must hold the release-record public keys when the rollout is on.
+  when: provisioning_controller_host_rollout_enabled | bool
+
 # --- What the role stands on. It asserts these and never makes or changes them.
 - name: Look at the parent directories
   ansible.builtin.stat:
@@ -502,6 +514,13 @@
 - name: Note whether the service account exists
   ansible.builtin.set_fact:
     provisioning_controller_host_account_present: '{{ getent_passwd[provisioning_controller_host_account] is not none }}'
+
+# The controller's uid is read from the host's account database, never typed. getent gives
+# [password, uid, gid, ...]; the value is empty while the account is absent.
+- name: Read the service account's uid from the host
+  ansible.builtin.set_fact:
+    provisioning_controller_host_rollout_controller_uid: >-
+      {{ getent_passwd[provisioning_controller_host_account][1] | string if provisioning_controller_host_account_present else '' }}
 
 # --- Directories. The config and release directories are root's and world-readable: they hold
 # public text and root-owned programs. The state directory is the account's alone.
@@ -828,6 +847,27 @@
       unset. The configuration, the ssh client files and the pinned host keys are not written,
       and the units stay off. This is a stated skip, not a pass.
   when: not provisioning_controller_host_configured
+
+- name: Refuse a rollout switched on without the controller account's uid read from the host
+  ansible.builtin.assert:
+    that: not (provisioning_controller_host_rollout_enabled | bool) or ((provisioning_controller_host_rollout_controller_uid | string) is match('^[0-9]+$'))
+    quiet: true
+    fail_msg: the controller account's uid could not be read from the host; the rollout is not written.
+
+# The trusted public keys the release records are checked against, owned by the account (it refuses a
+# file another user owns). Written only with the rollout on; the refusal for empty keys is above the first change.
+- name: Write the release-record trusted public keys, the account's and closed to others
+  ansible.builtin.copy:
+    content: "{{ provisioning_controller_host_release_record_public_keys | trim }}\n"
+    dest: '{{ provisioning_controller_host_release_record_trusted_keys_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0600'
+  no_log: true
+  diff: false
+  when:
+    - provisioning_controller_host_rollout_enabled | bool
+    - provisioning_controller_host_account_present
 
 - name: Write the controller's configuration, closed to everyone but the account
   ansible.builtin.template:

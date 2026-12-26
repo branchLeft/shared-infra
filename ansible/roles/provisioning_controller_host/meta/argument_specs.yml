@@ -88,11 +88,6 @@ argument_specs:
         description: >-
           The site slugs the rollout moves, in order. Required, non-empty only by the controller's own
           rule; this role checks each is a slug. Read only when the switch above is on.
-      provisioning_controller_host_rollout_controller_uid:
-        type: str
-        default: ''
-        description: >-
-          The controller account's numeric uid, as text. Required when the switch above is on.
       provisioning_controller_host_release_record_endpoint:
         type: str
         default: ''
@@ -113,11 +108,12 @@ argument_specs:
         default: ''
         description: >-
           Absolute path, on the host, of an AWS-format credentials file holding the reader key. Required when the rollout is on.
-      provisioning_controller_host_release_record_trusted_keys_file:
+      provisioning_controller_host_release_record_public_keys:
         type: str
         default: ''
         description: >-
-          Absolute path, on the host, of the file of trusted release public keys. Required when the rollout is on.
+          The trusted release-record public keys, as PEM text, written to the role's own trusted keys file.
+          Public, not a secret. Required when the rollout is on.
       provisioning_controller_host_db_t1_host_key:
         type: str
         default: ''
