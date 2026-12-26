@@ -57,8 +57,6 @@ if os.environ.get("FAKE_HANG") and os.environ["FAKE_HANG"] in args:
 fail = os.environ.get("FAKE_FAIL_INSERT")
 if fail and " -I " in args and fail in args:
     sys.exit(1)
-if "-S DOCKER-USER" in args:
-    sys.exit(int(os.environ.get("@DOCKER_USER_EXIT@", "1")))
 state_path = os.environ.get("FAKE_STATE")
 words = sys.argv[1:]
 if state_path:
@@ -68,15 +66,38 @@ if state_path:
     except FileNotFoundError:
         state = {}
     key = os.path.basename(sys.argv[0]) + " " + words[3]
-    rule = " ".join(words[5:] if " -I " in args else words[4:])
     rules = state.setdefault(key, [])
-    if " -C " in args:
-        sys.exit(0 if rule in rules else 1)
-    if " -I " in args:
+    code = 0
+    if " -S " in args:
+        print("-N " + words[3])
+        for stored in rules:
+            print("-A " + words[3] + " " + stored)
+        code = int(os.environ.get("@DOCKER_USER_EXIT@", "1"))
+    elif " -C " in args:
+        code = 0 if " ".join(words[4:]) in rules else 1
+    elif " -D " in args and words[4].isdigit():
+        position = int(words[4])
+        if 1 <= position <= len(rules):
+            rules.pop(position - 1)
+        else:
+            code = 1
+    elif " -D " in args:
+        rule = " ".join(words[4:])
+        if rule in rules:
+            rules.remove(rule)
+        else:
+            code = 1
+    elif " -I " in args:
         rules.insert(int(words[4]) - 1, " ".join(words[5:]))
-        with open(state_path, "w", encoding="utf-8") as handle:
-            json.dump(state, handle)
-    sys.exit(0)
+    with open(state_path, "w", encoding="utf-8") as handle:
+        json.dump(state, handle)
+    trace = os.environ.get("FAKE_TRACE")
+    if trace:
+        with open(trace, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"call": args, "state": state}) + "\\n")
+    sys.exit(code)
+if "-S DOCKER-USER" in args:
+    sys.exit(int(os.environ.get("@DOCKER_USER_EXIT@", "1")))
 if " -C " in args:
     if os.environ.get("FAKE_ABSENT", "@@none@@") in args:
         sys.exit(1)
@@ -252,8 +273,14 @@ class PolicyCase(unittest.TestCase):
         ip_exit: str = "0",
         program: Path = PROGRAM,
         fail_insert: str | None = None,
+        seed: Mapping[str, Sequence[str]] | None = None,
+        trace: Path | None = None,
     ) -> subprocess.CompletedProcess[str]:
-        """Run the program as a host would, as a separate process."""
+        """Run the program as a host would, as a separate process.
+
+        A seed is the chains the host already holds before the run, keyed as the fake keys them
+        (for example "iptables DOCKER-USER"); a seeded run is stateful.
+        """
         if drop_iptables:
             (self.bin_dir / "iptables").unlink()
         if not ip6_present:
@@ -264,10 +291,16 @@ class PolicyCase(unittest.TestCase):
         }
         if absent is not None:
             extra["FAKE_ABSENT"] = absent
-        if stateful:
+        if seed is not None:
+            self.state_path.write_text(
+                json.dumps({key: list(rules) for key, rules in seed.items()}), encoding="utf-8"
+            )
+        if stateful or seed is not None:
             extra["FAKE_STATE"] = str(self.state_path)
         if fail_insert is not None:
             extra["FAKE_FAIL_INSERT"] = fail_insert
+        if trace is not None:
+            extra["FAKE_TRACE"] = str(trace)
         env = self.environment(
             addresses,
             docker_user=docker_user,
@@ -760,6 +793,75 @@ class ReaderPortGuardTests(PolicyCase):
         self.assertIn("8305 must stay open to the gateway", str(caught.exception))
 
 
+STORAGE_ENV = {"STORAGE_GATEWAY_IP": "10.20.1.202", "STORAGE_GATEWAY_PORT": "8443"}
+STORAGE_RULE = "-d 10.20.1.202 -p tcp --dport 8443 -j ACCEPT"
+CONNTRACK_RULE = "-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT"
+SUBNET_DROP = "-d 10.20.1.0/24 -j DROP"
+
+
+class StorageGatewayTests(PolicyCase):
+    """A host told the storage gateway's address and port gets one accept for that pair alone."""
+
+    def assert_storage_accept_is_one_address_and_port(self, chain: Sequence[str]) -> None:
+        accepts = [rule for rule in chain if " ACCEPT" in rule and "--dport 8443" in rule]
+        self.assertEqual(accepts, [STORAGE_RULE])
+
+    def sabotaged_program(self, old: str, new: str) -> Path:
+        """Write a copy of the program with one literal changed, and prove the change landed."""
+        text = PROGRAM.read_text(encoding="utf-8")
+        broken = text.replace(old, new)
+        self.assertNotEqual(broken, text, f"the sabotage found nothing to change: {old!r}")
+        path = Path(self.tmp.name) / "sabotaged_policy.py"
+        path.write_text(broken, encoding="utf-8")
+        return path
+
+    def test_the_gateway_accept_names_its_address_and_port_only(self) -> None:
+        result = self.run_program(policy_env=STORAGE_ENV)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_storage_accept_is_one_address_and_port(self.final_chain_order())
+
+    def test_the_gateway_accept_sits_above_the_subnet_drop_and_under_conntrack(self) -> None:
+        result = self.run_program(policy_env=STORAGE_ENV)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        chain = self.final_chain_order()
+        self.assertEqual(chain[0], CONNTRACK_RULE)
+        self.assertLess(chain.index(STORAGE_RULE), chain.index(SUBNET_DROP))
+
+    def test_a_host_not_told_the_gateway_writes_no_gateway_rule(self) -> None:
+        result = self.run_program()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual([rule for rule in self.final_chain_order() if "10.20.1.202" in rule], [])
+
+    def test_the_gateway_address_and_port_are_set_together(self) -> None:
+        result = self.run_program(policy_env={"STORAGE_GATEWAY_IP": "10.20.1.202"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("set together or not at all", result.stderr)
+        self.assertEqual(self.inserted(), [])
+
+    def test_a_gateway_port_that_is_not_a_port_is_refused_before_any_rule(self) -> None:
+        result = self.run_program(
+            policy_env={"STORAGE_GATEWAY_IP": "10.20.1.202", "STORAGE_GATEWAY_PORT": "99999"}
+        )
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("not a usable value", result.stderr)
+        self.assertEqual(self.inserted(), [])
+
+    def test_sabotage_the_accept_widened_to_the_subnet_is_caught(self) -> None:
+        # Red: the accept names the whole subnet, so every host in it opens 8443 to a tenant.
+        broken = self.sabotaged_program(
+            "            settings.storage_gateway_ip,\n", "            settings.subnet,\n"
+        )
+        result = self.run_program(policy_env=STORAGE_ENV, program=broken)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        with self.assertRaises(AssertionError):
+            self.assert_storage_accept_is_one_address_and_port(self.final_chain_order())
+        # Green: the program as it stands passes the same check.
+        self.iptables_log.unlink()
+        result = self.run_program(policy_env=STORAGE_ENV)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_storage_accept_is_one_address_and_port(self.final_chain_order())
+
+
 class VariantTests(PolicyCase):
     """Self-identification, not a one-off environment variable, decides the variant."""
 
@@ -1038,6 +1140,151 @@ class FailedProbeTests(PolicyCase):
         self.assertEqual(stopped.exception.code, 1)
         self.assertEqual(len(calls), 1)
         self.assertIn("could not learn whether iptables has a chain", err.getvalue())
+
+
+DB_RULE = "-d 10.20.1.20 -p tcp --dport 3306 -j ACCEPT"
+META_DROP = "-d 169.254.169.254 -j DROP"
+# The owned order on an app host told the storage gateway: the reply accept, the spool drop,
+# the storage accept, the database accept, then the subnet and metadata drops.
+STORAGE_ORDER = [CONNTRACK_RULE, FORWARD_DROP, STORAGE_RULE, DB_RULE, SUBNET_DROP, META_DROP]
+
+
+class ReconcileTests(PolicyCase):
+    """The DOCKER-USER chain ends in the owned order, whatever order a host was left in."""
+
+    def stored(self, key: str = "iptables DOCKER-USER") -> list[str]:
+        """Return the chain the fake holds after the run."""
+        rules: list[str] = json.loads(self.state_path.read_text(encoding="utf-8"))[key]
+        return rules
+
+    def test_a_fresh_host_gets_the_owned_order_with_the_storage_accept(self) -> None:
+        result = self.run_program(policy_env=STORAGE_ENV, stateful=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stored(), STORAGE_ORDER)
+
+    def test_a_rerun_that_adds_the_storage_accept_puts_it_under_the_spool_drop(self) -> None:
+        # The host was configured before the storage accept existed. The rerun inserts the
+        # accept at the top, and the reconcile must move it under the spool drop.
+        result = self.run_program(
+            policy_env=STORAGE_ENV, seed={"iptables DOCKER-USER": SPOOL_RULES}
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stored(), STORAGE_ORDER)
+
+    def test_a_host_already_in_the_wrong_order_is_put_right(self) -> None:
+        # The storage accept sits above the conntrack accept, as a rerun on the old program left it.
+        wrong = [STORAGE_RULE, CONNTRACK_RULE, FORWARD_DROP, DB_RULE, SUBNET_DROP, META_DROP]
+        result = self.run_program(policy_env=STORAGE_ENV, seed={"iptables DOCKER-USER": wrong})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.stored(), STORAGE_ORDER)
+        self.assertEqual(sorted(self.stored()), sorted(wrong))
+
+    def test_a_repair_that_would_pass_a_foreign_rule_is_refused_before_any_change(self) -> None:
+        # Docker's return sits between the owned drops and the conntrack accept. Moving the
+        # drops under the accept would carry them below that return, so the program refuses
+        # before it inserts or deletes anything: the chain is left exactly as it was.
+        wrong = [FORWARD_DROP, DB_RULE, SUBNET_DROP, META_DROP, "-j RETURN", CONNTRACK_RULE]
+        result = self.run_program(seed={"iptables DOCKER-USER": wrong}, stateful=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("-j RETURN", result.stderr)
+        self.assertEqual(self.stored(), wrong)
+        changes = [
+            call
+            for call in self.iptables_calls()
+            if "DOCKER-USER" in call and (" -I " in call or " -D " in call)
+        ]
+        self.assertEqual(changes, [])
+
+    def test_a_reconcile_of_a_correct_chain_issues_no_delete_and_no_insert(self) -> None:
+        first = self.run_program(policy_env=STORAGE_ENV, stateful=True)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        self.iptables_log.unlink()
+        second = self.run_program(policy_env=STORAGE_ENV, stateful=True)
+        self.assertEqual(second.returncode, 0, second.stderr)
+        calls = self.iptables_calls()
+        self.assertEqual([call for call in calls if " -D " in call or " -I " in call], [])
+        self.assertEqual(self.stored(), STORAGE_ORDER)
+
+
+class ReconcileInvariantTests(PolicyCase):
+    """At every step of a run, no DROP the host had is missing, and no owned pair is inverted.
+
+    The chain is recorded after each fake iptables call. A pair of owned rules is exempt only
+    where the host was left in the wrong order before the run; everything else must hold at
+    every step, not only at the end.
+    """
+
+    def snapshots(self, trace: Path) -> list[list[str]]:
+        """Return the IPv4 DOCKER-USER chain after each call the fake saw."""
+        return [
+            json.loads(line)["state"].get("iptables DOCKER-USER", []) for line in self.calls(trace)
+        ]
+
+    def assert_invariant(
+        self, seed: Sequence[str], owned: Sequence[str], steps: list[list[str]]
+    ) -> None:
+        """Check every step against the seed and the owned order."""
+        seed_at = {rule: number for number, rule in enumerate(seed)}
+        drops = [rule for rule in seed if rule.endswith("-j DROP")]
+        exempt = {
+            (x, y)
+            for i, x in enumerate(owned)
+            for y in owned[i + 1 :]
+            if x in seed_at and y in seed_at and seed_at[y] < seed_at[x]
+        }
+        owned_drops = {rule for rule in owned if rule.endswith("-j DROP")}
+        for step, chain in enumerate(steps):
+            for drop in drops:
+                self.assertIn(drop, chain, f"step {step}: DROP {drop!r} is absent")
+            for i, x in enumerate(owned):
+                for y in owned[i + 1 :]:
+                    if x not in owned_drops and y not in owned_drops:
+                        continue
+                    if (x, y) in exempt or x not in chain or y not in chain:
+                        continue
+                    self.assertLess(
+                        chain.index(x),
+                        chain.index(y),
+                        f"step {step}: {x!r} is not above {y!r}",
+                    )
+        self.assertEqual(steps[-1], list(owned))
+
+    def check_run(
+        self,
+        seed: Sequence[str],
+        owned: Sequence[str],
+        *,
+        policy_env: Mapping[str, str] | None = None,
+        addresses: str = APP_HOST_ADDRESSES,
+    ) -> None:
+        trace = Path(self.tmp.name) / "trace.jsonl"
+        trace.unlink(missing_ok=True)
+        seeded = {"iptables DOCKER-USER": list(seed)} if seed else None
+        result = self.run_program(
+            addresses, policy_env=policy_env, seed=seeded, stateful=True, trace=trace
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        steps = [list(seed), *self.snapshots(trace)]
+        self.assert_invariant(seed, owned, steps)
+
+    def test_fresh_host_keeps_every_step_in_owned_order(self) -> None:
+        self.check_run([], STORAGE_ORDER, policy_env=STORAGE_ENV)
+
+    def test_rerun_adding_storage_accept_keeps_every_drop_at_every_step(self) -> None:
+        self.check_run(SPOOL_RULES, STORAGE_ORDER, policy_env=STORAGE_ENV)
+
+    def test_storage_accept_misplaced_above_conntrack_is_moved_without_losing_a_drop(self) -> None:
+        wrong = [STORAGE_RULE, CONNTRACK_RULE, FORWARD_DROP, DB_RULE, SUBNET_DROP, META_DROP]
+        self.check_run(wrong, STORAGE_ORDER, policy_env=STORAGE_ENV)
+
+    def test_ops1_port_8302_misplaced_is_moved_without_losing_any_drop(self) -> None:
+        # Port 8302's drop sits directly under the reply accept, above the spool drop and the
+        # other port drops it must come after. The reconcile moves it down into its place.
+        wrong = [OPS1_CHAIN[0], PORT_8302, *(r for r in OPS1_CHAIN[1:] if r != PORT_8302)]
+        self.check_run(wrong, OPS1_CHAIN, addresses=OPS1_ADDRESSES)
+
+    def test_correct_chain_is_not_touched_at_any_step(self) -> None:
+        self.check_run(STORAGE_ORDER, STORAGE_ORDER, policy_env=STORAGE_ENV)
 
 
 class ProgramFileTests(unittest.TestCase):

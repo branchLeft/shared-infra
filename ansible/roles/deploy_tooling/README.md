@@ -308,8 +308,10 @@ What reads this result is a limit, not a feature: see "Named limits".
   unit follows that restart, but a chain flushed by anything else would stay open until
   the next boot. The read-back sits in a block; if it fails, the unit is restarted and the
   chains are read again, and a second failure fails the run. A chain that holds the right
-  rules in the wrong order is not reordered, because a restart only adds what is missing;
-  that fails with the module's message.
+  rules in the wrong order is put back in order by the restart: each misplaced rule is
+  inserted in its place before the old copy is deleted, so no drop is ever absent. A repair
+  that would carry a rule below a rule the policy does not own (Docker's own return, for one)
+  is refused before anything changes, and the chain is left as it was.
 - **The handler restarts; it never starts.** The unit is a oneshot that stays active once
   it has run, so a start of an active unit does nothing and a changed program would sit
   unrun until the next boot. It restarts when the program or its unit file changed, and at
