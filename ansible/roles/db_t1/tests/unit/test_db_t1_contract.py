@@ -1059,14 +1059,14 @@ class ListenerRuleContract(unittest.TestCase):
         )
         self.assertNotIn("**Loopback only.**", readme)
 
-
     def test_the_probe_is_skipped_in_a_plan_that_would_replace_the_program(self) -> None:
         # In a plan the program is not replaced, so the installed one is the old program, which
         # does not know --self-address. The probe must not ask it; the next task reports the
         # change.
         probe = task_named("Ask the rule program whether the loaded rule is the wanted one")
         conditions = probe["when"]
-        self.assertIsInstance(conditions, list)
+        if not isinstance(conditions, list):
+            self.fail("the probe's when is not a list of conditions")
         self.assertIn(
             "not (ansible_check_mode and (db_t1_rule_program.changed | default(false)))",
             conditions,
@@ -1076,6 +1076,7 @@ class ListenerRuleContract(unittest.TestCase):
             "Report in check mode that the database port rule would be installed or reloaded"
         )
         self.assertIn("db_t1_rule_program.changed", str(report["when"]))
+
 
 if __name__ == "__main__":
     unittest.main()
