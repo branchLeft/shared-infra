@@ -221,7 +221,8 @@ class Apply(unittest.TestCase):
         run.put(input_rules=[JUMP], chain=[ACCEPT, SELF_ACCEPT, stray, DROP])
         done = run.run("--check")
         self.assertEqual(done.returncode, 3)
-        self.assertIn(f"- {stray}", done.stdout)
+        # The program prints a rule in its normal form, which has no -m tcp.
+        self.assertIn(f"- -A {CHAIN} -s {THIRD}/32 -p tcp --dport {PORT} -j ACCEPT", done.stdout)
         self.assertEqual(run.run().returncode, 0)
         self.assertEqual(run.table()["chain"], RIGHT)
 
