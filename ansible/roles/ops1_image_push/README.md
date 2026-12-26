@@ -27,7 +27,7 @@ The pull uses the registry read key the owner places at `/etc/branchleft/registr
   pin the public half with the command still empty. The list, the verify wrapper and the timer stay behind
   `ops1_image_push_command`. Its name is on `checks/host_roles/ops1.yml`, which is owner-owned and merges first.
 - It does not set `ops1_image_push_command`. That is the owner's choice of image for the command.
-- It has no Molecule scenario. The Python tools are tested under `files/` with unittest.
+- Its Molecule scenario is under `molecule/default`. The Python tools are tested under `files/` with unittest.
 
 ## The owner's steps
 
