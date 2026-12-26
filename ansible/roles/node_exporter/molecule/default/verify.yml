@@ -59,6 +59,7 @@
           - "'--collector.textfile.directory=/var/lib/branchleft/backup-worker-exporter' in lookup('ansible.builtin.file', verify_node_unit_src)"
           - "'--collector.textfile.directory=/var/lib/branchleft/support-access-exporter' in lookup('ansible.builtin.file', verify_node_unit_src)"
           - "'--collector.textfile.directory=/var/lib/branchleft/tenant-metrics-exporter' in lookup('ansible.builtin.file', verify_node_unit_src)"
+          - "'--collector.textfile.directory=/var/lib/branchleft/demo-lifecycle' in lookup('ansible.builtin.file', verify_node_unit_src)"
         quiet: true
         fail_msg: The exporter is not bound to the container's own address, or its unit does not name the textfile directory.
 
