@@ -1588,6 +1588,17 @@ class RolloutGuardTests(unittest.TestCase):
         config = ConfigTests.rendered({PREFIX + "rollout_enabled": False, PREFIX + "offline_attestation_enabled": True})
         self.assertNotIn("offlineAttestation", cast(dict[str, object], config["sshEntry"]))
 
+    def test_offline_attestation_on_with_the_rollout_off_is_refused_not_skipped(self) -> None:
+        task = named_task(OFFLINE_NEEDS_ROLLOUT)
+        off = {**role_vars(), PREFIX + "rollout_enabled": False, PREFIX + "offline_attestation_enabled": True}
+        on = {**off, PREFIX + "rollout_enabled": True}
+        self.assertTrue(refuses(task, off))
+        self.assertFalse(refuses(task, on))
+        self.assertFalse(refuses(task, {**off, PREFIX + "offline_attestation_enabled": False}))
+
+
+OFFLINE_NEEDS_ROLLOUT = "Refuse the offline attestation switch on while the rollout is off"
+
 
 class SealedReaderPathTests(unittest.TestCase):
     """The reader key arrives through host_age_identity, so its destination is the closed list's path for its name."""
