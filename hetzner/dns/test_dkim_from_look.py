@@ -33,7 +33,7 @@ def ssh_blob(*fields: bytes) -> str:
 
 
 def log_line(result: str, prefix: str = "") -> str:
-    return f"{prefix}look issue=6003 name=mx1-sites-dkim kind=ssh_public_key result={result}"
+    return f"{prefix}look issue=1234 name=mx1-sites-dkim kind=ssh_public_key result={result}"
 
 
 def run_main(argv: list[str], log: str, zone: pathlib.Path = ZONE) -> tuple[int, str, str]:
