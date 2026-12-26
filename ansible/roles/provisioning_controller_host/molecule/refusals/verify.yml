@@ -242,7 +242,9 @@
       - name: the offline attestation switch on while the rollout is off
         vars:
           provisioning_controller_host_offline_attestation_enabled: true
-        expect: provisioning_controller_host_offline_attestation_enabled needs provisioning_controller_host_rollout_enabled on; the offline attestation store is written only with the rollout.
+        expect: >-
+          provisioning_controller_host_offline_attestation_enabled needs provisioning_controller_host_rollout_enabled on;
+          the offline attestation store is written only with the rollout.
         absent:
           - /etc/branchleft/sealed/release-records-reader
       - name: the offline attestation switch on with the rollout on while the reader key is absent

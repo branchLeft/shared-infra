@@ -1516,11 +1516,26 @@ if __name__ == "__main__":
     unittest.main()
 
 
+_EXPRESSION_ENV = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=True)
+
+
+class NotOneTaskError(AssertionError):
+    """The role does not have exactly one task with the name a test asks for."""
+
+    def __init__(self, name: str, found: int) -> None:
+        super().__init__(f"expected one task named {name!r}, found {found}")
+
+
 def named_task(name: str) -> dict[str, object]:
-    """Return the one task with this name. A missing or duplicated task fails the test that asks."""
+    """Return the one task with this name.
+
+    Raises:
+        NotOneTaskError: when the role does not have exactly one task with that name.
+
+    """
     found = [task for task in tasks() if task.get("name") == name]
     if len(found) != 1:
-        raise AssertionError(f"expected one task named {name!r}, found {len(found)}")
+        raise NotOneTaskError(name, len(found))
     return found[0]
 
 
@@ -1530,18 +1545,26 @@ UID_READ = "Read the service account's uid from the host"
 
 
 class RolloutGuardTests(unittest.TestCase):
-    """The rollout's two refusals, the uid read and the offline attestation block: each red when broken."""
+    """The rollout's refusals, uid read and offline attestation block: each red when broken."""
 
     def test_a_rollout_with_no_trusted_public_keys_is_refused(self) -> None:
         task = named_task(KEYS_REFUSAL)
-        keyed = {**role_vars(), **RELEASE_ON, PREFIX + "release_record_public_keys": "ssh-ed25519 AAAA"}
+        keyed = {
+            **role_vars(),
+            **RELEASE_ON,
+            PREFIX + "release_record_public_keys": "ssh-ed25519 AAAA",
+        }
         empty = {**keyed, PREFIX + "release_record_public_keys": "  \n"}
         self.assertFalse(refuses(task, keyed))
         self.assertTrue(refuses(task, empty))
 
     def test_the_rollout_off_needs_no_trusted_public_keys(self) -> None:
         task = named_task(KEYS_REFUSAL)
-        off = {**role_vars(), PREFIX + "rollout_enabled": False, PREFIX + "release_record_public_keys": ""}
+        off = {
+            **role_vars(),
+            PREFIX + "rollout_enabled": False,
+            PREFIX + "release_record_public_keys": "",
+        }
         self.assertFalse(refuses(task, off))
 
     def test_a_rollout_with_no_uid_read_from_the_host_is_refused(self) -> None:
@@ -1553,22 +1576,29 @@ class RolloutGuardTests(unittest.TestCase):
 
     def test_the_rollout_off_needs_no_uid(self) -> None:
         task = named_task(UID_REFUSAL)
-        off = {**role_vars(), PREFIX + "rollout_enabled": False, PREFIX + "rollout_controller_uid": ""}
+        off = {
+            **role_vars(),
+            PREFIX + "rollout_enabled": False,
+            PREFIX + "rollout_controller_uid": "",
+        }
         self.assertFalse(refuses(task, off))
 
     def test_the_uid_is_read_from_field_one_of_the_account_entry_not_the_gid(self) -> None:
-        expression = str(named_task(UID_READ)["ansible.builtin.set_fact"][PREFIX + "rollout_controller_uid"])
+        fact = cast(dict[str, object], named_task(UID_READ)["ansible.builtin.set_fact"])
+        expression = str(fact[PREFIX + "rollout_controller_uid"])
         expression = expression.strip().removeprefix("{{").removesuffix("}}").strip()
         scope = {
             **role_vars(),
             "getent_passwd": {"provisioning-controller": ["x", "1001", "2002"]},
             PREFIX + "account_present": True,
         }
-        self.assertEqual("1001", jinja2.Environment(undefined=jinja2.StrictUndefined).compile_expression(expression)(**scope))
+        self.assertEqual("1001", _EXPRESSION_ENV.compile_expression(expression)(**scope))
         absent = {**scope, PREFIX + "account_present": False}
-        self.assertEqual("", jinja2.Environment(undefined=jinja2.StrictUndefined).compile_expression(expression)(**absent))
+        self.assertEqual("", _EXPRESSION_ENV.compile_expression(expression)(**absent))
 
-    def test_switched_on_offline_attestation_renders_the_reader_block_and_off_it_is_absent(self) -> None:
+    def test_switched_on_offline_attestation_renders_the_reader_block_and_off_it_is_absent(
+        self,
+    ) -> None:
         on = ConfigTests.rendered({**RELEASE_ON, PREFIX + "offline_attestation_enabled": True})
         ssh = cast(dict[str, object], on["sshEntry"])
         block = cast(dict[str, object], ssh["offlineAttestation"])
@@ -1585,12 +1615,18 @@ class RolloutGuardTests(unittest.TestCase):
         self.assertNotIn("offlineAttestation", cast(dict[str, object], off["sshEntry"]))
 
     def test_offline_attestation_with_the_rollout_off_renders_no_empty_store(self) -> None:
-        config = ConfigTests.rendered({PREFIX + "rollout_enabled": False, PREFIX + "offline_attestation_enabled": True})
+        config = ConfigTests.rendered(
+            {PREFIX + "rollout_enabled": False, PREFIX + "offline_attestation_enabled": True}
+        )
         self.assertNotIn("offlineAttestation", cast(dict[str, object], config["sshEntry"]))
 
     def test_offline_attestation_on_with_the_rollout_off_is_refused_not_skipped(self) -> None:
         task = named_task(OFFLINE_NEEDS_ROLLOUT)
-        off = {**role_vars(), PREFIX + "rollout_enabled": False, PREFIX + "offline_attestation_enabled": True}
+        off = {
+            **role_vars(),
+            PREFIX + "rollout_enabled": False,
+            PREFIX + "offline_attestation_enabled": True,
+        }
         on = {**off, PREFIX + "rollout_enabled": True}
         self.assertTrue(refuses(task, off))
         self.assertFalse(refuses(task, on))
@@ -1601,7 +1637,7 @@ OFFLINE_NEEDS_ROLLOUT = "Refuse the offline attestation switch on while the roll
 
 
 class SealedReaderPathTests(unittest.TestCase):
-    """The reader key arrives through host_age_identity, so its destination is the closed list's path for its name."""
+    """The reader key's destination is the sealed route's path for its name."""
 
     def test_the_reader_file_is_the_sealed_destination_for_its_name(self) -> None:
         dest = str(role_vars()[PREFIX + "release_records_reader_file"])
@@ -1611,11 +1647,14 @@ class SealedReaderPathTests(unittest.TestCase):
 
 
 KEYS_WRITE = "Write the release-record trusted public keys, the account's and closed to others"
-READER_SHAPE = "Refuse a rollout switched on with a release-records reader that is not set or has the wrong shape"
+READER_SHAPE = (
+    "Refuse a rollout switched on with a release-records reader that is not set "
+    "or has the wrong shape"
+)
 
 
 def runs(task: dict[str, object], scope: dict[str, object]) -> bool:
-    """Return whether the task runs in this scope: every `when` line reads true, or there is none."""
+    """Return whether the task runs in this scope: every `when` line is true, or there is none."""
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701 - text, not HTML
     env.filters["bool"] = lambda v: str(v).strip().lower() in ("true", "yes", "1")
     when = task.get("when")
@@ -1626,12 +1665,14 @@ def runs(task: dict[str, object], scope: dict[str, object]) -> bool:
 
 
 class TrustedKeysWriteTests(unittest.TestCase):
-    """The release-record trusted keys are written by one task, only with the rollout on, mode 0600."""
+    """The release-record trusted keys: one task writes them, rollout on only, mode 0600."""
 
     def test_the_trusted_keys_are_written_by_exactly_one_task(self) -> None:
         self.assertEqual("copy", module_of(named_task(KEYS_WRITE)))
 
-    def test_the_trusted_keys_write_runs_only_with_the_rollout_on_and_the_account_present(self) -> None:
+    def test_the_trusted_keys_write_runs_only_with_the_rollout_on_and_the_account_present(
+        self,
+    ) -> None:
         task = named_task(KEYS_WRITE)
         on = {**role_vars(), **RELEASE_ON, PREFIX + "account_present": True}
         absent = {**on, PREFIX + "account_present": False}
@@ -1648,9 +1689,11 @@ class TrustedKeysWriteTests(unittest.TestCase):
 
 
 class ReleaseReaderShapeTests(unittest.TestCase):
-    """The release-records reader shape refusal: a rollout on with a badly shaped reader is refused."""
+    """The reader shape refusal: a rollout on with a badly shaped reader is refused."""
 
-    def test_a_rollout_with_the_reader_in_the_shape_the_controller_reads_is_not_refused(self) -> None:
+    def test_a_rollout_with_the_reader_in_the_shape_the_controller_reads_is_not_refused(
+        self,
+    ) -> None:
         task = named_task(READER_SHAPE)
         self.assertFalse(refuses(task, {**role_vars(), **RELEASE_ON}))
 
@@ -1669,7 +1712,11 @@ class ReleaseReaderShapeTests(unittest.TestCase):
 
     def test_the_rollout_off_needs_no_reader(self) -> None:
         task = named_task(READER_SHAPE)
-        off = {**role_vars(), PREFIX + "rollout_enabled": False, PREFIX + "release_record_bucket": "B"}
+        off = {
+            **role_vars(),
+            PREFIX + "rollout_enabled": False,
+            PREFIX + "release_record_bucket": "B",
+        }
         self.assertFalse(refuses(task, off))
 
 
