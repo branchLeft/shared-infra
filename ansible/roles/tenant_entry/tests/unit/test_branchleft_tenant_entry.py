@@ -28,7 +28,7 @@ import time
 import unittest
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import IO, cast
+from typing import IO, Final, cast
 from unittest import mock
 
 import branchleft_tenant_entry as entry
@@ -1303,6 +1303,33 @@ class OwnerTests(EntryTestCase):
                 code, _out, err = self.owner(**change)
                 self.assertEqual(code, entry.EXIT_REFUSED, err)
         self.assertFalse(any(c.argv[0] in ("/fake/docker", "/fake/node") for c in self.host.calls))
+
+    # Both ends of every range the title and the tagline refuse, and the characters just outside it.
+    REFUSED_RANGES: Final = (
+        (0x00, 0x1F),
+        (0x7F, 0x9F),
+        (0x2028, 0x2029),
+        (0x202A, 0x202E),
+        (0x2066, 0x2069),
+        (0xD800, 0xDFFF),
+    )
+
+    def test_every_refused_range_is_refused_from_end_to_end(self) -> None:
+        for field in ("site_title", "tagline"):
+            for first, last in self.REFUSED_RANGES:
+                for point in (first, last):
+                    with self.subTest(field=field, point=f"U+{point:04X}"):
+                        self.assert_refused(
+                            self.owner(**{field: f"A{chr(point)}B"}), f"field-{field}"
+                        )
+        self.assertFalse(any(c.argv[0] in ("/fake/docker", "/fake/node") for c in self.host.calls))
+
+    def test_the_characters_beside_a_refused_range_are_taken(self) -> None:
+        for point in (0x20, 0x7E, 0xA0, 0x2027, 0x202F, 0x2065, 0x206A, 0xD7FF, 0xE000):
+            for field in ("site_title", "tagline"):
+                with self.subTest(field=field, point=f"U+{point:04X}"):
+                    code, _out, err = self.owner(**{field: f"A{chr(point)}B"})
+                    self.assertEqual((code, err), (entry.EXIT_DONE, ""))
 
     def test_the_customers_words_reach_the_script_as_typed(self) -> None:
         title = "\U0001f4f0" * 120
