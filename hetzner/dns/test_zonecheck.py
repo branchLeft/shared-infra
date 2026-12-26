@@ -1105,7 +1105,7 @@ class SitesNameTrapTest(unittest.TestCase):
     """A record at or below a customer's `<slug>.sites` name stops `*.sites` answering for that name (RFC 4592).
 
     So the zone holds no record there at all: customers on our own address need none, and the mail
-    policy (ISSUE branchLeft/workspace#6004) is not published per customer. Only `sites` and the
+    policy is not published per customer. Only `sites` and the
     wildcard `*.sites` may carry records under the sites name.
     """
 
