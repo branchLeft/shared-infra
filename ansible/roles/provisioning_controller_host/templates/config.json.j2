@@ -60,7 +60,7 @@
         "credentialsFile": {{ provisioning_controller_host_release_record_credentials_file | to_json }}
       },
       "trustedKeysFile": {{ provisioning_controller_host_release_record_trusted_keys_file | to_json }}
-    }{% endif %}{% if provisioning_controller_host_offline_attestation_enabled | bool %},
+    }{% endif %}{% if provisioning_controller_host_rollout_enabled | bool and provisioning_controller_host_offline_attestation_enabled | bool %},
     "offlineAttestation": {
       "endpoint": {{ provisioning_controller_host_release_record_endpoint | to_json }},
       "bucket": {{ provisioning_controller_host_release_record_bucket | to_json }},

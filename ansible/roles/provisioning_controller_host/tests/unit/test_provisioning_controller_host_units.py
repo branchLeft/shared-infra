@@ -1584,6 +1584,20 @@ class RolloutGuardTests(unittest.TestCase):
         off = ConfigTests.rendered(RELEASE_ON)
         self.assertNotIn("offlineAttestation", cast(dict[str, object], off["sshEntry"]))
 
+    def test_offline_attestation_with_the_rollout_off_renders_no_empty_store(self) -> None:
+        config = ConfigTests.rendered({PREFIX + "rollout_enabled": False, PREFIX + "offline_attestation_enabled": True})
+        self.assertNotIn("offlineAttestation", cast(dict[str, object], config["sshEntry"]))
+
+
+class SealedReaderPathTests(unittest.TestCase):
+    """The reader key arrives through host_age_identity, so its destination is the closed list's path for its name."""
+
+    def test_the_reader_file_is_the_sealed_destination_for_its_name(self) -> None:
+        dest = str(role_vars()[PREFIX + "release_records_reader_file"])
+        self.assertTrue(dest.startswith("/etc/branchleft/sealed/"), dest)
+        name = dest.removeprefix("/etc/branchleft/sealed/")
+        self.assertRegex(name, r"^[a-z][a-z0-9-]{0,62}$")
+
 
 KEYS_WRITE = "Write the release-record trusted public keys, the account's and closed to others"
 READER_SHAPE = "Refuse a rollout switched on with a release-records reader that is not set or has the wrong shape"

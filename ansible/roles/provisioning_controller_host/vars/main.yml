@@ -269,7 +269,7 @@ provisioning_controller_host_recorder_sha256: e0c4df429d25da61ce361dabe66700015f
 # host_age_identity_sealed with this dest). The role refuses by name while it is absent. Its value is
 # never read or shown here.
 provisioning_controller_host_offline_attestation_enabled: false
-provisioning_controller_host_release_records_reader_file: '{{ provisioning_controller_host_inputs_dir }}/release-records-reader.credentials'
+provisioning_controller_host_release_records_reader_file: /etc/branchleft/sealed/release-records-reader
 
 # --- The storage gateway's admin key and configuration section. Off by default: the two inputs
 # (defaults/main.yml) are empty, and then nothing below is made and the rendered configuration is
