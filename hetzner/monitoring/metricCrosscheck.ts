@@ -333,6 +333,8 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'the tenant metrics reader, ansible/roles/node_exporter/files/branchleft_tenant_metrics_reader.py, on each host the node_exporter role runs on',
   scanning_storage_freeze_incomplete_total:
     "the scanning storage adapter's textfile export, branchLeft/ghost-platform (src/metrics.md), through the tenant metrics reader",
+  scanning_storage_held_stuck:
+    "the scanning storage adapter's textfile export, branchLeft/ghost-platform (src/metrics.md), through the tenant metrics reader",
 };
 
 /** See metricCrosscheck.comments.md, block 15. */

@@ -52,6 +52,7 @@ TENANT_LABEL = "tenant"
 # to the scanning_storage_ keys of EXTERNAL_METRICS in hetzner/monitoring/metricCrosscheck.ts.
 SERIES_LABELS: dict[str, tuple[str, ...]] = {
     "scanning_storage_freeze_incomplete_total": (),
+    "scanning_storage_held_stuck": (),
     "scanning_storage_metrics_written_timestamp_seconds": (),
     "scanning_storage_reporting_clock_started_timestamp_seconds": (),
     "scanning_storage_unconfigured_instances": (),
