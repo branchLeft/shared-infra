@@ -121,10 +121,6 @@ its custody (the owner's password manager) as well as the database.
 
 ### Not in this role
 
-- **The wiring into `ops1`'s playbook and the host-role map.** Both are owner-merged
-  files (`ansible/playbooks/ops1.yml`, `ansible/checks/host_roles.yml`); the role is
-  not in either yet. The program needs `backup_worker` and `backup_restore` applied
-  first, so it goes after them.
 - **The alert rules.** The program writes
   `control_plane_backup_last_success_timestamp_seconds{stage=...}`, with the sha256 of the object
   last shipped as `control_plane_backup_last_shipped_sha256{sha256=...} 1` (read by host-look), and, from the
@@ -225,6 +221,8 @@ hook end to end: systemd reports the failure unit as the service's `OnFailure`, 
 for `docker.service` lets the real service start and fail, and the mark the failure unit
 leaves must be the one gauge line the alert rule reads, mode `0644`.
 
+The `restore` scenario (its own Molecule shard, privileged for a nested Docker daemon under ANS-15) proves the restore path on the installed unit. It starts a seeded PostgreSQL with the stack's image digest and labels and a TLS S3 gateway, runs the unit, and checks the proof mark, the sealed file, the object in the bucket byte for byte, the decryption with a throwaway identity, and the offsite check. Four sabotage cases then run the program's own functions: a dropped table and a deleted row, each with the comparison stubbed (red) and unchanged (green), and a prune that must keep the proven copy. The verify fails unless the stub lets the bad copy through and the unchanged program refuses it. The scenario proves what a real restore of these two dumps does; it does not prove the sign-in service starts on them, nor any object-store behaviour beyond the gateway's posix backend.
+
 ### What breaks which test
 
 One row per edit to the program or role, with the unit suite run over it and a restore
@@ -284,9 +282,9 @@ afterwards.
 ## How it is delivered
 
 Delivery to a host is ANS-17: only the gated workflow, run against `main` after the
-approval of its protected environment. The role is not in a playbook yet (above), so
-a merge changes no host. The wiring is a small owner-merged change after the
-`backup_worker` and `backup_restore` roles are applied on `ops1`.
+approval of its protected environment. The role is in `ansible/playbooks/ops1.yml`
+and on `ansible/checks/host_roles/ops1.yml`, after `backup_worker` and
+`backup_restore`, which the program needs applied first.
 
 ## How to change it safely
 
@@ -294,8 +292,8 @@ a merge changes no host. The wiring is a small owner-merged change after the
    the contract tests in `tests/unit` fail when they differ.
 2. Keep every task able to run under `--check --diff`. Keep a line of the program
    that is not a credential assignment (`ansible/checks/test_plan_diff_scan.py`
-   reads the copied program once the role is reached by a playbook); the shell
-   wrapper in the program is written for that reason.
+   reads the copied program); the shell wrapper in the program is written for that
+   reason.
 3. A private value never becomes a default, and the program never prints a row.
 4. A change to a metric name or the stage a success is recorded under goes in the program and
    in the rules in `hetzner/monitoring/render.ts` together;
