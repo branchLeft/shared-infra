@@ -85,13 +85,9 @@
     tenant_onboarding_hop_uids: ['{{ tenant_onboarding_uid | string }}']
   no_log: true
 
-# The defaults file is not read here: include_vars outranks the task vars, so it would empty the UIDs.
-- name: Read the sibling verdict_hop role vars by path
-  ansible.builtin.include_vars:
-    file: '{{ role_path }}/../verdict_hop/vars/main.yml'
-
-# import_tasks by path, as in hop.yml: include_role cannot find a sibling role on a host.
+# The shared role's own vars and defaults load with it; the claimed UID is passed as its input.
 - name: Make the claimed slot's hop directory
-  ansible.builtin.import_tasks: '{{ role_path }}/../verdict_hop/tasks/main.yml'
+  ansible.builtin.include_role:
+    name: verdict_hop
   vars:
     verdict_hop_uids: '{{ tenant_onboarding_hop_uids }}'

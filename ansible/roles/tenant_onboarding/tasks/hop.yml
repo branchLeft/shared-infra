@@ -23,14 +23,9 @@
          if tenant_onboarding_hop_program.stat.exists else [] }}
   no_log: true
 
-# The defaults file is not read here: include_vars outranks the task vars below, so it would
-# empty the UIDs. The imported tasks default the UID list to [] themselves.
-- name: Read the sibling verdict_hop role vars by path
-  ansible.builtin.include_vars:
-    file: '{{ role_path }}/../verdict_hop/vars/main.yml'
-
-# import_tasks by path: include_role searches the playbook roles dirs, which a host run does not set.
+# The shared role's own vars and defaults load with it; the UID list is passed as its input.
 - name: Make the hop group, the hop volume and each held slot's directory
-  ansible.builtin.import_tasks: '{{ role_path }}/../verdict_hop/tasks/main.yml'
+  ansible.builtin.include_role:
+    name: verdict_hop
   vars:
     verdict_hop_uids: '{{ tenant_onboarding_hop_uids }}'
