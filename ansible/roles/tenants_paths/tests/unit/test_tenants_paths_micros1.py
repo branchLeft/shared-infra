@@ -103,7 +103,7 @@ def _reserved_addresses() -> dict[str, str]:
 
 def _controller_entry() -> dict[str, object]:
     entries = cast(list[dict[str, object]], _owner_edget()["ci_jump_keys"])
-    controller = [entry for entry in entries if "destinations" in entry]
+    controller = [entry for entry in entries if entry["key"] == _row(GATEWAY)["public_key"]]
     if len(controller) != 1:
         raise ValueError("not-one-controller-entry")
     return controller[0]
@@ -112,9 +112,6 @@ def _controller_entry() -> dict[str, object]:
 class GatewayKey(unittest.TestCase):
     def test_the_row_key_is_the_edge_entry_key(self) -> None:
         self.assertEqual(_owner_edget()["edge_entry_key"], _row(GATEWAY)["public_key"])
-
-    def test_the_row_key_is_the_controllers_ci_jump_entry(self) -> None:
-        self.assertEqual(_controller_entry()["key"], _row(GATEWAY)["public_key"])
 
     def test_the_controller_destinations_are_exactly_the_three_tenants_hosts(self) -> None:
         destinations = cast(list[str], _controller_entry()["destinations"])

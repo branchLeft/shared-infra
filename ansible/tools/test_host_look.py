@@ -5111,9 +5111,15 @@ class JournalSshKeysTests(unittest.TestCase):
 
     def test_the_tables_are_held_equal_to_the_repository(self) -> None:
         doc = yaml.safe_load(EDGET_VARS.read_text())
+        paths = yaml.safe_load((ROOT / "ansible/roles/tenants_paths/vars/main.yml").read_text())
+        rows = {row["name"]: row["public_key"] for row in paths["tenants_paths_targets"]}
+        words = {
+            CI_PUBLIC_KEY: "ci",
+            CONTROLLER_PUBLIC_KEY: "controller",
+            rows["tenants-db"]: "tenants-db",
+        }
         by_label = {
-            ("controller" if "destinations" in entry else "ci"): _key_fingerprint(entry["key"])
-            for entry in doc["ci_jump_keys"]
+            words[entry["key"]]: _key_fingerprint(entry["key"]) for entry in doc["ci_jump_keys"]
         }
         self.assertEqual(dict(look.KEY_LABELS), {fp: label for label, fp in by_label.items()})
         self.assertEqual(look.KEY_SOURCES, {doc["ci_jump_own_address"]: "edget"})
@@ -5123,6 +5129,7 @@ class JournalSshKeysTests(unittest.TestCase):
             "ansible-look": "ansible/roles/host_look/vars/main.yml",
             "ansible-ci": "ansible/roles/ci_login/vars/main.yml",
             "dbtunnel": "ansible/roles/tunnel_account/vars/main.yml",
+            "tenantspath": "ansible/roles/tenants_paths/vars/main.yml",
         }
         for account, path in owners.items():
             self.assertIn(account, (ROOT / path).read_text(), path)
@@ -5751,8 +5758,7 @@ class JumpKeyReadTests(unittest.TestCase):
         edget = yaml.safe_load((ROOT / "ansible/owner_vars/edget.yml").read_text())
         listed = []
         for doc in (edge1, edget):
-            (entry,) = (entry for entry in doc["ci_jump_keys"] if "destinations" in entry)
-            self.assertEqual(entry["key"], CONTROLLER_PUBLIC_KEY)
+            (entry,) = (e for e in doc["ci_jump_keys"] if e["key"] == CONTROLLER_PUBLIC_KEY)
             listed += [f"{address}{port}" for address in entry["destinations"]]
         self.assertEqual(
             dict(look.PERMITOPEN_TARGETS),

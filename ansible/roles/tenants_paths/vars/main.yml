@@ -34,7 +34,7 @@ tenants_paths_targets:
     port: 3306
     listen: 127.0.3.200
     host_key_var: provisioning_controller_host_db_t1_host_key
-    public_key: ''
+    public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGCJUjnkV/bjV0StsiV0+pyxHn5cPrnZSwX/gtdWrmPU'
     private_key_file: /etc/branchleft/tunnel-keys/tenants-db/id_ed25519
   - name: tenants-gateway
     far_host: micros1

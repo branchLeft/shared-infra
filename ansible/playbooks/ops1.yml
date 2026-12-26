@@ -83,7 +83,8 @@
 # written, so its failure holds nothing else back. It needs nothing from the control plane while it
 # runs; the timer's run is what reads the console container.
 #
-# The tenants paths role comes after the provisioning controller's, whose key one of its rows uses. It
+# The tenants paths role comes after the provisioning controller's and the tunnel keys', which make the
+# keys its rows use: on a new host it would refuse a row that is on and has no key file yet. It
 # holds ops1's forwards to single ports in the tenants network, and starts one only when
 # owner_vars/ops1.yml names its row.
 #
@@ -147,8 +148,8 @@
     - role: ../roles/provisioning_controller_host # noqa: role-name[path]
     - role: ../roles/tenant_backup_enrol # noqa: role-name[path]
     - role: ../roles/ops1_image_push # noqa: role-name[path]
-    - role: ../roles/tenants_paths # noqa: role-name[path]
     - role: ../roles/health_collector_host # noqa: role-name[path]
     - role: ../roles/tunnel_keys # noqa: role-name[path]
     - role: ../roles/database_login_values # noqa: role-name[path]
+    - role: ../roles/tenants_paths # noqa: role-name[path]
     - role: ../roles/broker_tunnel_client # noqa: role-name[path]

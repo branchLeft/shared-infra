@@ -545,8 +545,8 @@ ssh.service`, only up to `JOURNAL_WIDE_MAX_LINES`; every other journal read stay
 (`JournalWindowGuardTests`, with a red-then-green test for the unit and the bound). It prints, for each distinct
 accepted key, source and account, one row `ssh_key_N_*`: `fingerprint` (the SHA256 fingerprint of
 the key's public half, 43 characters and no more; for a certificate login, the certificate's own),
-`label` (`controller` or `ci` when the fingerprint is in the closed table `KEY_LABELS`, else
-`other`), `source` (`edget` when the address is the second hop's, the one entry in `KEY_SOURCES`,
+`label` (`controller`, `ci` or `tenants-db` when the fingerprint is in the closed table `KEY_LABELS`,
+else `other`), `source` (`edget` when the address is the second hop's, the one entry in `KEY_SOURCES`,
 else the kind of the address: `private`, `loopback`, `public`, `link-local`, `other`), `user` (the
 account when it is in the closed list `KEY_ACCOUNTS`, else `other`) and `count`. At most 60 rows;
 `journal_ssh_keys_groups` is how many there were. `journal_ssh_keys_accepted`,
@@ -558,6 +558,8 @@ to the repository's own copy (the second hop's owner variables and the roles' ac
 jump account's name is held out of this public repository, so a login as it prints `other`.
 Each host shows its own sshd: app-t1 and db-t1 show the controller's key arriving from `edget`, and
 edge1 and edge-t show it accepted by the jump account (printed as `other`, as its name is held out).
+`tenants-db` is ops1's key for the customers' database server: edge-t shows it accepted by the jump account,
+and db-t1 shows it arriving from `edget` for `tenantspath`.
 
 **`journal-deploy`** (ops1) reads the deploy wrapper's refusals. `branchleft_deploy.py` writes each
 refused or failed deploy to the journal under the tag `branchleft-deploy` as `'<stack>': refused:
