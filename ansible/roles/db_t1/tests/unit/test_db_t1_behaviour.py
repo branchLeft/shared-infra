@@ -425,7 +425,15 @@ class ListenerRule(unittest.TestCase):
     def load_rule(self) -> None:
         """Load the rule the way the unit does at boot: run the installed program."""
         done = subprocess.run(  # noqa: S603
-            [str(self.program), "--allow-source", "10.20.1.201", "--port", "3306"],
+            [
+                str(self.program),
+                "--allow-source",
+                "10.20.1.201",
+                "--self-address",
+                "10.20.1.200",
+                "--port",
+                "3306",
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -448,7 +456,8 @@ class ListenerRule(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(self.program.stat().st_mode), 0o755)
         self.assertEqual(self.program.read_bytes(), self.program_source.read_bytes())
         self.assertIn(
-            f"\nExecStart={self.program} --allow-source 10.20.1.201 --port 3306\n",
+            f"\nExecStart={self.program} --allow-source 10.20.1.201 "
+            "--self-address 10.20.1.200 --port 3306\n",
             self.unit.read_text(),
         )
         self.assertIn("Requires=branchleft-dbt1-listener-rule.service", self.dropin.read_text())

@@ -105,6 +105,8 @@
       - '{{ db_t1_rule_program_dest }}'
       - --allow-source
       - '{{ db_t1_client_address }}'
+      - --self-address
+      - '{{ db_t1_private_address }}'
       - --port
       - '{{ db_t1_port }}'
       - --check
@@ -171,6 +173,8 @@
       - '{{ db_t1_rule_program_dest }}'
       - --allow-source
       - '{{ db_t1_client_address }}'
+      - --self-address
+      - '{{ db_t1_private_address }}'
       - --port
       - '{{ db_t1_port }}'
       - --check
