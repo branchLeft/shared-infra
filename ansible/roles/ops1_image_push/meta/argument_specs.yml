@@ -45,3 +45,18 @@ argument_specs:
         required: false
         default: /usr/local/sbin/branchleft-listed-image-verify
         description: Path of the verify wrapper the role installs.
+      ops1_image_push_program_src:
+        type: str
+        required: false
+        default: ''
+        description: Control-node path of listedImagePush.mjs from a CI-built broker release. Empty keeps the program off.
+      ops1_image_push_program_sha256:
+        type: str
+        required: false
+        default: ''
+        description: Lower-case sha256 the installed program must hold; the run stops on any other byte.
+      ops1_image_push_program_dest:
+        type: str
+        required: false
+        default: /usr/local/libexec/branchleft/listed-image-push.mjs
+        description: Path the push program is installed at.

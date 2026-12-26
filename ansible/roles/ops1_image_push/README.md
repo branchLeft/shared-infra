@@ -12,6 +12,9 @@ The images come through the broker's existing `POST /image` route; the list is
 - Copies the list to `/etc/branchleft/image-push/carried_images.json`.
 - Installs `/usr/local/sbin/branchleft-listed-image-verify`, which runs the installed verifier with
   `--bundle-from-oci`, as the sender calls it with three arguments and ops1 holds no GitHub credential.
+- With `ops1_image_push_program_src` and `ops1_image_push_program_sha256` set, copies the push program
+  (`listedImagePush.mjs` from a CI-built broker release) to `ops1_image_push_program_dest` and stops the run
+  unless the installed bytes hash to the pinned sha256.
 - Installs a service and an hourly timer. The timer is enabled only when `ops1_image_push_command` is
   set. With the list empty the command prints `{"listed":0}` and does nothing else.
 
@@ -20,8 +23,9 @@ The pull uses the registry read key the owner places at `/etc/branchleft/registr
 
 ## What the role does not do
 
-- It is in the ops1 playbook, gated on `ops1_image_push_command` being non-empty, so with the default
-  it does not run. Its name is on `checks/host_roles/ops1.yml`, which is owner-owned and merges first.
+- The key, its directories and the push program are not gated: they are made on every run, so the owner can
+  pin the public half with the command still empty. The list, the verify wrapper and the timer stay behind
+  `ops1_image_push_command`. Its name is on `checks/host_roles/ops1.yml`, which is owner-owned and merges first.
 - It does not set `ops1_image_push_command`. That is the owner's choice of image for the command.
 - It has no Molecule scenario. The Python tools are tested under `files/` with unittest.
 
