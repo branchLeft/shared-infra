@@ -192,13 +192,13 @@ it from `INPUT`:
 -A BRANCHLEFT-DBT1-IN -p tcp -m tcp --dport 3306 -j DROP
 ```
 
-| Traffic                                 | Result                                                      |
-| --------------------------------------- | ----------------------------------------------------------- |
-| TCP to 3306 from `10.20.1.201` (app-t1) | Accepted by the chain; MySQL still needs TLS and an account |
+| Traffic                                                 | Result                                                                |
+| ------------------------------------------------------- | --------------------------------------------------------------------- |
+| TCP to 3306 from `10.20.1.201` (app-t1)                 | Accepted by the chain; MySQL still needs TLS and an account           |
 | TCP to 3306 from `10.20.1.200` (db-t1), on the loopback | Accepted by the chain; a connection from this host to its own address |
-| TCP to 3306 from any other source       | Dropped                                                     |
-| Any other port, SSH included            | Matches neither rule and falls back to `INPUT` unchanged    |
-| Every other chain, every policy         | Not read, not written                                       |
+| TCP to 3306 from any other source                       | Dropped                                                               |
+| Any other port, SSH included                            | Matches none of the rules and falls back to `INPUT` unchanged         |
+| Every other chain, every policy                         | Not read, not written                                                 |
 
 The host's own address is admitted only when it arrives on the loopback (`-i lo`), so a packet
 that claims that address from the network is dropped. The program refuses the same address for
@@ -229,7 +229,9 @@ How the program behaves:
 - `--check` changes nothing, prints each difference (`+` to add, `-` to remove) and exits 3
   when there is one, 0 when not. Any other status is a refusal. The role runs it in a plan
   (`check_mode: false`, read only), so the plan shows whether the loaded rule would change and
-  what the difference is; an unreadable table fails the plan.
+  what the difference is; an unreadable table fails the plan. A plan that would also replace
+  the program reports that change and does not ask the old program, which does not know
+  `--self-address`.
 - Every address and port is checked first (one IPv4 host address, not loopback or a wildcard;
   the host's own address and the application host's must differ; a port from 1024 to 65535) and
   every command runs from an argument list under a timeout.

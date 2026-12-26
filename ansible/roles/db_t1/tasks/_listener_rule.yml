@@ -99,6 +99,8 @@
 # Reads the kernel and changes nothing, so it runs in check mode as in an apply (the program's
 # own --check, a stated reason, ANS-10). Exit 0 is as wanted, the differs status is a change the
 # apply would make and its output is the diff, anything else is a refusal that fails the plan.
+# A plan that would also replace the program is skipped here: the installed program is the old
+# one, which does not know --self-address, so the next task reports the change instead.
 - name: Ask the rule program whether the loaded rule is the wanted one
   ansible.builtin.command:
     argv:
@@ -114,7 +116,9 @@
   changed_when: db_t1_rule_probe.rc == db_t1_rule_probe_differs_status
   failed_when: db_t1_rule_probe.rc not in [0, db_t1_rule_probe_differs_status]
   check_mode: false
-  when: db_t1_rule_program_now.stat.exists
+  when:
+    - db_t1_rule_program_now.stat.exists
+    - not (ansible_check_mode and (db_t1_rule_program.changed | default(false)))
 
 # A plan writes none of the files, so the program, the unit and the drop-in would be new, and
 # the rule would be loaded. Nothing is run: `true` only reports the change.
