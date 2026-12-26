@@ -586,7 +586,7 @@ it. The image is not run by the role beyond `caddy adapt`, which fails on such a
 
 ### The pin
 
-`demo1_build_source_sha` is `efa10ce0a60ccb6f27c2ca77b2f63749e21bdff2`: the commit every
+`demo1_build_source_sha` is `3ab462381a7ee4f6655efb4df04ebed6d0147919`: the commit every
 copy under `files/ghost-platform` is of, and the name of the release directory. Every commit named here is at or after
 `0a23634b652a37260d77e656ded3c37ff24d62ec`, the ghost-platform commit that moved the
 drain flags out of the slot directory to
@@ -1555,3 +1555,61 @@ host, not in the Molecule container, because the container is unprivileged and c
   127.0.0.1 at 10100 to 10106 (`systemctl is-active`, `ss -ltn`).
 - **Idempotence, on demo1:** a second apply reports zero changes for the router tasks and restarts no router.
 - **The restart, on demo1:** after the gated apply that changed the router program, `ss -ltnp` shows `python3` on 127.0.0.1:10100 to 10106. The Molecule container cannot run a router, so the restart is held by the unit test `tests/unit/test_router_restart.py`, which reads the tasks and handlers.
+
+## The front door's candidate and its image pin
+
+Two additions, neither of which starts or opens anything.
+
+- **The slot list.** `demo1_build_edge_slots` (default `[]`) names the slots the demo edge's one static
+  front door routes: digit strings or integers from 0 to 6, each once. `[]` is a front door that
+  refuses every trial. Anything else fails the plan with a plain sentence (`tasks/_front_door.yml`).
+- **The front door's candidate.** `tasks/_front_door.yml` renders it with the pinned
+  `render_demo_site.py --front-door`: `--slots` is the slot list, and `--policy` is the fixed file
+  `files/front_door_policy.json`, which the release carries to `demo-host/provision/front_door_policy.json`
+  and `_vendored.yml` holds to its sha256. No owner edge input is read, so the front door is staged with no
+  `/etc/branchleft/demo-*.edge.json` at all. An empty slot list (and an empty server) stages a front door that
+  refuses every trial. The result is staged, root `0600`, as `/var/lib/branchleft/demo-candidates/front-door.Caddyfile`,
+  and judged like the per-slot Caddyfile. The per-slot candidate is unchanged. No live file is written.
+- **The front door's policy, and where each value comes from.** Every field is what the broker's render gives
+  each demo today (the test `BrokerPolicy` in `tests/unit/test_front_door_carry.py` holds the file to a copy
+  of those values, with each source line):
+  - `gate.kind` `passphrase`: `services/broker/src/controlPlaneDemoDescriptor.ts:111`. The per-trial argon2id hash
+    is not a policy field the front door reads, and it has no fixed value, so it is not in the file.
+  - `requestBodyMaxSize` `64MiB`: `render-core/src/runtime.ts:69` (`${uploadCeilingMib / 2}MiB`), with the default
+    ceiling of 128 at `runtime.ts:28`, passed to every render at `render-core/src/render.ts:268`. The renderer caps a
+    demo's body at 10MiB (`render_demo_site.py`, `DEMO_BODY_LIMIT`); that is the limit a demo gets today, and
+    uploads stay refused elsewhere.
+  - `contentSecurityPolicy` and `contentSecurityPolicyMode` `report-only`: `render-core/src/edge.ts:175-183`, the
+    default policy with no theme policy (`THEME_CSP_UNAVAILABLE`, `edge.ts:56`) and no payments
+    (`PAYMENTS_CSP_NONE`, `edge.ts:69`). The same headers for every slot.
+  - Response headers (`X-Robots-Tag`, `X-Content-Type-Options`, the policy header) are rendered by the renderer
+    from these fields, the same text for every site (`render_policy`).
+    The file is 279 bytes.
+- **The image pin.** `tasks/_edge_pin.yml` writes `/etc/branchleft/demo-edge.image.env`, root `0644`,
+  one line `DEMO_EDGE_IMAGE=branchleft/demo-edge@sha256:<digest>`, on the gate's pattern. The digest is
+  the one `demo1_build_caddy_image` is pinned to. The slot wrapper names a loaded image
+  `branchleft/demo-edge` only when its id is that digest, and the edge unit (`demo1_edge`) starts
+  `${DEMO_EDGE_IMAGE}` from it, so the image that arrives under the pin's name is the one that runs.
+- **Stated skips, one line each, nothing fails:** no wildcard base; no DNS token file; no Caddy image set;
+  the image not loaded; the renderer not staged (check mode, first plan). With no Caddy image set, the pin
+  is not written and a line says so.
+
+**Carried programs (pins in one place).** All thirteen release programs are read from ghost-platform main at one
+commit, `3ab46238` (`git show 3ab46238:demo-host/provision/<name>`), each held to its sha256 in `defaults/main.yml`
+(`demo1_build_release_files`). `demo1_build_source_sha` names `3ab46238`. Against the previous pin (`b272280f`) the
+provision folder changed in one file only: `render_demo_site.py`, where the posts CSV refusal's comment name no longer
+holds the word import (the judge refused the candidate on it). `demo_sidecar.py` and `render_colour_units.py` differ
+from the previous copies because main moved on (they are main's copies at `3ab46238`). `demo_go_live.py` is unchanged.
+
+**Bytes in the plan (demo1, as it is today).** The release directory is new for the new source sha, so the plan shows
+every non-hidden program in it as added lines: 190,005 bytes. The installed sidecar changes from its previous copy:
+a unified diff of 7,431 bytes. The slot wrapper changes: 3,384 bytes. The policy file is 279 bytes and the pin line
+109 bytes. Total added to the plan: about 201,208 bytes (about 201 KB). The candidates are hidden. The diffs against
+the previous copies assume that the host runs the efa10ce copies today.
+
+**Tests.** `tests/unit/test_front_door_carry.py` (fourteen tests: the pins, the policy file equal to the broker's
+values and held to its sha256, no owner edge input read by the front door, the slot list default, that `--slots`
+comes from the list alone, the renderer routes only the listed slots and refuses slot 7, and the pin line is the
+wrapper's line). Sabotage: `--policy` pointed at the occupied slot's edge file makes the no-owner-input test red. Molecule: `default/converge.yml` lists slot 0 only, and `default/verify.yml`
+checks the candidate's mode and routes, and the pin's line and mode; `plan/converge.yml` watches both new
+paths, so a plan writes neither.

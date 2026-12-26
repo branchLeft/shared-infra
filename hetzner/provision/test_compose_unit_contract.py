@@ -140,6 +140,13 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "documentation. It is registered because the scan reads the path as a "
         "stack name. No Compose file exists for it anywhere."
     ),
+    "demo-edge": (
+        "Not an instance of the template: `/etc/branchleft/demo-edge.image.env` is the "
+        "front door's image pin, written by branchLeft/shared-infra's "
+        "ansible/roles/demo1_build and read by the demo1_edge role's single docker run "
+        "unit. It is registered because the scan reads the path as a stack name. No "
+        "Compose file exists for it anywhere."
+    ),
     "broker": (
         "Not an instance of the template: `/opt/branchleft/broker` is the path of "
         "the broker program, which runs under its own unit installed by the "

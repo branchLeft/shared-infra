@@ -27,7 +27,7 @@ argument_specs:
           together with the files under files/ghost-platform and every checksum
           in demo1_build_release_files. It must be at or after the commit that
           moved the drain flags to /var/lib/branchleft-broker/drain-flags.
-        default: efa10ce0a60ccb6f27c2ca77b2f63749e21bdff2
+        default: 3ab462381a7ee4f6655efb4df04ebed6d0147919
       demo1_build_release_files:
         type: list
         elements: dict
@@ -100,6 +100,16 @@ argument_specs:
           role refuses anything else. Empty, the production candidate is not
           staged, and the plan and apply say so.
         default: ''
+      demo1_build_edge_slots:
+        type: list
+        elements: raw
+        description: >-
+          The slot numbers the demo edge's front door routes, each once: digit
+          strings or integers from 0 to 6 (the slot table). The empty list is a
+          front door that refuses every trial. Anything else fails the plan with a
+          plain sentence. The front door's candidate is staged from this list and
+          nothing else; no file from the broker is read.
+        default: []
       demo1_build_dns_token_file:
         type: str
         description: >-
@@ -135,7 +145,7 @@ argument_specs:
           the DNS-01 provider and the token file, and nothing else. Empty, or an
           image that is not loaded, the production candidate is not staged, and
           the plan and apply say so.
-        default: 'demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d'
+        default: 'branchleft/demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d'
       demo1_build_sidecar_digest:
         type: str
         description: >-
