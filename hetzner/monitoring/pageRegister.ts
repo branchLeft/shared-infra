@@ -185,6 +185,9 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
       'A newsletter held behind the Sweego account cap is given up at 35 days. At 28 days only ' +
       'the owner can raise the cap or accept the loss, and that takes the week that is left.',
     alertName: 'SweegoNewsletterWaitOver28Days',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
   },
   {
     id: 'rollout-stopped',
