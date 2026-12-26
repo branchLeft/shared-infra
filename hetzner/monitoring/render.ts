@@ -937,6 +937,20 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            systemctl status ring-controller.timer and journalctl -u ring-controller.service on ops1: the',
     '            timer may be held off, or the sink may have stopped. The hold itself is still recorded and open.',
     '',
+    // The demo lifecycle worker's heartbeat. A pass that has not completed for thirty minutes (its stale
+    // provisioning sweep limit) means demos are not being freed or provisioned; an absent heartbeat fires too.
+    '      - alert: DemoLifecycleStale',
+    '        expr: (time() - branchleft_demo_lifecycle_last_pass_timestamp_seconds > 1800) or absent(branchleft_demo_lifecycle_last_pass_timestamp_seconds)',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The demo lifecycle worker has not completed a pass for thirty minutes."',
+    '          description: >-',
+    '            The demo lifecycle worker writes its heartbeat each time a pass completes. A heartbeat older than',
+    '            thirty minutes, or none at all, means no pass has freed or provisioned demo slots: a stopped',
+    '            worker, a demo stuck in PROVISIONING, or a heartbeat textfile node_exporter does not read.',
+    '            Read the worker unit and its journal on the control host.',
+    '',
     // A hold record file on ops1 that cannot be read. The hold sink counts these in the gauge; each
     // one needs its own look, so the alert is warning and waits ten minutes before it fires.
     '      - alert: RingControllerHoldRecordsUnreadable',
