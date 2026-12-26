@@ -502,6 +502,7 @@ class InterfaceTest(unittest.TestCase):
                 "storage_gateway_admin_controller_public_key",
                 "storage_gateway_admin_erasure_public_key",
                 "storage_gateway_admin_erasure_caller_absent",
+                "storage_gateway_master_secret_replace",
             },
         )
 

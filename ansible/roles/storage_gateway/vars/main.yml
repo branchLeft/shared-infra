@@ -24,8 +24,8 @@ storage_gateway_subnet_prefix: '10.20.1.'
 storage_gateway_client_address: 10.20.1.201
 
 # The role's own paths. The configuration directory is root's and world-readable: it holds public
-# text. The keys directory is the account's alone; the owner places the five files in it under the
-# names below and the role only reads their status. The state directory holds the credential store
+# text. The keys directory is the account's alone; it holds the five files under the names
+# below, and the role never puts the content of one in a variable or a message. The state directory holds the credential store
 # and the write switches, and under it, in directories of their own, the spool and the store's
 # generation anchor. The host has one disk and no volume (the owner's decision on #1781), so all of
 # it is on the system disk, and the spool is sized to that disk (defaults/main.yml).
@@ -72,7 +72,7 @@ storage_gateway_probe_service: storage-gateway-probe.service
 storage_gateway_probe_timer: storage-gateway-probe.timer
 storage_gateway_metrics_file: /var/lib/branchleft/backup-worker-exporter/storage_gateway.prom
 
-# The five files the owner places, by fixed name in the keys directory. A file that holds a secret
+# The gateway's five files, by fixed name in the keys directory. A file that holds a secret
 # is read by its owner only: the gateway refuses one that group or others can read, and one a link
 # points past. The certificate is public and is held to the first rule only.
 storage_gateway_master_secret_file: /etc/branchleft/storage-gateway-keys/master-secret
@@ -145,3 +145,20 @@ storage_gateway_tls_server_renew_days: 90
 storage_gateway_admin_on: >-
   {{ storage_gateway_admin_controller_public_key | length > 0
   and (storage_gateway_admin_erasure_public_key | length > 0 or storage_gateway_admin_erasure_caller_absent | bool) }}
+
+# The three values host_age_identity opens on this host (its README, "Sealed values"), each with the
+# file it opened to, and the file the gateway reads from its keys directory. Installed all three or
+# none, by _sealed_values.yml. The names are the owner's sealing names; the destinations are fixed.
+storage_gateway_sealed_dir: /etc/branchleft/sealed
+storage_gateway_staging_dir: /etc/branchleft/storage-gateway-keys/.sealed-staging
+storage_gateway_master_name: storage-gateway-master-secret
+storage_gateway_sealed_values:
+  - name: storage-gateway-master-secret
+    source: '{{ storage_gateway_sealed_dir }}/storage-gateway-master-secret'
+    dest: '{{ storage_gateway_master_secret_file }}'
+  - name: storage-gateway-upstream-key-id
+    source: '{{ storage_gateway_sealed_dir }}/storage-gateway-upstream-key-id'
+    dest: '{{ storage_gateway_upstream_key_id_file }}'
+  - name: storage-gateway-upstream-secret
+    source: '{{ storage_gateway_sealed_dir }}/storage-gateway-upstream-secret'
+    dest: '{{ storage_gateway_upstream_secret_file }}'

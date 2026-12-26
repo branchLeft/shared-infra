@@ -8,9 +8,9 @@
 # tenants-gateway row), the deploy verifier and the deploy tooling (class internal: no policy program),
 # node_exporter, which binds the private address and makes the textfile directory the gateway's
 # probe writes to, and storage_gateway last, which asserts both. The host has no host_inputs: the
-# gateway's inputs are fixed paths the owner places files at, and the role reads none of them.
-# One more role, host_age_identity, runs after the read-only look: it makes the host's own age key
-# and opens the values sealed to it, none today.
+# gateway's inputs are files at fixed paths. One more role, host_age_identity, runs after the
+# read-only look: it makes the host's own age key and opens the values sealed to it. Three of them
+# are the gateway's, and storage_gateway installs them, all three or none.
 #
 # The host's trigger runs this file on a signed checkout with the inventory `localhost,`,
 # which loads no group variables, so every value the roles read comes from vars_files: the

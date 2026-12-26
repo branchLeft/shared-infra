@@ -1,0 +1,164 @@
+---
+# The gateway's three values, opened on this host by host_age_identity into /etc/branchleft/sealed/NAME
+# (its README, "Sealed values"). main.yml includes this file only when the account exists and the run is
+# not check mode, after the keys directory is made and before the five files are looked at.
+#
+# No value is put in a variable or a message. The role compares checksums and copies the opened files, with
+# no_log and diff off. A message names a value by its name only.
+#
+# Four rules.
+# 1. Files placed by hand stay valid: nothing happens unless host_age_identity judged this run and the host
+#    lists at least one of the three names.
+# 2. All three or none: the files change only when all three values were opened and judged ok in this run.
+#    Otherwise none is installed, the files in place stay byte for byte, and one line names the refused values.
+# 3. The master secret is never replaced by accident: when one is in place and the opened one differs, the run
+#    stops before any file changes, unless storage_gateway_master_secret_replace is true.
+# 4. The gateway never runs on old and new values mixed. Before any file changes, its unit is stopped and
+#    disabled. The old files are removed before the first new one is placed. So a run that breaks off leaves a
+#    file missing, and the role's "Hold the gateway" task starts the unit only when all five are there.
+
+# A run that was killed can leave this folder, with readable copies in it, inside the keys directory.
+- name: Remove a staging folder that a killed run left behind
+  ansible.builtin.file:
+    path: '{{ storage_gateway_staging_dir }}'
+    state: absent
+
+- name: Note which of the gateway's values the host lists as sealed
+  ansible.builtin.set_fact:
+    storage_gateway_sealed_listed: >-
+      {{ storage_gateway_sealed_values | map(attribute='name')
+      | select('in', host_age_identity_sealed | default([]) | map(attribute='name') | list) | list }}
+
+- name: Note which of those values host_age_identity opened and judged ok in this run
+  ansible.builtin.set_fact:
+    storage_gateway_sealed_ok: "{{ storage_gateway_sealed_values | map(attribute='name') | select('in', host_age_identity_sealed_ok | default([])) | list }}"
+
+# Rule 2. A partial set is named by its missing values, never by a value.
+- name: Say which gateway values were refused, by name only, and that nothing was installed
+  ansible.builtin.debug:
+    msg: >-
+      storage_gateway kept its files as they are: all three values must be opened and ok in this run, and these
+      are not: {{ storage_gateway_sealed_values | map(attribute='name') | reject('in', storage_gateway_sealed_ok) | join(', ') }}.
+      Nothing was installed.
+  when:
+    - host_age_identity_sealed_judged | default(false) | bool
+    - storage_gateway_sealed_listed | length > 0
+    - storage_gateway_sealed_ok | length != storage_gateway_sealed_values | length
+
+- name: Note whether this run installs the gateway's values
+  ansible.builtin.set_fact:
+    storage_gateway_sealed_install: >-
+      {{ (host_age_identity_sealed_judged | default(false) | bool)
+      and (storage_gateway_sealed_listed | length > 0)
+      and (storage_gateway_sealed_ok | length == storage_gateway_sealed_values | length) }}
+
+- name: Start the list of values that differ from the opened ones, and of those in place
+  ansible.builtin.set_fact:
+    storage_gateway_sealed_differs: []
+    storage_gateway_sealed_present: []
+  when: storage_gateway_sealed_install | bool
+
+# One value at a time, so each adds its own name to the two lists. Checksums only (_sealed_compare_one.yml).
+- name: Compare each gateway value in place with the one opened, one at a time
+  ansible.builtin.include_tasks: _sealed_compare_one.yml
+  loop: '{{ storage_gateway_sealed_values }}'
+  loop_control:
+    loop_var: storage_gateway_sealed_one
+    label: '{{ storage_gateway_sealed_one.name }}'
+  when: storage_gateway_sealed_install | bool
+
+# Rule 3. Before any file changes.
+- name: Refuse to replace the master secret unless the switch says so, before any file changes
+  ansible.builtin.fail:
+    msg: >-
+      storage_gateway refused to replace the master secret: the value opened on this host differs from the one in
+      place, so nothing was changed. A replacement changes every site's storage key, and uploads fail until each
+      site has its new key. To replace it on purpose, set storage_gateway_master_secret_replace to true.
+  when:
+    - storage_gateway_sealed_install | bool
+    - storage_gateway_master_name in storage_gateway_sealed_differs
+    - storage_gateway_master_name in storage_gateway_sealed_present
+    - not (storage_gateway_master_secret_replace | bool)
+
+# Rule 4. The unit is stopped before the first value changes. Only the unit's existence is read.
+- name: Note whether the gateway's unit is there before any of its values changes
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_unit_dir }}/{{ storage_gateway_unit }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_sealed_unit
+  when:
+    - storage_gateway_sealed_install | bool
+    - storage_gateway_sealed_differs | length > 0
+
+- name: Stop the gateway's unit before its values change, so it never runs on a mix of old and new
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_unit }}'
+    state: stopped
+    # Not only stopped: an enabled unit would start by itself if the server restarted in the middle.
+    enabled: false
+  when:
+    - storage_gateway_sealed_install | bool
+    - storage_gateway_sealed_differs | length > 0
+    - storage_gateway_sealed_unit.stat.exists
+
+# Rules 2 and 3 are settled above, so this block changes files only for a complete, judged set. Each value is
+# copied to a root-only staging folder inside the keys directory with its final owner, group and mode, and then
+# put in its place, which the copy module does by a temporary file and an atomic rename. The folder is removed
+# whether or not the block finished.
+- name: Install the values that differ through a root-only staging folder, then remove that folder
+  when:
+    - storage_gateway_sealed_install | bool
+    - storage_gateway_sealed_differs | length > 0
+  block:
+    - name: Make the staging folder inside the keys directory, root only
+      ansible.builtin.file:
+        path: '{{ storage_gateway_staging_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Stage each value that differs, with its final owner, group and mode
+      ansible.builtin.copy:
+        remote_src: true
+        src: '{{ item.source }}'
+        dest: '{{ storage_gateway_staging_dir }}/{{ item.name }}'
+        owner: '{{ storage_gateway_account }}'
+        group: '{{ storage_gateway_account }}'
+        mode: '0400'
+      loop: '{{ storage_gateway_sealed_values | selectattr("name", "in", storage_gateway_sealed_differs) | list }}'
+      loop_control:
+        label: '{{ item.name }}'
+      no_log: true
+      diff: false
+
+    # From here until the last value is placed, a file is missing. A run that breaks off in between leaves the
+    # gateway off, never on a mix of old and new.
+    - name: Remove the old file of each value that differs, before the first new one is placed
+      ansible.builtin.file:
+        path: '{{ item.dest }}'
+        state: absent
+      loop: '{{ storage_gateway_sealed_values | selectattr("name", "in", storage_gateway_sealed_differs) | list }}'
+      loop_control:
+        label: '{{ item.name }}'
+
+    - name: Put each staged value in its place, with the same owner, group and mode
+      ansible.builtin.copy:
+        remote_src: true
+        src: '{{ storage_gateway_staging_dir }}/{{ item.name }}'
+        dest: '{{ item.dest }}'
+        owner: '{{ storage_gateway_account }}'
+        group: '{{ storage_gateway_account }}'
+        mode: '0400'
+      loop: '{{ storage_gateway_sealed_values | selectattr("name", "in", storage_gateway_sealed_differs) | list }}'
+      loop_control:
+        label: '{{ item.name }}'
+      no_log: true
+      diff: false
+  always:
+    - name: Remove the staging folder, whether or not the install finished
+      ansible.builtin.file:
+        path: '{{ storage_gateway_staging_dir }}'
+        state: absent
