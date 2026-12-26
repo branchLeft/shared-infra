@@ -4,19 +4,11 @@
  * removed and the settings the tenant owns left to the tenant. Pure: it takes
  * the parsed export and returns a new one; nothing here reads a file, a
  * network or a key. The rules follow the probe's rewrite_export in
- * adapters/scanning-storage/probe/probe_model.py, so the two agree.
+ * adapters/scanning-storage/probe/probe_model.py, so the two agree on every
+ * link; the title and tagline rule is this module's own.
  */
-export const DEMO_HOST = 'demo.ghost.test';
+import { demoOriginForms, replaceDemoOrigins } from './demoOrigin.js';
 export const PLACEHOLDER = '__GHOST_URL__';
-/** Every spelling of the demo's own origin, longest first where they overlap. */
-const HOST_FORMS = [
-    `https://${DEMO_HOST}:2368`,
-    `http://${DEMO_HOST}:2368`,
-    `https://${DEMO_HOST}`,
-    `http://${DEMO_HOST}`,
-];
-/** The site-relative placeholder and the demo's origin, each followed by the content path. */
-const CONTENT_PREFIXES = [PLACEHOLDER, ...HOST_FORMS].map((origin) => `${origin}/content/`);
 /** Settings the tenant owns: dropped from the export so Ghost keeps the tenant's own values. */
 export const TENANT_OWNED_SETTINGS = [
     'accent_color',
@@ -26,28 +18,32 @@ export const TENANT_OWNED_SETTINGS = [
     'locale',
     'timezone',
 ];
-/** Settings whose value holds an image or a link that can point at the demo. */
-const SETTING_LINK_KEYS = [
-    'logo',
-    'icon',
-    'cover_image',
-    'og_image',
-    'twitter_image',
-    'navigation',
-];
-/** Every field class that can hold a link to an uploaded file or to the demo's origin. */
-export const REWRITTEN_COLUMNS = [
-    { table: 'posts', column: 'lexical' },
-    { table: 'posts', column: 'html' },
-    { table: 'posts', column: 'feature_image' },
-    { table: 'posts_meta', column: 'og_image' },
-    { table: 'posts_meta', column: 'twitter_image' },
-    { table: 'tags', column: 'feature_image' },
-    { table: 'tags', column: 'og_image' },
-    { table: 'tags', column: 'twitter_image' },
-    { table: 'newsletters', column: 'header_image' },
-    { table: 'settings', column: 'value', keys: SETTING_LINK_KEYS },
-];
+/** The title a trial opens with until its editor writes one (the broker's own placeholder). */
+export const TRIAL_TITLE_PLACEHOLDER = 'ALL_CAPS_PLACEHOLDER_SITE_TITLE';
+/** Ghost's own default tagline, which a trial holds when nothing has blanked it. */
+export const GHOST_DEFAULT_TAGLINE = 'Thoughts, stories and ideas';
+/**
+ * The site's title and tagline come over from the trial, where the editor may have written them.
+ * One the editor never wrote (blank, the trial's placeholder title, or Ghost's default tagline)
+ * is dropped, so the words the customer gave at sign-up, already on the new site, stay.
+ */
+function isUnwrittenSiteWord(row) {
+    const unwritten = row.key === 'title'
+        ? TRIAL_TITLE_PLACEHOLDER
+        : row.key === 'description'
+            ? GHOST_DEFAULT_TAGLINE
+            : undefined;
+    if (unwritten === undefined)
+        return false;
+    const value = typeof row.value === 'string' ? row.value.trim() : '';
+    return value === '' || value === unwritten;
+}
+/*
+ * Every text field of every table is rewritten, not a list of known link fields. Ghost keeps
+ * links in fields the list would miss (secondary_navigation, a card's JSON, an author's bio), and
+ * a list goes stale when Ghost adds one. The rewrite replaces exact text only, so a field with no
+ * link is unchanged. `leaveOut` (`table.column`) is the one exception, for the control case.
+ */
 /** A content path left unanswered: the placeholder form, up to a quote, angle bracket or backslash. */
 const UNANSWERED = /__GHOST_URL__\/content\/[^"'<>\\]*/g;
 /** The input is not a Ghost content export of the shape this rewrite reads. */
@@ -69,12 +65,12 @@ function dataOf(root) {
         throw new ExportShapeError('db[0].data is missing');
     return data;
 }
+function includesKey(keys, value) {
+    return typeof value === 'string' && keys.includes(value);
+}
 function rowsOf(data, table) {
     const raw = data[table];
     return Array.isArray(raw) ? raw.filter(isRecord) : [];
-}
-function includesKey(keys, value) {
-    return typeof value === 'string' && keys.includes(value);
 }
 /** Percent-encoding that also escapes the characters encodeURIComponent leaves alone. */
 function strictEncode(segment) {
@@ -94,11 +90,12 @@ function spellings(path) {
 function longestFirst(pairs) {
     return pairs.sort((a, b) => b[0].length - a[0].length);
 }
-function uploadPairs(uploads) {
+function uploadPairs(uploads, origins) {
     const pairs = [];
+    const prefixes = [PLACEHOLDER, ...origins].map((origin) => `${origin}/content/`);
     for (const [path, url] of uploads) {
         for (const spelling of spellings(path)) {
-            for (const prefix of CONTENT_PREFIXES)
+            for (const prefix of prefixes)
                 pairs.push([prefix + spelling, url]);
         }
     }
@@ -114,11 +111,13 @@ function replaceExact(text, pairs) {
  * answered for it; the demo's origin, in any spelling, becomes the placeholder;
  * the demo's users and their role rows go; every post's creator and author is
  * the tenant's owner, one author per post; the settings the tenant owns are
- * dropped. The input is not changed.
+ * dropped, and so is a title or tagline the trial's editor never wrote. The
+ * input is not changed.
  */
 export function rewriteExport(exported, options) {
     if (options.ownerId.trim() === '')
         throw new TypeError('the tenant owner id is empty');
+    demoOriginForms(options.demoAddress);
     if (!isRecord(exported))
         throw new ExportShapeError('the root is not an object');
     const root = structuredClone(exported);
@@ -146,25 +145,27 @@ export function rewriteExport(exported, options) {
         });
     }
     if (Array.isArray(data.settings)) {
-        data.settings = rowsOf(data, 'settings').filter((r) => !includesKey(TENANT_OWNED_SETTINGS, r.key));
+        data.settings = rowsOf(data, 'settings').filter((r) => !includesKey(TENANT_OWNED_SETTINGS, r.key) && !isUnwrittenSiteWord(r));
     }
-    const uploads = uploadPairs(options.uploads);
-    const hosts = longestFirst(HOST_FORMS.map((form) => [form, PLACEHOLDER]).slice());
+    const origins = demoOriginForms(options.demoAddress);
+    const uploads = uploadPairs(options.uploads, origins);
     const leftOut = new Set(options.leaveOut ?? []);
     const unanswered = new Set();
-    for (const { table, column, keys } of REWRITTEN_COLUMNS) {
-        if (leftOut.has(`${table}.${column}`))
+    for (const [table, rows] of Object.entries(data)) {
+        if (!Array.isArray(rows))
             continue;
-        for (const row of rowsOf(data, table)) {
-            if (keys !== undefined && !includesKey(keys, row.key))
-                continue;
-            const value = row[column];
-            if (typeof value !== 'string')
-                continue;
-            const rewritten = replaceExact(replaceExact(value, uploads), hosts);
-            row[column] = rewritten;
-            for (const match of rewritten.matchAll(UNANSWERED))
-                unanswered.add(match[0].trimEnd());
+        for (const row of rows.filter(isRecord)) {
+            for (const column of Object.keys(row)) {
+                if (leftOut.has(`${table}.${column}`))
+                    continue;
+                const value = row[column];
+                if (typeof value !== 'string')
+                    continue;
+                const rewritten = replaceDemoOrigins(replaceExact(value, uploads), origins, PLACEHOLDER);
+                row[column] = rewritten;
+                for (const match of rewritten.matchAll(UNANSWERED))
+                    unanswered.add(match[0].trimEnd());
+            }
         }
     }
     return { export: root, unanswered: [...unanswered].sort() };

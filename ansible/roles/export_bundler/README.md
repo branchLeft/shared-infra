@@ -62,7 +62,7 @@ pinned files is the one home of the bundler's identity.
 | Variable                       | Default                                | What it is                                                      |
 | ------------------------------ | -------------------------------------- | --------------------------------------------------------------- |
 | `export_bundler_source_sha`    | the pinned ghost-platform commit       | Written to `COMMIT`. A bump changes it with the files and pins. |
-| `export_bundler_release_files` | `package.json` and 28 files in `dist/` | One path and one sha256 each. The role writes exactly these.    |
+| `export_bundler_release_files` | `package.json`, 45 files in `dist/` and 4 in `dist/containerExport/` | One path and one sha256 each. The role writes exactly these. |
 | `export_bundler_dir`           | `/root/export-bundler`                 | The bundler on the host.                                        |
 | `export_bundler_state_dir`     | `/root/export-bundler-state`           | The export's state directory on the host.                       |
 
@@ -94,7 +94,8 @@ in `demo1_build`, so a caller's play or inventory variables cannot point the rol
 | ------------------------------------------------ | ---------------- | ------------------------------------------------------ |
 | `/root/export-bundler`                           | `root:root` 0700 | The bundler's directory.                               |
 | `/root/export-bundler/package.json`              | `root:root` 0600 | Says the compiled files are ES modules.                |
-| `/root/export-bundler/dist/*.js`                 | `root:root` 0600 | The 28 compiled files, each held to its pin.           |
+| `/root/export-bundler/dist/*.js`                 | `root:root` 0600 | The 45 compiled files directly in `dist/`, each held to its pin. |
+| `/root/export-bundler/dist/containerExport/`     | `root:root` 0700 | Its 4 compiled files, each held to its pin.            |
 | `/root/export-bundler/COMMIT`                    | `root:root` 0600 | The ghost-platform commit the files were built from.   |
 | `/root/export-bundler-state`, `…/flags`, `…/out` | `root:root` 0700 | Where an export keeps its flags, output and audit log. |
 
@@ -116,13 +117,14 @@ both: a check against a host with nothing on it, then a check after an apply, wh
 ## Vendored files
 
 The role's `files/ghost-platform/services/export-bundler/` is a built copy of `branchLeft/ghost-platform`
-`services/export-bundler`: `package.json` and the 28 files tsc writes to `dist/`. The host takes them from the
+`services/export-bundler`: `package.json` and the 49 files tsc writes to `dist/` (45 directly in it, 4 in
+`dist/containerExport/`). The host takes them from the
 signed commit; it never builds, fetches or installs anything. They are pinned by sha256 in
 `defaults/main.yml`, and `export_bundler_source_sha` records the commit they came from.
 
-**The pinned commit** is `664ef25ffa3c4dbc5b5d727e8113ce5d110c923f`, the last ghost-platform commit that changed the
-build inputs (`src/`, `pnpm-lock.yaml`, the tsconfig files, `package.json`). It is not the moving tip of `main`: a
-later commit that does not touch those inputs produces the same bytes.
+**The pinned commit** is `36862c8e7df6b824650b5b3e9a496fbc580fe5d2`, a commit on ghost-platform `main`. It is not the
+moving tip of `main`: a later commit that does not touch the build inputs (`src/`, `pnpm-lock.yaml`, the tsconfig
+files, `package.json`) produces the same bytes.
 
 **To reproduce the files** (and for a reviewer to check them), from a clean detached worktree of that commit. The
 repository uses pnpm, so the runbook's old `npm ci` no longer applies. The
@@ -131,7 +133,7 @@ Node is the one `.nvmrc` names (26.5.0), and no bare `pnpm`, `npm` or `npx` is u
 workstation those names are shell functions that read a registry token:
 
 ```text
-git -C ghost-platform worktree add --detach ../export-bundler-build 664ef25ffa3c4dbc5b5d727e8113ce5d110c923f
+git -C ghost-platform worktree add --detach ../export-bundler-build 36862c8e7df6b824650b5b3e9a496fbc580fe5d2
 cd ../export-bundler-build/services/export-bundler
 PATH=$HOME/.nvm/versions/node/v26.5.0/bin:$PATH NPM_CONFIG_USERCONFIG=/dev/null node $HOME/.cache/node/corepack/v1/pnpm/11.17.0/bin/pnpm.cjs install --prefer-offline --frozen-lockfile --ignore-scripts
 PATH=$HOME/.nvm/versions/node/v26.5.0/bin:$PATH NPM_CONFIG_USERCONFIG=/dev/null node $HOME/.cache/node/corepack/v1/pnpm/11.17.0/bin/pnpm.cjs run build
@@ -139,10 +141,10 @@ PATH=$HOME/.nvm/versions/node/v26.5.0/bin:$PATH NPM_CONFIG_USERCONFIG=/dev/null 
 PATH=$HOME/.nvm/versions/node/v26.5.0/bin:$PATH NPM_CONFIG_USERCONFIG=/dev/null node $HOME/.cache/node/corepack/v1/pnpm/11.17.0/bin/pnpm.cjs run test:unit
 ```
 
-Then compare: `shasum -a 256 package.json dist/*.js` against the table in `defaults/main.yml`, or
-`diff -r dist <this role>/files/ghost-platform/services/export-bundler/dist`. At the pinned commit the build emits 28
-files, the typecheck is clean, and the unit tests pass in a full clean checkout (672 pass and 62 are skipped, the
-Linux-only media-tree tests, on the macOS workstation that built it).
+Then compare: `shasum -a 256 package.json dist/*.js dist/containerExport/*.js` against the table in `defaults/main.yml`,
+or `diff -r dist <this role>/files/ghost-platform/services/export-bundler/dist`. At the pinned commit the build emits
+45 files directly in `dist/` and 4 in `dist/containerExport/`. The unit-test counts recorded for the previous pin do
+not carry over, and the tests were not rerun for this pin.
 
 Notes a reviewer needs:
 
@@ -156,13 +158,13 @@ Notes a reviewer needs:
   holds no absolute path, and the files import only `node:` modules, so nothing is installed on the host. It is not
   proven on another operating system or toolchain, so the check that matters is the pin: the files in this role are
   what the pins say, whoever built them.
-- **Provenance of the bump to `664ef25f`** (the commit of ghost-platform `main` that last changed the bundler: later
-  commits on `main` touch no build input, and `git log origin/main -- services/export-bundler` ends there). There is
-  no signed release or attestation for the bundler, unlike the broker, so the evidence is a rebuild plus the pins: a
-  clean detached worktree of that commit, a frozen-lockfile install with `--ignore-scripts`, two builds one after the
-  other that gave identical `shasum -a 256` lists, and `diff -r` between that `dist` and this role's copy empty. The
-  typecheck is clean and `vitest run` passed (672 passed, 62 skipped as Linux-only). Anyone can repeat it with the
-  commands above and compare with the table in `defaults/main.yml`.
+- **Provenance of the bump to `36862c8e`.** There is no signed release or attestation for the bundler, unlike the
+  broker, so the evidence is a rebuild plus the pins. For this bump the toolchain was TypeScript 5.9.3 from the local
+  workstation environment, with the base tsconfig it extends; no package was installed. The same toolchain first
+  rebuilt the previous pinned commit, and that gave 28 of 28 files byte-identical to the vendored copies, so the
+  method was checked before the new commit was built. The new commit's build then gave 45 files in `dist/` and 4 in
+  `dist/containerExport/`. Anyone can repeat it with the commands above and compare with the table in
+  `defaults/main.yml`.
 - Nothing rebuilds the files in CI. The control on a bump is the pins, the review class for
   `ansible/roles/*/files/ghost-platform/**`, and the owner's merge. A CI job that reproduces `dist` from the pinned commit would close this; it needs a
   GitHub Packages login for `@branchleft/tsconfig` and is filed as its own piece of work.

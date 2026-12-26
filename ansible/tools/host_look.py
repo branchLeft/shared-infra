@@ -423,6 +423,33 @@ EXPORT_DIGEST_FIELDS: Final[Mapping[str, str]] = {
     "/root/export-bundler/dist/supportAccountProbe.js": "export_bundler_support_account_probe",
     "/root/export-bundler/dist/supportGrant.js": "export_bundler_support_grant",
     "/root/export-bundler/dist/tenantConfig.js": "export_bundler_tenant_config",
+    "/root/export-bundler/dist/demoOrigin.js": "export_bundler_demo_origin",
+    "/root/export-bundler/dist/promotionUpload.js": "export_bundler_promotion_upload",
+    "/root/export-bundler/dist/siteImportArgs.js": "export_bundler_site_import_args",
+    "/root/export-bundler/dist/siteImportCleanup.js": "export_bundler_site_import_cleanup",
+    "/root/export-bundler/dist/siteImportCli.js": "export_bundler_site_import_cli",
+    "/root/export-bundler/dist/siteImportDatabase.js": "export_bundler_site_import_database",
+    "/root/export-bundler/dist/siteImportFiles.js": "export_bundler_site_import_files",
+    "/root/export-bundler/dist/siteImportGuard.js": "export_bundler_site_import_guard",
+    "/root/export-bundler/dist/siteImportHttp.js": "export_bundler_site_import_http",
+    "/root/export-bundler/dist/siteImportMain.js": "export_bundler_site_import_main",
+    "/root/export-bundler/dist/siteImportMarker.js": "export_bundler_site_import_marker",
+    "/root/export-bundler/dist/siteImportMembers.js": "export_bundler_site_import_members",
+    "/root/export-bundler/dist/siteImportReset.js": "export_bundler_site_import_reset",
+    "/root/export-bundler/dist/siteImportRows.js": "export_bundler_site_import_rows",
+    "/root/export-bundler/dist/siteImportRunner.js": "export_bundler_site_import_runner",
+    "/root/export-bundler/dist/siteImportSpool.js": "export_bundler_site_import_spool",
+    "/root/export-bundler/dist/siteImportState.js": "export_bundler_site_import_state",
+    "/root/export-bundler/dist/containerExport/approval.js": (
+        "export_bundler_container_export_approval"
+    ),
+    "/root/export-bundler/dist/containerExport/approvedExport.js": (
+        "export_bundler_container_export_approved_export"
+    ),
+    "/root/export-bundler/dist/containerExport/client.js": "export_bundler_container_export_client",
+    "/root/export-bundler/dist/containerExport/program.js": (
+        "export_bundler_container_export_program"
+    ),
 }
 EXPORT_DIGEST_PATHS: Final[tuple[str, ...]] = tuple(EXPORT_DIGEST_FIELDS)
 # The one file the role ships that is not digested: its name trips `SECRET_FILE_NAME` (`token`), and
@@ -502,10 +529,11 @@ DIGEST_DIRECTORIES: Final[frozenset[str]] = frozenset(
         "/opt/branchleft/monitoring/alertmanager",
         "/opt/branchleft/monitoring/prometheus",
         "/usr/local/lib/branchleft",
-        # The export_bundler role's two fixed directories (`EXPORT_DIGEST_FIELDS`). Not a tree: the
+        # The export_bundler role's fixed directories (`EXPORT_DIGEST_FIELDS`). Not a tree: the
         # state directory next to them, and any other path under /root, stay refused.
         "/root/export-bundler",
         "/root/export-bundler/dist",
+        "/root/export-bundler/dist/containerExport",
     }
 )
 SECRET_FILE_NAME: Final = re.compile(
