@@ -85,11 +85,8 @@
     tenant_onboarding_hop_uids: ['{{ tenant_onboarding_uid | string }}']
   no_log: true
 
-- name: Read the verdict_hop role's defaults (a sibling role, read by path: include_role cannot find it)
-  ansible.builtin.include_vars:
-    file: '{{ role_path }}/../verdict_hop/defaults/main.yml'
-
-- name: Read the verdict_hop role's vars
+# The defaults file is not read here: include_vars outranks the task vars, so it would empty the UIDs.
+- name: Read the sibling verdict_hop role vars by path
   ansible.builtin.include_vars:
     file: '{{ role_path }}/../verdict_hop/vars/main.yml'
 

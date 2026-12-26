@@ -23,11 +23,11 @@
          if tenant_onboarding_hop_program.stat.exists else [] }}
   no_log: true
 
-- name: Read the verdict_hop role's defaults (a sibling role, read by path: include_role cannot find it)
+# The defaults file is not read here: include_vars outranks the task vars below, so it would
+# empty the UIDs. The imported tasks default the UID list to [] themselves.
+- name: Read the sibling verdict_hop role vars by path
   ansible.builtin.include_vars:
-    file: '{{ role_path }}/../verdict_hop/defaults/main.yml'
-
-- name: Read the verdict_hop role's vars
+    file: '{{ role_path }}/../verdict_hop/vars/main.yml'
   ansible.builtin.include_vars:
     file: '{{ role_path }}/../verdict_hop/vars/main.yml'
 
