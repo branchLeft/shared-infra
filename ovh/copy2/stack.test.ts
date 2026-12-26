@@ -209,11 +209,11 @@ describe('buildStack, an accepted configuration', () => {
     expect(bucket('zz-probe-a')).toMatchObject({
       region: 'UK',
       versioning: { status: 'ENABLED' },
-      objectLock: { mode: 'GOVERNANCE', retentionDays: 1 },
+      objectLock: { status: 'enabled', mode: 'GOVERNANCE', retentionDays: 1 },
     });
     expect(bucket('zz-probe-b')?.objectLock).toBeUndefined();
     expect(bucket('zz-probe-c')).toMatchObject({
-      objectLock: { mode: 'COMPLIANCE', retentionDays: 1 },
+      objectLock: { status: 'enabled', mode: 'COMPLIANCE', retentionDays: 1 },
     });
   });
 
