@@ -252,6 +252,11 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
   ring_controller_hold_records_unreadable:
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
+  // The mail collector's two state gauges: a textfile the mail_collector Ansible role writes on ops1 on every apply.
+  mail_collector_left_running_on_older_value:
+    'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
+  mail_collector_held_off:
+    'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
   // See metricCrosscheck.comments.md, block 11.
   branchleft_storage_gateway_up:
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
@@ -298,6 +303,11 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     "the binlog_pull Ansible role's program (branchleft_binlog_pull.py pull), a textfile gauge on ops1",
   binlog_pull_unshipped_logs:
     "the binlog_pull Ansible role's program (branchleft_binlog_pull.py pull), a textfile gauge on ops1",
+  // The sealed-value refusal gauge: the host_age_identity Ansible role writes one line per listed value
+  // (templates/sealed-values.prom.j2) to the exporter's textfile folder on each host that holds sealed
+  // values. The writer is a role template, not a Python collector under this root, so nothing here can scan it.
+  branchleft_sealed_value_refused:
+    'the host_age_identity Ansible role (templates/sealed-values.prom.j2), a textfile gauge on each host that holds sealed values',
   // See metricCrosscheck.comments.md, block 14.
   ghost_release_watcher_last_success_timestamp_seconds:
     'the release watcher, services/release-watcher in branchLeft/ghost-platform, scraped by the release_watcher job from the state/release-watcher branch (no source under this root to check against)',

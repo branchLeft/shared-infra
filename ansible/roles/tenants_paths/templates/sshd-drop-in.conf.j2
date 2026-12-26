@@ -1,0 +1,19 @@
+# Written by the tenants_paths role. The account may hold a key-authenticated forward to the ports of
+# this host's rows, and run no command.
+Match User {{ tenants_paths_user }}
+    AuthorizedKeysFile {{ tenants_paths_authorized_keys_file }}
+    AuthenticationMethods publickey
+    AllowTcpForwarding local
+    PermitOpen {% for row in tenants_paths_far_rows %}{{ row.address }}:{{ row.port }}{% if not loop.last %} {% endif %}{% endfor %}
+
+    PermitListen none
+    GatewayPorts no
+    AllowAgentForwarding no
+    AllowStreamLocalForwarding no
+    X11Forwarding no
+    PermitTTY no
+    PermitTunnel no
+    PermitUserRC no
+    ForceCommand {{ tenants_paths_nologin }}
+# Ends the Match block, so the lines after this drop-in are not read as part of it.
+Match all

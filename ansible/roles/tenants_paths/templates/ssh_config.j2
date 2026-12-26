@@ -1,0 +1,45 @@
+# Written by the tenants_paths role on ops1, one file per enabled row. Read with -F by the unit's ssh and
+# by the ssh it starts for the jump hop. The key is named by its credential path, which systemd makes
+# for the unit; no secret is in this file. The jump hop says nothing: a refused login prints the account's
+# name, which must not reach the journal. The target's ssh still reports that the hop closed.
+Host tenants-jump
+  LogLevel QUIET
+  HostName {{ jump_address }}
+  User {{ jump_user }}
+  IdentityFile {{ identity_file }}
+  IdentitiesOnly yes
+  IdentityAgent none
+  BatchMode yes
+  StrictHostKeyChecking yes
+  UpdateHostKeys no
+  UserKnownHostsFile {{ known_hosts_file }}
+  GlobalKnownHostsFile /dev/null
+  CanonicalizeHostname no
+  ForwardAgent no
+  ForwardX11 no
+  PermitLocalCommand no
+  ControlMaster no
+  ControlPath none
+Host tenants-target
+  HostName {{ row_address }}
+  User {{ target_user }}
+  ProxyJump tenants-jump
+  IdentityFile {{ identity_file }}
+  IdentitiesOnly yes
+  IdentityAgent none
+  BatchMode yes
+  StrictHostKeyChecking yes
+  UpdateHostKeys no
+  UserKnownHostsFile {{ known_hosts_file }}
+  GlobalKnownHostsFile /dev/null
+  CanonicalizeHostname no
+  ForwardAgent no
+  ForwardX11 no
+  PermitLocalCommand no
+  ControlMaster no
+  ControlPath none
+  LocalForward {{ row_listen }}:{{ row_port }} {{ row_address }}:{{ row_port }}
+  ExitOnForwardFailure yes
+  ConnectTimeout 15
+  ServerAliveInterval 10
+  ServerAliveCountMax 3

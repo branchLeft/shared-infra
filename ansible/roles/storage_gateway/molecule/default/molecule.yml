@@ -77,6 +77,10 @@ provisioner:
         scenario_private_address: 10.20.1.202
         scenario_client_address: 10.20.1.201
         scenario_other_address: 10.20.1.99
+        # The operations host, the one source the admin port admits (HOST_IPS.ops1), and a stand-in.
+        scenario_admin_address: 10.20.1.50
+        scenario_admin_keys_file: /etc/branchleft/storage-gateway-keys/admin-callers.json
+        scenario_admin_digest_file: /etc/branchleft/storage-gateway-keys/admin-callers.json.sha256
         # The five files the owner places, as the role's fixed paths. Their content is made-up text.
         scenario_master_file: /etc/branchleft/storage-gateway-keys/master-secret
         scenario_key_id_file: /etc/branchleft/storage-gateway-keys/upstream-key-id

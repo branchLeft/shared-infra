@@ -441,8 +441,13 @@ its host side in place; it does not build or pull its image.
 - **Its two secrets, as copies.** The worker runs as its own uid, which can read neither original:
   the database login address (`/etc/branchleft/control-plane/provisioner-database-url`, made by the
   `control_plane_db` role as `root:root 0600` and, by that role's control C27, never mounted into a
-  container) and the owner-copy mail login (`/etc/branchleft/control-plane/portal-support/smtp-password`,
-  `root:1000 0440`). The role copies each, on the host (`remote_src`, `no_log`, no diff), to
+  container) and the mail collector's login (`/etc/branchleft/sealed/collector-smtp-password`,
+  `root:root 0600`, opened by the `host_age_identity` role earlier in the same play). The worker signs in as
+  `collector@trypublicpress.co.uk` and sends as `hello@trypublicpress.co.uk`, the only name a reader sees.
+  An image whose program refuses a sender that differs from its login does not start with these
+  settings, so the newer image reaches the host before the worker is switched on. A changed or closed
+  login stops the trial mail and the collector's mail together.
+  The portal's own mail password file is not read or written for the worker. The role copies each, on the host (`remote_src`, `no_log`, no diff), to
   `/etc/branchleft/demo-lifecycle/database-url` and `smtp-password`, owned by `demo-lifecycle` at
   mode `0400`, group `root`, in a directory that is `root:root 0700`, so only root can enter it. The copy is made only while the
   original exists and holds a value, and again whenever the original's content changes; owner, group

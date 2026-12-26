@@ -507,7 +507,8 @@ class DrainListTests(unittest.TestCase):
         self.assertEqual(self.scratch.files(), [])
 
     def test_an_entry_that_states_parent_or_mail_is_refused(self) -> None:
-        for extra in ({"parent": PARENT}, {"mail": {}}):
+        refused: tuple[dict[str, object], ...] = ({"parent": PARENT}, {"mail": {}})
+        for extra in refused:
             with self.subTest(extra=sorted(extra)):
                 self.assertTrue(self.scratch.run([{**APP, **extra}]).failed)
                 self.assertEqual(self.scratch.files(), [])
@@ -594,9 +595,8 @@ class InterfaceTests(unittest.TestCase):
             "dict[str, object]",
             YAML(typ="safe").load((ROLE / "vars" / "main.yml").read_text("utf-8")),
         )
-        self.assertEqual(
-            sorted(suboptions), sorted([*constants["mail_collector_host_keys"], "identity"])
-        )
+        host_keys = cast("list[str]", constants["mail_collector_host_keys"])
+        self.assertEqual(sorted(suboptions), sorted([*host_keys, "identity"]))
         self.assertEqual(sorted(suboptions), ["app_host_ip", "identity", "kind", "slug"])
         for name, option in suboptions.items():
             with self.subTest(name=name):

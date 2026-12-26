@@ -45,9 +45,11 @@ from check_enrolment import (
     SPOOL_JUMP_HOSTS,
     SPOOL_JUMP_VARS,
     SPOOL_OPS1_KEYS,
+    STORAGE_GATEWAY_REPLACE_KEY,
     _AnyTagLoader,
     _construct_any_tag,
     _load,
+    _owner_key_problems,
     check,
 )
 
@@ -1743,6 +1745,8 @@ class Sabotage(unittest.TestCase):
                     "control_plane_db_identity_hostnames",
                     "broker_tunnel_client_demo1_address",
                     "broker_tunnel_client_demo1_host_key",
+                    "tenants_paths_enabled",
+                    "tenants_paths_micros1_host_key",
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
                     CONTROL_PLANE_PROVISIONING_KEY,
                     DEMO_LIFECYCLE_BROKER_URL_KEY,
@@ -1974,6 +1978,7 @@ class Sabotage(unittest.TestCase):
                 | SPOOL_OPS1_KEYS
                 | MAIL_COLLECTOR_KEYS,
                 **{host: HOST_AGE_IDENTITY_KEYS for host in ("app1", "db1", "edge1")},
+                "micros1": HOST_AGE_IDENTITY_KEYS | frozenset((STORAGE_GATEWAY_REPLACE_KEY,)),
                 "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
                 "appt1": SPOOL_APPT1_KEYS,
             },
@@ -2364,6 +2369,20 @@ class Sabotage(unittest.TestCase):
         self._set_health_hosts("health_collector_host_hosts: app-t1\n")
         self._assert_one("R10 owner_vars/ops1.yml: health_collector_host_hosts must be a list")
 
+    def test_r10_the_tenants_paths_switch_must_be_a_list_of_text(self) -> None:
+        self.assertEqual(check(self.root), [])
+        for value in ("tenants-gateway", "[7]", "true"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "tenants_paths_enabled: []\n",
+                    f"tenants_paths_enabled: {value}\n",
+                )
+                self._assert_one(
+                    "R10 owner_vars/ops1.yml: tenants_paths_enabled must be a list of text entries"
+                )
+
     def test_r10_the_health_collector_hosts_are_ops1s_alone(self) -> None:
         for host in ("edge1", "edget"):
             with self.subTest(host=host):
@@ -2436,6 +2455,39 @@ class Sabotage(unittest.TestCase):
             self.assertEqual(HOST_AGE_IDENTITY_KEYS & keys, wanted, host)
         self._append("edget", "host_age_identity_sealed: []\n")
         self._assert_one("R10 owner_vars/edget.yml: must hold")
+
+    # The storage gateway's replace switch is micros1's alone, and a bool. micros1's owner_vars file
+    # comes in a later change than this rule, so the rule is read from the table and the checker.
+    def test_r10_the_storage_replace_key_is_micros1s_alone(self) -> None:
+        for host, keys in OWNER_VARS_KEYS.items():
+            with self.subTest(host=host):
+                self.assertEqual(STORAGE_GATEWAY_REPLACE_KEY in keys, host == "micros1")
+                optional = OPTIONAL_OWNER_KEYS.get(host, frozenset())
+                self.assertEqual(STORAGE_GATEWAY_REPLACE_KEY in optional, host == "micros1")
+
+    def test_r10_the_storage_replace_key_is_refused_on_any_other_host(self) -> None:
+        # Each host with an owner_vars file in the tree: a host without one cannot be appended to.
+        for host in ("ops1", "edge1", "demo1", "appt1", "edget"):
+            with self.subTest(host=host):
+                self._reset()
+                self._append(host, f"{STORAGE_GATEWAY_REPLACE_KEY}: true\n")
+                self._assert_one(f"R10 owner_vars/{host}.yml: must hold exactly")
+
+    def test_r10_the_storage_replace_key_must_be_a_bool(self) -> None:
+        problem = [f"{STORAGE_GATEWAY_REPLACE_KEY} must be a bool"]
+        for value in ("true", 1, None):
+            with self.subTest(value=value):
+                doc: dict[str, object] = {STORAGE_GATEWAY_REPLACE_KEY: value}
+                self.assertIn(problem[0], _owner_key_problems(doc))
+        self.assertNotIn(problem[0], _owner_key_problems({STORAGE_GATEWAY_REPLACE_KEY: True}))
+        self.assertNotIn(problem[0], _owner_key_problems({STORAGE_GATEWAY_REPLACE_KEY: False}))
+
+    def test_r10_micros1_lists_the_age_identity_role(self) -> None:
+        self.assertIn("micros1", HOST_AGE_IDENTITY_HOSTS)
+        roles_file = ROOT / "ansible" / "checks" / "host_roles" / "micros1.yml"
+        roles = yaml.safe_load(roles_file.read_text(encoding="utf-8"))
+        self.assertIn("host_age_identity", roles)
+        self.assertEqual(check(self.root), [])
 
     def test_r10_the_age_identity_hosts_are_the_hosts_that_list_the_role(self) -> None:
         for host, old, new, problem in (

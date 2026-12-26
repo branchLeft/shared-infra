@@ -896,11 +896,16 @@ script, style sheet, font, image or frame, from the edge or anywhere else. Styli
 `respond` body and a CSS rule is written in braces. It is served `no-store` (a ban is
 temporary) and `noindex`.
 
-**The words are the owner's.** The page ships with the ALL_CAPS placeholders in
-`BLOCKED_PAGE_PLACEHOLDERS` (title, heading, explanation, next steps, contact, and the label
-before the time). To set the copy, replace each placeholder in `BLOCKED_PAGE_HTML`, run
-`pnpm run render`, and change the placeholder expectations in `blockedPage.test.ts` in the
-same pull request. The copy must not carry the address, the ban reason or any internal name.
+**The words are the owner's.** The page carries the owner's approved wording in
+`BLOCKED_PAGE_HTML`. To change it, edit that text, run `pnpm run render`, and change the
+expectations in `blockedPage.test.ts` in the same pull request. The copy must not carry the
+address, the ban reason or any internal name.
+
+**Our pages.** The refusal page and the answer for a name with no site
+(`edge-t/noSitePage.ts`) share one look and one content policy, in `edge/ourPages.ts`: the
+inline styles of the body and heading, the policy, and the four headers (type, `no-store`,
+`noindex`, policy). Each page's answer sits in its own `handle`, so a header set for it never
+reaches a response of a tenant's site. The no-site answer keeps `503`; the refusal keeps `403`.
 
 **What proves it.** `blockedPage.test.ts` checks the rendered text of every block kind, that
 the page names no hostname, upstream or address of the estate and loads nothing, then loads

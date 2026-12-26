@@ -1,0 +1,254 @@
+---
+# --- What is there before any change.
+- name: Look at the authority's directory
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_tls_ca_dir }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_tls_ca_dir_stat
+
+- name: Look at the authority's key
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_tls_ca_key_file }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_tls_ca_key_stat
+  no_log: true
+  diff: false
+
+- name: Look at the authority's certificate
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_tls_ca_cert_file }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_tls_ca_cert_stat
+
+- name: Look at the server's key
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_tls_key_file }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_tls_server_key_stat
+  no_log: true
+  diff: false
+
+- name: Look at the server's certificate
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_tls_cert_file }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_tls_server_cert_stat
+
+# The keys directory is root's, so the service account cannot put a link where root writes. A link
+# that is there all the same stops the run before anything is written.
+- name: Refuse a link where the server pair goes
+  ansible.builtin.assert:
+    that:
+      - not (storage_gateway_tls_server_key_stat.stat.islnk | default(false))
+      - not (storage_gateway_tls_server_cert_stat.stat.islnk | default(false))
+    fail_msg: The server key or certificate is a link. The gateway refuses it, and nothing is written.
+    quiet: true
+
+# The role's pair is told from a pair placed by hand by who issued the certificate. One that cannot
+# be read, or that another authority issued, was placed by hand and is never touched.
+- name: Read who issued the server's certificate
+  community.crypto.x509_certificate_info:
+    path: '{{ storage_gateway_tls_cert_file }}'
+  register: storage_gateway_tls_server_found
+  failed_when: false
+  when: storage_gateway_tls_server_cert_stat.stat.exists
+
+- name: Note whether this role makes the authority and the server pair
+  ansible.builtin.set_fact:
+    storage_gateway_tls_own: >-
+      {{ (storage_gateway_tls_server_found.get('issuer', {}).get('commonName', '')
+      == storage_gateway_tls_ca_common_name)
+      if storage_gateway_tls_server_cert_stat.stat.exists
+      else (storage_gateway_tls_ca_key_stat.stat.exists
+      or not storage_gateway_tls_server_key_stat.stat.exists) }}
+
+- name: Refuse an authority certificate whose key is gone
+  ansible.builtin.assert:
+    that: >-
+      storage_gateway_tls_ca_key_stat.stat.exists or not storage_gateway_tls_ca_cert_stat.stat.exists
+    fail_msg: >-
+      storage_gateway[ca-key-lost]: {{ storage_gateway_tls_ca_cert_file }} is there and its key is not,
+      so no certificate can be issued or renewed. Remove ca.crt, tls.key and tls.crt, run the delivery
+      again, and give the clients the new ca.crt. Nothing was changed.
+    quiet: true
+  when: storage_gateway_tls_own | bool
+
+# --- The authority. Its directory is root's and closed to all others.
+- name: Make the certificate authority's directory, closed to everyone but root
+  ansible.builtin.file:
+    path: '{{ storage_gateway_tls_ca_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  when: storage_gateway_tls_own | bool
+
+# Check mode on a host without the directory has nothing to write the key into, so the key tasks are
+# skipped there with this stated reason (ANS-10). A real run always has the directory.
+- name: Note whether the authority's directory can be written in this run
+  ansible.builtin.set_fact:
+    storage_gateway_tls_dir_ready: '{{ storage_gateway_tls_ca_dir_stat.stat.isdir | default(false) or not ansible_check_mode }}'
+
+- name: Make the certificate authority's private key, once
+  community.crypto.openssl_privatekey:
+    path: '{{ storage_gateway_tls_ca_key_file }}'
+    type: ECC
+    curve: secp256r1
+    owner: root
+    group: root
+    mode: '0400'
+    regenerate: never
+  no_log: true
+  diff: false
+  when:
+    - storage_gateway_tls_own | bool
+    - storage_gateway_tls_dir_ready | bool
+    - not storage_gateway_tls_ca_key_stat.stat.exists
+
+- name: Look at the authority's key after this run
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_tls_ca_key_file }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: storage_gateway_tls_ca_key_after
+  no_log: true
+  diff: false
+  when: storage_gateway_tls_own | bool
+
+- name: Read how long the authority's certificate has left
+  community.crypto.x509_certificate_info:
+    path: '{{ storage_gateway_tls_ca_cert_file }}'
+    valid_at:
+      horizon: '+{{ storage_gateway_tls_ca_renew_days }}d'
+  register: storage_gateway_tls_ca_info
+  when:
+    - storage_gateway_tls_own | bool
+    - storage_gateway_tls_ca_cert_stat.stat.exists
+
+# The authority's certificate is issued when it is absent, and again from the same key when under 365
+# days are left. The same key means a certificate it signed still verifies, under the old and the new.
+- name: Note whether the authority's certificate is due
+  ansible.builtin.set_fact:
+    storage_gateway_tls_ca_due: >-
+      {{ not storage_gateway_tls_ca_cert_stat.stat.exists
+      or not storage_gateway_tls_ca_info.valid_at.horizon }}
+  when: storage_gateway_tls_own | bool
+
+# The request is in memory and is used at once, so it is marked unchanged. It is made on every run,
+# due or not, so that an authority already there can be held to it.
+- name: Make the certificate authority's request in memory
+  community.crypto.openssl_csr_pipe:
+    privatekey_path: '{{ storage_gateway_tls_ca_key_file }}'
+    subject:
+      commonName: '{{ storage_gateway_tls_ca_common_name }}'
+    key_usage:
+      - keyCertSign
+    key_usage_critical: true
+    basic_constraints:
+      - 'CA:TRUE'
+      - 'pathlen:0'
+    basic_constraints_critical: true
+    # Clients add this authority to the public ones, so it vouches for the gateway's addresses and
+    # for nothing else: its key cannot stand in for any other host a client calls. An entry limits
+    # only names of its own kind, so one DNS name that nothing has is permitted to shut out all others.
+    name_constraints_permitted:
+      - 'IP:{{ storage_gateway_private_address }}/32'
+      - 'IP:127.0.3.202/32'
+      - 'DNS:storage-gateway-ca.invalid'
+    # A client matches the common name of a certificate that names no host, wildcard and closing dot
+    # included, and no DNS entry reaches those. The empty directory name takes in every subject, so
+    # nothing under this authority may have one; the server certificate names itself by address.
+    name_constraints_excluded:
+      - 'dirName:'
+    name_constraints_critical: true
+    use_common_name_for_san: false
+  register: storage_gateway_tls_ca_csr
+  changed_when: false
+  no_log: true
+  diff: false
+  when:
+    - storage_gateway_tls_own | bool
+    - storage_gateway_tls_ca_key_after.stat.exists | default(false)
+
+# An authority made before a change of address, or of this role's constraint, would sign a
+# certificate the clients refuse, or go on vouching for more than it should. The run stops instead
+# of replacing it, because a client keeps the ca.crt it was given until someone gives it a new one.
+- name: Read what the authority's request asks for
+  community.crypto.openssl_csr_info:
+    content: '{{ storage_gateway_tls_ca_csr.csr }}'
+  register: storage_gateway_tls_ca_asked
+  when:
+    - storage_gateway_tls_own | bool
+    - storage_gateway_tls_ca_key_after.stat.exists | default(false)
+    - storage_gateway_tls_ca_cert_stat.stat.exists
+
+- name: Refuse an authority that does not carry the name constraint asked for now
+  ansible.builtin.assert:
+    that:
+      - >-
+        storage_gateway_tls_ca_info.extensions_by_oid.get('2.5.29.30', {})
+        == storage_gateway_tls_ca_asked.extensions_by_oid['2.5.29.30']
+    fail_msg: >-
+      storage_gateway[ca-constraint]: {{ storage_gateway_tls_ca_cert_file }} does not carry the name
+      constraint this run asks for. The host's private address has changed, or the authority is older
+      than the constraint. Remove ca.crt and tls.crt, run the delivery again, give the clients the new
+      ca.crt and restart each one. The authority, the server pair and the gateway are unchanged.
+    quiet: true
+  when:
+    - storage_gateway_tls_own | bool
+    - storage_gateway_tls_ca_key_after.stat.exists | default(false)
+    - storage_gateway_tls_ca_cert_stat.stat.exists
+
+- name: Issue the certificate authority's self-signed certificate
+  community.crypto.x509_certificate:
+    path: '{{ storage_gateway_tls_ca_cert_file }}'
+    provider: selfsigned
+    csr_content: '{{ storage_gateway_tls_ca_csr.csr }}'
+    privatekey_path: '{{ storage_gateway_tls_ca_key_file }}'
+    selfsigned_not_before: '-1d'
+    selfsigned_not_after: '+{{ storage_gateway_tls_ca_validity_days }}d'
+    owner: root
+    group: root
+    mode: '0444'
+    force: true
+  no_log: true
+  diff: false
+  when:
+    - storage_gateway_tls_own | bool
+    - storage_gateway_tls_ca_key_after.stat.exists | default(false)
+    - storage_gateway_tls_ca_due | bool
+
+# --- The server pair. The key is the account's, closed to everyone else, and never regenerated.
+- name: Make the server's private key, once
+  community.crypto.openssl_privatekey:
+    path: '{{ storage_gateway_tls_key_file }}'
+    type: ECC
+    curve: secp256r1
+    owner: '{{ storage_gateway_account }}'
+    group: '{{ storage_gateway_account }}'
+    mode: '0400'
+    regenerate: never
+  no_log: true
+  diff: false
+  when:
+    - storage_gateway_tls_own | bool
+    - not storage_gateway_tls_server_key_stat.stat.exists
+
+# The first certificate is issued here, before the five files are looked at. A renewal is issued from
+# the main file, close to the handlers.
+- name: Issue the first server certificate
+  ansible.builtin.include_tasks: _tls_cert.yml
+  when:
+    - storage_gateway_tls_own | bool
+    - not storage_gateway_tls_server_cert_stat.stat.exists

@@ -25,7 +25,7 @@ delivered by the same role, `ansible/roles/edge_stack`, selected by
    front, no AppSec, which has nothing to inspect on a refused request), and one block on
    `:443`, the tenant site. Both read the routes file the host holds (see "Tenant names are
    data"); with no route the edge answers 503 for every name, redirects none and serves
-   nothing. The `:80` catch-all is what an unregistered name keeps getting, and the tenant
+   nothing but the public widget files at `/bl-assets/`, which are in its own image. The `:80` catch-all is what an unregistered name keeps getting, and the tenant
    site completes a handshake only for a name the certificate check admits.
 3. **Fewer CrowdSec files.** The Nextcloud profile and the verified-session whitelist are
    the estate's and have no tenant counterpart yet: nothing on this edge is Nextcloud, and
