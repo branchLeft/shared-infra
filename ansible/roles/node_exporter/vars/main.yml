@@ -22,6 +22,9 @@ node_exporter_hold_textfile_dir: /var/lib/branchleft/ring-controller-exporter
 # The fourth textfile directory the unit names: the tenant metrics reader's copies of each paying
 # tenant's scanner file. Made on every host; a host with no Docker reads an empty directory.
 node_exporter_tenant_metrics_textfile_dir: /var/lib/branchleft/tenant-metrics-exporter
+# The fifth textfile directory the unit names: the demo lifecycle worker's state directory, where it writes
+# its heartbeat (branchleft_demo_lifecycle.prom). control_plane owns it; this role makes it if absent, with no owner.
+node_exporter_demo_lifecycle_textfile_dir: /var/lib/branchleft/demo-lifecycle
 # The reader program and its units. The unit file names the program's path, so the two must agree.
 node_exporter_tenant_metrics_reader_bin: /usr/local/sbin/branchleft-tenant-metrics-reader
 node_exporter_tenant_metrics_reader_unit_dir: /etc/systemd/system

@@ -448,6 +448,33 @@ groups:
             systemctl status ring-controller.timer and journalctl -u ring-controller.service on ops1: the
             timer may be held off, or the sink may have stopped. The hold itself is still recorded and open.
 
+      - alert: DemoLifecycleStale
+        expr: (time() - branchleft_demo_lifecycle_last_pass_timestamp_seconds > 1800)
+        labels:
+          severity: warning
+        annotations:
+          summary: "The demo lifecycle worker has not completed a pass for thirty minutes."
+          description: >-
+            The demo lifecycle worker writes its heartbeat each time a pass completes. A heartbeat older than
+            thirty minutes means no pass has freed or provisioned demo slots: a stopped
+            worker, a demo stuck in PROVISIONING, or a heartbeat textfile node_exporter does not read.
+            Read the worker unit and its journal on the control host.
+
+      - alert: NoFreeDemoSlot
+        expr: >-
+          branchleft_demo_lifecycle_free_slots == 0
+          and on(instance, host)
+          (time() - branchleft_demo_lifecycle_last_pass_timestamp_seconds <= 1800)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Every demo slot is held and a demo may be waiting for one."
+          description: >-
+            The demo lifecycle heartbeat reports no free candidate demo slot for fifteen minutes.
+            New demos cannot be provisioned until a demo is released. Check the demo lifecycle
+            worker journal on the control host and the bound slots it reads.
+
       - alert: RingControllerHoldRecordsUnreadable
         expr: ring_controller_hold_records_unreadable > 0
         for: 10m

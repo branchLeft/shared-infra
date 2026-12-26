@@ -462,6 +462,21 @@ export function renderPrometheusConfig(
   ].join('\n')}\n`;
 }
 
+/**
+ * True once the demo lifecycle worker's heartbeat is wired to a node_exporter that reads it on a delivered
+ * host (the textfile directory in ansible/roles/node_exporter). Until then the absence clause stays off:
+ * the worker is inert until its inputs arrive, so absent() would page on a host that was never wired.
+ * Flip it in a reviewed change once the heartbeat is seen on the host, as with expectedUp.
+ */
+export const DEMO_LIFECYCLE_HEARTBEAT_EXPECTED = false;
+
+/** The DemoLifecycleStale expression: a stale heartbeat, plus absence once the heartbeat is expected. */
+export function demoLifecycleStaleExpr(): string {
+  const metric = 'branchleft_demo_lifecycle_last_pass_timestamp_seconds';
+  const stale = `(time() - ${metric} > 1800)`;
+  return DEMO_LIFECYCLE_HEARTBEAT_EXPECTED ? `${stale} or absent(${metric})` : stale;
+}
+
 export function renderAlertRules(): string {
   return renderAlertRulesWithDeadline(REPLICA_TUNNEL_DEADLINE);
 }
@@ -936,6 +951,38 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            two hours, so the open-hold and unfiled-age figures are frozen at their last values. Read',
     '            systemctl status ring-controller.timer and journalctl -u ring-controller.service on ops1: the',
     '            timer may be held off, or the sink may have stopped. The hold itself is still recorded and open.',
+    '',
+    // The demo lifecycle worker's heartbeat. A pass that has not completed for thirty minutes (its stale
+    // provisioning sweep limit) means demos are not being freed or provisioned; absence fires too once the heartbeat is expected.
+    '      - alert: DemoLifecycleStale',
+    `        expr: ${demoLifecycleStaleExpr()}`,
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The demo lifecycle worker has not completed a pass for thirty minutes."',
+    '          description: >-',
+    '            The demo lifecycle worker writes its heartbeat each time a pass completes. A heartbeat older than',
+    '            thirty minutes means no pass has freed or provisioned demo slots: a stopped',
+    '            worker, a demo stuck in PROVISIONING, or a heartbeat textfile node_exporter does not read.',
+    '            Read the worker unit and its journal on the control host.',
+    '',
+    // Every candidate demo slot is held (free count 0) while the heartbeat is fresh. The count is gated on
+    // the heartbeat's age, so a stopped worker's frozen 0 does not page here (DemoLifecycleStale covers it),
+    // and an absent gauge is silent.
+    '      - alert: NoFreeDemoSlot',
+    '        expr: >-',
+    '          branchleft_demo_lifecycle_free_slots == 0',
+    '          and on(instance, host)',
+    '          (time() - branchleft_demo_lifecycle_last_pass_timestamp_seconds <= 1800)',
+    '        for: 15m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "Every demo slot is held and a demo may be waiting for one."',
+    '          description: >-',
+    '            The demo lifecycle heartbeat reports no free candidate demo slot for fifteen minutes.',
+    '            New demos cannot be provisioned until a demo is released. Check the demo lifecycle',
+    '            worker journal on the control host and the bound slots it reads.',
     '',
     // A hold record file on ops1 that cannot be read. The hold sink counts these in the gauge; each
     // one needs its own look, so the alert is warning and waits ten minutes before it fires.
