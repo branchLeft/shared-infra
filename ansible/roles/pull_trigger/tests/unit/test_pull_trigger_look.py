@@ -437,7 +437,7 @@ class ParseTests(unittest.TestCase):
                 {
                     "issue": 6003,
                     "name": "mx1-sites-dkim",
-                    "playbook": "ansible/playbooks/mx1.yml",
+                    "playbook": MAIL_PLAY,
                     "kind": "ssh_public_key",
                     "path": "/etc/branchleft/mail-sending/sites-dkim.pub",
                 }
@@ -1504,7 +1504,8 @@ class SshPublicKeyTests(unittest.TestCase):
                 self.assertEqual("/etc/ssh/ssh_host_ed25519_key.pub", declared[0].path)
         keyed = [f for f in facts if f.kind is trigger.LookKind.SSH_PUBLIC_KEY]
         # The eight host keys, the provisioning controller's key, ops1's broker tunnel key, ops1's
-        # key for a tunnel to a private host, the spool path key of demo1, and the mail host's DKIM key.
+        # key for a tunnel to a private host, the spool path key of demo1, and the mail host's DKIM
+        # key.
         self.assertEqual(len(hosts) + 5, len(keyed))
 
 
@@ -1846,10 +1847,11 @@ class UptimeCoverageTests(UptimeFixtures):
 
 
 MAIL_DKIM_PATH = "/etc/branchleft/mail-sending/sites-dkim.pub"
+MAIL_PLAY = "ansible/playbooks/mx1.yml"
 MAIL_DKIM_FACT = {
     "issue": 6003,
     "name": "mx1-sites-dkim",
-    "playbook": "ansible/playbooks/mx1.yml",
+    "playbook": MAIL_PLAY,
     "kind": "ssh_public_key",
     "path": MAIL_DKIM_PATH,
 }
@@ -1884,22 +1886,25 @@ class MailDkimKeyTests(unittest.TestCase):
         for path in hostile:
             with self.subTest(path=path):
                 self.assertEqual(
-                    ["path-not-allowed"], refusals_of(declaration(with_fact(MAIL_DKIM_FACT, path=path)))
+                    ["path-not-allowed"],
+                    refusals_of(declaration(with_fact(MAIL_DKIM_FACT, path=path))),
                 )
 
     def test_an_ssh_rsa_key_prints_its_type_and_key_only(self) -> None:
         key = self.root / "sites-dkim"
-        subprocess.run(
+        subprocess.run(  # noqa: S603 - a fixed ssh-keygen path and fixed arguments
             [str(SSH_KEYGEN), "-q", "-t", "rsa", "-b", "2048", "-N", "", "-f", str(key)],
             check=True,
         )
         public = Path(f"{key}.pub").read_text(encoding="ascii")
         fields = public.split()
         self.assertEqual("ssh-rsa", fields[0])
-        with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(key) + ".pub"})):
+        with mock.patch.object(
+            trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(key) + ".pub"})
+        ):
             fact = with_fact(MAIL_DKIM_FACT, path=str(key) + ".pub")
             parsed = trigger.parse_look(declaration(fact), self.roots)
-            lines = self.looker().lines(parsed, MAIL_DKIM_FACT["playbook"])
+            lines = self.looker().lines(parsed, MAIL_PLAY)
         self.assertEqual(
             f"look issue=6003 name=mx1-sites-dkim kind=ssh_public_key result=ssh-rsa {fields[1]}",
             lines[0],
@@ -1908,13 +1913,13 @@ class MailDkimKeyTests(unittest.TestCase):
 
     def test_a_private_key_at_the_mail_path_prints_a_word_and_no_key_byte(self) -> None:
         pem = self.root / "private.pem"
-        subprocess.run(
-            ["openssl", "genrsa", "-out", str(pem), "2048"],
+        subprocess.run(  # noqa: S603 - a fixed openssl command with fixed arguments
+            ["openssl", "genrsa", "-out", str(pem), "2048"],  # noqa: S607 - a test host's openssl
             check=True,
             capture_output=True,
         )
         openssh = self.root / "private-openssh"
-        subprocess.run(
+        subprocess.run(  # noqa: S603 - a fixed ssh-keygen path and fixed arguments
             [str(SSH_KEYGEN), "-q", "-t", "rsa", "-b", "2048", "-N", "", "-f", str(openssh)],
             check=True,
         )
@@ -1928,7 +1933,7 @@ class MailDkimKeyTests(unittest.TestCase):
                 ):
                     fact = with_fact(MAIL_DKIM_FACT, path=str(target))
                     parsed = trigger.parse_look(declaration(fact), self.roots)
-                    lines = self.looker().lines(parsed, MAIL_DKIM_FACT["playbook"])
+                    lines = self.looker().lines(parsed, MAIL_PLAY)
                 self.assertEqual(
                     "look issue=6003 name=mx1-sites-dkim kind=ssh_public_key result=not-ssh-key",
                     lines[0],
@@ -1942,7 +1947,7 @@ class MailDkimKeyTests(unittest.TestCase):
         with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(missing)})):
             fact = with_fact(MAIL_DKIM_FACT, path=str(missing))
             parsed = trigger.parse_look(declaration(fact), self.roots)
-            lines = self.looker().lines(parsed, MAIL_DKIM_FACT["playbook"])
+            lines = self.looker().lines(parsed, MAIL_PLAY)
         self.assertEqual(
             "look issue=6003 name=mx1-sites-dkim kind=ssh_public_key result=absent", lines[0]
         )
