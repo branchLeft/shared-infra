@@ -4,11 +4,12 @@ The reconciler runs in the gated apply, with the sign-in service's token as a mo
 itself. These tests read tasks/_identity.yml and fail when the rules that keep that safe are lost:
 the token is never read, passed or printed; drift and failure skip the install of the identifiers
 and are recorded so the run ends red after the other roles; a plan runs nothing; a changed
-identifiers file restarts the portal and the console and nothing else does; and the one include sits
-where the stack is up and Nextcloud is not yet compared. The scenario `identity` proves the same by
-running the role.
+identifiers file restarts the applications that read it and nothing else does; and the one include
+sits where the stack is up and Nextcloud is not yet compared. The scenario `identity` proves the
+same by running the role.
 """
 
+import ast
 import json
 import re
 import subprocess
@@ -30,10 +31,11 @@ RUN = "Run the identity reconciler against the sign-in service on this host"
 DRIFT = "Refuse drift between the sign-in service and the committed configuration"
 FAILED = "Refuse a reconciler run that did not end clean"
 INSTALL = "Install the identifiers the stack reads"
-RESTART = "Restart the portal and the console on the identifiers, only when the file changed"
+RESTART = "Restart the applications on the identifiers, only when the file changed"
 STARTED_PORTAL = "Read the start time of the portal (read only)"
 STARTED_CONSOLE = "Read the start time of the console (read only)"
-DUE = "Decide whether the portal or the console started before the identifiers file last changed"
+STARTED_FRONTDOOR = "Read the start time of the front door (read only)"
+DUE = "Decide whether an application started before the identifiers file last changed"
 TENANTS = "Refuse identifiers that would drop a tenant the installed identifiers name"
 RECORD = "Record that the identity step did not complete, so the run ends red after the other roles"
 INCLUDE = "Run the identity reconciler"
@@ -99,6 +101,7 @@ QUIET = {
     *RECORD_WRITES,
     STARTED_PORTAL,
     STARTED_CONSOLE,
+    STARTED_FRONTDOOR,
     CHECK_FORGET,
     CHECK_LEAVE,
 }
@@ -352,7 +355,8 @@ class DriftAndFailureTests(unittest.TestCase):
         self.assertEqual([block[-2]["name"], block[-1]["name"]], [RESTART, WRITE_CLEAN])
         self.assertLess(names.index(INSTALL), names.index(STARTED_PORTAL))
         self.assertLess(names.index(STARTED_PORTAL), names.index(STARTED_CONSOLE))
-        self.assertLess(names.index(STARTED_CONSOLE), names.index(DUE))
+        self.assertLess(names.index(STARTED_CONSOLE), names.index(STARTED_FRONTDOOR))
+        self.assertLess(names.index(STARTED_FRONTDOOR), names.index(DUE))
         self.assertLess(names.index(DUE), names.index(RESTART))
         install = next(task for task in block if task["name"] == INSTALL)["ansible.builtin.copy"]
         self.assertEqual(install["owner"], "root")
@@ -637,7 +641,7 @@ class CheckInAnApplyTests(unittest.TestCase):
             for task in _flat(_tasks(IDENTITY))
             if "ansible.builtin.command" in task
         }
-        guarded = {RUN, RESTART, STARTED_PORTAL, STARTED_CONSOLE}
+        guarded = {RUN, RESTART, STARTED_PORTAL, STARTED_CONSOLE, STARTED_FRONTDOOR}
         self.assertEqual(commands, guarded | {CHECK_IMAGE, CHECK_RUN})
         # Outside the block that asks for the switch, only the check and the look for its image.
         self.assertEqual(commands - set(_block_names(APPLY_BLOCK)), {CHECK_IMAGE, CHECK_RUN})
@@ -842,11 +846,17 @@ print(json.dumps(templar.template(trust_as_template(given["expression"]))))
 
 
 def _restart_due(
-    portal: str, console: str, *, mtime: float = FILE_CHANGED_AT, rc: int = 0
+    portal: str,
+    console: str,
+    frontdoor: str | None = None,
+    *,
+    mtime: float = FILE_CHANGED_AT,
+    rc: int = 0,
 ) -> object:
     """Evaluate the decision task of the role file itself, with the same Ansible templar a run uses.
 
-    The two readings are the registers of the two read-only inspect tasks, as a run makes them.
+    The readings are the registers of the read-only inspect tasks, as a run makes them. None is a
+    front door that is held: its task is skipped, and its register has no result.
 
     Raises:
         AssertionError: the templar could not evaluate the task.
@@ -857,6 +867,10 @@ def _restart_due(
     variables: dict[str, object] = {
         "control_plane_identity_portal_started": {"rc": rc, "stdout": portal},
         "control_plane_identity_console_started": {"rc": rc, "stdout": console},
+        "control_plane_identity_frontdoor_started": (
+            {"skipped": True} if frontdoor is None else {"rc": rc, "stdout": frontdoor}
+        ),
+        "control_plane_frontdoor_held": frontdoor is None,
         "control_plane_identity_outputs_now": {"stat": {"mtime": mtime}},
         "control_plane_identity_outputs_file": "/etc/control-plane/identity-outputs.json",
     }
@@ -915,19 +929,39 @@ class RestartDecisionTests(unittest.TestCase):
     def test_a_failed_read_is_due(self) -> None:
         self.assertIs(_restart_due("", "", rc=1), True)
 
+    def test_a_front_door_that_runs_counts_like_the_other_two(self) -> None:
+        after = "2026-12-23T00:00:10.5Z"
+        # A restart that failed for the front door alone is tried again on the next run.
+        self.assertIs(_restart_due(after, after, "2026-12-23T00:00:09.2Z"), True)
+        self.assertIs(_restart_due(after, after, after), False)
+        self.assertIs(_restart_due(after, after, ""), True)
+
+    def test_a_held_front_door_is_not_read_and_never_a_reason(self) -> None:
+        self.assertEqual(
+            _by_name()[STARTED_FRONTDOOR]["when"],
+            "not control_plane_frontdoor_held | ansible.builtin.bool",
+        )
+        self.assertIs(_restart_due("2026-12-23T00:00:10.5Z", "2026-12-23T00:00:10.5Z"), False)
+
 
 class RestartTests(unittest.TestCase):
-    def test_the_restart_is_only_for_a_due_restart_and_names_the_two_containers(self) -> None:
+    def test_the_restart_is_only_for_a_due_restart_and_names_the_front_door_only_when_it_runs(
+        self,
+    ) -> None:
         restart = _by_name()[RESTART]
-        self.assertEqual(
-            _section(restart, "ansible.builtin.command")["argv"],
-            [
-                "docker",
-                "restart",
-                "{{ control_plane_portal_container }}",
-                "{{ control_plane_console_container }}",
-            ],
-        )
+        argv = str(_section(restart, "ansible.builtin.command")["argv"])
+        environment = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=False)  # noqa: S701
+        environment.filters["ansible.builtin.bool"] = bool
+        applications = ["portal", "console"]
+        for held, names in ((True, applications), (False, [*applications, "frontdoor"])):
+            with self.subTest(held=held):
+                rendered = environment.from_string(argv).render(
+                    control_plane_portal_container="portal",
+                    control_plane_console_container="console",
+                    control_plane_frontdoor_container="frontdoor",
+                    control_plane_frontdoor_held=held,
+                )
+                self.assertEqual(ast.literal_eval(rendered), ["docker", "restart", *names])
         self.assertEqual(
             restart["when"], "control_plane_identity_restart_due | ansible.builtin.bool"
         )

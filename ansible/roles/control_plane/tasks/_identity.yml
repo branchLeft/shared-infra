@@ -17,10 +17,11 @@
 #   control_plane_identity_problem and the roles after this one run; the play's last task (the host's
 #   playbook, where it ends the run) fails on that fact, so the run ends red and is seen.
 # - Identifiers that would drop a tenant the installed file names are refused, and never written.
-# - The portal and the console are restarted when either started before the identifiers file last
-#   changed, because the file is replaced by rename and a running container keeps the file it was
-#   started with. Judged from the containers' start times, not from this run's change, so a restart
-#   that failed is tried again on the next run, and the run after that restarts nothing.
+# - The portal, the console, and the front door when it runs, are restarted when any of them started
+#   before the identifiers file last changed, because the file is replaced by rename and a running
+#   container keeps the file it was started with. Judged from the containers' start times, not from
+#   this run's change, so a restart that failed is tried again on the next run, and the run after
+#   that restarts nothing.
 # - A second run of one commit changes nothing: the reconciler reports `unchanged` for every object,
 #   the identifiers are byte-equal, and the scratch directory is made and removed with no change
 #   reported (it is not state of the host).
@@ -94,7 +95,7 @@
       Refuse drift between the sign-in service and the committed configuration: drift
       Refuse a reconciler run that did not end clean: failed
       Refuse identifiers that would drop a tenant the installed identifiers name: tenants
-      Restart the portal and the console on the identifiers, only when the file changed: restart
+      Restart the applications on the identifiers, only when the file changed: restart
       Refuse a plan that finds drift or an object the reconciler would create: drift
       Refuse a plan whose identity check did not run clean: failed
     control_plane_identity_status_lines: >-
@@ -561,19 +562,36 @@
           changed_when: false
           failed_when: false
 
+        # A held front door has no container to read.
+        - name: Read the start time of the front door (read only)
+          ansible.builtin.command:
+            argv:
+              - docker
+              - inspect
+              - --format
+              - '{% raw %}{{.State.StartedAt}}{% endraw %}'
+              - '{{ control_plane_frontdoor_container }}'
+          register: control_plane_identity_frontdoor_started
+          changed_when: false
+          failed_when: false
+          when: not control_plane_frontdoor_held | ansible.builtin.bool
+
         # Each time and the file's time become the same fixed-width text, to the microsecond, so a text
         # comparison is a time comparison. A start time's fraction may be cut short (docker trims trailing
         # zeros) or be nanoseconds: it is padded with zeros and cut to six digits. A restart is due when
-        # either container started before the file last changed, or when a start time could not be read.
+        # any of them started before the file last changed, or when a start time could not be read.
         # A restart that failed on an earlier run leaves a container started before the file, so the next
         # run restarts it.
-        - name: Decide whether the portal or the console started before the identifiers file last changed
+        - name: Decide whether an application started before the identifiers file last changed
           ansible.builtin.set_fact:
             control_plane_identity_restart_due: >-
               {{ control_plane_identity_portal_started.rc != 0
                  or control_plane_identity_console_started.rc != 0
                  or control_plane_identity_portal_at < control_plane_identity_file_at
-                 or control_plane_identity_console_at < control_plane_identity_file_at }}
+                 or control_plane_identity_console_at < control_plane_identity_file_at
+                 or (not (control_plane_frontdoor_held | ansible.builtin.bool)
+                     and (control_plane_identity_frontdoor_started.rc | default(-1) != 0
+                          or control_plane_identity_frontdoor_at < control_plane_identity_file_at)) }}
           vars:
             control_plane_identity_portal_at: >-
               {{ control_plane_identity_portal_started.stdout[:19] ~ '.'
@@ -583,6 +601,11 @@
               {{ control_plane_identity_console_started.stdout[:19] ~ '.'
                  ~ ((control_plane_identity_console_started.stdout[20:-1]
                      if '.' in control_plane_identity_console_started.stdout else '') ~ '000000')[:6] }}
+            control_plane_identity_frontdoor_time: "{{ control_plane_identity_frontdoor_started.stdout | default('') }}"
+            control_plane_identity_frontdoor_at: >-
+              {{ control_plane_identity_frontdoor_time[:19] ~ '.'
+                 ~ ((control_plane_identity_frontdoor_time[20:-1]
+                     if '.' in control_plane_identity_frontdoor_time else '') ~ '000000')[:6] }}
             control_plane_identity_mtime: '{{ control_plane_identity_outputs_now.stat.mtime | default(0) }}'
             control_plane_identity_file_at: >-
               {{ '%Y-%m-%dT%H:%M:%S' | ansible.builtin.strftime(control_plane_identity_mtime | int, utc=true)
@@ -590,15 +613,14 @@
           diff: false
 
         # A handler would run at the end of the play or at the next flush of a later role, not here, and a
-        # recorded failure of the restart must be this step's. Both containers are restarted together, as
-        # before, when either is due.
-        - name: Restart the portal and the console on the identifiers, only when the file changed # noqa: no-handler
+        # recorded failure of the restart must be this step's. They are restarted together when any is due.
+        # The front door is named only when this run did not hold it: docker refuses to restart a
+        # container that is not there.
+        - name: Restart the applications on the identifiers, only when the file changed # noqa: no-handler
           ansible.builtin.command:
-            argv:
-              - docker
-              - restart
-              - '{{ control_plane_portal_container }}'
-              - '{{ control_plane_console_container }}'
+            argv: >-
+              {{ ['docker', 'restart', control_plane_portal_container, control_plane_console_container]
+                 + ([] if (control_plane_frontdoor_held | ansible.builtin.bool) else [control_plane_frontdoor_container]) }}
           changed_when: true
           when: control_plane_identity_restart_due | ansible.builtin.bool
 

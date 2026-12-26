@@ -412,6 +412,7 @@ class ControlPlaneStackTests(unittest.TestCase):
         for name, variable in (
             ("portal", "PORTAL_TRUSTED_PROXIES"),
             ("console", "CONSOLE_TRUSTED_PROXIES"),
+            ("frontdoor", "FRONTDOOR_TRUSTED_PROXIES"),
         ):
             with self.subTest(service=name):
                 self.assertEqual(str(services[name]["environment"].get(variable)), edge.group(1))
@@ -496,12 +497,11 @@ class ControlPlaneStackTests(unittest.TestCase):
             services["frontdoor"]["environment"]["FRONTDOOR_DATABASE_URL_FILE"], "/run/secrets/prospect-database-url"
         )
 
-    def test_the_front_door_is_not_rendered_until_switch_on(self):
-        """Removed until switch-on (owner ruling): zero replicas, not read from
-        FRONTDOOR_SCALE, so no interpolation file can start the front door on ops1."""
+    def test_the_front_door_is_off_unless_the_role_turns_it_on(self):
+        """The control_plane role writes FRONTDOOR_SCALE=1 only when both of the front door's inputs
+        are on the host. Without the line it runs no container, so it cannot fail the stack's start."""
         services = yaml.safe_load(compose_text())["services"]
-        self.assertEqual(services["frontdoor"]["scale"], 0)
-        self.assertNotIn("FRONTDOOR_SCALE", compose_text())
+        self.assertEqual(services["frontdoor"]["scale"], "${FRONTDOOR_SCALE:-0}")
 
     def test_the_front_door_container_probe_needs_no_route_the_pinned_image_might_lack(self):
         """Signed out, the form page answers 401, so the container probe accepts any answer under 500 and
