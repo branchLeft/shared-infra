@@ -1617,6 +1617,31 @@ class ContainerNamedPathsTest(unittest.TestCase):
             self.snapshot(returned, {}),
         )
 
+    def test_a_names_only_per_container_hosts_file_is_named_and_its_bytes_are_not_read(
+        self,
+    ) -> None:
+        def hosts(container: str, text: str) -> Path:
+            return self.tree({f"var/lib/docker/containers/{container}/hosts": text})
+
+        def walk_named(root: Path, container: str) -> dict[str, str]:
+            policy = probe.make_policy(
+                {
+                    "names_only_trees": [
+                        f"{root}/var/lib/docker/containers/edge-crowdsec-1/hosts",
+                    ]
+                }
+            )
+            return probe.walk([str(root)], policy, {container: "edge-crowdsec-1"})
+
+        control = hosts(self.ID_A, "10.20.1.210 one")
+        returned = hosts(self.ID_B, "10.20.1.211 two")
+        found_a = walk_named(control, self.ID_A)
+        found_b = walk_named(returned, self.ID_B)
+        named_a = [v for k, v in found_a.items() if k.endswith("/edge-crowdsec-1/hosts")]
+        named_b = [v for k, v in found_b.items() if k.endswith("/edge-crowdsec-1/hosts")]
+        self.assertEqual(1, len(named_a))
+        self.assertEqual(named_a, named_b)
+
 
 class SecretEnvTest(unittest.TestCase):
     """A variable the policy names as a host's own secret counts by name; every other value

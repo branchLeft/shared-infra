@@ -45,6 +45,28 @@ excludes:
 # rewrites it (the newer and older-again applies change no file here). Presence, mode and owner are
 # compared for it.
 names_only_trees:
+  # Docker writes each container's own hosts, hostname and config per container, and the directory
+  # is named by the container's random id. The compared path names the directory by the container
+  # (edge-caddy-1 and so on), so these entries are written with the names; their content differs
+  # between two equal hosts, and presence, mode and owner are still compared.
+  /var/lib/docker/containers/edge-caddy-1/config.v2.json: >-
+    Docker's record of the container's config, which holds the container's random id
+  /var/lib/docker/containers/edge-caddy-1/hostname: >-
+    the container's host name, which Docker writes from the container's random id
+  /var/lib/docker/containers/edge-caddy-1/hosts: >-
+    the container's hosts file, which Docker writes per container with its random address
+  /var/lib/docker/containers/edge-crowdsec-1/config.v2.json: >-
+    Docker's record of the container's config, which holds the container's random id
+  /var/lib/docker/containers/edge-crowdsec-1/hostname: >-
+    the container's host name, which Docker writes from the container's random id
+  /var/lib/docker/containers/edge-crowdsec-1/hosts: >-
+    the container's hosts file, which Docker writes per container with its random address
+  /var/lib/docker/containers/edge-media-cache-1/config.v2.json: >-
+    Docker's record of the container's config, which holds the container's random id
+  /var/lib/docker/containers/edge-media-cache-1/hostname: >-
+    the container's host name, which Docker writes from the container's random id
+  /var/lib/docker/containers/edge-media-cache-1/hosts: >-
+    the container's hosts file, which Docker writes per container with its random address
   /var/lib/docker/volumes/edge_caddy-data/_data/caddy/instance.uuid: >-
     the id caddy makes for each instance of itself when it starts; the content differs between two equal hosts
   /var/lib/docker/volumes/edge_caddy-data/_data/caddy/last_clean.json: >-

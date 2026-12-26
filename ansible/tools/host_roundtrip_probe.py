@@ -404,11 +404,14 @@ def walk(
                 path = os.path.join(current, name)
                 if left_out_file(path, policy):
                     continue
-                how = treatment(path, policy)
+                # The named path is the one the policy trees and the compared key use; the real
+                # path is what is read.
+                shown = compared(path, keys)
+                how = treatment(shown, policy)
                 described = describe(path, content=how == "full")
                 if described is None or (how == "dirs" and not described.startswith("dir ")):
                     continue
-                key = f"file:{compared(path, keys)}"
+                key = f"file:{shown}"
                 if key in found:
                     raise CaptureError(f"two paths are compared as {key}")
                 found[key] = described
