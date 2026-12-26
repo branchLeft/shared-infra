@@ -177,7 +177,7 @@
           - export_bundler_verify_dist.files | length == 50
           - >-
             export_bundler_verify_dist.files | map(attribute='path') | map('regex_replace', '^/root/export-bundler/', '') | sort | list
-            == (export_bundler_verify_pins | map(attribute='path') | reject('equalto', 'package.json') | list + ['dist/containerExport'] | sort | list)
+            == ((export_bundler_verify_pins | map(attribute='path') | reject('equalto', 'package.json') | list + ['dist/containerExport']) | sort | list)
         quiet: true
         fail_msg: >-
           The host's dist directory does not hold exactly the pinned files:
