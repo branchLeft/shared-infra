@@ -1,0 +1,290 @@
+# The database copy that a sign-in service version change needs, taken and proven before anything below
+# delivers the stack's files. main.yml includes this file just before the compose files are delivered, so a
+# refusal here delivers nothing and leaves the running stack as it was.
+#
+# The copy runs only when the stack is deployed, a sign-in container exists and the digest its running
+# container was created from differs from the digest the compose file about to be delivered pins. Only digests
+# are compared, as the portal's drift check does. A running image with no digest, or a pin that cannot be read,
+# counts as different: when unsure, the copy is taken. Nothing runs and nothing is reported as changed when the
+# digests agree, so a second apply of one commit changes nothing.
+#
+# The copy is the control_plane_backup role's nightly unit, started once: that keeps its umask, its time limit
+# and its failure hook, which already raises the alert for a failed copy. Its output goes to the journal, so
+# this job's log shows only the unit's exit status, the digests and the stamp of the proof. The proof is the
+# only evidence that a copy was made, so a unit that reports success without a proof newer than this run's start
+# stops the apply.
+#
+# If the nightly run is in progress when this starts, `systemctl start` either waits for that run or returns at
+# once, and the proof check decides which happened. A proof finished after this task began is still a copy taken
+# before anything here changes the stack, so it holds the database as the running version left it.
+
+# The version hold is a list of versions that must not start on the changed database: one digest per line. Each line is
+# the version that was running before a sign-in version change whose start has not yet been seen healthy. It is written
+# in tasks/main.yml immediately before the compose files are delivered, and no listed line is dropped. The one rule: refuse
+# while the list holds the pin now in the compose file. No switch lifts a hold: a list on the host was written by a change
+# nobody has rehearsed, whatever is pinned now. A marker that exists but holds no readable digest refuses every pin. A newer pin, or the same new pin again,
+# may go ahead, so a fix forward needs no restore. The list is cleared in tasks/main.yml (the new version started
+# healthy). When the new version's container never started, tasks/main.yml's rescue puts the list back as it was before
+# the run, after the earlier compose files are back on disk, or removes it when there was none (tasks/_version_undo.yml).
+- name: Look at the version hold marker before anything is delivered
+  ansible.builtin.stat:
+    path: '{{ control_plane_version_hold_marker }}'
+    get_checksum: false
+  register: control_plane_hold_marker_stat
+
+- name: Read the versions the version hold lists
+  ansible.builtin.slurp:
+    src: '{{ control_plane_version_hold_marker }}'
+  register: control_plane_hold_marker_content
+  when: control_plane_hold_marker_stat.stat.exists
+
+- name: Take the versions the version hold lists, one digest per line
+  ansible.builtin.set_fact:
+    control_plane_hold_marker_digests: >-
+      {{ (control_plane_hold_marker_content.content | default('') | ansible.builtin.b64decode).splitlines()
+         | map('trim') | select('match', '^sha256:[0-9a-f]{64}$') | list }}
+
+# The list as it was before this run, exactly, or the fact that there was none. A start this run never made, or whose
+# new version never started, puts this back (tasks/_version_undo.yml); a list that was there before stays as it was.
+- name: Keep the version list as it was before this run, so that a start never made can put it back
+  ansible.builtin.set_fact:
+    control_plane_hold_marker_before_present: '{{ control_plane_hold_marker_stat.stat.exists | default(false) | ansible.builtin.bool }}'
+    control_plane_hold_marker_before_text: "{{ control_plane_hold_marker_content.content | default('', true) | ansible.builtin.b64decode }}"
+
+- name: Refuse a sign-in version change while the version hold lists the pin
+  ansible.builtin.assert:
+    that:
+      - >-
+        (not (control_plane_hold_marker_stat.stat.exists | default(false) | ansible.builtin.bool))
+        or ((control_plane_hold_marker_digests | default([]) | length) > 0
+            and control_plane_zitadel_pinned_digest not in control_plane_hold_marker_digests)
+    quiet: true
+    fail_msg: >-
+      control_plane[version-held]: a sign-in service version change was held on this host, and the pin in the stack's
+      compose file is a version that must not start on the changed database. Nothing was delivered, and the stack still
+      runs the version it ran. The sign-in service's own log and the restore in the private runbook come first, and the private
+      runbook clears this hold; only then can the pin be set back. If the held version's container never started, the
+      private runbook clears the hold without a restore.
+
+- name: Look for the sign-in service's container of the stack
+  ansible.builtin.command:
+    argv:
+      - docker
+      - ps
+      - --all
+      - --quiet
+      - --filter
+      - 'label=com.docker.compose.project={{ control_plane_project_name }}'
+      - --filter
+      - 'label=com.docker.compose.service={{ control_plane_zitadel_service }}'
+      - --filter
+      - 'label=com.docker.compose.oneoff=False'
+  register: control_plane_zitadel_ids
+  changed_when: false
+  check_mode: false
+  when: control_plane_reads_docker | ansible.builtin.bool
+
+- name: Read the image the sign-in service's container was created from
+  ansible.builtin.command:
+    argv:
+      - docker
+      - inspect
+      - --format
+      - '{% raw %}{{.Config.Image}}{% endraw %}'
+      - '{{ control_plane_zitadel_ids.stdout_lines | first }}'
+  register: control_plane_zitadel_image
+  changed_when: false
+  check_mode: false
+  when:
+    - control_plane_reads_docker | ansible.builtin.bool
+    - control_plane_zitadel_ids.stdout_lines | length > 0
+
+# Only digests are compared. The running digest is empty when the image has none, which counts as different below.
+- name: Take the digest the running sign-in service was created from
+  ansible.builtin.set_fact:
+    control_plane_zitadel_running_digest: >-
+      {{ ((control_plane_zitadel_image.stdout | default('')) | trim)
+         | ansible.builtin.regex_search('sha256:[0-9a-f]{64}\Z') | default('', true) }}
+
+- name: Work out whether a database copy is needed before the sign-in service's version changes
+  ansible.builtin.set_fact:
+    control_plane_version_copy_needed: >-
+      {{ (control_plane_deployed | ansible.builtin.bool)
+         and ((control_plane_zitadel_ids.stdout_lines | default([])) | length > 0)
+         and (control_plane_zitadel_running_digest | length == 0
+              or control_plane_zitadel_pinned_digest | length == 0
+              or control_plane_zitadel_running_digest != control_plane_zitadel_pinned_digest) }}
+
+- name: Say in a plan that a copy will be taken and proven before the sign-in service moves
+  ansible.builtin.debug:
+    msg: >-
+      A copy will be taken and proven before the sign-in service moves from digest
+      {{ control_plane_zitadel_running_digest or 'none' }} to digest {{ control_plane_zitadel_pinned_digest or 'none' }}.
+      Nothing is copied in a plan.
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - ansible_check_mode
+
+# In a plan nothing below runs. In an apply, the unit and its program must be on the host: a host where the stack
+# is deployed but the backup role has not yet been applied is refused, because there is then no proof to be had.
+- name: Look at the backup unit and its program before the copy is started
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    get_checksum: false
+  loop:
+    - '{{ control_plane_backup_unit_file }}'
+    - '{{ control_plane_backup_program }}'
+  register: control_plane_backup_stats
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+
+- name: Refuse a sign-in version change on a host without the backup unit or its program, and deliver nothing
+  ansible.builtin.assert:
+    that:
+      - control_plane_backup_stats.results | selectattr('stat.exists') | list | length == 2
+    quiet: true
+    fail_msg: >-
+      control_plane[version-copy-missing]: the sign-in service moves from digest
+      {{ control_plane_zitadel_running_digest or 'none' }} to digest {{ control_plane_zitadel_pinned_digest or 'none' }},
+      and the copy that must be proven first cannot be taken: the backup unit or its program is not on this host.
+      Nothing was delivered, and the stack still runs the version it ran. Apply the control_plane_backup role to
+      this host first, then apply this change again.
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+
+# Two clocks read on the host, before the copy starts: the epoch for the proof's time, and the UTC form the
+# sign-in container's start time is written in, for the undo.
+- name: Read the host's clock as an epoch, before the copy is started
+  ansible.builtin.command:
+    argv:
+      - date
+      - '+%s'
+  register: control_plane_version_copy_epoch
+  changed_when: false
+  check_mode: false
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+
+- name: Read the host's clock in UTC, before the copy is started
+  ansible.builtin.command:
+    argv:
+      - date
+      - -u
+      - '+%Y-%m-%dT%H:%M:%S'
+  register: control_plane_version_copy_utc
+  changed_when: false
+  check_mode: false
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+
+# The copy: one start of the nightly unit. It is a oneshot, so the start returns when the program has finished,
+# and its exit status says whether the program passed. failed_when is off so the message below can name it.
+- name: Take and prove the database copy by starting the backup unit, and wait for it to finish
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - start
+      - '{{ control_plane_backup_unit }}'
+  register: control_plane_version_copy_run
+  changed_when: true
+  failed_when: false
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+
+# Read only when the start did not succeed, so the message can name the unit's own exit status as well.
+- name: Read the backup unit's own exit status after a start that did not succeed
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - show
+      - --property=ExecMainStatus
+      - --value
+      - '{{ control_plane_backup_unit }}'
+  register: control_plane_version_copy_status
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+    - control_plane_version_copy_run.rc | default(1) != 0
+
+- name: Stop before anything is delivered when the backup unit did not finish cleanly
+  ansible.builtin.assert:
+    that:
+      - control_plane_version_copy_run.rc == 0
+    quiet: true
+    fail_msg: >-
+      control_plane[version-copy-failed]: the copy the sign-in service's version change needs did not go through.
+      The backup unit exited {{ control_plane_version_copy_run.rc }} (its own exit status:
+      {{ control_plane_version_copy_status.stdout | default('unknown', true) | trim }}). Nothing was delivered, and the
+      stack still runs the version it ran. The program's lines are in the unit's journal on the host.
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+
+# The proof: a mark the program writes beside a copy once a restore has counted it equal to the live database.
+# Only a mark finished after this run's start counts, so an old copy cannot pass for this one.
+- name: Look for the proofs the program has written in the backup store
+  ansible.builtin.find:
+    paths: '{{ control_plane_backup_store }}'
+    patterns: '*.proven'
+    file_type: file
+    get_checksum: false
+  register: control_plane_version_copy_marks
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+    - control_plane_version_copy_run.rc == 0
+
+- name: Name the newest proof written after this run began
+  ansible.builtin.set_fact:
+    control_plane_version_copy_stamp: >-
+      {{ (control_plane_version_copy_marks.files | default([])
+          | selectattr('mtime', 'greaterthan', control_plane_version_copy_epoch.stdout | int)
+          | sort(attribute='mtime') | map(attribute='path') | map('basename')
+          | map('regex_replace', '\.proven\Z', '') | list | last | default('', true)) }}
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+    - control_plane_version_copy_run.rc == 0
+
+- name: Stop before anything is delivered when the backup unit wrote no proof after this run began
+  ansible.builtin.assert:
+    that:
+      - control_plane_version_copy_stamp | length > 0
+    quiet: true
+    fail_msg: >-
+      control_plane[version-copy-unproven]: the backup unit reported success, but it wrote no proof newer than this
+      run's start, so no copy of the databases is known to exist. Nothing was delivered, and the stack still runs the
+      version it ran.
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+
+# The version list after this change: the list, with the running version added when it is not already on it. Nothing
+# listed is dropped. The write itself is in tasks/main.yml, first in the delivery block, and never in a plan.
+- name: Work out the versions the version hold lists after this change
+  ansible.builtin.set_fact:
+    control_plane_hold_marker_additions: >-
+      {{ (control_plane_hold_marker_digests | default([]))
+         + ([control_plane_zitadel_running_digest]
+            if ((control_plane_zitadel_running_digest | default('') | length) > 0
+                and control_plane_zitadel_running_digest not in (control_plane_hold_marker_digests | default([])))
+            else []) }}
+
+# The stamp of the copy, in one line, so whoever goes back knows which copy to use. It names no value.
+- name: Show the stamp of the proven copy taken before the sign-in service's version changes
+  ansible.builtin.debug:
+    msg: >-
+      Proven copy taken before the sign-in service moved from digest {{ control_plane_zitadel_running_digest or 'none' }}
+      to digest {{ control_plane_zitadel_pinned_digest }}: {{ control_plane_version_copy_stamp }}
+      (in {{ control_plane_backup_store }}).
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode

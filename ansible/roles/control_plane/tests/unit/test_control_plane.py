@@ -243,6 +243,14 @@ DIGEST_A = "example.invalid/app@sha256:" + "a" * 64
 DIGEST_B = "example.invalid/app@sha256:" + "b" * 64
 
 
+def _regex_search(value: object, pattern: str) -> str | None:
+    """Return what ansible.builtin.regex_search returns: the match, its first group, or None."""
+    match = re.search(pattern, str(value))
+    if match is None:
+        return None
+    return match.group(1) if match.re.groups else match.group()
+
+
 def _expression_environment() -> Environment:
     """Return a Jinja environment with the three Ansible names the image conditions use."""
     environment = Environment(undefined=StrictUndefined)  # noqa: S701 (conditions, not HTML)
@@ -250,6 +258,7 @@ def _expression_environment() -> Environment:
     environment.filters["ansible.builtin.regex_replace"] = lambda value, pattern, replacement: (
         re.sub(pattern, replacement, str(value))
     )
+    environment.filters["ansible.builtin.regex_search"] = _regex_search
     environment.tests["ansible.builtin.match"] = lambda value, pattern: bool(
         re.match(pattern, str(value))
     )
@@ -1388,6 +1397,8 @@ REMOVE_NEW_OVERRIDE = (
     "Remove the compose override this run made new, where the stack reads the files put back"
 )
 CLEAR_UNIT = "Clear the stack unit's failed state and its start limit"
+PUT_BACK_VERSION_LIST = "Put the version list back as it was before this run"
+REMOVE_NEW_VERSION_LIST = "Remove the version list, which was not there before this run"
 RESTART_STACK = "Start the stack again on the kept stack files"
 DROP_KEPT_STACK = "Remove the kept stack files, now that the delivered ones are in force"
 DROP_RESTORED_STACK = "Remove the kept stack files, now that they are back"
@@ -1431,7 +1442,11 @@ class StackFilesKeptOnFailedStartTests(unittest.TestCase):
             _names(self.block.get("rescue")),
             [
                 SHOW_WRAPPER_TAIL,
+                "Hold a sign-in version change whose start may have reached the database, "
+                "and say why",
                 RESTORE_STACK,
+                PUT_BACK_VERSION_LIST,
+                REMOVE_NEW_VERSION_LIST,
                 RESTORE,
                 REMOVE_NEW_OVERRIDE,
                 CLEAR_UNIT,

@@ -1,0 +1,137 @@
+# The rescue's decision for a start that did not go through on a sign-in service version change. main.yml includes
+# this file first in the delivery block's rescue, before the undo below it.
+#
+# The undo puts the previous compose files back and starts the unit on them, which starts the previous version on
+# a database the new version may already have changed. That is done only for a version change ghost-platform's
+# rehearsal (pull request 1689) has shown the previous version survives: the switch is
+# control_plane_previous_version_proven_on_changed_database in vars/main.yml, true for the rehearsed pin alone.
+#
+# Off, the start is classified by the sign-in containers that exist after it. A container that never started in
+# this run, or no container at all (the image could not be pulled, say), leaves the database as it was, and the
+# undo below runs as it always has. A container that started in this run, or whose state cannot be read, holds the
+# change: the sign-in container is stopped by name and left down, the database stays up, and the run ends red.
+# The compose unit has no ExecStop, so `systemctl stop` would stop nothing; the container is stopped with docker.
+#
+# The copy's UTC start time (tasks/_version_copy.yml) is the line between this run's containers and earlier ones.
+# A container created by an earlier run and no longer present is not seen: that gap is named in the role README.
+
+- name: Work out whether this start is one the undo must hold, before anything is put back
+  ansible.builtin.set_fact:
+    control_plane_undo_candidate: >-
+      {{ (control_plane_version_copy_needed | default(false) | ansible.builtin.bool)
+         and (control_plane_stack_start_failed | ansible.builtin.bool)
+         and (control_plane_start_units | ansible.builtin.bool)
+         and not (control_plane_previous_version_proven_on_changed_database | ansible.builtin.bool) }}
+
+- name: Look for the sign-in service's containers of the stack, when the undo may need to hold the change
+  ansible.builtin.command:
+    argv:
+      - docker
+      - ps
+      - --all
+      - --quiet
+      - --filter
+      - 'label=com.docker.compose.project={{ control_plane_project_name }}'
+      - --filter
+      - 'label=com.docker.compose.service={{ control_plane_zitadel_service }}'
+      - --filter
+      - 'label=com.docker.compose.oneoff=False'
+  register: control_plane_undo_ids
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: control_plane_undo_candidate | ansible.builtin.bool
+
+- name: Read each sign-in container's image and the time it started
+  ansible.builtin.command:
+    argv: "{{ ['docker', 'inspect', '--format', control_plane_zitadel_inspect_format] + (control_plane_undo_ids.stdout_lines | default([])) }}"
+  register: control_plane_undo_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when:
+    - control_plane_undo_candidate | ansible.builtin.bool
+    - control_plane_undo_ids.rc | default(1) == 0
+    - control_plane_undo_ids.stdout_lines | default([]) | length > 0
+
+# One row per container: its image and its start time to the second, in the form the host's clock reads.
+# The zero time of a container that never started sorts before any copy's time.
+- name: Read the rows the containers' inspection printed
+  ansible.builtin.set_fact:
+    control_plane_undo_rows: >-
+      {{ (control_plane_undo_inspect.stdout | default('', true))
+         | ansible.builtin.regex_findall('(?m)^(\S*) (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})') }}
+
+# started: a container whose start time is at or after this run's copy began; that is the only way a container of this
+# run's version, or a rollback to the previous one, can have run on the database. unknown: a listing or an inspection
+# that did not succeed, or a row for each container missing. never: no container at all, or none that started since.
+- name: Say whether the sign-in service started in this run, has never started, or cannot be told
+  ansible.builtin.set_fact:
+    control_plane_zitadel_start_state: >-
+      {{ 'never' if not (control_plane_undo_candidate | ansible.builtin.bool)
+         else ('unknown' if ((control_plane_undo_ids.rc | default(1)) != 0
+               or ((control_plane_undo_ids.stdout_lines | default([])) | length > 0
+                   and (control_plane_undo_inspect.rc | default(1)) != 0)
+               or (control_plane_undo_rows | default([])) | length != (control_plane_undo_ids.stdout_lines | default([])) | length)
+            else ('started' if ((control_plane_undo_rows | default([])) | map('last')
+                  | select('ge', control_plane_version_copy_utc.stdout | default('')) | list | length) > 0
+                  else 'never')) }}
+
+- name: Decide whether the undo is held, which is a start that may have reached the database
+  ansible.builtin.set_fact:
+    control_plane_undo_held: >-
+      {{ (control_plane_undo_candidate | ansible.builtin.bool) and (control_plane_zitadel_start_state != 'never') }}
+
+# Held: the sign-in container is stopped by name and left down. A failed stop is said in the message below, not hidden.
+- name: Stop the sign-in service and leave it down, because the database may have been changed
+  ansible.builtin.command:
+    argv:
+      - docker
+      - stop
+      - '{{ control_plane_zitadel_container }}'
+  register: control_plane_undo_stop
+  changed_when: true
+  failed_when: false
+  when: control_plane_undo_held | ansible.builtin.bool
+
+# The copies of the replaced compose files are not put back when the change is held, so they are removed here, as
+# the undo's last task would remove them had it run. The repository holds the files themselves.
+- name: Remove the kept stack files, which are not put back while the change is held
+  ansible.builtin.file:
+    path: '{{ item.backup_file }}'
+    state: absent
+  loop: '{{ control_plane_kept_stack_copies }}'
+  loop_control:
+    label: '{{ item.dest }}'
+  when: control_plane_undo_held | ansible.builtin.bool
+
+- name: Remove the kept access rules, which are not put back while the change is held
+  ansible.builtin.file:
+    path: '{{ control_plane_hba_delivery.backup_file }}'
+    state: absent
+  when:
+    - control_plane_undo_held | ansible.builtin.bool
+    - (control_plane_hba_delivery | default({})).backup_file | default('', true) | length > 0
+
+# Decides whether the version list goes back to what it was before this run. The rescue in tasks/main.yml does the
+# putting back, after the earlier compose files are back on disk. Only a write this run made, and a new version whose
+# container is seen never to have started, qualify: the database is then unchanged. "Unknown" is not "never started".
+- name: Work out whether the version list must go back to what it was before this run
+  ansible.builtin.set_fact:
+    control_plane_hold_marker_restore: >-
+      {{ (control_plane_hold_marker_write.changed | default(false) | ansible.builtin.bool)
+         and (control_plane_undo_candidate | ansible.builtin.bool)
+         and control_plane_zitadel_start_state == 'never' }}
+
+# The message names the stamp of the copy and the way back, and no command or path. The steps are in the private runbook.
+- name: Hold the change and end the run red, with the sign-in service down and the database up
+  ansible.builtin.fail:
+    msg: >-
+      control_plane[version-start-failed]: the stack did not start on the new sign-in service version, and the
+      sign-in service is down on purpose. It was {{ 'stopped' if (control_plane_undo_stop.rc | default(1)) == 0
+      else 'not confirmed stopped: look at its container on the host' }}. The previous version was not started, because
+      the new version may already have changed the database ({{ 'the state of its container could not be read'
+      if control_plane_zitadel_start_state == 'unknown' else 'its container started in this run' }}). The database is
+      left running. The copy taken before this change is {{ control_plane_version_copy_stamp }}. The sign-in service's
+      own log decides whether a restore is needed; if one is, it is the restore in the private runbook.
+  when: control_plane_undo_held | ansible.builtin.bool

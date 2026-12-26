@@ -796,6 +796,44 @@
 - name: Make the approval-signing key and its compose override, when the switch is on
   ansible.builtin.include_tasks: _approval_signing.yml
 
+# A sign-in service version change needs a copy of the databases that is proven before anything below
+# changes the stack: the copy runs only where the stack is deployed and the digest differs, and a refusal
+# here delivers nothing (tasks/_version_copy.yml).
+- name: Take and prove a database copy before a sign-in service version change is delivered
+  ansible.builtin.include_tasks: _version_copy.yml
+
+# The version list is written immediately before the compose files are delivered, once the copy is proven, and only for
+# a version change. It is not in the delivery block: a failure after this point leaves the list in place, because the
+# new compose file may be on disk and could start at any time (tasks/_version_undo.yml may later put it back).
+- name: Make the directory the version hold lives in
+  ansible.builtin.file:
+    path: '{{ control_plane_version_hold_marker | ansible.builtin.dirname }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+    - not (control_plane_previous_version_proven_on_changed_database | ansible.builtin.bool)
+    - control_plane_version_copy_stamp | default('') | length > 0
+    - control_plane_hold_marker_additions | length > 0
+
+- name: Add the running version to the version hold, before the compose files are delivered
+  ansible.builtin.copy:
+    content: '{{ (control_plane_hold_marker_additions | join(control_plane_newline)) ~ control_plane_newline }}'
+    dest: '{{ control_plane_version_hold_marker }}'
+    owner: root
+    group: root
+    mode: '0600'
+  register: control_plane_hold_marker_write
+  when:
+    - control_plane_version_copy_needed | ansible.builtin.bool
+    - not ansible_check_mode
+    - not (control_plane_previous_version_proven_on_changed_database | ansible.builtin.bool)
+    - control_plane_version_copy_stamp | default('') | length > 0
+    - control_plane_hold_marker_additions | length > 0
+
 # The diff is not shown (ANS-16): the compose files
 # set environment variables named like passwords from other variables, and the plan's secret
 # scan would withhold the whole plan of the host over them. They hold no secret value. The
@@ -1288,6 +1326,17 @@
         - control_plane_start_units | ansible.builtin.bool
         - not ansible_check_mode
 
+    # The new version has started healthy (the wrapper exited clean and the unit is active), for whatever pin it
+    # runs: the version hold is removed. The other case that removes it is in tasks/_version_undo.yml.
+    - name: Clear the version hold once the held version has started healthy
+      ansible.builtin.file:
+        path: '{{ control_plane_version_hold_marker }}'
+        state: absent
+      when:
+        - control_plane_start_units | ansible.builtin.bool
+        - not ansible_check_mode
+        - (control_plane_wrapper_start.rc | default(1)) == 0
+
     # The database reads pg_hba.conf only when told to. The file reaches the container through
     # a directory mount, so a delivered file is visible at once, but the server still holds the
     # rules it read last. This reload makes the delivered file the rules in force, on EVERY
@@ -1344,6 +1393,12 @@
       when: control_plane_stack_start_failed | ansible.builtin.bool
       failed_when: false
 
+    # A start that did not go through on a sign-in version change may have changed the database. Such a start is
+    # held here, and the run ends red before the undo below can start the previous version on that database. Any
+    # other start falls through to the undo as it always did (tasks/_version_undo.yml).
+    - name: Hold a sign-in version change whose start may have reached the database, and say why
+      ansible.builtin.include_tasks: _version_undo.yml
+
     # First: the stack's unit reads these files, and every later step of the rescue that needs
     # the database needs the stack running on them. The loop is empty on a first deploy and on a
     # run that replaced none, and a file that was not replaced has no copy to put back.
@@ -1366,6 +1421,28 @@
         label: '{{ item.dest }}'
       diff: false
       when: control_plane_stack_start_failed | ansible.builtin.bool
+
+    # The version list goes back only now, after the earlier compose files are back on disk: a list put back first
+    # would let a restart of the new compose file start the new version on a list that no longer holds it. Only when
+    # the new version's container is seen never to have started (tasks/_version_undo.yml decides; unknown keeps it).
+    - name: Put the version list back as it was before this run
+      ansible.builtin.copy:
+        content: '{{ control_plane_hold_marker_before_text }}'
+        dest: '{{ control_plane_version_hold_marker }}'
+        owner: root
+        group: root
+        mode: '0600'
+      when:
+        - control_plane_hold_marker_restore | ansible.builtin.bool
+        - control_plane_hold_marker_before_present | ansible.builtin.bool
+
+    - name: Remove the version list, which was not there before this run
+      ansible.builtin.file:
+        path: '{{ control_plane_version_hold_marker }}'
+        state: absent
+      when:
+        - control_plane_hold_marker_restore | ansible.builtin.bool
+        - not (control_plane_hold_marker_before_present | ansible.builtin.bool)
 
     # Reached by a failed copy as well as by a failed step after it. The register holds a
     # backup only when the copy changed the rules and there were rules to keep.
@@ -1462,6 +1539,14 @@
                       else ('was accepted' if control_plane_stack_restart.rc == 0
                             else 'was refused (control_plane_stack_restart rc ' ~ control_plane_stack_restart.rc ~ '), look at the host'))
                    ~ '.') }}
+          {{ ('This run was changing the sign-in service from digest ' ~ (control_plane_zitadel_running_digest | default('', true) or 'none')
+              ~ ' to digest ' ~ (control_plane_zitadel_pinned_digest or 'none') ~ '. The new version may already have changed the database, and the '
+              ~ 'previous version was started on it again. Check that people can sign in. If they cannot, the copy taken before this change is '
+              ~ (control_plane_version_copy_stamp | default('not known', true)) ~ ', and the way back is the restore in the private runbook.')
+             if (control_plane_version_copy_needed | default(false) | ansible.builtin.bool)
+                and (control_plane_stack_start_failed | ansible.builtin.bool)
+                and (control_plane_start_units | ansible.builtin.bool)
+             else '' }}
           Read the failed task above. On a first deploy there were none to put back, and the delivered
           files stay on disk.
 
