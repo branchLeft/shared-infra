@@ -4149,3 +4149,50 @@ tests:
       - expr: ALERTS{alertname="MailCollectorHeldOff", alertstate="firing"}
         eval_time: 15m
         exp_samples: []
+
+  # DemoLifecycleStale: the demo lifecycle worker's heartbeat (branchleft_demo_lifecycle_last_pass_timestamp_seconds,
+  # written on each completed pass) older than 30 minutes fires the warning. Stuck demos and a stopped worker
+  # both show here: no pass means no slot is freed or provisioned. A heartbeat rewritten every minute is fresh:
+  # at 25 minutes it is 0 s old and does not fire. A heartbeat frozen at 0 is 1500 s old at 25 minutes (under
+  # the 1800 s limit, silent) and 2100 s old at 35 minutes: fires.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_demo_lifecycle_last_pass_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0+60x130'
+    promql_expr_test:
+      - expr: ALERTS{alertname="DemoLifecycleStale", alertstate="firing"}
+        eval_time: 25m
+        exp_samples: []
+
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_demo_lifecycle_last_pass_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0x130'
+    promql_expr_test:
+      - expr: ALERTS{alertname="DemoLifecycleStale", alertstate="firing"}
+        eval_time: 25m
+        exp_samples: []
+
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_demo_lifecycle_last_pass_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0x130'
+    promql_expr_test:
+      - expr: ALERTS{alertname="DemoLifecycleStale", alertstate="firing"}
+        eval_time: 35m
+        exp_samples:
+          - labels: 'ALERTS{alertname="DemoLifecycleStale", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1"}'
+            value: 1
+
+  # No heartbeat series at all (the textfile is never scraped, or the worker has never completed a pass):
+  # absent() fires the same warning, so a missing wire cannot pass as a healthy worker.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '1x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="DemoLifecycleStale", alertstate="firing"}
+        eval_time: 5m
+        exp_samples:
+          - labels: 'ALERTS{alertname="DemoLifecycleStale", alertstate="firing", severity="warning"}'
+            value: 1
