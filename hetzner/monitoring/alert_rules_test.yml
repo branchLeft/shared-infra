@@ -4167,8 +4167,6 @@ tests:
         exp_alerts:
           - exp_labels:
               severity: none
-              job: blackbox_mail
-              instance: mx1.branchleft.co.uk:587
             exp_annotations:
               summary: 'Heartbeat: mx1 passes its mail probe and no email notification has failed in 30 minutes.'
               description: >-
@@ -4180,6 +4178,22 @@ tests:
                 and the check goes red; the /fail ping from mailhost-deadman
                 still goes out as before. Silence here means mx1 is failing,
                 delivery is failing, or the stack has stopped dispatching.
+
+  # Not-firing case: two mail targets, one up (587) and one down (993) for the
+  # whole window. The heartbeat must stay silent while any target fails, or
+  # the mail check would go green while a mail port is down.
+  - interval: 30s
+    input_series:
+      - series: 'probe_success{job="blackbox_mail", instance="mx1.branchleft.co.uk:587"}'
+        values: '1x40'
+      - series: 'probe_success{job="blackbox_mail", instance="mx1.branchleft.co.uk:993"}'
+        values: '0x40'
+      - series: 'alertmanager_notifications_failed_total{integration="email"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MailHostHeartbeat
+        exp_alerts: []
 
   # Not-firing case: the probe fails at 15m (index 30, after the 0s from index
   # 21 on), so the heartbeat stops at once and the mail check goes red. A

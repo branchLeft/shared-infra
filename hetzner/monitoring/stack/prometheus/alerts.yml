@@ -1177,7 +1177,7 @@ groups:
             that does not depend on the path it is reporting as broken.
 
       - alert: MailHostHeartbeat
-        expr: probe_success{job="blackbox_mail"} == 1 unless on() increase(alertmanager_notifications_failed_total{integration="email"}[30m]) > 0
+        expr: min(probe_success{job="blackbox_mail"}) == 1 unless on() increase(alertmanager_notifications_failed_total{integration="email"}[30m]) > 0
         labels:
           severity: none
         annotations:
