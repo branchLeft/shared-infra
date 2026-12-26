@@ -2,7 +2,7 @@
 # Constants of the demo host, not inputs (role variables outrank caller values).
 
 # The pin: name@sha256:<64 lower-case hex>. The name is the host's own label for the loaded image.
-demo1_edge_pin_pattern: '\A[a-z][a-z0-9-]*@sha256:[0-9a-f]{64}\Z'
+demo1_edge_pin_pattern: '\A[a-z][a-z0-9./-]*@sha256:[0-9a-f]{64}\Z'
 demo1_edge_docker: /usr/bin/docker
 demo1_edge_container_name: branchleft-demo-edge
 demo1_edge_uid: 65532
@@ -16,7 +16,7 @@ demo1_edge_token_modes: ['0000', '0200', '0400', '0600', '0640']
 
 # The production candidate that demo1_build stages (judged there), and the live file that only the
 # owner's go-live step (demo_go_live.py --install) places.
-demo1_edge_candidate: /var/lib/branchleft/demo-candidates/Caddyfile
+demo1_edge_candidate: /var/lib/branchleft/demo-candidates/front-door.Caddyfile
 demo1_edge_config_dir: /etc/branchleft/demo-edge
 demo1_edge_live_caddyfile: /etc/branchleft/demo-edge/Caddyfile
 
@@ -25,10 +25,16 @@ demo1_edge_check_dir: /var/lib/branchleft/demo-edge.check
 
 # Caddy's state, owned by the edge image's user.
 demo1_edge_state_dir: /var/lib/branchleft/demo-edge
+# What the edge last started with (a copy of the live Caddyfile), so a rerun after a failed apply restarts it.
+demo1_edge_loaded_caddyfile: '{{ demo1_edge_state_dir }}/loaded.Caddyfile'
 demo1_edge_data_dir: /var/lib/branchleft/demo-edge/data
 demo1_edge_config_mount_dir: /var/lib/branchleft/demo-edge/config
 
 # The front door's pin file, which the unit reads as its EnvironmentFile (demo1_build writes it).
 demo1_edge_pin_file: /etc/branchleft/demo-edge.image.env
+# The private switch's slot list: each entry a slot number from 0 to 6 (the slot table), at most two.
+demo1_edge_slot_pattern: '\A[0-6]\Z'
+demo1_edge_private_max_slots: 2
+
 demo1_edge_unit_name: branchleft-demo-edge.service
 demo1_edge_unit_dest: /etc/systemd/system/branchleft-demo-edge.service
