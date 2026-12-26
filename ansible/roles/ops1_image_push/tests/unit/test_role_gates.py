@@ -76,6 +76,27 @@ class ProgramIsHeldToItsPin(unittest.TestCase):
         self.assertEqual(names[0], "Refuse a program with no sha256 pin")
         self.assertIn("ops1_image_push_program_sha256 is match", str(self.block[0]))
 
+    def test_no_copy_to_the_destination_precedes_the_pin_check(self) -> None:
+        names = [task.get("name") for task in self.block]
+        pin_at = names.index(PIN_CHECK)
+        for task in self.block[:pin_at]:
+            self.assertNotIn(
+                "ansible.builtin.copy", task, f"{task.get('name')!r} writes before the pin check"
+            )
+
+
+class KeyScriptIsRunNotLeftOnHost(unittest.TestCase):
+    def test_the_key_is_made_by_the_script_module_with_a_creates_guard(self) -> None:
+        key = _named(_tasks(), KEY_TASK)
+        self.assertIn("ansible.builtin.script", key)
+        self.assertIn("creates", _dict(key["ansible.builtin.script"]))
+
+    def test_no_task_copies_the_key_script_to_the_host(self) -> None:
+        for task in _tasks():
+            copy = task.get("ansible.builtin.copy")
+            if copy is not None:
+                self.assertNotIn("make_push_key", str(copy))
+
 
 if __name__ == "__main__":
     unittest.main()
