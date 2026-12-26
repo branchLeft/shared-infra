@@ -394,6 +394,15 @@
     quiet: true
     fail_msg: The storage gateway needs the route. Set the route inputs first; the gateway section is not written without them.
 
+# The trusted public keys must be set when the rollout is on. Refused here, before any host change.
+- name: Refuse a rollout switched on with no trusted public keys
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_release_record_public_keys | trim | length > 0
+    quiet: true
+    fail_msg: provisioning_controller_host_release_record_public_keys must hold the release-record public keys when the rollout is on.
+  when: provisioning_controller_host_rollout_enabled | bool
+
 # --- What the role stands on. It asserts these and never makes or changes them.
 - name: Look at the parent directories
   ansible.builtin.stat:
@@ -809,15 +818,7 @@
     fail_msg: the controller account's uid could not be read from the host; the rollout is not written.
 
 # The trusted public keys the release records are checked against, owned by the account (it refuses a
-# file another user owns). Written only with the rollout on; empty keys refuse the switch.
-- name: Refuse a rollout switched on with no trusted public keys
-  ansible.builtin.assert:
-    that:
-      - provisioning_controller_host_release_record_public_keys | trim | length > 0
-    quiet: true
-    fail_msg: provisioning_controller_host_release_record_public_keys must hold the release-record public keys when the rollout is on.
-  when: provisioning_controller_host_rollout_enabled | bool
-
+# file another user owns). Written only with the rollout on; the refusal for empty keys is above the first change.
 - name: Write the release-record trusted public keys, the account's and closed to others
   ansible.builtin.copy:
     content: "{{ provisioning_controller_host_release_record_public_keys | trim }}\n"
