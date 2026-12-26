@@ -1491,7 +1491,46 @@ tests:
           - exp_labels:
               severity: warning
             exp_annotations:
-              summary: "mx1 permanently failed at least 3 deliveries in the last 6 hours."
+              summary: 'mx1 permanently failed at least 3 deliveries in the last 6 hours.'
+              description: >-
+                Three or more delivery_dsn_perm_fail bounces in six hours is a
+                pattern, not a single message: mx1 keeps failing to deliver and
+                keeps bouncing senders. Check which messages are bouncing before
+                assuming a recipient list problem. See RUNBOOK-monitoring.md.
+
+  # A series born after a restart has no increase() to show its first value:
+  # three bounces seen as a born series at 3 must still fire.
+  - interval: 1m
+    input_series:
+      - series: 'delivery_dsn_perm_fail{job="stalwart", instance="mx1.branchleft.co.uk:443", host="mx1", expected_up="true"}'
+        values: '_x400 3x300'
+    alert_rule_test:
+      - eval_time: 410m
+        alertname: MailDeliveryFailuresPersist
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: 'mx1 permanently failed at least 3 deliveries in the last 6 hours.'
+              description: >-
+                Three or more delivery_dsn_perm_fail bounces in six hours is a
+                pattern, not a single message: mx1 keeps failing to deliver and
+                keeps bouncing senders. Check which messages are bouncing before
+                assuming a recipient list problem. See RUNBOOK-monitoring.md.
+
+  # Born at 1 and reaching 3 after the restart: three failures, so it must fire.
+  - interval: 1m
+    input_series:
+      - series: 'delivery_dsn_perm_fail{job="stalwart", instance="mx1.branchleft.co.uk:443", host="mx1", expected_up="true"}'
+        values: '_x400 1 2 3x300'
+    alert_rule_test:
+      - eval_time: 410m
+        alertname: MailDeliveryFailuresPersist
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+            exp_annotations:
+              summary: 'mx1 permanently failed at least 3 deliveries in the last 6 hours.'
               description: >-
                 Three or more delivery_dsn_perm_fail bounces in six hours is a
                 pattern, not a single message: mx1 keeps failing to deliver and
@@ -1515,12 +1554,29 @@ tests:
           - exp_labels:
               severity: warning
             exp_annotations:
-              summary: "mx1 has completed no delivery in the last 24 hours while its scrape is up."
+              summary: 'mx1 has completed no delivery in the last 24 hours while its scrape is up.'
               description: >-
                 The scrape answers but delivery_completed has not moved for a
                 full day. A quiet night does not fire this: the window still
-                holds the day's deliveries. Check the queue on mx1 and whether
-                Stalwart accepts mail. See RUNBOOK-monitoring.md.
+                holds the day's deliveries. The counter also counts local
+                deliveries, so inbound mail moving it does not show that mail
+                leaves the server; outbound deferral is MailDeliveryDeferred's
+                job. One completed delivery clears it, so it can fire again a
+                day later. After a restart with no delivery since, the counter
+                is absent and this rule stays silent; MailDeliveryMetricsMissing
+                fires instead. Check the queue on mx1 and whether Stalwart
+                accepts mail. See RUNBOOK-monitoring.md.
+
+  # After a restart with no delivery since, delivery_completed is absent and
+  # this rule stays silent: MailDeliveryMetricsMissing is the rule that fires.
+  - interval: 1m
+    input_series:
+      - series: 'up{job="stalwart", instance="mx1.branchleft.co.uk:443", host="mx1", expected_up="true"}'
+        values: '1x1600'
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: MailDeliveriesStopped
+        exp_alerts: []
 
   # A quiet night is not a stop: deliveries stopped for 14 hours, but the
   # 24-hour window still contains the morning's deliveries.

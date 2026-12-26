@@ -1645,7 +1645,9 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     // floor of three is what separates a pattern from a message. See
     // alert_rules_test.yml, which pins both directions.
     '      - alert: MailDeliveryFailuresPersist',
-    '        expr: sum(increase(delivery_dsn_perm_fail[6h])) >= 3',
+    '        expr: >-',
+    '          sum(delivery_dsn_perm_fail unless delivery_dsn_perm_fail offset 6h) >= 3',
+    '          or sum(increase(delivery_dsn_perm_fail[6h])) >= 3',
     '        labels:',
     '          severity: warning',
     '        annotations:',
@@ -1670,8 +1672,14 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '          description: >-',
     '            The scrape answers but delivery_completed has not moved for a',
     '            full day. A quiet night does not fire this: the window still',
-    '            holds the day\'s deliveries. Check the queue on mx1 and whether',
-    '            Stalwart accepts mail. See RUNBOOK-monitoring.md.',
+    "            holds the day's deliveries. The counter also counts local",
+    '            deliveries, so inbound mail moving it does not show that mail',
+    "            leaves the server; outbound deferral is MailDeliveryDeferred's",
+    '            job. One completed delivery clears it, so it can fire again a',
+    '            day later. After a restart with no delivery since, the counter',
+    '            is absent and this rule stays silent; MailDeliveryMetricsMissing',
+    '            fires instead. Check the queue on mx1 and whether Stalwart',
+    '            accepts mail. See RUNBOOK-monitoring.md.',
     '',
     // Both deferral rules carry `notify: on-host`. The provider deferring mx1
     // is most often the one hosting ALERT_RECIPIENT_EMAIL, so an alert routed
