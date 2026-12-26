@@ -1070,8 +1070,8 @@ The switch is `control_plane_db_controller_enabled` in `control_plane_db` (read 
 `control_plane_controller_socket_enabled`). On, this role: makes `/var/lib/branchleft/control-plane-db-socket`
 (owner uid 70, the database image's user; group `provisioning-controller`; mode 0710, so only that group can
 search it), delivers `stack/controller/compose.override.yml` as `compose.override.yml` (it mounts that directory
-into the database and adds it to `unix_socket_directories`), and delivers `stack/controller/postgres/pg_hba.conf`
-in place of the stack's own, which adds exactly one rule: `local portal portal_controller_login scram-sha-256`.
+into the database and adds it to `unix_socket_directories`), and renders the access rules from the stack's own
+file plus `stack/controller/postgres/rule-controller.conf`, which adds exactly one rule: `local portal portal_controller_login scram-sha-256`.
 The database still publishes no port and listens on no new address. Off, the stack's own files are delivered, a
 host that has the override this role delivered has it removed (only that file, by checksum), and nothing is made.
 
@@ -1085,3 +1085,23 @@ and are open to that group's members as to anyone who can open the socket, each 
 The first apply that turns it on recreates the database container (its command line changes): a few seconds'
 interruption of the portal and the console. The group must exist (the controller role makes the account), or the
 role refuses by name before it changes anything.
+
+## The provisioning API's socket (off until `control_plane_db_api_enabled` is true)
+
+With the switch on, the database listens on a second Unix socket in `/var/lib/branchleft/control-plane-db-api-socket`
+(owner uid 70, group 1000, mode 0710), mounted into the `db` service and, read-only, into the `provisioning`
+service alone, which then reads the portal's register as `portal_provisioning_api_login` (`PROVISIONING_TENANT_SOURCE`
+`database`, `tls` off, password by file). The compose override is one of three files in `stack/controller/`
+(the controller's, the API's, both), chosen by the two switches and removed only when it is one of them. The
+access rules are the stack's own file with one `local` rule for each login whose switch is on, rendered into the
+one delivery task from `stack/controller/postgres/rule-*.conf`; a rule names one login, so adding one never
+changes another's. Off, the stack's rules, compose files and unit are delivered as before, byte for byte.
+A rule names a login, not a socket: the API's container could try the controller's login, and is stopped by its
+password, which it does not hold. The container gets no more of the host than the directory: no network, no
+capability, no write to it.
+
+The directory and the password file are given to the numbers uid 1000 and gid 1000, the image's. While the
+switch is on the role first asks the host who holds those numbers and refuses by name
+(`control_plane[api-id-1000-held]`, nothing made) if an account or group other than those in
+`control_plane_api_host_id_1000_allowed_names` (empty; the owner's to widen in `vars/main.yml`) does,
+because that account could open the socket and read the password.

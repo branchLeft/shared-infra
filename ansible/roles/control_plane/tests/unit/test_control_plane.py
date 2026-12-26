@@ -427,15 +427,18 @@ class HbaDeliveryTests(unittest.TestCase):
         task = self.by_name[DELIVER_RULES]
         copy = _section(task, "ansible.builtin.copy")
         self.assertIs(copy.get("backup"), True)
-        # The source is the stack's own rules, or those plus the controller's one rule while the
-        # controller's switch is on (test_controller_socket.py); the destination never changes.
+        # With no socket switch on the source is the stack's own rules as a file; with one on, a
+        # second task delivers them with one rule for each login whose socket is on
+        # (test_controller_socket.py). The destination never changes.
         self.assertEqual(copy["src"], "{{ control_plane_hba_source }}")
         self.assertEqual(
             copy["dest"], "{{ control_plane_project_dir }}/{{ control_plane_hba_file }}"
         )
-        self.assertEqual(task.get("register"), "control_plane_hba_delivery")
+        self.assertEqual(task.get("register"), "control_plane_hba_delivery_plain")
         self.assertNotIn("changed_when", task)
-        self.assertNotIn("when", task)
+        self.assertEqual(
+            task.get("when"), "not (control_plane_any_socket_enabled | ansible.builtin.bool)"
+        )
         self.assertIn(DELIVER_RULES, _names(self._block()["block"]))
         self.assertIn(
             "difference(control_plane_stack_files_in_block)",
@@ -1381,6 +1384,9 @@ WRITE_INTERPOLATION = (
     "Write the stack's interpolation file from whether the provisioning API is enabled"
 )
 RESTORE_STACK = "Put the kept stack files back on disk, where the stack reads them"
+REMOVE_NEW_OVERRIDE = (
+    "Remove the compose override this run made new, where the stack reads the files put back"
+)
 CLEAR_UNIT = "Clear the stack unit's failed state and its start limit"
 RESTART_STACK = "Start the stack again on the kept stack files"
 DROP_KEPT_STACK = "Remove the kept stack files, now that the delivered ones are in force"
@@ -1427,6 +1433,7 @@ class StackFilesKeptOnFailedStartTests(unittest.TestCase):
                 SHOW_WRAPPER_TAIL,
                 RESTORE_STACK,
                 RESTORE,
+                REMOVE_NEW_OVERRIDE,
                 CLEAR_UNIT,
                 RESTART_STACK,
                 RELOAD_KEPT,
