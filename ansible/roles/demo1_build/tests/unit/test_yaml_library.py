@@ -20,10 +20,17 @@ MAIN = TASKS / "main.yml"
 VARS = ROLE / "vars" / "main.yml"
 
 
+class NotTaskListError(TypeError):
+    """Raised when a task file is not a list of task mappings."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"{name} is not a list of task mappings")
+
+
 def load(path: Path) -> list[dict[str, object]]:
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(raw, list) or not all(isinstance(t, dict) for t in raw):
-        raise TypeError(f"{path.name} is not a list of task mappings")
+        raise NotTaskListError(path.name)
     return raw
 
 
@@ -36,7 +43,8 @@ class YamlLibraryTest(unittest.TestCase):
         self.assertTrue(LIBRARY_TASKS.is_file(), "tasks/_library.yml is missing")
         apt = [t["ansible.builtin.apt"] for t in load(LIBRARY_TASKS) if "ansible.builtin.apt" in t]
         self.assertEqual(len(apt), 1, "_library.yml must have exactly one apt task")
-        assert isinstance(apt[0], dict)
+        if not isinstance(apt[0], dict):
+            self.fail("the apt task's arguments are not a mapping")
         self.assertEqual(apt[0].get("name"), "{{ demo1_build_yaml_package }}")
         self.assertEqual(apt[0].get("state"), "present")
 

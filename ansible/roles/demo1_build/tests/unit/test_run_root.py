@@ -21,10 +21,17 @@ MAIN = TASKS / "main.yml"
 VARS = ROLE / "vars" / "main.yml"
 
 
+class NotTaskListError(TypeError):
+    """Raised when a task file is not a list of task mappings."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"{name} is not a list of task mappings")
+
+
 def load(path: Path) -> list[dict[str, object]]:
     raw = yaml.safe_load(path.read_text(encoding="utf-8"))
     if not isinstance(raw, list) or not all(isinstance(t, dict) for t in raw):
-        raise TypeError(f"{path.name} is not a list of task mappings")
+        raise NotTaskListError(path.name)
     return raw
 
 
@@ -41,7 +48,8 @@ class RunRootTest(unittest.TestCase):
     def test_the_run_root_is_root_only_and_never_followed(self) -> None:
         files = [t["ansible.builtin.file"] for t in load(RUN_TASKS) if "ansible.builtin.file" in t]
         args = files[0]
-        assert isinstance(args, dict)
+        if not isinstance(args, dict):
+            self.fail("the file task's arguments are not a mapping")
         self.assertEqual(args.get("path"), "{{ demo1_build_run_root }}")
         self.assertEqual(args.get("state"), "directory")
         self.assertEqual(args.get("owner"), "root")
