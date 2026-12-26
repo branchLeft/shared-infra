@@ -996,6 +996,10 @@ class HostRoleLists(unittest.TestCase):
         )
         for host in ENROLLED:
             for key, text in EXTRA_PLAY_KEYS.items():
+                # ops1 carries post_tasks by design, pinned to its one ending include by R2
+                # (test_check_enrolment, the post_tasks cases), so this key is not refused there.
+                if host == "ops1" and key == "post_tasks":
+                    continue
                 with self.subTest(host=host, key=key):
                     self.assertNotIn(key, PLAY_KEYS, "the case is an allowed key")
                     self._playbook(host, text)
