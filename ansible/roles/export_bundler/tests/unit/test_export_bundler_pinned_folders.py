@@ -3,7 +3,7 @@
 The role's first assert (tasks/_inputs.yml) counts the pins whose path matches
 export_bundler_release_path_pattern and refuses the run when a pin does not match. A pin under
 dist/FOLDER/NAME.js must therefore match, while a file two folders down, or a path that climbs
-out of dist/, must not. Refs branchLeft/workspace#5847.
+out of dist/, must not.
 """
 
 from __future__ import annotations

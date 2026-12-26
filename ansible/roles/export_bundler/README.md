@@ -59,12 +59,12 @@ The variables the role reads, their types and defaults are in `meta/argument_spe
 the role starts and fails the role on a mismatch. `defaults/main.yml` holds the same defaults, and the table of
 pinned files is the one home of the bundler's identity.
 
-| Variable                       | Default                                | What it is                                                      |
-| ------------------------------ | -------------------------------------- | --------------------------------------------------------------- |
-| `export_bundler_source_sha`    | the pinned ghost-platform commit       | Written to `COMMIT`. A bump changes it with the files and pins. |
-| `export_bundler_release_files` | `package.json`, 45 files in `dist/` and 4 in `dist/containerExport/` | One path and one sha256 each. The role writes exactly these. |
-| `export_bundler_dir`           | `/root/export-bundler`                 | The bundler on the host.                                        |
-| `export_bundler_state_dir`     | `/root/export-bundler-state`           | The export's state directory on the host.                       |
+| Variable                       | Default                                                              | What it is                                                      |
+| ------------------------------ | -------------------------------------------------------------------- | --------------------------------------------------------------- |
+| `export_bundler_source_sha`    | the pinned ghost-platform commit                                     | Written to `COMMIT`. A bump changes it with the files and pins. |
+| `export_bundler_release_files` | `package.json`, 45 files in `dist/` and 4 in `dist/containerExport/` | One path and one sha256 each. The role writes exactly these.    |
+| `export_bundler_dir`           | `/root/export-bundler`                                               | The bundler on the host.                                        |
+| `export_bundler_state_dir`     | `/root/export-bundler-state`                                         | The export's state directory on the host.                       |
 
 No variable is required. One more, `export_bundler_controller_key`, is left out of the table because it has no
 default and is not about the bundler. It is the role's only secret (`no_log`): one `ssh-ed25519 AAAA...` line with no
@@ -90,14 +90,14 @@ in `demo1_build`, so a caller's play or inventory variables cannot point the rol
 
 ## What it changes on a host
 
-| Path                                             | Owner and mode   | What                                                   |
-| ------------------------------------------------ | ---------------- | ------------------------------------------------------ |
-| `/root/export-bundler`                           | `root:root` 0700 | The bundler's directory.                               |
-| `/root/export-bundler/package.json`              | `root:root` 0600 | Says the compiled files are ES modules.                |
+| Path                                             | Owner and mode   | What                                                             |
+| ------------------------------------------------ | ---------------- | ---------------------------------------------------------------- |
+| `/root/export-bundler`                           | `root:root` 0700 | The bundler's directory.                                         |
+| `/root/export-bundler/package.json`              | `root:root` 0600 | Says the compiled files are ES modules.                          |
 | `/root/export-bundler/dist/*.js`                 | `root:root` 0600 | The 45 compiled files directly in `dist/`, each held to its pin. |
-| `/root/export-bundler/dist/containerExport/`     | `root:root` 0700 | Its 4 compiled files, each held to its pin.            |
-| `/root/export-bundler/COMMIT`                    | `root:root` 0600 | The ghost-platform commit the files were built from.   |
-| `/root/export-bundler-state`, `…/flags`, `…/out` | `root:root` 0700 | Where an export keeps its flags, output and audit log. |
+| `/root/export-bundler/dist/containerExport/`     | `root:root` 0700 | Its 4 compiled files, each held to its pin.                      |
+| `/root/export-bundler/COMMIT`                    | `root:root` 0600 | The ghost-platform commit the files were built from.             |
+| `/root/export-bundler-state`, `…/flags`, `…/out` | `root:root` 0700 | Where an export keeps its flags, output and audit log.           |
 
 It also removes any other file or directory under `/root/export-bundler/dist`. With the route on, it adds the files
 under "The export route". No service, port, package or unit of its own: it reloads the host's `ssh` service when

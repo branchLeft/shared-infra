@@ -74,10 +74,10 @@
         mode: '0644'
         remote_src: true
       loop:
-        - {tree: subfolder, src: package.json}
-        - {tree: subfolder, src: dist/cli.js}
-        - {tree: subfolder_extra, src: package.json}
-        - {tree: subfolder_extra, src: dist/cli.js}
+        - { tree: subfolder, src: package.json }
+        - { tree: subfolder, src: dist/cli.js }
+        - { tree: subfolder_extra, src: package.json }
+        - { tree: subfolder_extra, src: dist/cli.js }
       loop_control:
         label: '{{ item.tree }}/{{ item.src }}'
       changed_when: false
@@ -171,9 +171,9 @@
       state_dir: /root/export-bundler-state-case-e
       subdir_file: dist/containerExport/probe.js
       release_files: &folder_release
-        - {path: package.json, sha256: 1a29600ba3984910e8d1ee34d7310e63ae0525898723cca6a24812ea71755711}
-        - {path: dist/cli.js, sha256: e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c}
-        - {path: dist/containerExport/probe.js, sha256: 2f4bd0ca4b884fb8e191d83b8e837d8c419923b40a7495b9b2b7fdab32458e45}
+        - { path: package.json, sha256: 1a29600ba3984910e8d1ee34d7310e63ae0525898723cca6a24812ea71755711 }
+        - { path: dist/cli.js, sha256: e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c }
+        - { path: dist/containerExport/probe.js, sha256: 2f4bd0ca4b884fb8e191d83b8e837d8c419923b40a7495b9b2b7fdab32458e45 }
 
 - name: Refuse a file two folders below dist
   ansible.builtin.import_playbook: refused_case.yml
@@ -184,9 +184,9 @@
       dir: /root/export-bundler-case-f
       state_dir: /root/export-bundler-state-case-f
       release_files:
-        - {path: package.json, sha256: 1a29600ba3984910e8d1ee34d7310e63ae0525898723cca6a24812ea71755711}
-        - {path: dist/cli.js, sha256: e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c}
-        - {path: dist/a/b/c.js, sha256: '0000000000000000000000000000000000000000000000000000000000000000'}
+        - { path: package.json, sha256: 1a29600ba3984910e8d1ee34d7310e63ae0525898723cca6a24812ea71755711 }
+        - { path: dist/cli.js, sha256: e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c }
+        - { path: dist/a/b/c.js, sha256: '0000000000000000000000000000000000000000000000000000000000000000' }
       expect: 'dist/FOLDER/NAME.js'
 
 - name: Refuse a path that climbs out of dist
@@ -198,9 +198,9 @@
       dir: /root/export-bundler-case-g
       state_dir: /root/export-bundler-state-case-g
       release_files:
-        - {path: package.json, sha256: 1a29600ba3984910e8d1ee34d7310e63ae0525898723cca6a24812ea71755711}
-        - {path: dist/cli.js, sha256: e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c}
-        - {path: dist/../x.js, sha256: '0000000000000000000000000000000000000000000000000000000000000000'}
+        - { path: package.json, sha256: 1a29600ba3984910e8d1ee34d7310e63ae0525898723cca6a24812ea71755711 }
+        - { path: dist/cli.js, sha256: e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c }
+        - { path: dist/../x.js, sha256: '0000000000000000000000000000000000000000000000000000000000000000' }
       expect: 'dist/FOLDER/NAME.js'
 
 - name: Refuse an unpinned file in a folder that holds a pinned file
