@@ -68,7 +68,7 @@
     # The front door policy the role copies into the release, held to its own pin (defaults/main.yml).
     - name: Look at the front door policy in the release
       ansible.builtin.stat:
-        path: "{{ verify_release }}/demo-host/provision/front_door_policy.json"
+        path: '{{ verify_release }}/demo-host/provision/front_door_policy.json'
         follow: false
         checksum_algorithm: sha256
       register: demo1_build_verify_policy
