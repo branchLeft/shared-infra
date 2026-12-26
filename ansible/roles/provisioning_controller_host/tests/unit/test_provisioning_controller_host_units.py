@@ -595,6 +595,88 @@ RELEASE_ON = {
 }
 
 
+OFFLINE_ON: dict[str, object] = {PREFIX + "offline_attestation_enabled": True}
+STORE_VALID: dict[str, object] = {
+    PREFIX + "release_record_endpoint": "https://nbg1.your-objectstorage.com",
+    PREFIX + "release_record_bucket": "branchleft-release-records",
+    PREFIX + "release_record_region": "nbg1",
+}
+
+
+def release_records_store_refusals() -> list[dict[str, object]]:
+    """Return the offline attestation's assertions on the release-records store, by their names."""
+    return [
+        task
+        for task in tasks()
+        if "ansible.builtin.assert" in task
+        and "release-records store" in str(task.get("name", "")).lower()
+    ]
+
+
+class OfflineAttestationRefusalTests(unittest.TestCase):
+    """The offline attestation switch's store refusals, evaluated from the real task file.
+
+    Sabotage: changing a `length > 0` guard to `length >= 0`, or loosening a shape pattern, turns
+    the matching test below red. The shape tests were first shown red, before the assertion existed.
+    """
+
+    base: dict[str, object]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.base = role_vars()
+
+    def refusing(self, overrides: dict[str, object], switch: bool = True) -> list[str]:
+        """Return the names of the store assertions that refuse with these values."""
+        scope = {**self.base, **STORE_VALID, **(OFFLINE_ON if switch else {}), **overrides}
+        return [
+            str(task.get("name"))
+            for task in release_records_store_refusals()
+            if refuses(task, scope)
+        ]
+
+    def test_the_two_store_assertions_are_present(self) -> None:
+        self.assertEqual(2, len(release_records_store_refusals()))
+
+    def test_every_store_input_set_in_its_shape_is_accepted(self) -> None:
+        self.assertEqual([], self.refusing({}))
+
+    def test_each_missing_store_input_is_refused_by_the_presence_assertion(self) -> None:
+        for name in ("endpoint", "bucket", "region"):
+            with self.subTest(name=name):
+                refused = self.refusing({PREFIX + "release_record_" + name: ""})
+                self.assertIn(
+                    "Refuse the offline attestation switch on without its release-records store",
+                    refused,
+                )
+
+    def test_each_malformed_store_input_is_refused_by_the_shape_assertion(self) -> None:
+        bad = {
+            "endpoint": [
+                "nbg1.your-objectstorage.com",
+                "http://nbg1.your-objectstorage.com",
+                "https://nbg1.example/path",
+            ],
+            "bucket": ["BranchLeft", "ab"],
+            "region": ["NBG1", "n"],
+        }
+        for name, values in bad.items():
+            for value in values:
+                with self.subTest(name=name, value=value):
+                    refused = self.refusing({PREFIX + "release_record_" + name: value})
+                    self.assertIn(
+                        "Refuse the offline attestation switch on with a release-records store "
+                        "in the wrong shape",
+                        refused,
+                    )
+
+    def test_the_store_is_not_checked_while_the_switch_is_off(self) -> None:
+        self.assertEqual(
+            [],
+            self.refusing({PREFIX + "release_record_endpoint": "nbg1"}, switch=False),
+        )
+
+
 class ConfigTests(unittest.TestCase):
     """The controller's configuration, as the role renders it."""
 
@@ -728,24 +810,6 @@ class ConfigTests(unittest.TestCase):
         self.assertRegex(str(attestation["bucket"]), r"^[a-z0-9][a-z0-9.-]{2,62}$")
         self.assertRegex(str(attestation["region"]), r"^[a-z0-9-]{2,32}$")
         self.assertRegex(str(attestation["credentialsFile"]), r"^/[A-Za-z0-9._@+/-]+$")
-
-    def test_the_offline_attestation_is_refused_without_its_store_inputs_in_the_tasks(self) -> None:
-        # The store's endpoint, bucket and region come from the release-record inputs; the
-        # role's task must refuse the switch on when any of them is unset, by name.
-        text = (ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")
-        self.assertIn(
-            "Refuse the offline attestation switch on without its release-records store", text
-        )
-        block = text.split(
-            "Refuse the offline attestation switch on without its release-records store", 1
-        )[1]
-        block = block.split("- name:", 1)[0]
-        for name in (
-            "release_record_endpoint",
-            "release_record_bucket",
-            "release_record_region",
-        ):
-            self.assertIn(PREFIX + name, block)
 
     def test_switched_on_the_customer_stack_names_the_required_keys_and_the_db_t1_host(
         self,
@@ -948,6 +1012,8 @@ def refuses(task: dict[str, object], scope: dict[str, object]) -> bool:
     # Ansible's own test: a regular expression matched from the start, as re.match does. It turns a
     # value that is not text into text first, so only an `is string` line refuses the number 5.
     env.tests["match"] = lambda value, pattern: re.match(str(pattern), str(value)) is not None
+    # Ansible's bool filter, as the role's `when` clauses read it (see role_vars).
+    env.filters["bool"] = lambda v: str(v).strip().lower() in ("true", "yes", "1")
     when = task.get("when")
     if when is not None and not bool(env.compile_expression(str(when))(**scope)):
         return False
