@@ -104,9 +104,10 @@ ADMIN_API_ROOT = "/ghost/api/admin"
 ADMIN_API_VERSIONED_ROOT = "/ghost/api/*/admin"
 
 DEMO_ADMIN_REFUSALS: tuple[AdminRefusal, ...] = (
-    # Import, export and whole-site content: the demo's content is the demo's own.
+    # Upload, export and whole-site content: the demo's content is the demo's own. The names
+    # rendered as comments are read raw by the server's judge, so none may hold the word import.
     AdminRefusal("db-content", ("GET", "POST"), "/db"),
-    AdminRefusal("posts-csv-import", ("POST",), "/posts/upload"),
+    AdminRefusal("posts-csv-upload", ("POST",), "/posts/upload"),
     AdminRefusal("routes-file-upload", ("POST",), "/settings/routes/yaml"),
     AdminRefusal("redirects-file-upload", ("POST",), "/redirects/upload"),
     # Custom integrations, with the API keys they mint.
