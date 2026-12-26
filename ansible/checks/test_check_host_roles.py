@@ -267,6 +267,15 @@ class PullRolesOnly(unittest.TestCase):
             _pull_roles_only(self.PLAYBOOK + TRIGGER_ENTRY)
 
 
+def _split_ending(playbook: str) -> tuple[str, str]:
+    """A playbook as the text up to its last role, and its post_tasks with the comment above them.
+    The second part is empty for a playbook that has none, which is every host's but ops1's."""
+    match = re.search(r"^(?:  #.*\n)*  post_tasks:\n", playbook, re.MULTILINE)
+    if match is None:
+        return playbook, ""
+    return playbook[: match.start()], playbook[match.start() :]
+
+
 def _applied_roles(playbook: str) -> list[str]:
     """The roles after the two pull roles that a host's playbook on main already applies."""
     entries = yaml.safe_load(playbook)[0]["roles"][2:]
@@ -276,6 +285,7 @@ def _applied_roles(playbook: str) -> list[str]:
 class HostRoleLists(unittest.TestCase):
     real: dict[str, str]
     original: dict[str, str]
+    ending: dict[str, str]
     listed: dict[str, list[str]]
 
     @classmethod
@@ -286,11 +296,14 @@ class HostRoleLists(unittest.TestCase):
         # `real` is each playbook as it is on main, with whatever it applies after the pull
         # roles. `original` is the same text cut after pull_trigger: the base every fixture
         # builds on, so a role wired into a real playbook cannot collide with a fixture's own.
+        # `ending` is what follows the last role: ops1's post task, which R2 requires, and nothing
+        # for the others.
         cls.real = {
             host: (ROOT / "ansible" / "playbooks" / f"{host}.yml").read_text(encoding="utf-8")
             for host in ENROLLED
         }
         cls.original = {host: _pull_roles_only(text) for host, text in cls.real.items()}
+        cls.ending = {host: _split_ending(text)[1] for host, text in cls.real.items()}
         cls.listed = {
             host: [str(role) for role in roles]
             for host, roles in read_host_roles_raw(ROOT / "ansible").items()
@@ -305,14 +318,15 @@ class HostRoleLists(unittest.TestCase):
         self.ansible = self.root / "ansible"
 
     def _playbook(self, host: str, extra: str, bare: bool = False) -> None:
-        """Put every enrolled playbook back to its pull roles only, then add text to one. With
-        bare, that one is first stripped of the loader entry it carries, so its roles can be
-        re-listed."""
+        """Put every enrolled playbook back to its pull roles and its ending, then add text to one,
+        between the two. With bare, that one is first stripped of the loader entry it carries, so
+        its roles can be re-listed."""
         for name, text in self.original.items():
             if bare and name == host:
                 text = text.replace(LOADER_ENTRY, "")
             added = extra if name == host else ""
-            (self.ansible / "playbooks" / f"{name}.yml").write_text(text + added, encoding="utf-8")
+            path = self.ansible / "playbooks" / f"{name}.yml"
+            path.write_text(text + added + self.ending[name], encoding="utf-8")
 
     def _replace_in(self, host: str, old: str, new: str) -> None:
         """Put every enrolled playbook back to its pull roles only, then change one text in one."""
@@ -352,13 +366,14 @@ class HostRoleLists(unittest.TestCase):
     def test_the_playbooks_on_main_apply_the_expected_roles(self) -> None:
         for host in ENROLLED:
             text = (self.ansible / "playbooks" / f"{host}.yml").read_text(encoding="utf-8")
-            after = text[text.index(TRIGGER_ENTRY) + len(TRIGGER_ENTRY) :]
+            after = _split_ending(text)[0].partition(TRIGGER_ENTRY)[2]
             expected = "".join(
                 f"    - role: ../roles/{name} # noqa: role-name[path]\n"
                 for name in APPLIED_ON_MAIN.get(host, [])
             )
             with self.subTest(host=host):
                 self.assertEqual(after, expected)
+                self.assertEqual(self.ending[host] != "", host == "ops1")
 
     # Safety class: the page is published by a role the owner lists. Take it off ops1's list and the
     # playbook that applies it is refused. Red with the line removed from the list, green with it.
@@ -1004,6 +1019,10 @@ class HostRoleLists(unittest.TestCase):
         )
         for host in ENROLLED:
             for key, text in EXTRA_PLAY_KEYS.items():
+                # ops1 carries post_tasks by design, pinned to its one ending include by R2
+                # (test_check_enrolment, the post_tasks cases), so this key is not refused there.
+                if host == "ops1" and key == "post_tasks":
+                    continue
                 with self.subTest(host=host, key=key):
                     self.assertNotIn(key, PLAY_KEYS, "the case is an allowed key")
                     self._playbook(host, text)
@@ -1100,7 +1119,8 @@ class HostRoleLists(unittest.TestCase):
                     (self.ansible / "playbooks" / f"{other}.yml").write_text(text, "utf-8")
                 self.assertEqual(check(self.root), [], "the real playbooks must pass first")
                 path = self.ansible / "playbooks" / f"{host}.yml"
-                path.write_text(self.real[host] + _entry(name), encoding="utf-8")
+                roles, ending = _split_ending(self.real[host])
+                path.write_text(roles + _entry(name) + ending, encoding="utf-8")
                 self._assert_refused(host, f"role {name} is not on {host}'s list")
 
     # Rule: a role is applied once. The pull roles are never listed, so they cannot be added back.
