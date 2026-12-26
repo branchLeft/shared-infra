@@ -1,8 +1,6 @@
 #!/usr/bin/python3
 """Export whether each tenant's name is published on the edge.
 
-<descriptor dir>/<slug>.json gives siteUrl, https://<served host>; live-colours.txt lists served
-hosts. <slug>.public.prom gets branchleft_tenant_public_open{tenant}: 1 when listed.
 If live-colours cannot be trusted, no gauge is written and earlier files are removed.
 """
 
@@ -81,7 +79,6 @@ def read_served_hosts(path: Path, owner_uid: int = 0) -> set[str]:
     for line in lines:
         if line == "" or line.startswith("#"):
             continue
-        # host, colour (a or b), routed port, colour's port.
         fields = line.split(" ")
         if len(fields) != 4 or fields[1] not in ("a", "b") or not fields[2].isdigit():
             raise RefusedError(LIVE_BAD_LINE)
@@ -112,7 +109,7 @@ def read_descriptor(path: Path, owner_uid: int) -> object:
 def open_value(
     descriptor_dir: Path, hosts: set[str], owner_uid: int = 0
 ) -> tuple[dict[str, int], bool]:
-    """Return slug -> 1 or 0 per descriptor, and whether any read failed."""
+    """Return slug -> 1 or 0, and whether any read failed."""
     values: dict[str, int] = {}
     failed = False
     for path in sorted(descriptor_dir.glob("*.json")):
