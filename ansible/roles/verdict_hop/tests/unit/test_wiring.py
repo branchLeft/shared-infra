@@ -1,4 +1,4 @@
-"""Wiring tests for the shared verdict_hop role (workspace#5941, workspace#5892).
+"""Wiring tests for the shared verdict_hop role.
 
 Both callers include this role with the same file: tenant_onboarding (its plain apply and its
 guarded slot step, with the slot UIDs) and demo1 (no slots, so demo1 gets the group and volume).
