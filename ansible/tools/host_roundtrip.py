@@ -198,14 +198,23 @@ DEFAULT_EXCLUDES: Final = (
 # laptop: a container without these cannot start dockerd, so systemd never settles. Each flag:
 # SYS_ADMIN for the daemon's mounts and namespaces; NET_ADMIN and NET_RAW for its bridge, its
 # address translation and its raw sockets; MKNOD for the device nodes its storage driver makes;
-# SYS_RESOURCE for the limits it raises; seccomp and apparmor unconfined because the runtime's
+# SYS_RESOURCE for the limits it raises; SYS_PTRACE so a root shell can bind-mount the network
+# namespace of a child running as a non-root uid (media-cache, uid 101, in the edge stack), which
+# a host's own daemon already allows; seccomp and apparmor unconfined because the runtime's
 # default profiles refuse the mount and namespace calls above; systempaths unconfined and one
 # sysctl because dockerd writes a network setting under /proc/sys for every container it starts;
 # a volume each for /var/lib/docker and /var/lib/containerd, because the daemon's overlay
 # snapshots cannot sit on the container's own overlay layer. `rm -v` takes the volumes with the
 # container. `--privileged` is not used: on a laptop a privileged container's systemd wrote the
 # Docker VM's own binfmt table on stop, which stopped every x86-64 image on the machine.
-NESTED_DOCKER_CAPABILITIES: Final = ("SYS_ADMIN", "NET_ADMIN", "NET_RAW", "MKNOD", "SYS_RESOURCE")
+NESTED_DOCKER_CAPABILITIES: Final = (
+    "SYS_ADMIN",
+    "NET_ADMIN",
+    "NET_RAW",
+    "MKNOD",
+    "SYS_RESOURCE",
+    "SYS_PTRACE",
+)
 NESTED_DOCKER_FLAGS: Final = (
     *(f"--cap-add={c}" for c in NESTED_DOCKER_CAPABILITIES),
     "--security-opt",
@@ -280,6 +289,8 @@ class Scenario:
     excludes: tuple[tuple[str, str], ...]
     excluded_trees: tuple[tuple[str, str], ...] = ()
     names_only_trees: tuple[tuple[str, str], ...] = ()
+    # Environment variables a host generates for itself, with the reason: compared by name only.
+    secret_env: tuple[tuple[str, str], ...] = ()
     # The reason the scenario gives for expecting a Docker daemon in the container, or empty. With
     # one, a capture that finds no daemon, or one that does not answer, is not proven.
     docker_expected: str = ""
@@ -404,6 +415,7 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
         "excludes",
         "excluded_trees",
         "names_only_trees",
+        "secret_env",
         "docker_expected",
         "docker_stand_in",
         "nested_docker",
@@ -419,6 +431,10 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
             raise RoundTripError(f"excludes: {pattern!r} names no kind of state it applies to")
     excluded_trees = reasons(doc.get("excluded_trees"), "excluded_trees")
     names_only_trees = reasons(doc.get("names_only_trees"), "names_only_trees")
+    secret_env = reasons(doc.get("secret_env"), "secret_env")
+    for name in secret_env:
+        if not scope.ENV_NAME.fullmatch(name):
+            raise RoundTripError(f"secret_env: {name!r} is not an environment variable name")
     for tree in (*excluded_trees, *names_only_trees):
         if not scope.valid_tree(tree):
             raise RoundTripError(f"{tree!r} is not an absolute normalised tree path")
@@ -445,6 +461,7 @@ def load_scenario(host: str, directory: Path = SCENARIO_DIR) -> Scenario:
         excludes=tuple(excludes.items()),
         excluded_trees=tuple(excluded_trees.items()),
         names_only_trees=tuple(names_only_trees.items()),
+        secret_env=tuple(secret_env.items()),
         docker_expected=docker_reasons["docker_expected"],
         docker_stand_in=docker_reasons["docker_stand_in"],
         nested_docker=docker_reasons["nested_docker"],
@@ -1267,6 +1284,7 @@ def probe_policy(scenario: Scenario, names: ContainerNames | None = None) -> dic
     return {
         "excluded_trees": [path for path, _ in scenario.excluded_trees],
         "names_only_trees": [path for path, _ in scenario.names_only_trees],
+        "secret_env": [name for name, _ in scenario.secret_env],
         "docker_layer": scenario.docker_mode,
         "docker_named": sorted(names.named),
         "docker_group_generated": names.group_generated,
@@ -1316,6 +1334,7 @@ def scope_report(scenario: Scenario) -> list[tuple[str, str, str]]:
     lines += [("excluded tree", path, why) for path, why in scenario.excluded_trees]
     lines += [("names, modes and owners only", p, why) for p, why in scope.NAMES_ONLY_TREES]
     lines += [("names, modes and owners only", p, why) for p, why in scenario.names_only_trees]
+    lines += [("environment, name only", n, why) for n, why in scenario.secret_env]
     lines += [("directories only", path, why) for path, why in scope.DIRS_ONLY_TREES]
     lines += [("nothing under a directory named", n, why) for n, why in scope.EXCLUDED_DIR_NAMES]
     lines += [

@@ -8,11 +8,11 @@
 host: edget
 skip_roles:
   egress_nat: its reconciler sets a kernel switch with sysctl; a nested-Docker container shares the machine's kernel, so the harness refuses it
-# A test address of the estate's private range that no registered host holds. The one role that
-# reads the machine's own address, the node exporter, binds the first address it finds in the
-# range, so any address of it serves; the jump role's own-address value comes from the owner's
+# edget's own private address. The edge stack's containers (edge-crowdsec-1 among them) bind it
+# inside the container, so the container must hold it; the harness network is its own bridge, so
+# it does not collide with the real host. The jump role's own-address value comes from the owner's
 # variables and is never read from the container.
-address: 10.20.1.220
+address: 10.20.1.210
 # The container runs the Docker daemon the host baseline installs, so it is given the
 # capabilities that daemon needs to run its own storage and network namespaces, without
 # --privileged. Rules load into the container's own network namespace only.
@@ -35,3 +35,60 @@ excludes:
   'file:/var/lib/docker/buildkit/containerd-overlayfs/workerid': the test daemon's own random worker id, measured to differ between two equal hosts
   'file:/var/lib/docker/engine-id': the test daemon's own random engine id, measured to differ between two equal hosts
   'file:/var/lib/docker/network/files/local-kv.db': the test daemon's own network database, measured to differ between two equal hosts
+  'file:/var/lib/docker/volumes/metadata.db': Docker's own volume bookkeeping, rewritten as the daemon runs; volumes are compared through the Docker layer
+  'file:/var/lib/docker/image/identity-cache.db': >-
+    the test daemon's own image identity cache, rewritten as the daemon runs; images are compared by id through the Docker layer
+# Files the edge stack's containers write at runtime. Each is made, or rewritten, by the container
+# itself when it starts, so its content differs between two equal hosts; its presence, mode and
+# owner are compared, and a file a return leaves behind or a release adds is still seen.
+# The generated secrets file is written once when absent, with force false, and no later converge
+# rewrites it (the newer and older-again applies change no file here). Presence, mode and owner are
+# compared for it.
+names_only_trees:
+  # Docker writes each container's own hosts, hostname and config per container, and the directory
+  # is named by the container's random id. The compared path names the directory by the container
+  # (edge-caddy-1 and so on), so these entries are written with the names; their content differs
+  # between two equal hosts, and presence, mode and owner are still compared.
+  /var/lib/docker/containers/edge-caddy-1/config.v2.json: >-
+    Docker's record of the container's config, which holds the container's random id
+  /var/lib/docker/containers/edge-caddy-1/hostname: >-
+    the container's host name, which Docker writes from the container's random id
+  /var/lib/docker/containers/edge-caddy-1/hosts: >-
+    the container's hosts file, which Docker writes per container with its random address
+  /var/lib/docker/containers/edge-crowdsec-1/config.v2.json: >-
+    Docker's record of the container's config, which holds the container's random id
+  /var/lib/docker/containers/edge-crowdsec-1/hostname: >-
+    the container's host name, which Docker writes from the container's random id
+  /var/lib/docker/containers/edge-crowdsec-1/hosts: >-
+    the container's hosts file, which Docker writes per container with its random address
+  /var/lib/docker/containers/edge-media-cache-1/config.v2.json: >-
+    Docker's record of the container's config, which holds the container's random id
+  /var/lib/docker/containers/edge-media-cache-1/hostname: >-
+    the container's host name, which Docker writes from the container's random id
+  /var/lib/docker/containers/edge-media-cache-1/hosts: >-
+    the container's hosts file, which Docker writes per container with its random address
+  /var/lib/docker/volumes/edge_caddy-data/_data/caddy/instance.uuid: >-
+    the id caddy makes for each instance of itself when it starts; the content differs between two equal hosts
+  /var/lib/docker/volumes/edge_caddy-data/_data/caddy/last_clean.json: >-
+    the record caddy writes of its last clean stop, which holds a time
+  /var/lib/docker/volumes/edge_caddy-logs/_data/probe.log: >-
+    the edge probe's log, written by time
+  /var/lib/docker/volumes/edge_crowdsec-config/_data/local_api_credentials.yaml: >-
+    the machine password crowdsec makes on its first start; it is a secret, so its content is never read here
+  /var/lib/docker/volumes/edge_crowdsec-data/_data/crowdsec.db: >-
+    crowdsec's decision database, rewritten as it runs; its presence, mode and owner are compared
+  /etc/branchleft/edge.env: >-
+    the secrets file the edge_stack role generates once on this host, holding a key made by openssl; its content differs between two equal hosts
+  /var/lib/branchleft/edge.compose.applied: >-
+    the stamp of the Compose fingerprint, which holds the hash of the generated edge.env; it differs with that key and changes only when the Compose
+    project changes
+# The nested test daemon's own snapshot store. Its snapshots are numbered in the order the daemon
+# made them, so two equal hosts number the same layer differently, and a writable snapshot is
+# rewritten by its container at start (a CA bundle, a package database). The images are compared
+# by id through the Docker layer, and every container's rootfs by its name.
+excluded_trees:
+  /var/lib/containerd/io.containerd.snapshotter.v1.overlayfs: >-
+    the test daemon's snapshot store; snapshots are numbered per daemon and writable ones are rewritten by their containers at start
+secret_env:
+  CROWDSEC_BOUNCER_KEY: the bouncer key the edge_stack role generates into edge.env; caddy and crowdsec both read it
+  BOUNCER_KEY_caddy: the same generated key, passed to crowdsec so it registers caddy's bouncer

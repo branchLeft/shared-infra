@@ -612,7 +612,7 @@ class PlantedTest(unittest.TestCase):
         self.red(
             self.check_volume_contents,
             "volume_listing",
-            lambda root: "same entries=0",
+            lambda root, *rest: "same entries=0",
             "a volume that changed .* read as clean",
         )
 
