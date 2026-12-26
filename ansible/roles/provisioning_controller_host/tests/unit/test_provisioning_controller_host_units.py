@@ -670,6 +670,22 @@ class OfflineAttestationRefusalTests(unittest.TestCase):
                         refused,
                     )
 
+    def test_the_offline_attestation_refusals_run_before_the_configuration_is_written(self) -> None:
+        # A refusal after the write would leave a half-configured block on the host.
+        names = [str(task.get("name", "")) for task in tasks()]
+        write = names.index(
+            "Write the controller's configuration, closed to everyone but the account"
+        )
+        refusals = [
+            index
+            for index, name in enumerate(names)
+            if "offline attestation" in name.lower() or "release-records reader key" in name.lower()
+        ]
+        self.assertTrue(refusals)
+        for index in refusals:
+            with self.subTest(name=names[index]):
+                self.assertLess(index, write)
+
     def test_the_store_is_not_checked_while_the_switch_is_off(self) -> None:
         self.assertEqual(
             [],
