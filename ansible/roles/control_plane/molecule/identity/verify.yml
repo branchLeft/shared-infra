@@ -792,7 +792,8 @@
           - "'FRONTDOOR_ACCOUNTS=listed' in control_plane_case_runs[-1].argv"
           - "'FRONTDOOR_ACCOUNT_LIST_FILE=/state/frontdoor-accounts.txt' in control_plane_case_runs[-1].argv"
           - "(control_plane_verify_work ~ '/frontdoor-accounts.txt:/state/frontdoor-accounts.txt:ro') in control_plane_case_runs[-1].argv"
-          - control_plane_case_runs[-1].env_names | sort == ['FRONTDOOR_ACCOUNTS', 'FRONTDOOR_ACCOUNT_LIST_FILE', 'ZITADEL_TOKEN_FILE', 'ZITADEL_URL']
+          # Sorted as Jinja sorts, case ignored: `_LIST_FILE` comes before `S`.
+          - control_plane_case_runs[-1].env_names | sort == ['FRONTDOOR_ACCOUNT_LIST_FILE', 'FRONTDOOR_ACCOUNTS', 'ZITADEL_TOKEN_FILE', 'ZITADEL_URL']
           - control_plane_case_runs[-1].frontdoor_read_only
           - control_plane_case_runs[-1].frontdoor_mount.exists
           - control_plane_case_runs[-1].frontdoor_mount.mode == '0600'
