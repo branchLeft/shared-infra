@@ -981,6 +981,12 @@ class LocalAnswerOnTests(unittest.TestCase):
             "safety_service_local_answer_enabled | bool",
         )
 
+    def test_the_key_owner_is_the_service_account_only_while_the_switch_is_on(self) -> None:
+        task = named("Name the service account as the signing key's owner while the local answer is on")
+        self.assertEqual(task["ansible.builtin.set_fact"]["safety_channel_key_owner"], "{{ safety_service_account }}")
+        self.assertEqual(task["ansible.builtin.set_fact"]["safety_channel_key_group"], "{{ safety_service_account }}")
+        self.assertEqual(task["when"], "safety_service_local_answer_enabled | bool")
+
     def test_the_mount_is_installed_and_removed_by_the_switch(self) -> None:
         install = named("Install the local answer's folder mount while its switch is on")
         self.assertIn("safety_service_local_answer_enabled | bool", str(install["when"]))

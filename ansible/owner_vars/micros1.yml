@@ -5,8 +5,3 @@
 # the role's default, an empty list, holds. The gateway's three values come later, sealed to this
 # host's key and listed here, all three or none.
 host_age_identity_enabled: true
-
-# The signing key is read by the content-safety service at start, in local mode too, and the service
-# accepts only a key its own account owns. The account is created by safety_service.
-safety_channel_key_owner: content-safety
-safety_channel_key_group: content-safety
