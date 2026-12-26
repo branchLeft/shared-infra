@@ -966,6 +966,24 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            worker, a demo stuck in PROVISIONING, or a heartbeat textfile node_exporter does not read.',
     '            Read the worker unit and its journal on the control host.',
     '',
+    // Every candidate demo slot is held (free count 0) while the heartbeat is fresh. The count is gated on
+    // the heartbeat's age, so a stopped worker's frozen 0 does not page here (DemoLifecycleStale covers it),
+    // and an absent gauge is silent.
+    '      - alert: NoFreeDemoSlot',
+    '        expr: >-',
+    '          branchleft_demo_lifecycle_free_slots == 0',
+    '          and on(instance, host)',
+    '          (time() - branchleft_demo_lifecycle_last_pass_timestamp_seconds <= 1800)',
+    '        for: 15m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "Every demo slot is held and a demo may be waiting for one."',
+    '          description: >-',
+    '            The demo lifecycle heartbeat reports no free candidate demo slot for fifteen minutes.',
+    '            New demos cannot be provisioned until a demo is released. Check the demo lifecycle',
+    '            worker journal on the control host and the bound slots it reads.',
+    '',
     // A hold record file on ops1 that cannot be read. The hold sink counts these in the gauge; each
     // one needs its own look, so the alert is warning and waits ten minutes before it fires.
     '      - alert: RingControllerHoldRecordsUnreadable',

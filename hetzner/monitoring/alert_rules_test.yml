@@ -4195,3 +4195,57 @@ tests:
       - expr: ALERTS{alertname="DemoLifecycleStale", alertstate="firing"}
         eval_time: 5m
         exp_samples: []
+
+  # NoFreeDemoSlot: the demo lifecycle heartbeat's free-slot count (branchleft_demo_lifecycle_free_slots)
+  # is 0 when every candidate slot is held by a demo. It fires only while the heartbeat is fresh (under
+  # 1800 s old), so a stopped worker does not leave a frozen 0 paging, and it is silent when the gauge is absent.
+  # Fires after 15 minutes at 0 with a fresh heartbeat.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_demo_lifecycle_free_slots{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0x40'
+      - series: 'branchleft_demo_lifecycle_last_pass_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0+60x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="NoFreeDemoSlot", alertstate="firing"}
+        eval_time: 10m
+        exp_samples: []
+      - expr: ALERTS{alertname="NoFreeDemoSlot", alertstate="firing"}
+        eval_time: 25m
+        exp_samples:
+          - labels: 'ALERTS{alertname="NoFreeDemoSlot", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1"}'
+            value: 1
+
+  # Free slots remain: silent.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_demo_lifecycle_free_slots{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '2x40'
+      - series: 'branchleft_demo_lifecycle_last_pass_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0+60x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="NoFreeDemoSlot", alertstate="firing"}
+        eval_time: 25m
+        exp_samples: []
+
+  # Zero count but a frozen heartbeat (worker stopped): silent, DemoLifecycleStale covers that case.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_demo_lifecycle_free_slots{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0x40'
+      - series: 'branchleft_demo_lifecycle_last_pass_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="NoFreeDemoSlot", alertstate="firing"}
+        eval_time: 35m
+        exp_samples: []
+
+  # Before the metric exists (no free-slot series, heartbeat fresh): silent.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_demo_lifecycle_last_pass_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1"}'
+        values: '0+60x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="NoFreeDemoSlot", alertstate="firing"}
+        eval_time: 25m
+        exp_samples: []
