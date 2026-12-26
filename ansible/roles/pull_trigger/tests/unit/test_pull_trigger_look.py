@@ -1308,9 +1308,9 @@ class SshPublicKeyTests(unittest.TestCase):
                     lines = self.looker().lines(parsed, PLAY)
                 self.assertIn(f"result={word}", lines[0])
 
-    def test_the_list_of_readable_key_files_is_closed_to_four_public_keys(self) -> None:
+    def test_the_list_of_readable_key_files_is_closed_to_the_listed_public_keys(self) -> None:
         """The controller's key, ops1's broker tunnel key, the host's ed25519 key and the spool
-        path account's public key on app-t1, all `.pub`."""
+        path accounts' public keys on app-t1 and demo1, all `.pub`."""
         self.assertEqual(
             frozenset(
                 {
@@ -1319,6 +1319,7 @@ class SshPublicKeyTests(unittest.TestCase):
                     "/etc/branchleft/broker-tunnel/id_ed25519.pub",
                     "/etc/ssh/ssh_host_ed25519_key.pub",
                     "/etc/branchleft/spool-paths/appt1.key.pub",
+                    "/etc/branchleft/spool-paths/demo1.key.pub",
                 }
             ),
             trigger.LOOK_SSH_PUBLIC_KEY_PATHS,
@@ -1333,6 +1334,20 @@ class SshPublicKeyTests(unittest.TestCase):
             "/etc/branchleft/spool-paths/appt1.key",
             "/etc/branchleft/spool-paths/appt1.key.pub.bak",
             "/etc/branchleft/spool-paths/other.pub",
+            "/etc/branchleft/spool-paths/*",
+        ):
+            with self.subTest(refused=path):
+                self.assertEqual(
+                    ["path-not-allowed"], refusals_of(declaration(with_fact(SSH_FACT, path=path)))
+                )
+
+    def test_the_demo1_spool_key_is_accepted_and_its_neighbours_are_refused(self) -> None:
+        spool = "/etc/branchleft/spool-paths/demo1.key.pub"
+        self.assertEqual([], refusals_of(declaration(with_fact(SSH_FACT, path=spool))))
+        for path in (
+            "/etc/branchleft/spool-paths/demo1.key",
+            "/etc/branchleft/spool-paths/demo1.key.pub.bak",
+            "/etc/branchleft/spool-paths/demo1.pub",
             "/etc/branchleft/spool-paths/*",
         ):
             with self.subTest(refused=path):
@@ -1367,6 +1382,38 @@ class SshPublicKeyTests(unittest.TestCase):
                 self.assertEqual(
                     ["path-not-allowed"], refusals_of(declaration(with_fact(FILE_FACT, path=path)))
                 )
+
+    def test_the_demo1_drain_token_is_hashed_and_its_neighbours_are_refused(self) -> None:
+        drain_file = "/etc/branchleft/mail-collector/drain-tokens/demo1"
+        self.assertEqual([], refusals_of(declaration(with_fact(FILE_FACT, path=drain_file))))
+        for path in (
+            "/etc/branchleft/mail-collector/drain-tokens/demo1.bak",
+            "/etc/branchleft/mail-collector/drain-tokens/demo1.key",
+            "/etc/branchleft/mail-collector/drain-tokens/demo2",
+            "/etc/branchleft/mail-collector/drain-tokens/",
+            "/etc/branchleft/mail-collector/drain-tokens/../credentials.env",
+        ):
+            with self.subTest(refused=path):
+                self.assertEqual(
+                    ["path-not-allowed"], refusals_of(declaration(with_fact(FILE_FACT, path=path)))
+                )
+
+    def test_the_demo1_drain_token_gives_its_digest_only_in_the_one_shape(self) -> None:
+        token = self.root / "demo1"
+        shapes = {str(token): re.compile(r"[0-9a-f]{64}")}
+        narrowed = {f"{self.root}/": frozenset({str(token)})}
+        good = b"fedcba9876543210" * 4
+        with (
+            mock.patch.dict(trigger.LOOK_PUBLIC_FILES, narrowed, clear=True),
+            mock.patch.dict(trigger.LOOK_DIGEST_SHAPES, shapes, clear=True),
+        ):
+            looker = self.looker()
+            token.write_bytes(good)
+            self.assertEqual(hashlib.sha256(good).hexdigest(), looker._file_digest(str(token)))
+            for name, content in (("one-short", good[:-1]), ("upper-case", good.upper())):
+                with self.subTest(case=name):
+                    token.write_bytes(content)
+                    self.assertEqual(trigger.LOOK_SHAPE_REFUSED, looker._file_digest(str(token)))
 
     def test_the_host_key_path_is_accepted_and_no_private_key_path_is(self) -> None:
         host_key = "/etc/ssh/ssh_host_ed25519_key.pub"
@@ -1422,6 +1469,15 @@ class SshPublicKeyTests(unittest.TestCase):
         facts = trigger.parse_look(
             (ANSIBLE / "tools" / "look" / "facts.json").read_text(encoding="utf-8")
         ).facts
+        # The public half of ops1's key for app-t1's mail spool is checked here, and left out of
+        # the count further down.
+        spool = [f for f in facts if f.name == "ops1-spool-key-pub-appt1"]
+        self.assertEqual(
+            [("ansible/playbooks/ops1.yml", "/etc/branchleft/spool-paths/appt1.key.pub")],
+            [(f.playbook, f.path) for f in spool],
+        )
+        self.assertIs(trigger.LookKind.SSH_PUBLIC_KEY, spool[0].kind)
+        facts = tuple(f for f in facts if f not in spool)
         hosts = ("app1", "appt1", "db1", "dbt1", "demo1", "edge1", "edget", "ops1")
         for host in hosts:
             with self.subTest(host=host):
@@ -1431,9 +1487,9 @@ class SshPublicKeyTests(unittest.TestCase):
                 self.assertEqual(f"ansible/playbooks/{host}.yml", declared[0].playbook)
                 self.assertEqual("/etc/ssh/ssh_host_ed25519_key.pub", declared[0].path)
         keyed = [f for f in facts if f.kind is trigger.LookKind.SSH_PUBLIC_KEY]
-        # The eight host keys, the provisioning controller's key, ops1's broker tunnel key and
-        # ops1's key for a tunnel to a private host.
-        self.assertEqual(len(hosts) + 3, len(keyed))
+        # The eight host keys, the provisioning controller's key, ops1's broker tunnel key, ops1's
+        # key for a tunnel to a private host, and the spool path key of demo1.
+        self.assertEqual(len(hosts) + 4, len(keyed))
 
 
 UPTIME_FACT = {

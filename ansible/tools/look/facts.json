@@ -141,6 +141,20 @@
       "path": "/etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub"
     },
     {
+      "issue": 5819,
+      "name": "ops1-spool-key-pub-appt1",
+      "playbook": "ansible/playbooks/ops1.yml",
+      "kind": "ssh_public_key",
+      "path": "/etc/branchleft/spool-paths/appt1.key.pub"
+    },
+    {
+      "issue": 5819,
+      "name": "ops1-drain-file-sha256-appt1",
+      "playbook": "ansible/playbooks/ops1.yml",
+      "kind": "file_sha256",
+      "path": "/etc/branchleft/mail-collector/drain-tokens/appt1"
+    },
+    {
       "issue": 4863,
       "name": "app1-ssh-host-key",
       "playbook": "ansible/playbooks/app1.yml",
@@ -293,6 +307,20 @@
       "playbook": "ansible/playbooks/dbt1.yml",
       "kind": "file_sha256",
       "path": "/usr/local/sbin/branchleft-tenant-db-entry"
+    },
+    {
+      "issue": 1673,
+      "name": "demo1-spool-key-pub",
+      "playbook": "ansible/playbooks/ops1.yml",
+      "kind": "ssh_public_key",
+      "path": "/etc/branchleft/spool-paths/demo1.key.pub"
+    },
+    {
+      "issue": 1673,
+      "name": "demo1-drain-file-sha256",
+      "playbook": "ansible/playbooks/ops1.yml",
+      "kind": "file_sha256",
+      "path": "/etc/branchleft/mail-collector/drain-tokens/demo1"
     }
   ]
 }

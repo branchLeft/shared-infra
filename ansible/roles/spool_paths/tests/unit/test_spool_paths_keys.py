@@ -63,7 +63,10 @@ class KeyTaskTest(unittest.TestCase):
     def test_the_key_is_made_only_for_the_fixed_list(self) -> None:
         # Mechanism: the loop is the keyed hosts list, and a host not on it gets no key at all.
         self.assertEqual("{{ spool_paths_keyed_hosts }}", self.task.get("loop"))
-        self.assertEqual(["appt1"], _load(VARS)["spool_paths_keyed_hosts"])  # type: ignore[index]
+        self.assertEqual(
+            ["appt1", "demo1"],
+            _load(VARS)["spool_paths_keyed_hosts"],  # type: ignore[index]
+        )
 
     def test_the_key_is_owned_by_root(self) -> None:
         self.assertEqual(0, self.args.get("uid"))

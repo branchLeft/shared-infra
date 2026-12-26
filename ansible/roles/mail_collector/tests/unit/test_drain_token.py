@@ -243,7 +243,8 @@ class TaskAndUnitTest(unittest.TestCase):
     def test_the_task_covers_the_fixed_list_only(self) -> None:
         self.assertEqual("{{ mail_collector_drain_token_hosts }}", self.task.get("loop"))
         self.assertEqual(
-            ["appt1"], cast(dict[str, object], _load(VARS))["mail_collector_drain_token_hosts"]
+            ["appt1", "demo1"],
+            cast(dict[str, object], _load(VARS))["mail_collector_drain_token_hosts"],
         )
 
     def test_the_fixed_list_is_the_one_the_spool_paths_role_keys(self) -> None:

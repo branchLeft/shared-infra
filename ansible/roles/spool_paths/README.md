@@ -102,7 +102,7 @@ A row of `spool_paths_hosts` holds exactly these keys:
 The paths, the account name, the unit name and the interface name are constants in `vars/main.yml`
 and the unit file, not inputs: an inventory value cannot move them. With the defaults the role
 makes the empty directory, the template unit and the key pair of each keyed host (`spool_paths_keyed_hosts`,
-today `appt1`), and starts nothing.
+today `appt1` and `demo1`), and starts nothing.
 
 ## The owner's files
 

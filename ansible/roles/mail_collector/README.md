@@ -40,7 +40,7 @@ The role:
 The collector is **meant to run** only when `mail_collector_image` is a real digest (the default is
 a placeholder of all zeros, which the role refuses to run) and `mail_collector_smtp_host` is set.
 Either missing keeps it off. The first apply makes the drain password of each host on the role's own list
-(`mail_collector_drain_token_hosts`, today `appt1`) even while the collector is off, so that its hash can be
+(`mail_collector_drain_token_hosts`, today `appt1` and `demo1`) even while the collector is off, so that its hash can be
 given to that host first.
 
 The role does not place the credentials file (`mail_collector_inputs` does), does not pull the image ahead of the first start (Docker pulls it by digest when the
@@ -254,7 +254,7 @@ with the shared token, is not served by it.
 ## The drain tokens
 
 The role makes them; nobody places one by hand. For each host in `mail_collector_drain_token_hosts`
-(`vars/main.yml`, today `appt1`) it makes `/etc/branchleft/mail-collector/drain-tokens/<slug>` once:
+(`vars/main.yml`, today `appt1` and `demo1`) it makes `/etc/branchleft/mail-collector/drain-tokens/<slug>` once:
 32 random bytes written as 64 lower-case hex characters with no line end, owned by the collector's
 account, mode `0400`. The folder is root's, `0755`, and is mounted read-only at `/dt` in the
 container, with `COLLECTOR_DRAIN_TOKEN_DIR` naming it. The module `library/drain_token.py` never replaces
