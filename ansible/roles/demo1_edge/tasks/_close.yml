@@ -1,0 +1,35 @@
+---
+# Internal to the role: reached with the edge enabled and both switches false. The live Caddyfile is
+# removed and the edge stopped and disabled, so nothing is left that a reboot would start. The unit file
+# itself stays (disabled), so a later open needs no new unit write beyond the template's own check.
+
+- name: Look for the edge's unit file
+  ansible.builtin.stat:
+    path: '{{ demo1_edge_unit_dest }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_edge_unit_stat
+  check_mode: false
+
+- name: Stop the edge and disable it, so no reboot starts it
+  ansible.builtin.systemd_service:
+    name: '{{ demo1_edge_unit_name }}'
+    state: stopped
+    enabled: false
+  when:
+    - demo1_edge_unit_stat.stat.exists | default(false)
+    - not ansible_check_mode
+
+- name: Remove the live Caddyfile, so the edge has no configuration to start with
+  ansible.builtin.file:
+    path: '{{ demo1_edge_live_caddyfile }}'
+    state: absent
+  when: not ansible_check_mode
+
+- name: Say that the demo edge is CLOSED
+  ansible.builtin.debug:
+    msg: >-
+      Demo edge CLOSED: neither demo1_edge_open nor demo1_edge_private is true. Its live Caddyfile is removed
+      and the edge is stopped and disabled.
