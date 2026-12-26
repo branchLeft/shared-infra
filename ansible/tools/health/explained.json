@@ -431,6 +431,20 @@
     {
       "host": "ops1",
       "kind": "unit",
+      "name": "provisioning-controller-rollout.timer",
+      "reason": "off on ops1: provisioning_controller_host_rollout_enabled defaults to false, so the timer is held off until the rollout switch is set",
+      "file": "ansible/roles/provisioning_controller_host/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "provisioning-controller-rollout.service",
+      "reason": "a oneshot the rollout timer starts; it is installed by the role and has no state of its own between runs",
+      "file": "ansible/roles/provisioning_controller_host/vars/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
       "name": "branchleft-enrol-tenant-backup.timer",
       "reason": "off on ops1: tenant_backup_enrol_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not enabled",
       "file": "ansible/roles/tenant_backup_enrol/defaults/main.yml"

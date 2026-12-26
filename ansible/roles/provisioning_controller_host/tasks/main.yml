@@ -795,6 +795,24 @@
     - provisioning_controller_host_configured
     - provisioning_controller_host_account_present
 
+# The rollout pass reads the same configuration with its own credential paths (see vars/main.yml).
+- name: Write the rollout pass's configuration, closed to everyone but the account
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: '{{ provisioning_controller_host_rollout_config_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0600'
+  vars:
+    provisioning_controller_host_database_password_runtime_path: '{{ provisioning_controller_host_rollout_database_password_runtime_path }}'
+    provisioning_controller_host_ssh_key_runtime_path: '{{ provisioning_controller_host_rollout_ssh_key_runtime_path }}'
+    provisioning_controller_host_ssh_config_file: '{{ provisioning_controller_host_rollout_ssh_config_file }}'
+  no_log: true
+  diff: false
+  when:
+    - provisioning_controller_host_configured
+    - provisioning_controller_host_account_present
+
 - name: Write the tenant register, owned by the account
   ansible.builtin.copy:
     src: register.json
@@ -887,6 +905,18 @@
   no_log: true
   when: provisioning_controller_host_configured
 
+- name: Write the rollout pass's ssh client file
+  ansible.builtin.template:
+    src: ssh_config.j2
+    dest: '{{ provisioning_controller_host_rollout_ssh_config_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  vars:
+    provisioning_controller_host_ssh_key_runtime_path: '{{ provisioning_controller_host_rollout_ssh_key_runtime_path }}'
+  no_log: true
+  when: provisioning_controller_host_configured
+
 - name: Pin the hosts' keys
   ansible.builtin.template:
     src: known_hosts.j2
@@ -958,6 +988,37 @@
   notify: Reload systemd manager
   when: not provisioning_controller_host_database_enabled
 
+# The rollout unit's database drop-in: the same one line as the service unit's, for the rollout unit. Its
+# credential directory is named for the rollout unit, and the rollout pass's configuration names that path.
+- name: Make the directory of the rollout unit's database drop-in
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_rollout_dropin_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: provisioning_controller_host_database_enabled
+
+- name: Install the drop-in that hands the rollout unit its database login's password file
+  ansible.builtin.copy:
+    content: |
+      [Service]
+      LoadCredential={{ provisioning_controller_host_database_credential_id }}:{{ provisioning_controller_host_database_password_file }}
+    dest: '{{ provisioning_controller_host_rollout_dropin }}'
+    owner: root
+    group: root
+    mode: '0644'
+  diff: false
+  notify: Reload systemd manager
+  when: provisioning_controller_host_database_enabled
+
+- name: Remove the rollout unit's drop-in on a host where the database switch is off
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_rollout_dropin }}'
+    state: absent
+  notify: Reload systemd manager
+  when: not provisioning_controller_host_database_enabled
+
 # The relay's path unit is copied on its own: a changed watch list is only read when the unit is
 # restarted, so a change restarts it (the handler), after the daemon has reloaded.
 - name: Install the approvals relay's path unit
@@ -997,6 +1058,25 @@
   loop_control:
     label: '{{ item.item }}'
   when: item.stat.exists
+
+# The rollout's periodic pass. It runs only with the rollout switch on and the bundle digest set (the
+# bundle holds the `--rollout` mode, and the pass is refused with the switch off). Held disabled and
+# stopped otherwise. A fresh host in check mode has no unit file yet and is skipped.
+- name: Look at the installed rollout unit
+  ansible.builtin.stat:
+    path: '{{ provisioning_controller_host_unit_dir }}/{{ provisioning_controller_host_rollout_timer_unit }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: provisioning_controller_host_rollout_timer_stat
+
+- name: Hold the rollout timer to the rollout switch and the bundle digest
+  ansible.builtin.systemd_service:
+    name: '{{ provisioning_controller_host_rollout_timer_unit }}'
+    enabled: '{{ (provisioning_controller_host_rollout_enabled | bool) and (provisioning_controller_host_bundle_sha256 | length > 0) }}'
+    state: >-
+      {{ 'started' if ((provisioning_controller_host_rollout_enabled | bool) and (provisioning_controller_host_bundle_sha256 | length > 0)) else 'stopped' }}
+  when: provisioning_controller_host_rollout_timer_stat.stat.exists
 
 # The controller reads the owners file only once the key is on. The path unit copies it only when
 # the API changes its file, so a file written before this apply would be missed: the relay's service

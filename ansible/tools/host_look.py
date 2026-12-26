@@ -108,6 +108,10 @@ UNITS: Final[tuple[str, ...]] = (
     "provisioning-controller.path",
     "provisioning-controller-relay.service",
     "provisioning-controller-relay.path",
+    # ops1: the rollout pass's oneshot and its timer (provisioning_controller_host, off until the
+    # rollout switch is set, so the timer reads inactive there by design).
+    "provisioning-controller-rollout.service",
+    "provisioning-controller-rollout.timer",
     # demo1: the egress program's unit and the dead-man timer that puts its last confirmed table
     # back (a transient unit: `inactive` means no apply is waiting to be confirmed).
     "branchleft-demo-egress.service",
