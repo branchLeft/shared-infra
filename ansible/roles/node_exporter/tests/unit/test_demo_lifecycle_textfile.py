@@ -24,10 +24,15 @@ DIR_KEY = "node_exporter_demo_lifecycle_textfile_dir"
 WORKER_STATE_KEY = "control_plane_lifecycle_state_dir"
 
 
+class RoleVarNotSetError(AssertionError):
+    def __init__(self, key: str) -> None:
+        super().__init__(f"{key} is not set")
+
+
 def role_var(text: str, key: str) -> str:
     match = re.search(rf"^{re.escape(key)}:\s*(\S+)\s*$", text, re.MULTILINE)
     if match is None:
-        raise AssertionError(f"{key} is not set")
+        raise RoleVarNotSetError(key)
     return match.group(1)
 
 
