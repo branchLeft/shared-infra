@@ -39,7 +39,7 @@ class Run(FakeTable):
         self,
         *extra: str,
         source: str = SOURCE,
-        self_address: str = SELF,
+        self_address: str | None = SELF,
         port: str = PORT,
         **env: str,
     ) -> subprocess.CompletedProcess[str]:
@@ -50,8 +50,7 @@ class Run(FakeTable):
                 str(PROGRAM),
                 "--allow-source",
                 source,
-                "--self-address",
-                self_address,
+                *([] if self_address is None else ["--self-address", self_address]),
                 "--port",
                 port,
                 *extra,
@@ -225,6 +224,42 @@ class Apply(unittest.TestCase):
         self.assertIn(f"- -A {CHAIN} -s {THIRD}/32 -p tcp --dport {PORT} -j ACCEPT", done.stdout)
         self.assertEqual(run.run().returncode, 0)
         self.assertEqual(run.table()["chain"], RIGHT)
+
+
+class TheUnitBeforeThisOne(unittest.TestCase):
+    """The program under the arguments of a unit written before the host's own address was admitted.
+
+    A host that restarts between the new program and the new unit runs exactly this. Docker
+    requires the unit, so a refusal here would leave the host with no database.
+    """
+
+    def test_a_fresh_table_gets_the_application_hosts_accept_and_the_drop(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[F2B, SSH], chain=None)
+        done = run.run(self_address=None)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(run.table(), {"input": [JUMP, F2B, SSH], "chain": OLD_CHAIN})
+
+    def test_the_old_chain_is_as_wanted_and_is_not_written_again(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=OLD_CHAIN)
+        self.assertEqual(run.run("--check", self_address=None).returncode, 0)
+        self.assertEqual(run.run(self_address=None).returncode, 0)
+        self.assertEqual(run.writes(), [])
+
+    def test_a_plan_of_a_revert_reports_the_accept_it_would_remove(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=RIGHT)
+        done = run.run("--check", self_address=None)
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertIn(f"- -A {CHAIN} -s {SELF}/32 -i lo", done.stdout)
+        self.assertEqual(run.writes(), [])
+
+    def test_a_revert_takes_the_hosts_own_accept_out(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=RIGHT)
+        self.assertEqual(run.run(self_address=None).returncode, 0)
+        self.assertEqual(run.table()["chain"], OLD_CHAIN)
 
 
 class Check(unittest.TestCase):
