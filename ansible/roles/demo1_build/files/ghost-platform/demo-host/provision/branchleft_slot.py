@@ -27,6 +27,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Protocol, Sequence, Union, cast
 
+import yaml  # PyYAML: the host's Python must provide it, or the wrapper refuses to start
+
 # Mirrors `render_slot_sudoers.SLOT_NAMES` -- duplicated rather than
 # imported, because this file is installed alone at
 # `/usr/local/sbin/branchleft-slot` and must run with nothing else from this
@@ -132,6 +134,18 @@ GATE_IMAGE_ENV_PATH = "/etc/branchleft/demo-gate.image.env"
 GATE_IMAGE_VARIABLE = "DEMO_GATE_IMAGE"
 _GATE_PIN_LINE = re.compile(
     rf"{GATE_IMAGE_VARIABLE}={re.escape(GATE_IMAGE_NAME)}@(sha256:[0-9a-f]{{64}})"
+)
+
+# The front door's image (the demo edge's Caddy), on the gate's pattern exactly:
+# its unit reads `DEMO_EDGE_IMAGE=<name>@sha256:<digest>` from that file and
+# runs with `--pull never`. A digest that another name's pin also holds is
+# refused here, so two pins never share one. The name is the host's own label,
+# as the gate's is. Duplicated like every literal here.
+EDGE_IMAGE_NAME = "branchleft/demo-edge"
+EDGE_IMAGE_ENV_PATH = "/etc/branchleft/demo-edge.image.env"
+EDGE_IMAGE_VARIABLE = "DEMO_EDGE_IMAGE"
+_EDGE_PIN_LINE = re.compile(
+    rf"{EDGE_IMAGE_VARIABLE}={re.escape(EDGE_IMAGE_NAME)}@(sha256:[0-9a-f]{{64}})"
 )
 
 # The mail spool's image (`ghcr.io/branchleft/mailgun-shim`), the name the
@@ -678,6 +692,24 @@ def count_submitting_email_batches(slot: str) -> int:
     return _read_submitting_count_as_uid(slot, uid)
 
 
+# Duplicated from `demo_sidecar.py` (this file runs alone); a test fails if
+# either copy drifts.
+COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
+_CONTAINER_ID = re.compile(r"[0-9a-f]{12,64}")
+_GHOST_LIST_TIMEOUT_SECONDS = 60
+# Over the containers' own 60 s grace period.
+_GHOST_STOP_TIMEOUT_SECONDS = 75
+
+
+class GhostStillRunning(RuntimeError):
+    """A reset found a container of the slot it could not show was stopped."""
+
+
+def _slot_compose_projects(slot: str) -> tuple[str, ...]:
+    """The Compose project names a slot's containers can run under."""
+    return (f"demo-{slot}", f"slot-{slot}")
+
+
 class InvalidInvocation(ValueError):
     """Raised for anything that is not exactly one of the enumerated shapes.
 
@@ -766,7 +798,10 @@ def parse_invocation(argv: Sequence[str]) -> Invocation:
 class SlotOps(Protocol):
     def systemctl(self, action: str, unit: str) -> None: ...
     def unit_is_stopped(self, unit: str) -> bool: ...
+    def stop_slot_ghosts(self, slot: str) -> None: ...
     def ensure_slot_volumes(self, slot_dir: str, slot: str) -> None: ...
+    def read_slot_file(self, slot_dir: str, name: str) -> str | None: ...
+    def write_run_copy(self, slot: str, compose_text: str, image_line: str) -> str: ...
     def read_content_volume_name(self, slot_dir: str) -> str | None: ...
     def refuse_if_evidence_held(self, volume_dir: str) -> None: ...
     def remove_volume_contents(self, volume_dir: str) -> None: ...
@@ -917,6 +952,34 @@ def _pinned_gate_id(path: str) -> str | None:
     return match.group(1) if match else None
 
 
+def _pinned_edge_id(path: str, taken: frozenset[str]) -> str | None:
+    """The digest the host pins for the front door, or None.
+
+    The gate's rules exactly (`_pinned_gate_id`), for `path` (always
+    `EDGE_IMAGE_ENV_PATH`): its one line must be exactly
+    `DEMO_EDGE_IMAGE=EDGE_IMAGE_NAME@sha256:<64 lowercase hex>`. A digest in
+    `taken`, the digest another pin file names, is refused: answers None.
+    """
+    text = _read_root_owned_text(path, _SIDECAR_IMAGE_ENV_READ_BYTES)
+    if text is None:
+        return None
+    match = _EDGE_PIN_LINE.fullmatch(text.removesuffix("\n"))
+    if match is None or match.group(1) in taken:
+        return None
+    return match.group(1)
+
+
+def _pinned_digests_of_other_names() -> frozenset[str]:
+    """The digests the sidecar, the gate and the spool pin, as the other names see them."""
+    spool = _pinned_spool_image(SPOOL_COMPOSE_PATH)
+    digests: set[str | None] = {
+        _pinned_sidecar_id(SIDECAR_IMAGE_ENV_PATH),
+        _pinned_gate_id(GATE_IMAGE_ENV_PATH),
+        spool.digest if spool is not None else None,
+    }
+    return frozenset(digest for digest in digests if digest is not None)
+
+
 @dataclass(frozen=True)
 class PinnedSpoolImage:
     """The one image the spool's Compose file names: `reference` as written
@@ -950,7 +1013,8 @@ def _name_for_loaded_image(image_id: str) -> str:
     """The name a loaded image is given: the sidecar's when its id is the
     digest the host pins for the sidecar, the gate's when its id is the digest
     the host pins for the gate, the spool's when its id is the digest the
-    host's spool Compose file pins, the slot image's otherwise."""
+    host's spool Compose file pins, the front door's when its id is the digest
+    the host pins for the front door, the slot image's otherwise."""
     if _pinned_sidecar_id(SIDECAR_IMAGE_ENV_PATH) == image_id:
         return SIDECAR_IMAGE_NAME
     if _pinned_gate_id(GATE_IMAGE_ENV_PATH) == image_id:
@@ -958,6 +1022,8 @@ def _name_for_loaded_image(image_id: str) -> str:
     spool = _pinned_spool_image(SPOOL_COMPOSE_PATH)
     if spool is not None and spool.digest == image_id:
         return SPOOL_IMAGE_NAME
+    if _pinned_edge_id(EDGE_IMAGE_ENV_PATH, _pinned_digests_of_other_names()) == image_id:
+        return EDGE_IMAGE_NAME
     return SLOT_IMAGE_NAME
 
 
@@ -1323,6 +1389,42 @@ class RealSlotOps:
             or properties.get("ActiveState") == "inactive"
         )
 
+    def stop_slot_ghosts(self, slot: str) -> None:
+        """Stops any container of the slot's Compose projects that is still
+        running, then refuses unless none is left (`GhostStillRunning`). A
+        stopped colour unit is not taken as proof that its containers stopped."""
+        for container in self._running_slot_containers(slot):
+            subprocess.run(
+                ["docker", "stop", container],
+                check=True,
+                capture_output=True,
+                timeout=_GHOST_STOP_TIMEOUT_SECONDS,
+            )
+        if self._running_slot_containers(slot):
+            raise GhostStillRunning(f"refused: slot {slot} still has a running container")
+
+    @staticmethod
+    def _running_slot_containers(slot: str) -> list[str]:
+        """The ids of the running containers of the slot's Compose projects. A
+        listing that fails raises, and so does anything listed that is not an id:
+        neither is read as "nothing running"."""
+        ids: list[str] = []
+        for project in _slot_compose_projects(slot):
+            listed = subprocess.run(
+                [
+                    "docker", "ps", "-q", "--no-trunc",
+                    "--filter", f"label={COMPOSE_PROJECT_LABEL}={project}",
+                ],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=_GHOST_LIST_TIMEOUT_SECONDS,
+            ).stdout.split()
+            if not all(_CONTAINER_ID.fullmatch(each) for each in listed):
+                raise GhostStillRunning(f"refused: slot {slot}'s containers could not be listed")
+            ids.extend(listed)
+        return ids
+
     def load_image(self, path: str) -> None:
         """Opens `path` (always `IMAGE_LOAD_PATH`) with `O_NOFOLLOW` and
         `O_NONBLOCK`, `fstat`s it to require a regular, size-bounded file
@@ -1518,6 +1620,30 @@ class RealSlotOps:
         if any(line.startswith(f"{domain} (") for line in listed):
             _run_spool_cli("remove", domain, "--confirm", domain)
 
+    def write_run_copy(self, slot: str, compose_text: str, image_line: str) -> str:
+        """Writes root's checked copy of the slot's two files into `run_dir(slot)`
+        and returns that directory. The directory must be owned by this
+        process's effective user with no group or other bits, so a broker-made
+        or linked directory refuses. Files are written through a fresh
+        `O_EXCL` name (which refuses a symlink at that name too) and renamed into place."""
+        directory = run_dir(slot)
+        os.makedirs(RUN_ROOT, mode=0o700, exist_ok=True)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        # os.lstat, not stat: a symlink planted at the name reports its own
+        # mode (0o777 on Linux), which has group and other bits, so it refuses here.
+        info = os.lstat(directory)
+        if info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise RefusedSlotFile("refused: the run directory is not a root-only directory")
+        for name, text in (("compose.yml", compose_text), ("image.env", image_line + "\n")):
+            _write_root_only_file(os.path.join(directory, name), text)
+        return directory
+
+    def read_slot_file(self, slot_dir: str, name: str) -> str | None:
+        """`<slot_dir>/<name>` as text, read exactly as `_read_compose_text`
+        reads `compose.yml`: None for a missing, linked, non-regular or
+        over-bound file. Input to `check_slot_files`, never trusted as is."""
+        return self._read_slot_text(slot_dir, name)
+
     @staticmethod
     def _read_compose_text(slot_dir: str) -> str | None:
         """`<slot_dir>/compose.yml` as text, or None when there is nothing to
@@ -1525,7 +1651,13 @@ class RealSlotOps:
         `_COMPOSE_MAX_BYTES`. Opened `O_NOFOLLOW | O_NONBLOCK`, so a planted
         link or FIFO is skipped rather than followed or waited on.
         """
-        path = os.path.join(slot_dir, "compose.yml")
+        return RealSlotOps._read_slot_text(slot_dir, "compose.yml")
+
+    @staticmethod
+    def _read_slot_text(slot_dir: str, name: str) -> str | None:
+        """`<slot_dir>/<name>` as text; the bounds and open flags are those of
+        `_read_compose_text`, which is this for `compose.yml`."""
+        path = os.path.join(slot_dir, name)
         try:
             fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:
@@ -1745,6 +1877,243 @@ class RealSlotOps:
         os.makedirs(path, exist_ok=True)
 
 
+# --- The broker's slot files, checked by root --------------------------------
+#
+# The broker can write the slot directory, so `compose.yml` and `image.env`
+# there are untrusted input to this root process. `check_slot_compose` accepts
+# only the one shape render-core writes for the slot, field for field, and
+# `check_slot_image` only `IMAGE=<digest>`. Anything else raises
+# `RefusedSlotFile`. Root then writes its own copy of what it checked (see
+# `render_run_copy`), and the unit runs from that copy.
+
+TENANT_IMAGE_REPOSITORY = "ghcr.io/branchleft/ghost-tenant"
+RUN_ROOT = "/run/branchleft/slots"
+_ALLOWED_ENV_IMAGE = re.compile(
+    rf"IMAGE=({re.escape(TENANT_IMAGE_REPOSITORY)}@sha256:[0-9a-f]{{64}})\n?"
+)
+_HOST_URL = re.compile(r"https://[a-z0-9][a-z0-9.-]{0,252}")
+
+
+class RefusedSlotFile(ValueError):
+    """A broker-written slot file is not the shape root accepts. Names what
+    was refused, never the file's contents."""
+
+
+class _StrictSlotLoader(yaml.SafeLoader):
+    """A safe loader that refuses what the rendered shape never contains:
+    aliases, merge keys, and duplicate keys (which YAML would otherwise
+    resolve silently by taking the last one)."""
+
+    def compose_node(self, parent, index):  # type: ignore[no-untyped-def]
+        if self.check_event(yaml.AliasEvent):
+            raise RefusedSlotFile("refused: the slot's compose.yml uses a YAML alias")
+        return super().compose_node(parent, index)
+
+    def construct_mapping(self, node, deep=False):  # type: ignore[no-untyped-def]
+        if isinstance(node, yaml.MappingNode):
+            seen: set[object] = set()
+            for key_node, _ in node.value:
+                # A merge key (`<<`) needs no check here: SafeLoader cannot
+                # construct its tag, so this call raises a ConstructorError, which
+                # _parse_slot_compose turns into a refusal.
+                key = self.construct_object(key_node, deep=True)
+                try:
+                    duplicate = key in seen
+                    seen.add(key)
+                except TypeError as exc:
+                    raise RefusedSlotFile("refused: the slot's compose.yml has an unhashable key") from exc
+                if duplicate:
+                    raise RefusedSlotFile(f"refused: the slot's compose.yml repeats the key {key!r}")
+        return super().construct_mapping(node, deep)
+
+
+def _parse_slot_compose(text: str) -> object:
+    try:
+        return yaml.load(text, Loader=_StrictSlotLoader)  # noqa: S506 -- strict SafeLoader subclass
+    except RefusedSlotFile:
+        raise
+    except yaml.YAMLError as exc:
+        raise RefusedSlotFile("refused: the slot's compose.yml is not YAML this wrapper reads") from exc
+
+
+def _expected_compose(slot: str, url: str, content_slug: str) -> dict[str, object]:
+    """The one document render-core writes for `slot`, with the two per-lease
+    values (`url`, the content slug) passed in. Every other field is derived
+    from the slot exactly as render-core derives it."""
+    uid = _slot_uid(slot)
+    name = f"demo-{slot}"
+    data_dir = f"/data/{name}"
+    mail_domain = _mail_credential_domain(slot)
+    mail_from = f"{_slot_local_part(slot)}@{DEMO_MAIL_DOMAIN}"
+    mail_net = f"branchleft-mail-{uid}"
+    data_vol = _data_volume_name(slot)
+    content_vol = f"ghost-{content_slug}-content"
+    adapters_vol = f"ghost-{content_slug}-adapters"
+    pass_ref = f"${{GHOST_BULK_EMAIL_API_KEY:?set GHOST_BULK_EMAIL_API_KEY in {ETC_DIR}/{name}.env}}"
+    environment: dict[str, object] = {
+        "url": url,
+        "database__client": "sqlite3",
+        "database__connection__filename": f"{data_dir}/ghost.db",
+        "storage__images__adapter": "ScanningStorageAdapter",
+        "storage__images__wraps": "LocalImagesStorage",
+        "storage__images__quarantinePath": "/var/lib/ghost/content/quarantine",
+        "storage__media__adapter": "ScanningStorageAdapter",
+        "storage__media__wraps": "LocalMediaStorage",
+        "storage__media__quarantinePath": "/var/lib/ghost/content/quarantine",
+        "storage__files__adapter": "ScanningStorageAdapter",
+        "storage__files__wraps": "LocalFilesStorage",
+        "storage__files__quarantinePath": "/var/lib/ghost/content/quarantine",
+        "BRANCHLEFT_ALLOW_LOCAL_STORAGE": True,
+        "mail__transport": "SMTP",
+        "mail__options__host": "mail-spool",
+        "mail__options__port": 2525,
+        "mail__options__secure": False,
+        "mail__options__auth__user": mail_domain,
+        "mail__options__connectionTimeout": 5000,
+        "mail__options__greetingTimeout": 5000,
+        "mail__options__socketTimeout": 10000,
+        "mail__from": mail_from,
+        "bulkEmail__mailgun__baseUrl": "http://mail-spool:8080",
+        "bulkEmail__mailgun__domain": mail_domain,
+        "hostSettings__limits__members__max": 50,
+        "hostSettings__limits__staff__max": 1,
+        "security__allowWebhookInternalIPs": False,
+        "hostSettings__limits__limitSocialWeb__disabled": True,
+        "hostSettings__limits__limitStripeConnect__disabled": True,
+        "theme__uploadLimits__compressedBytes": 33554432,
+        "theme__uploadLimits__entryUncompressedBytes": 33554432,
+        "theme__uploadLimits__totalUncompressedBytes": 67108864,
+        "privacy__useUpdateCheck": False,
+        "logging__transports": '["stdout"]',
+        "mail__options__auth__pass": pass_ref,
+        "bulkEmail__mailgun__apiKey": pass_ref,
+    }
+
+    def service(colour_index: int) -> dict[str, object]:
+        port = 9300 + 2 * int(slot) + colour_index
+        return {
+            "image": "${IMAGE}",
+            "restart": "unless-stopped",
+            "stop_grace_period": "60s",
+            "user": f"{uid}:{uid}",
+            "init": True,
+            "read_only": True,
+            "tmpfs": ["/tmp:rw,noexec,nosuid,nodev,size=128m"],
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "pids_limit": 256,
+            "mem_limit": "640m",
+            "memswap_limit": "640m",
+            "cpus": "1.0",
+            "cpu_shares": 512,
+            "ulimits": {"nofile": {"soft": 4096, "hard": 4096}},
+            "logging": {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}},
+            "ports": [f"127.0.0.1:{port}:2368"],
+            "environment": dict(environment),
+            "networks": ["default", mail_net],
+            "volumes": [
+                f"{content_vol}:/var/lib/ghost/content",
+                f"{adapters_vol}:/var/lib/ghost/content/adapters:ro",
+                f"{data_vol}:{data_dir}",
+            ],
+            "healthcheck": {
+                "test": ["CMD", "wget", "-q", "-O", "/dev/null", "--header",
+                         "X-Forwarded-Proto: https", "http://127.0.0.1:2368/"],
+                "interval": "30s",
+                "timeout": "5s",
+                "retries": 3,
+                "start_period": "60s",
+            },
+        }
+
+    return {
+        "name": name,
+        "services": {"ghost-a": service(0), "ghost-b": service(1)},
+        "networks": {mail_net: {"name": mail_net, "external": True}},
+        "volumes": {
+            content_vol: {"external": True},
+            adapters_vol: {"external": True},
+            data_vol: {"external": True},
+        },
+    }
+
+
+def check_slot_compose(text: str, slot: str) -> str:
+    """Checks the broker's `compose.yml` for `slot` and returns root's own
+    serialisation of it. Raises `RefusedSlotFile` for any other shape."""
+    if slot not in SLOT_NAMES:
+        raise RefusedSlotFile(f"refused: unknown slot {slot!r}")
+    if len(text.encode("utf-8", errors="replace")) > _COMPOSE_MAX_BYTES:
+        raise RefusedSlotFile("refused: the slot's compose.yml is over the size bound")
+    doc = _parse_slot_compose(text)
+    if not isinstance(doc, dict):
+        raise RefusedSlotFile("refused: the slot's compose.yml is not a mapping")
+    services = doc.get("services")
+    if not isinstance(services, dict) or not isinstance(services.get("ghost-a"), dict):
+        raise RefusedSlotFile("refused: the slot's compose.yml has no ghost-a service")
+    env = services["ghost-a"].get("environment")
+    url = env.get("url") if isinstance(env, dict) else None
+    if not isinstance(url, str) or not _HOST_URL.fullmatch(url):
+        raise RefusedSlotFile("refused: the slot's compose.yml names a url that is not a bare https host")
+    volumes = doc.get("volumes")
+    if not isinstance(volumes, dict):
+        raise RefusedSlotFile("refused: the slot's compose.yml has no volumes block")
+    slugs = {
+        m.group(1)
+        for key in volumes
+        if isinstance(key, str) and (m := re.fullmatch(rf"ghost-({_SLUG_PATTERN})-content", key))
+        and len(m.group(1)) <= _MAX_SLUG_LENGTH
+    }
+    if len(slugs) != 1:
+        raise RefusedSlotFile("refused: the slot's compose.yml does not name exactly one content volume")
+    expected = _expected_compose(slot, url, next(iter(slugs)))
+    if doc != expected:
+        raise RefusedSlotFile(
+            f"refused: the slot's compose.yml is not the shape render-core writes for demo-{slot}"
+        )
+    return yaml.safe_dump(expected, default_flow_style=False, sort_keys=True)
+
+
+def check_slot_image(text: str) -> str:
+    """Checks the broker's `image.env` and returns the one line root copies:
+    `IMAGE=<tenant image>@sha256:<digest>`. Nothing else in the file counts."""
+    match = _ALLOWED_ENV_IMAGE.fullmatch(text)
+    if match is None:
+        raise RefusedSlotFile("refused: the slot's image.env is not exactly IMAGE=<digest>")
+    return f"IMAGE={match.group(1)}"
+
+
+def check_slot_files(slot: str, compose_text: str | None, image_text: str | None) -> tuple[str, str]:
+    """Both broker-written files for `slot`, checked. Returns root's own
+    `(compose, image)` text to copy: the checked compose document and the one
+    `IMAGE=` line. A file that could not be read (`None`) refuses, as does any
+    shape `check_slot_compose` or `check_slot_image` does not accept."""
+    if compose_text is None:
+        raise RefusedSlotFile("refused: the slot has no readable compose.yml")
+    if image_text is None:
+        raise RefusedSlotFile("refused: the slot has no readable image.env")
+    return check_slot_compose(compose_text, slot), check_slot_image(image_text)
+
+
+def run_dir(slot: str) -> str:
+    """Where root keeps its own checked copy of `slot`'s two files, and where
+    the slot's colour unit runs from. Root-only (`write_run_copy`)."""
+    return os.path.join(RUN_ROOT, f"demo-{slot}")
+
+
+def _write_root_only_file(path: str, text: str) -> None:
+    tmp = os.path.join(os.path.dirname(path), f".new-{secrets.token_hex(8)}")
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, "w") as handle:
+            handle.write(text)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
+        raise
+
+
 def _lock_path(slot: str) -> str:
     return os.path.join(LOCK_DIR, f"branchleft-slot-{slot}.lock")
 
@@ -1781,7 +2150,7 @@ def _stop_colour_for_reset(ops: SlotOps, unit: str) -> None:
         raise
 
 
-def _provision_occupancy(ops: SlotOps, slot: str, colour: str) -> None:
+def _provision_occupancy(ops: SlotOps, slot: str, colour: str, copy_dir: str) -> None:
     """What a colour's `start` does about the slot's occupant, before the unit
     starts. A slot with no record is a new occupant: mint an id, record it, register
     the spool credential for it and write the key into both colours' env files,
@@ -1796,7 +2165,7 @@ def _provision_occupancy(ops: SlotOps, slot: str, colour: str) -> None:
     if occupancy is None:
         # Read before anything is written, so a compose file that is not the
         # demo's own leaves no record behind.
-        local_part = ops.mail_local_part(SLOT_DIR.format(slot=slot), slot)
+        local_part = ops.mail_local_part(copy_dir, slot)
         occupancy = _mint_occupancy_id()
         ops.write_occupancy(slot, occupancy)
         fresh = True
@@ -1808,7 +2177,7 @@ def _provision_occupancy(ops: SlotOps, slot: str, colour: str) -> None:
                 f"refused: slot {slot} has an occupancy but no mail key file for colour {colour}; "
                 "reset the slot"
             )
-        local_part = ops.mail_local_part(SLOT_DIR.format(slot=slot), slot) if fresh else None
+        local_part = ops.mail_local_part(copy_dir, slot) if fresh else None
     if fresh:
         key = ops.register_mail_credential(slot, occupancy, local_part)
         for each in COLOURS:
@@ -1828,12 +2197,24 @@ def perform(invocation: Invocation, ops: SlotOps) -> None:
         if isinstance(invocation, ColourInvocation):
             unit = UNIT_TEMPLATE.format(slot=invocation.slot, colour=invocation.colour)
             if invocation.verb == "start":
+                # The broker's files are input to root: both must pass their
+                # checks before anything else in `start` runs. A refusal here
+                # leaves the slot, its volumes and the unit untouched.
+                slot_dir = SLOT_DIR.format(slot=invocation.slot)
+                compose_copy, image_copy = check_slot_files(
+                    invocation.slot,
+                    ops.read_slot_file(slot_dir, "compose.yml"),
+                    ops.read_slot_file(slot_dir, "image.env"),
+                )
+                # From here on root works only from its own copy, never the
+                # broker's files.
+                copy_dir = ops.write_run_copy(invocation.slot, compose_copy, image_copy)
                 # The slot's `compose.yml` declares its volumes `external: true`,
                 # so `docker compose up` fails on one that does not exist yet.
                 # Created here, before the unit starts, and a no-op once they
                 # exist. See branchleft_slot.md#start-creates-the-slots-volumes.
-                ops.ensure_slot_volumes(SLOT_DIR.format(slot=invocation.slot), invocation.slot)
-                _provision_occupancy(ops, invocation.slot, invocation.colour)
+                ops.ensure_slot_volumes(copy_dir, invocation.slot)
+                _provision_occupancy(ops, invocation.slot, invocation.colour, copy_dir)
             ops.systemctl(invocation.verb, unit)
             return
 
@@ -1844,6 +2225,9 @@ def perform(invocation: Invocation, ops: SlotOps) -> None:
         for colour in COLOURS:
             unit = UNIT_TEMPLATE.format(slot=invocation.slot, colour=colour)
             _stop_colour_for_reset(ops, unit)
+        # Before anything is read or wiped: no container of this slot may be left
+        # running, whatever the units reported.
+        ops.stop_slot_ghosts(invocation.slot)
 
         # The tenant's Ghost data lives in two Docker volumes outside the slot
         # directory. The content volume's name is only on disk in that

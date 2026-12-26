@@ -12,7 +12,7 @@
   vars:
     verify_slots: ['0', '1', '2', '3', '4', '5', '6']
     verify_colours: [a, b]
-    verify_release: /opt/branchleft/demo-host/releases/efa10ce0a60ccb6f27c2ca77b2f63749e21bdff2
+    verify_release: /opt/branchleft/demo-host/releases/306ad7539fc9470f2978db02ff2b857c0043ecdd
     verify_wrapper: /usr/local/sbin/branchleft-slot
     verify_sidecar: /usr/local/lib/branchleft/demo_sidecar.py
     verify_router: /usr/local/lib/branchleft/health_router.py
@@ -322,7 +322,7 @@
         that:
           - "('ExecStartPost=/usr/bin/python3 ' ~ verify_sidecar ~ ' start ' ~ item.item.0 ~ ' ' ~ item.item.1) in (item.content | b64decode).splitlines()"
           - "('ExecStop=/usr/bin/python3 ' ~ verify_sidecar ~ ' stop ' ~ item.item.0 ~ ' ' ~ item.item.1) in (item.content | b64decode).splitlines()"
-          - "('WorkingDirectory=/opt/branchleft/demo-' ~ item.item.0) in (item.content | b64decode).splitlines()"
+          - "('WorkingDirectory=-/run/branchleft/slots/demo-' ~ item.item.0) in (item.content | b64decode).splitlines()"
         quiet: true
         fail_msg: A colour drop-in does not run its own sidecar from the installed path.
       loop: '{{ demo1_build_verify_dropins.results }}'
