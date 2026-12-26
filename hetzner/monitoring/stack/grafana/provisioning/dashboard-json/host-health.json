@@ -167,7 +167,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "ALERTS{alertstate=\"firing\", alertname!=\"Watchdog\"}",
+          "expr": "ALERTS{alertstate=\"firing\", alertname!=\"Watchdog\", alertname!=\"MailHostHeartbeat\"}",
           "legendFormat": "",
           "instant": true,
           "range": false,
