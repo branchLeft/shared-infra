@@ -24,6 +24,9 @@ import {
   renderPageReceiverBlock,
   renderPageRoute,
   renderPageTimingLines,
+  renderUnresolvedPageReceiverBlock,
+  UNRESOLVED_PAGE_ALERT_NAMES,
+  UNRESOLVED_PAGE_RECEIVER_NAME,
   type PageRegisterEntry,
 } from './pageRegister';
 import { renderAlertmanagerTemplate, renderAlertRules } from './render';
@@ -34,8 +37,8 @@ const EDGE_BAN_PAGING: readonly PageRegisterEntry[] = PAGE_REGISTER.map((entry) 
 );
 
 describe('PAGE_REGISTER', () => {
-  it('has exactly ten entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
-    expect(PAGE_REGISTER).toHaveLength(10);
+  it('has exactly eleven entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
+    expect(PAGE_REGISTER).toHaveLength(11);
     expect(PAGE_REGISTER.map((entry) => entry.id)).toEqual([
       'tier2-safety-match',
       'tenant-failed-unsafe',
@@ -46,11 +49,12 @@ describe('PAGE_REGISTER', () => {
       'drain-worker-stopped',
       'abuse-report',
       'stopped-demo-reaper',
+      'incomplete-freeze',
       'secret-scanning-alert',
     ]);
   });
 
-  it('routes seven entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
+  it('routes eight entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
     const byPath = (path: PageRegisterEntry['deliveryPath']) =>
       PAGE_REGISTER.filter((entry) => entry.deliveryPath === path).map((entry) => entry.id);
     expect(byPath('alertmanager')).toEqual([
@@ -61,6 +65,7 @@ describe('PAGE_REGISTER', () => {
       'edge-ban',
       'edge-ban-owner-stale',
       'stopped-demo-reaper',
+      'incomplete-freeze',
     ]);
     expect(byPath('healthchecks')).toEqual(['drain-worker-stopped']);
     expect(byPath('ntfy_direct')).toEqual(['abuse-report']);
@@ -197,6 +202,7 @@ describe('pageAlertNames', () => {
       'TenantFailedUnsafe',
       'ReadersCannotRead',
       'EdgeBanOwnerStale',
+      'ScannerFreezeIncomplete',
     ]);
   });
 
@@ -584,6 +590,23 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
     expect(ownedNodes).toHaveLength(1);
   });
 
+  it('routes ScannerFreezeIncomplete to a receiver that never sends a resolved notice', () => {
+    // A resolved notice would read "Alert resolved" while the copy is still served.
+    const unresolved = routeTimings(rendered).filter(
+      (node) => node.receiver === UNRESOLVED_PAGE_RECEIVER_NAME
+    );
+    expect(unresolved.map((node) => node.matchers.join(' '))).toEqual([
+      'severity = "page" alertname =~ "^(ScannerFreezeIncomplete)$"',
+    ]);
+    expect(renderUnresolvedPageReceiverBlock()).toContain('send_resolved: false');
+    expect(renderUnresolvedPageReceiverBlock()).not.toContain('send_resolved: true');
+    expect(renderPageReceiverBlock()).toContain('send_resolved: true');
+    expect(renderPageRoute(PAGE_REGISTER)).not.toContain('ScannerFreezeIncomplete');
+    expect(
+      receiversReached(rendered, { alertname: 'ScannerFreezeIncomplete', severity: 'page' })
+    ).toEqual([UNRESOLVED_PAGE_RECEIVER_NAME]);
+  });
+
   it("notifies about a new or resolved alert within about a minute, not the root route's hour", () => {
     // A further ban inside the hour, and a recovery notice, both wait for the
     // group interval.
@@ -624,9 +647,11 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
   });
 
   it('sends the resolved notice from the page receiver in the whole template', () => {
+    // The page receiver ends where the unresolved one begins: that one sends no
+    // resolved notice on purpose, and it is pinned by its own test above.
     const receiver = rendered.slice(
       rendered.indexOf('  - name: ntfy-page\n'),
-      rendered.indexOf('  - name: email\n')
+      rendered.indexOf(`  - name: ${UNRESOLVED_PAGE_RECEIVER_NAME}\n`)
     );
     expect(receiver).toContain('send_resolved: true');
     expect(receiver).not.toContain('send_resolved: false');
@@ -663,10 +688,14 @@ describe('the amtool routing cases (OBS-3)', () => {
   it('has a case for every live page entry, which must reach the phone receiver', () => {
     // The classifier's staleness entry is held dormant while the role ships
     // disabled, so it routes to the discard receiver, not the phone, and has
-    // no phone case until the role is switched on.
+    // no phone case until the role is switched on. A page that never sends a
+    // resolved notice reaches its own receiver, which is also a phone receiver.
     for (const name of pageAlertNames(holdEdgeBanOwnerStale(PAGE_REGISTER))) {
+      const receiver = UNRESOLVED_PAGE_ALERT_NAMES.includes(name)
+        ? UNRESOLVED_PAGE_RECEIVER_NAME
+        : PAGE_RECEIVER_NAME;
       expect(workflow, `no amtool case for ${name}`).toMatch(
-        new RegExp(`route ${PAGE_RECEIVER_NAME} alertname=${name} severity=page`)
+        new RegExp(`route ${receiver} alertname=${name} severity=page`)
       );
     }
   });

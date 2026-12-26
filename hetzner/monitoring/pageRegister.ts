@@ -140,6 +140,17 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     tenantScoped: false,
   },
   {
+    id: 'incomplete-freeze',
+    name: 'A refused file not fully taken out of public view',
+    reason:
+      'A copy of a refused file still served from a place the adapter cannot reach is live ' +
+      'exposure, so it cannot wait for a digest. The page names only the tenant.',
+    alertName: 'ScannerFreezeIncomplete',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: true,
+  },
+  {
     id: 'secret-scanning-alert',
     name: 'A secret-scanning alert',
     reason:
@@ -215,7 +226,9 @@ export function pageAlertNames(register: readonly PageRegisterEntry[]): string[]
 
 /** See pageRegister.comments.md, block 10. */
 export function renderPageRoute(register: readonly PageRegisterEntry[]): string {
-  const names = pageAlertNames(register);
+  const names = pageAlertNames(register).filter(
+    (name) => !UNRESOLVED_PAGE_ALERT_NAMES.includes(name)
+  );
   if (names.length === 0) return '';
   return [
     '    - matchers:',
@@ -279,15 +292,50 @@ export function renderDiscardReceiverBlock(): string {
 
 /** See pageRegister.comments.md, block 14. */
 export function renderPageReceiverBlock(): string {
+  return renderNtfyPageReceiver(PAGE_RECEIVER_NAME, true);
+}
+
+/**
+ * Pages whose clearing is never sent. A resolved notice reads "Alert resolved"
+ * on the phone, which is false while a copy is still served: the alert stops
+ * firing 15 minutes after its rise, but the copy stays where it is. Each of these
+ * alerts routes to its own receiver with `send_resolved: false`, so the phone
+ * shows the page once and never a clearing message.
+ */
+export const UNRESOLVED_PAGE_RECEIVER_NAME = 'ntfy-page-unresolved';
+export const UNRESOLVED_PAGE_ALERT_NAMES: readonly string[] = ['ScannerFreezeIncomplete'];
+
+/** See pageRegister.comments.md, block 14. */
+export function renderUnresolvedPageReceiverBlock(): string {
+  return renderNtfyPageReceiver(UNRESOLVED_PAGE_RECEIVER_NAME, false);
+}
+
+function renderNtfyPageReceiver(name: string, sendResolved: boolean): string {
   return [
-    `  - name: ${PAGE_RECEIVER_NAME}`,
+    `  - name: ${name}`,
     '    webhook_configs:',
     `      - url: '${NTFY_PAGE_URL}'`,
-    '        send_resolved: true',
+    `        send_resolved: ${sendResolved}`,
     '        http_config:',
     '          authorization:',
     '            type: Bearer',
     `            credentials: '${NTFY_PAGER_TOKEN_PLACEHOLDER}'`,
+  ].join('\n');
+}
+
+/** The route for the unresolved pages: the same matchers and timing as the page route, and its own receiver. */
+export function renderUnresolvedPageRoute(register: readonly PageRegisterEntry[]): string {
+  const names = pageAlertNames(register).filter((name) =>
+    UNRESOLVED_PAGE_ALERT_NAMES.includes(name)
+  );
+  if (names.length === 0) return '';
+  return [
+    '    - matchers:',
+    '        - severity = "page"',
+    `        - alertname =~ "^(${names.join('|')})$"`,
+    `      receiver: ${UNRESOLVED_PAGE_RECEIVER_NAME}`,
+    "      group_by: ['tenant']",
+    ...renderPageTimingLines(6),
   ].join('\n');
 }
 
