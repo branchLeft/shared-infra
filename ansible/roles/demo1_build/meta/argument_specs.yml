@@ -100,6 +100,16 @@ argument_specs:
           role refuses anything else. Empty, the production candidate is not
           staged, and the plan and apply say so.
         default: ''
+      demo1_build_edge_slots:
+        type: list
+        elements: raw
+        description: >-
+          The slot numbers the demo edge's front door routes, each once: digit
+          strings or integers from 0 to 6 (the slot table). The empty list is a
+          front door that refuses every trial. Anything else fails the plan with a
+          plain sentence. The front door's candidate is staged from this list and
+          nothing else; no file from the broker is read.
+        default: []
       demo1_build_dns_token_file:
         type: str
         description: >-
