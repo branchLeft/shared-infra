@@ -91,6 +91,13 @@ class KeyScriptIsRunNotLeftOnHost(unittest.TestCase):
         self.assertIn("ansible.builtin.script", key)
         self.assertIn("creates", _dict(key["ansible.builtin.script"]))
 
+    def test_the_key_task_names_the_script_it_runs(self) -> None:
+        key = _dict(_named(_tasks(), KEY_TASK)["ansible.builtin.script"])
+        self.assertTrue(
+            str(key["cmd"]).startswith("make_push_key.py "),
+            f"cmd must start with the script name: {key['cmd']!r}",
+        )
+
     def test_no_task_copies_the_key_script_to_the_host(self) -> None:
         for task in _tasks():
             copy = task.get("ansible.builtin.copy")
