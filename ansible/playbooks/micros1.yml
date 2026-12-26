@@ -22,9 +22,6 @@
   vars:
     enrolled_host: micros1
     deploy_tooling_host_class: internal
-    # The signed content-safety build micros1 runs, pinned here so the role default (the image ops1 runs) stays as it is.
-    safety_service_image: ghcr.io/branchleft/content-safety@sha256:c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066
-    safety_service_local_answer_image: ghcr.io/branchleft/content-safety@sha256:c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066
   vars_files:
     - '{{ playbook_dir }}/includes/pull_trigger_common.yml'
     - '{{ playbook_dir }}/../trust/micros1.yml'
@@ -52,9 +49,7 @@
     - role: ../roles/deploy_tooling # noqa: role-name[path]
     - role: ../roles/node_exporter # noqa: role-name[path]
     - role: ../roles/safety_service # noqa: role-name[path]
-    # The unit requires the signing key, so micros1 makes it, owned by the service's account.
+    # The unit requires the signing key, so micros1 makes it. Its owner and group, and the local
+    # answer's switch and image, are the owner's values in owner_vars/micros1.yml, not set here (R2).
     - role: ../roles/safety_channel_key # noqa: role-name[path]
-      vars:
-        safety_channel_key_owner: content-safety
-        safety_channel_key_group: content-safety
     - role: ../roles/storage_gateway # noqa: role-name[path]
