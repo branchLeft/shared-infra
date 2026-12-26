@@ -1,6 +1,7 @@
-"""Step 3 of workspace#5039: db1 and app1 make their own age key, as edge1 and ops1 already do.
+"""Step 3 of the host age key switch: db1 and app1 make their own age key, as edge1 and ops1 do.
 
-The switch is the owner's per-host value in owner_vars/HOST.yml; the role includes no task without it.
+The switch is the owner's per-host value in owner_vars/HOST.yml.
+The role includes no task without it.
 """
 
 from __future__ import annotations
