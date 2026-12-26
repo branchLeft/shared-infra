@@ -39,7 +39,8 @@ Environment=DOCKER_CONFIG=/etc/branchleft/registry/docker
 ExecStartPre=-/usr/bin/docker compose pull --quiet --policy missing
 # `--wait` waits for *healthy* only where a healthcheck exists, else for *running*, which a
 # crash-looping container is: that is the rollback signal. test_compose_unit_contract.py checks
-# that every service in the committed stacks has a health signal; other instances are not read.
+# that every service in the stacks it covers has a health signal: `edge`, `edge-t` (the tenant
+# profile of `edge`), `monitoring`, `nextcloud1` and `control-plane`. Other instances are not read.
 # hetzner/README.md states the split.
 ExecStart=/usr/bin/docker compose up -d --remove-orphans --wait
 
