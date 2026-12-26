@@ -214,6 +214,20 @@ describe('the dashboards provider', () => {
 });
 
 /**
+ * The host health count of firing alerts. Watchdog and MailHostHeartbeat fire
+ * by design, so neither may count as a problem.
+ */
+describe('the host health alert count leaves out the heartbeats', () => {
+  it('excludes Watchdog and MailHostHeartbeat from the firing count', () => {
+    const host = readDashboards().get('host-health.json') as Dashboard;
+    const count = allPanels(host).find((p) => p.title === 'Alerts firing');
+    const expr = count?.targets?.[0]?.expr ?? '';
+    expect(expr).toContain('alertname!="Watchdog"');
+    expect(expr).toContain('alertname!="MailHostHeartbeat"');
+  });
+});
+
+/**
  * The mail queue page, read as the owner sees it. mx1 down, a missing counter,
  * and the outage time each show a plain reading or none, never a made-up zero
  * or a date from 1970.
