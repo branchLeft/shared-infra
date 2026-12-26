@@ -1,18 +1,14 @@
 #!/usr/bin/python3
 """The forced command of the demo host's export route: run one promotion export, and nothing else.
 
-Two verbs, both reached only through the controller's pinned key and this forced command: the
-existing `export-demo` (unchanged) and `export-approved`, which takes an approval document on stdin
-and is switched off until the bundler image carrying the approval gate is released.
+Verbs: `export-demo` (unchanged) and `export-approved`, which takes an approval document on stdin
+and stays off until the bundler carrying the approval gate is released.
 
-sshd runs this as root through `sudo -n` for the ops1 controller's key and leaves the client's
-request in SSH_ORIGINAL_COMMAND, which is untrusted. It is accepted in one shape only,
-`export-demo SLOT RECIPIENT ERASURE_DATE PORT REFERENCE`; anything else is refused before a file is
-opened or a program run. For a valid request the pinned bundler runs once, with an argument list
-built here: nothing in the request chooses a program, path, flag or lane.
+Runs as root via `sudo -n` for the controller's pinned key. SSH_ORIGINAL_COMMAND is untrusted: it is
+accepted in one shape only and refused before any file is opened or program run. The bundler runs
+once with an argument list built here; the request chooses no program, path, flag or lane.
 
-Exit status: 0 exported, 1 the bundler failed, 2 refused request, 3 not ready, 4 busy, 70 the export
-finished but its clean-up did not. The role's README ("The export route") has the full account.
+Exit status: 0 exported, 1 bundler failed, 2 refused, 3 not ready, 4 busy, 70 export finished but clean-up failed.
 """
 
 from __future__ import annotations
@@ -43,12 +39,10 @@ from typing import Final
 
 COMMAND_WORD: Final = "export-demo"
 
-# Longer than any valid request by a wide margin: a longer one is refused before it is matched, so a
-# pattern never runs over unbounded input.
+# Refused before matching, so no pattern runs over unbounded input.
 MAX_REQUEST_LENGTH: Final = 512
 
-# \A and \Z, never ^ and $, because $ also matches before a trailing line break. [0-9], never \d,
-# because \d also matches digits of other scripts.
+# \A and \Z, not ^ and $; [0-9], not \d (which matches other scripts' digits).
 SLOT_PATTERN: Final = r"demo-[0-9]{1,2}"
 # The new site's slug: the tenant host's own slug, as the portal and tenant host sign it.
 SITE_SLUG_PATTERN: Final = r"[a-z0-9][a-z0-9-]{0,62}"
@@ -57,8 +51,7 @@ RECIPIENT_PATTERN: Final = r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}"
 DATE_PATTERN: Final = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
 # 1000 to 65535, whole, with no leading zero. The range is checked again as a number.
 PORT_PATTERN: Final = r"[1-9][0-9]{3,4}"
-# Where the grant's evidence lives, as a short plain reference. It never starts with a hyphen, so it
-# can never be read as a flag, and it has no space, quote, backslash or shell character.
+# A short plain reference. Never starts with a hyphen (so never a flag); no space, quote, backslash or shell character.
 REFERENCE_PATTERN: Final = r"[A-Za-z0-9][A-Za-z0-9._#/:-]{0,127}"
 
 REQUEST_PATTERN: Final = re.compile(
@@ -78,8 +71,7 @@ MAX_PORT: Final = 65535
 # The Node runtime the broker_deploy role installs. A test holds this path equal to that role's own.
 NODE: Final = "/opt/branchleft/broker/node/bin/node"
 
-# The bundler and its state directory, as the export_bundler role makes them. A test holds both
-# equal to the role's own constants (a role may not import another, and this program is a file).
+# Bundler and state dir, as export_bundler makes them; a test holds both equal (a role may not import another).
 BUNDLER_DIR: Final = "/root/export-bundler"
 STATE_DIR: Final = "/root/export-bundler-state"
 
@@ -94,8 +86,7 @@ CHILD_ENVIRONMENT: Final[Mapping[str, str]] = {
     "LANG": "C.UTF-8",
 }
 
-# The approved-export verb stays off until the bundler that carries the approval gate is released an
-# pinned. Off, it refuses before it reads the document.
+# Off until the bundler carrying the approval gate is released and pinned; off, it refuses before reading the document.
 APPROVED_ENABLED: Final = False
 # The send and discard verbs for the finished bundle are off unless a test turns them on.
 SEND_ENABLED: Final = False
@@ -127,21 +118,18 @@ APPROVED_REQUEST_PATTERN: Final = re.compile(
 )
 # How long the approved verb waits for the document after the attempt is recorded.
 DOCUMENT_WAIT_SECONDS: Final = 30.0
-# One file per attempt under the state directory: the file's existence is the record it was used.
+# One file per attempt: its existence records that the attempt was used.
 ATTEMPTS_DIR: Final = "attempts"
 # The host's own slot records, root-only: each slot's demo id and loopback port.
 SLOT_RECORDS_NAME: Final = "slot-records.json"
 SLOT_RECORDS_VERSION: Final = 1
 LIVE_COLOURS: Final = ("a", "b")
 MAX_SLOT_RECORD_BYTES: Final = 64 * 1024
-# The broker runs as this account, and writes its records directory (services/broker slotRecords.ts,
-# mode 0644, swapped in by rename). The export reads the file as root and accepts only this account.
+# The broker writes its records dir (services/broker slotRecords.ts, swapped in by rename); the export reads as root and accepts only this account.
 BROKER_ACCOUNT: Final = "broker"
 BROKER_RECORDS_DIR: Final = "/var/lib/branchleft-broker/state/records"
 
-# The two signatures. Off until both signers are live.
-# The portal signs the approval; the tenant host signs its import-key answer. Each has its own
-# namespace, in one signing format (OpenSSH SSHSIG, checked with `ssh-keygen -Y verify`).
+# Off until both signers are live. The portal signs the approval; the tenant host signs its answer. Each has its own SSHSIG namespace.
 APPROVAL_SIGNATURE_ENABLED: Final = False
 PORTAL_NAMESPACE: Final = "branchleft-promotion-approval"
 PORTAL_PRINCIPAL: Final = "portal-approval"
@@ -167,10 +155,10 @@ ALLOWED_SIGNERS_PATH: Final = "/etc/branchleft/approval-allowed-signers"
 TENANT_ALLOWED_SIGNERS_PATH: Final = "/etc/branchleft/tenant-allowed-signers"
 SSH_KEYGEN_PATH: Final = "/usr/bin/ssh-keygen"
 SIGNATURE_TIMEOUT_SECONDS: Final = 10.0
-# One file per promotion: the newest approval the host has accepted, so an older one is replaced.
+# One file per promotion: the newest accepted approval.
 APPROVALS_DIR: Final = "approvals"
 
-# datetime.UTC is 3.11 and later; the host's Python is 3.9, so the zone is named here once.
+# datetime.UTC needs 3.11; the host runs 3.9.
 UTC: Final = datetime.timezone.utc  # noqa: UP017 - 3.9 host, datetime.UTC is 3.11
 
 LOCK_PATH: Final = "/run/lock/branchleft-export-entry.lock"
@@ -186,10 +174,9 @@ EXIT_CLEANUP_FAILED: Final = 70
 
 
 def unread_is_not_drained(slot: str) -> bool:
-    """The default reader: no reader is wired yet, so nothing is drained and no export runs.
+    """Default drain reader: nothing is wired yet, so no slot counts as drained and no export runs.
 
-    The drain state is the drain sidecar's `drain_sidecar_drained` (portal/data reading.ts) on the
-    slot's colour. Until that reader is wired here, every slot counts as not drained.
+    The real state is the drain sidecar's `drain_sidecar_drained` (portal/data reading.ts).
     """
     del slot
     return False
@@ -217,7 +204,7 @@ class Paths:
     lock: str = LOCK_PATH
     # Only root may own what the program runs or reads. A test owns its scratch tree itself.
     owner_uid: int = 0
-    # The approved-export verb is off unless a test (or a later release) turns it on.
+    # Off unless a test or a later release turns it on.
     approved_enabled: bool = APPROVED_ENABLED
     send_enabled: bool = SEND_ENABLED
     # Whether a slot's demo is drained, read from the demo host. A failure to read is "not drained".
@@ -242,8 +229,7 @@ class Request:
     hostname: str = ""
 
 
-# Runs one fixed argument list with a fixed environment, with the program's own standard streams,
-# and returns the exit status. The default is `run_child`; the tests pass a stand-in.
+# Runs one fixed argv with a fixed environment and returns its status. Tests pass a stand-in.
 Runner = Callable[[Sequence[str], Mapping[str, str]], int]
 Log = Callable[[str], None]
 
@@ -324,8 +310,7 @@ def build_argv(paths: Paths, request: Request) -> list[str]:
 
 
 def _plain_file(path: str, owner_uid: int, *, private: bool) -> bool:
-    """Whether `path` is a regular file (not a link) of the owner, closed to everyone else when
-    `private`, and not writable by anyone else otherwise."""
+    """A regular non-link file of the owner: closed to others when `private`, else not writable by others."""
     try:
         info = os.lstat(path)
     except OSError:
@@ -337,12 +322,10 @@ def _plain_file(path: str, owner_uid: int, *, private: bool) -> bool:
 
 
 def check_ready(paths: Paths, request: Request) -> None:
-    """Refuse unless the runtime, the bundler's entry point and the slot's descriptor are as the
-    role and the owner leave them.
+    """Refuse unless the runtime, bundler entry point and slot descriptor are as the role and owner left them.
 
     Raises:
-        RefusalError: one of the three is missing, is a link, is not the owner's, or can be
-            written (or, for the descriptor, read) by anyone else.
+        RefusalError: one is missing, a link, not the owner's, or writable (readable, for the descriptor) by others.
     """
     if not _plain_file(paths.node, paths.owner_uid, private=False):
         raise RefusalError("no-node", EXIT_NOT_READY)
@@ -356,11 +339,10 @@ def check_ready(paths: Paths, request: Request) -> None:
 
 
 def take_lock(path: str) -> int:
-    """Hold the lock for the life of the process, or refuse as busy. The file descriptor is
-    returned so the caller keeps it open; it is closed when the process ends.
+    """Hold the lock for the process's life, or refuse as busy. The caller keeps the descriptor open.
 
     Raises:
-        RefusalError: another export holds the lock, or the lock cannot be made.
+        RefusalError: another export holds the lock, or it cannot be made.
     """
     try:
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
@@ -378,11 +360,7 @@ def take_lock(path: str) -> int:
 
 
 def run_child(argv: Sequence[str], environment: Mapping[str, str]) -> int:
-    """Run the bundler with this process's own standard streams, and pass a stop signal on to it.
-
-    The bundler cleans up after itself on a signal. The program does not decide anything while it
-    waits: it forwards the signal and returns what the child returned.
-    """
+    """Run the bundler with this process's streams, forwarding stop signals; it cleans up on them."""
     child = subprocess.Popen(list(argv), env=dict(environment), cwd="/")  # noqa: S603
 
     def forward(signum: int, _frame: FrameType | None) -> None:
@@ -401,8 +379,7 @@ def run_child(argv: Sequence[str], environment: Mapping[str, str]) -> int:
 
 
 def exit_status_of(child_status: int) -> int:
-    """The program's own status for what the bundler returned. Statuses 2 to 4 are this program's
-    refusals, so the bundler's other failures are all reported as one."""
+    """This program's status for the bundler's return. Its other failures all report as 1."""
     if child_status == EXIT_EXPORTED:
         return EXIT_EXPORTED
     if child_status == EXIT_CLEANUP_FAILED:
@@ -433,11 +410,7 @@ def serve(
     runner: Runner,
     log: Log,
 ) -> int:
-    """Serve one request and return the exit status.
-
-    Raises:
-        RefusalError: the request is refused, or the host is not ready, or an export is running.
-    """
+    """Serve one request; return the exit status. Raises RefusalError on refusal, not-ready or busy."""
     if paths.approved_enabled:
         # With the approved verb on, the old verb is refused: nothing exports without an approval.
         raise RefusalError("superseded-by-approval", EXIT_REFUSED)
@@ -499,7 +472,7 @@ class ApprovalDocument:
     approved_at: datetime.datetime
     recipient: str
     expires_at: datetime.datetime
-    # The two signatures and the tenant host that made the second; None when the check is off.
+    # The two signatures and tenant signer; None when the check is off.
     approval_signature: str | None = None
     tenant_signer: str | None = None
     tenant_signature: str | None = None
@@ -524,12 +497,7 @@ class SlotRecord:
 
 
 def parse_approved_request(original: str | None) -> ApprovedRequest:
-    """The approved verb's command line, or a refusal.
-
-    Raises:
-        RefusalError: the command is not the approved verb in its one shape, or the attempt or
-            the date is not valid.
-    """
+    """The approved verb's command line, or a refusal (not the verb in its one shape, or a bad attempt)."""
     if original is None or original == "":
         raise RefusalError("no-command", EXIT_REFUSED)
     if len(original) > MAX_REQUEST_LENGTH:
@@ -550,11 +518,7 @@ def erasure_date_for(now: datetime.datetime) -> str:
 
 
 def _broker_uid(paths: Paths) -> int:
-    """The broker's account uid: the test's own, or the account named BROKER_ACCOUNT on the host.
-
-    Raises:
-        RefusalError: the account does not exist.
-    """
+    """The broker's uid: the test's own, or BROKER_ACCOUNT on the host. Raises RefusalError if absent."""
     if paths.broker_uid is not None:
         return paths.broker_uid
     try:
@@ -564,16 +528,13 @@ def _broker_uid(paths: Paths) -> int:
 
 
 def _read_broker_record(paths: Paths) -> bytes:
-    """The record's bytes, read through open file descriptors so no link is followed and the
-    checks hold on the very file read.
+    """The record's bytes, read via open descriptors so no link is followed and the checks hold on the file read.
 
-    The records directory must be owned by the broker or root and not writable by group or others.
-    The file must be a regular file with one link, owned by the broker, not writable by group or
-    others, and no larger than MAX_SLOT_RECORD_BYTES.
+    Dir: owned by broker or root, not writable by group or others. File: one link, regular, owned by
+    the broker, not writable by group or others, at most MAX_SLOT_RECORD_BYTES.
 
     Raises:
-        RefusalError: any of those fails (`no-slot-record`), or the file is too big
-            (`slot-record-too-big`).
+        RefusalError: a check fails (`no-slot-record`), or the file is too big (`slot-record-too-big`).
     """
     broker_uid = _broker_uid(paths)
     try:
@@ -617,15 +578,13 @@ def _read_broker_record(paths: Paths) -> bytes:
 
 
 def read_slot_record(paths: Paths, slot: str) -> SlotRecord:
-    """The slot's record from the broker's file, for the export slot name `demo-N` (the broker's
-    slot N). The port comes from here, never from the request, so a request cannot point at another
-    demo's port. The record is a hint that can only refuse: the approval names the demo's UUID and
-    must equal the record's `demo_id`, which the caller checks.
+    """The slot's record from the broker's file, for `demo-N`. The port comes from here, never the request.
+
+    The record can only refuse: the approval's demo UUID must equal its `demo_id` (checked by the caller).
 
     Raises:
-        RefusalError: the record is missing or not the broker's own plain file, is too big, is not
-            the format (version 1, `demo-N` entries), or names no port in range (`no-slot-record`);
-            an entry with no `demo_id` refuses by name (`no-demo-id`).
+        RefusalError: missing, not the broker's plain file, too big, wrong format or version, or no port
+            in range (`no-slot-record`); no `demo_id` (`no-demo-id`).
     """
     data = _read_broker_record(paths)
     try:
@@ -653,8 +612,7 @@ def read_slot_record(paths: Paths, slot: str) -> SlotRecord:
 
 
 def _same_slot(paths: Paths, slot: str, record: SlotRecord) -> bool:
-    """Whether the slot's record still says what it said: same demo id, port, live colour and
-    hostname. A record that cannot be read now is not the same."""
+    """Whether the slot's record still says the same: demo id, port, colour, hostname. Unreadable now means not the same."""
     try:
         now = read_slot_record(paths, slot)
     except RefusalError:
@@ -668,11 +626,7 @@ def _same_slot(paths: Paths, slot: str, record: SlotRecord) -> bool:
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    """The object as a dict.
-
-    Raises:
-        RefusalError: a key is given twice.
-    """
+    """The object as a dict. Raises RefusalError on a duplicate key."""
     result: dict[str, object] = {}
     for key, value in pairs:
         if key in result:
@@ -682,11 +636,7 @@ def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]
 
 
 def _instant(value: object) -> datetime.datetime:
-    """An instant written as `YYYY-MM-DDTHH:MM:SSZ`, in UTC.
-
-    Raises:
-        RefusalError: the value is not that shape or not a real instant.
-    """
+    """An instant `YYYY-MM-DDTHH:MM:SSZ`, in UTC. Raises RefusalError if it is not one."""
     if not isinstance(value, str) or re.fullmatch(INSTANT_PATTERN, value) is None:
         raise RefusalError("bad-document", EXIT_REFUSED)
     try:
@@ -705,9 +655,8 @@ def parse_document(
     """The approval document, checked whole. Called only after the attempt is recorded.
 
     Raises:
-        RefusalError: the document is too long, not one JSON object with exactly the ten fields,
-            names another demo or another attempt (`wrong-demo`, `wrong-attempt`), was approved
-            after `now`, has expired, or holds a recipient that is not one well-formed age key.
+        RefusalError: too long; not one JSON object with exactly the expected fields; wrong demo or
+            attempt; approved after `now`; expired; or a recipient that is not one age key.
     """
     if len(raw) > MAX_DOCUMENT_BYTES:
         raise RefusalError("document-too-long", EXIT_REFUSED)
@@ -724,7 +673,7 @@ def parse_document(
         if signed and (not isinstance(value, str) or value == ""):
             raise RefusalError("bad-document", EXIT_REFUSED)
         signed_values[name] = value if signed else None
-    # The demo is the slot's own demo id. The slug is the new site's, named by both signatures.
+    # The slug is the new site's, named by both signatures.
     if decoded["demo_id"] != record.demo_id:
         raise RefusalError("wrong-demo", EXIT_REFUSED)
     slug = decoded["slug"]
@@ -770,16 +719,15 @@ def parse_document(
 
 
 def record_attempt(paths: Paths, attempt: str, slot: str) -> None:
-    """Record the attempt durably (written and synced) before anything is read. An attempt is used
-    once: a second use is refused as a replay, and nothing else runs.
+    """Record the attempt durably before anything is read. An attempt is used once: a second use is a replay.
 
     Raises:
-        RefusalError: the attempt was used before, or the record cannot be made.
+        RefusalError: already used, or the record cannot be made.
     """
     directory = f"{paths.state_dir}/{ATTEMPTS_DIR}"
     try:
         os.makedirs(directory, mode=0o700, exist_ok=True)
-        # The directory's name lives in its parent: sync that too, so the first record is durable.
+        # Sync the parent too, so the directory's name is durable.
         _sync_directory(paths.state_dir)
         descriptor = os.open(
             f"{directory}/{attempt}",
@@ -811,10 +759,10 @@ def _sync_directory(path: str) -> None:
 
 
 def build_approved_argv(paths: Paths, request: Request, document: ApprovalDocument) -> list[str]:
-    """The bundler's argument list for an approved export: the existing list, plus the values the
-    approval gate checks (slot, demo id, attempt, promotion, recipient). Nothing else is added.
-    The gate takes the slot (`demo-N`), which the host's own record checks; the site slug is for
-    the signatures only."""
+    """The bundler's argv for an approved export: the existing list plus the values the approval gate checks.
+
+    The slot is checked against the host's own record; the site slug is for the signatures only.
+    """
     return [
         *build_argv(paths, request),
         "--approval-slug",
@@ -843,14 +791,10 @@ def serve_approved(
     now: Callable[[], datetime.datetime],
     answer: Callable[[str], None] | None = None,
 ) -> int:
-    """Serve one approved export and return the exit status.
-
-    Order: the command, the slot's own record, the attempt recorded durably, then the document is
-    read and checked, then the host's readiness, then the lock and the run.
+    """Serve one approved export. Order: command, slot record, attempt recorded, document read and checked, readiness, lock, run.
 
     Raises:
-        RefusalError: the verb is off, the command or document is refused, the host is not ready,
-            the attempt was used, or an export is running.
+        RefusalError: verb off, command or document refused, host not ready, attempt used, or export running.
     """
     if not paths.approved_enabled:
         raise RefusalError("not-enabled", EXIT_NOT_READY)
@@ -933,11 +877,7 @@ def _stamp(moment: datetime.datetime) -> str:
 
 
 def _principals(path: str) -> set[str]:
-    """The principals on an allowed-signers file: the first word of each line.
-
-    Raises:
-        RefusalError: the file cannot be read (`approval-key-missing`).
-    """
+    """The principals on an allowed-signers file. Raises RefusalError (`approval-key-missing`) if unreadable."""
     try:
         with open(path, encoding="utf-8") as handle:
             return {line.split()[0] for line in handle if line.strip() and not line.startswith("#")}
@@ -983,16 +923,13 @@ def _verifies(
 
 
 def verify_signatures(paths: Paths, document: ApprovalDocument) -> None:
-    """Check both signatures: the portal's over the approval, and the tenant host's over its answer
-    (base64 of its SSHSIG text, as the tenant host's import-sign prints it).
-    The answering tenant host must be on its list, and the two must name the same request,
-    approval and slug (each payload is built from the document's own fields). Nothing is logged.
+    """Check both signatures: the portal's over the approval, the tenant host's over its answer (base64 SSHSIG).
+
+    The tenant host must be listed. Nothing is logged.
 
     Raises:
-        RefusalError: a list is missing (`approval-key-missing`), a field is absent
-            (`bad-document`),
-            the tenant host is not listed (`signer-not-listed`), or a signature does not verify
-            (`bad-signature`).
+        RefusalError: missing list (`approval-key-missing`), absent field (`bad-document`),
+            unlisted signer (`signer-not-listed`), or a bad signature (`bad-signature`).
     """
     if document.approval_signature is None or document.tenant_signer is None:
         raise RefusalError("bad-document", EXIT_REFUSED)
@@ -1027,11 +964,10 @@ def verify_signatures(paths: Paths, document: ApprovalDocument) -> None:
 
 
 def record_approval(paths: Paths, document: ApprovalDocument) -> None:
-    """Keep the newest approval the host has accepted for this promotion, and refuse an older one.
+    """Keep the newest approval accepted for this promotion; refuse an older one.
 
     Raises:
-        RefusalError: an older approval, or another approval given at the same instant (`replaced`),
-            or the record cannot be written (`no-record`).
+        RefusalError: an older approval, or another at the same instant (`replaced`), or unwritable (`no-record`).
     """
     directory = os.path.join(paths.state_dir, APPROVALS_DIR)
     name = f"{document.slug}--{document.promotion_id}"
@@ -1081,8 +1017,7 @@ def _drained(paths: Paths, slot: str) -> bool:
 
 
 def read_document(fd: int, limit: int, timeout_seconds: float = DOCUMENT_WAIT_SECONDS) -> bytes:
-    """Up to `limit` bytes from `fd`, waiting at most `timeout_seconds` in all; the caller refuses a
-    longer document. A document that never arrives is refused `document-timeout`.
+    """Up to `limit` bytes from `fd`, within `timeout_seconds` in all. A document that never arrives is refused `document-timeout`.
 
     Raises:
         RefusalError: nothing arrives in time.
@@ -1125,8 +1060,7 @@ DISCARD_PATTERN: Final = re.compile(
     rf"\Adiscard-bundle (?P<slot>{SLOT_PATTERN}) (?P<promotion>{PROMOTION_PATTERN})"
     rf" (?P<attempt>{ATTEMPT_PATTERN})\Z"
 )
-# A transfer may take at most this long in all, and may sit with no bytes taken this long. The
-# controller's run is 25 minutes; a transfer cut short is started again at the next pass.
+# Transfer limits. A transfer cut short is started again at the next pass (the controller's run is 25 minutes).
 TRANSFER_SECONDS: float = 900.0
 IDLE_SECONDS: float = 60.0
 STREAM_CHUNK: Final = 65536
@@ -1163,11 +1097,7 @@ def _finished_path(paths: Paths, attempt: str) -> str:
 
 
 def _write_record(path: str, record: Mapping[str, object], *, create: bool) -> None:
-    """Write the record atomically, root-only, and sync it. `create` refuses an existing record.
-
-    Raises:
-        FileExistsError: `create` is set and a record already exists at `path`.
-    """
+    """Write the record atomically, root-only, and sync it. `create` refuses an existing record."""
     if create and os.path.lexists(path):
         raise FileExistsError(path)
     directory = os.path.dirname(path)
@@ -1185,8 +1115,7 @@ def _write_record(path: str, record: Mapping[str, object], *, create: bool) -> N
 
 
 def _record_or_none(paths: Paths, attempt: str) -> dict[str, object] | None:
-    """The finished record for an attempt, or None when there is none or it is not a finished
-    record the owner wrote root-only."""
+    """The finished record for an attempt, or None unless the owner wrote it root-only."""
     path = _finished_path(paths, attempt)
     if not _plain_file(path, paths.owner_uid, private=True):
         return None
@@ -1218,8 +1147,7 @@ def _remove_finished(paths: Paths, attempt: str, record: Mapping[str, object]) -
 
 
 def sweep_finished(paths: Paths, now: datetime.datetime) -> None:
-    """Delete every finished bundle older than BUNDLE_KEEP, and its record. Runs on every verb that
-    reads or writes a finished bundle, so no bundle outlives its seven days."""
+    """Delete every finished bundle older than BUNDLE_KEEP, and its record. Runs on every bundle verb."""
     directory = f"{paths.state_dir}/{FINISHED_DIR}"
     if not os.path.isdir(directory):
         return
@@ -1267,11 +1195,9 @@ def record_finished(
     before: set[str],
     log: Log,
 ) -> tuple[int, str] | None:
-    """Record the finished bundle the export just made: its path, size, sha256 and the approval's
-    expiry. Exactly one new archive must exist; with none or several, no record is made and the
-    send verb has nothing to send for this attempt.
+    """Record the finished bundle: path, size, sha256, expiry. Exactly one new archive must exist, else no record.
 
-    Returns the size and sha256 recorded, or None."""
+    Returns (size, sha256), or None."""
     new = sorted(_archives(paths) - before)
     if len(new) != 1:
         log(f"no finished record slot={slot} attempt={attempt} archives={len(new)}")
@@ -1307,11 +1233,7 @@ def figures_line(verb: str, slot: str, attempt: str, size: int, sha256: str) -> 
 
 
 def parse_send(original: str | None) -> SendRequest:
-    """The send verb's command line, or a refusal.
-
-    Raises:
-        RefusalError: the command line is not exactly the send verb with no argument.
-    """
+    """The send verb's command line, or a refusal (not exactly the verb with no argument)."""
     if original is None or original == "":
         raise RefusalError("no-command", EXIT_REFUSED)
     if len(original) > MAX_REQUEST_LENGTH:
@@ -1327,12 +1249,7 @@ def parse_send(original: str | None) -> SendRequest:
 
 
 def _write_all(fd: int, data: bytes, end: float) -> None:
-    """Write every byte before `end` (a monotonic instant), refusing when the reader has gone or
-    takes no bytes for IDLE_SECONDS.
-
-    Raises:
-        RefusalError: the deadline passes, the reader is idle too long, or the reader has gone.
-    """
+    """Write every byte before `end` (monotonic); refuse if the reader is gone or idle for IDLE_SECONDS."""
     view = memoryview(data)
     while view:
         remaining = end - time.monotonic()
@@ -1356,14 +1273,12 @@ def serve_send(
     now: Callable[[], datetime.datetime],
     answer: Callable[[str], None] | None = None,
 ) -> int:
-    """Write the finished bundle of one promotion and attempt to `out_fd`, and return the status.
+    """Write one finished bundle to `out_fd`, checked against its recorded size and sha256 before any byte.
 
-    The bundle is checked against its recorded size and sha256 before the first byte is sent: a
-    changed or short file sends nothing. A reader that closes early keeps the bundle for a retry.
+    A reader that closes early keeps the bundle for a retry.
 
     Raises:
-        RefusalError: the verb is off, the request or record does not match, the approval has
-            expired, the bundle changed, or the reader went away.
+        RefusalError: verb off, request or record mismatch, approval expired, bundle changed, or reader gone.
     """
     if not paths.send_enabled:
         raise RefusalError("not-enabled", EXIT_NOT_READY)
@@ -1405,12 +1320,10 @@ def discard_bundle(
     log: Log,
     now: Callable[[], datetime.datetime],
 ) -> int:
-    """The controller's word that the attempt is over (PROMOTED, a final failure, or a reopen): the
-    program deletes that attempt's bundle and record. Repeating it is harmless.
+    """The controller's word that the attempt is over: delete its bundle and record. Repeating it is harmless.
 
     Raises:
-        RefusalError: the verb is off, the command is not that shape, or a record names another
-            slot or promotion.
+        RefusalError: verb off, bad command, or a record naming another slot or promotion.
     """
     if not paths.send_enabled:
         raise RefusalError("not-enabled", EXIT_NOT_READY)
@@ -1434,8 +1347,7 @@ def discard_bundle(
 
 
 def sweep_main(paths: Paths, now: datetime.datetime) -> int:
-    """The demo server's own seven-day timer runs `export_entry.py --sweep` as root. sshd's forced
-    command never passes that argument, so a controller cannot reach it."""
+    """Run by the demo server's seven-day timer as root. sshd's forced command never passes this argument, so a controller cannot reach it."""
     sweep_finished(paths, now)
     return EXIT_EXPORTED
 

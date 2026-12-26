@@ -1,11 +1,9 @@
 #!/usr/bin/python
 """Read back the app-host firewall policy and fail unless the chains carry it.
 
-Lists the IPv4 DOCKER-USER and INPUT chains and the IPv6 INPUT chain (and DOCKER-USER
-where Docker made one), and checks the rules the policy program adds are all there in
-the program's order and that nothing above its last drop can let a packet past. The
-rules' literals are read from the program as installed, so the module restates none.
-The README shows what the listing looks like.
+Lists the IPv4 DOCKER-USER and INPUT chains and the IPv6 INPUT chain (and DOCKER-USER where
+Docker made one), and checks the policy's rules are all there, in order, with nothing above
+its last drop letting a packet past. Rule literals are read from the installed program.
 """
 
 import ast
@@ -20,8 +18,7 @@ from typing import Literal
 try:
     from ansible.module_utils.basic import AnsibleModule
 except ModuleNotFoundError:
-    # A plain Python run on a host with no Ansible: the chain watcher imports the checks
-    # below and never builds a module. main() refuses to run without it.
+    # Plain Python (the chain watcher imports the checks) builds no module; main() refuses without Ansible.
     AnsibleModule = None
 
 DOCUMENTATION = r"""
@@ -205,19 +202,14 @@ LITERAL_NAMES = (
     "METADATA_ADDRESS",
     "DB_HOST",
 )
-# The module-level constant of the policy program (a Python program) each value is read from.
+# The policy program's module-level constant each value is read from.
 PROGRAM_CONSTANTS = {
     name: name if name == "METADATA_ADDRESS" else f"DEFAULT_{name}" for name in LITERAL_NAMES
 }
 
 
 class PolicyError(Exception):
-    """A reason the chains are not the policy, or the check could not be made.
-
-    Each subclass owns its message. None carries the text of a rule from outside the
-    policy: the log of a plan is public, and a real chain holds the host's administration
-    addresses and ports. A message may count such rules, and name the target of one.
-    """
+    """A reason the chains are not the policy. No message carries a foreign rule's text: plan logs are public."""
 
 
 class ReconcilerUnreadableError(PolicyError):
@@ -310,12 +302,7 @@ class RuleForbiddenError(PolicyError):
 
 
 class RuleBypassError(PolicyError):
-    """A foreign rule above the policy's last drop could let a packet past it.
-
-    The message names the chain, the rule's place in it and the rule's target, and
-    nothing else of the rule. A real chain carries addresses and ports of the host's
-    administration, and this repository's Actions logs are public.
-    """
+    """A foreign rule above the policy's last drop could let a packet past. Names only its place and target."""
 
     def __init__(self, family: Family, chain: str, position: int, target: str, others: int) -> None:
         shown = shown_target(target)
@@ -345,11 +332,7 @@ class ParameterError(PolicyError):
 
 @dataclasses.dataclass(frozen=True)
 class Params:
-    """The module's parameters.
-
-    ``db_host`` is the database host this host was told to accept, or None when it was told
-    none and the program's own literal is what the chains must carry.
-    """
+    """The module's parameters. ``db_host`` is None when none was given (the program's literal applies)."""
 
     reconciler_path: Path
     variant: Variant
@@ -384,11 +367,7 @@ class Literals:
 
 @dataclasses.dataclass(frozen=True)
 class Rule:
-    """One rule as ``iptables -S`` prints it, reduced to the fields the policy uses.
-
-    A rule with an option this parser does not know has it in ``extra``, so it is
-    never equal to an owned rule, and it counts as a rule with a match.
-    """
+    """One rule as ``iptables -S`` prints it. An unknown option goes in ``extra``: never owned, and counted as a match."""
 
     target: str = ""
     goto: bool = False
@@ -459,10 +438,7 @@ class Result:
 
 @dataclasses.dataclass(frozen=True)
 class ForeignRow:
-    """One rule the policy did not put in a chain: its place, its target's name, its verdict.
-
-    Nothing else of the rule is kept, so nothing else can be printed.
-    """
+    """One rule the policy did not put in a chain: its place, target name and verdict. Nothing else is kept."""
 
     position: int
     target: str
@@ -587,15 +563,12 @@ def normalise_address(value: str) -> str:
 
 
 def read_literals(text: str) -> Literals:
-    """Read the values the policy program carries from its text.
-
-    A value is a module-level constant the program assigns a non-empty string literal, as
-    ``PROGRAM_CONSTANTS`` names it. Anything assigned inside a function or a class is not read.
+    """Read the policy's module-level string constants (``PROGRAM_CONSTANTS``); names inside functions are ignored.
 
     Raises:
-        LiteralUnreadableError: when the program is not valid Python.
-        LiteralMissingError: when a value is not assigned exactly once.
-        LiteralInvalidError: when a value is not an address, a port or a bridge name.
+        LiteralUnreadableError: not valid Python.
+        LiteralMissingError: a value not assigned exactly once.
+        LiteralInvalidError: a value not an address, port or bridge name.
     """
     try:
         tree = ast.parse(text)
@@ -622,11 +595,7 @@ def read_literals(text: str) -> Literals:
 
 
 def _checked_literals(values: Mapping[str, str]) -> Literals:
-    """Return the literals once every value has the shape it needs.
-
-    Raises:
-        LiteralInvalidError: when a value is not an address, a port or a bridge name.
-    """
+    """Return the literals once each has the right shape. Raises LiteralInvalidError otherwise."""
     for name in (
         "SUBNET",
         "GATEWAY_PRIVATE_IP",
@@ -660,10 +629,7 @@ def _checked_literals(values: Mapping[str, str]) -> Literals:
 
 
 def _mail_range_usable(value: str, subnet: str) -> bool:
-    """Return whether the mail range is a network written as itself, not /0, clear of the subnet.
-
-    The same rule the program applies to its own value, so a value it refuses is refused here too.
-    """
+    """Whether the mail range is a network written as itself, not /0, clear of the subnet: the program's own rule."""
     try:
         network = ipaddress.IPv4Network(value)
         estate = ipaddress.IPv4Network(subnet)
@@ -685,11 +651,7 @@ def _plausible(name: str, value: str) -> bool:
 
 
 def parse_rule(line: str) -> tuple[str, Rule]:
-    """Parse one ``-A`` line of ``iptables -S`` into its chain and a rule.
-
-    A line the parser cannot read, or an option it does not know, ends up in the
-    rule's ``extra``: such a rule is foreign and counts as having a match.
-    """
+    """Parse one ``-A`` line into its chain and rule. Unreadable lines and unknown options land in ``extra``: foreign."""
     try:
         words = shlex.split(line)
     except ValueError:
@@ -722,8 +684,7 @@ def parse_rule(line: str) -> tuple[str, Rule]:
         elif word in ("-j", "--jump", "-g", "--goto"):
             fields["target"], fields["goto"] = value, word in ("-g", "--goto")
         else:
-            # An option this parser does not know. Its value is read as the next word and
-            # lands here too, so nothing after it can be mistaken for a known option.
+            # Unknown option; its value lands here too, so nothing after it reads as a known option.
             extra.append(word)
             consumed = 1
         if negate:
@@ -786,7 +747,7 @@ def parse_listing(text: str) -> Table:
 
 
 def render(rule: Rule) -> str:
-    """Return the rule as the option string the policy program passes to the firewall tool."""
+    """The rule as the option string the policy program passes to the firewall tool."""
     parts: list[str] = []
     if rule.in_iface:
         parts += ["-i", rule.in_iface]
@@ -900,15 +861,7 @@ def policies(literals: Literals, variant: Variant) -> tuple[ChainPolicy, ...]:
 def check_chain(
     policy: ChainPolicy, table: Table, variant: str, allowed_chains: frozenset[str]
 ) -> Result:
-    """Check one chain against its policy.
-
-    Raises:
-        ChainAbsentError: when a chain that must exist does not.
-        RuleMissingError: when an owned rule is not in the chain.
-        RuleMisplacedError: when an owned rule is in the chain, out of order.
-        RuleForbiddenError: when the chain carries a rule this variant must not.
-        RuleBypassError: when a foreign rule above the last drop could let a packet past it.
-    """
+    """Check one chain against its policy. Raises the matching PolicyError subclass on any mismatch."""
     if policy.chain not in table.chains:
         if policy.only_if_present:
             return Result(0, 0)
@@ -941,11 +894,7 @@ def check_chain(
 
 
 def _match_owned(policy: ChainPolicy, observed: Sequence[Rule]) -> dict[int, int]:
-    """Return, for each owned rule found in order, where in the chain it was found.
-
-    The scan takes the owned rules in their order and each one at its first place after the
-    one before; an owned rule that comes out of order is not in the result.
-    """
+    """For each owned rule found in order, its position in the chain. Out-of-order rules are left out."""
     matched: dict[int, int] = {}
     for index, rule in enumerate(observed):
         wanted = len(matched)
@@ -969,11 +918,7 @@ def _last_drop(policy: ChainPolicy, matched: Mapping[int, int]) -> int:
 def _bypasses(
     rule: Rule, index: int, owned_positions: set[int], allowed_chains: frozenset[str]
 ) -> bool:
-    """Return whether a rule above the policy's last drop could let a packet past it.
-
-    The one decision, used by the read-back that fails on it and by the summary that
-    reports it. A rule the policy put there is not foreign, so it never bypasses.
-    """
+    """Whether a rule above the last drop could let a packet past. The one decision, shared by check and summary."""
     return index not in owned_positions and not _cannot_bypass(rule, allowed_chains)
 
 
@@ -986,13 +931,10 @@ def _others_count(policy: ChainPolicy, observed: Sequence[Rule]) -> int:
 def check_forward(family: Family, table: Table) -> None:
     """Check that a forwarded packet reaches DOCKER-USER before any other rule of FORWARD.
 
-    Docker puts the jump to DOCKER-USER first in FORWARD, and every rule of the policy sits
-    in DOCKER-USER. A rule put above that jump is evaluated first, so an accept there lets a
-    forwarded packet past every drop. Only a chain that exists is reached, so this runs for a
-    family only where DOCKER-USER does.
+    A rule above that jump would be evaluated first, so an accept there would pass every drop.
 
     Raises:
-        ForwardBypassError: when the first rule of FORWARD is not a plain jump to DOCKER-USER.
+        ForwardBypassError: the first rule of FORWARD is not a plain jump to DOCKER-USER.
     """
     if _forward_first(table) != "jump-to-DOCKER-USER":
         raise ForwardBypassError(family, len(table.rules.get(FORWARD, ())))
@@ -1007,11 +949,9 @@ def _forward_first(table: Table) -> ForwardFirst:
 
 
 def _displaced(policy: ChainPolicy, observed: Sequence[Rule], fallback: str) -> str:
-    """Return the label of the owned rule whose move alone would put the chain in order.
+    """The label of the owned rule whose move alone restores order, else ``fallback``.
 
-    The in-order scan stops at the first rule that does not follow the one before it, which
-    blames the rule after a displaced one. The rule to name is the first whose removal leaves
-    the rest in order; when no single rule does, or one is absent, ``fallback`` is named.
+    The in-order scan would blame the rule after a displaced one.
     """
     positions: list[int] = []
     for owned in policy.owned:
@@ -1027,23 +967,14 @@ def _displaced(policy: ChainPolicy, observed: Sequence[Rule], fallback: str) -> 
 
 
 def _cannot_bypass(rule: Rule, allowed_chains: frozenset[str]) -> bool:
-    """Return whether a foreign rule above the policy's last drop cannot let a packet past it.
-
-    A drop or a reject with a match takes packets away and cannot add any. A jump to a
-    chain another tool owns is allowed only by name, from the allow-list.
-    """
+    """Whether a foreign rule cannot let a packet past: a drop or reject with a match, or a jump to an allow-listed chain."""
     if rule.target in DROPPING_TARGETS and rule.has_match:
         return True
     return rule.target in allowed_chains and not rule.goto and not rule.extra
 
 
 def check_all(params: Params, runner: Runner) -> Result:
-    """Read the program's literals, list both tables and check every chain.
-
-    Raises:
-        ReconcilerUnreadableError: when the policy program cannot be read.
-        PolicyError: when the chains are not the policy (a subclass names how).
-    """
+    """Read the program's literals, list both tables, check every chain. Raises PolicyError subclasses on failure."""
     try:
         text = params.reconciler_path.read_text(encoding="utf-8")
     except OSError as error:
@@ -1069,14 +1000,12 @@ def check_all(params: Params, runner: Runner) -> Result:
 
 
 def summarise(params: SummaryParams, runner: Runner) -> Summary:
-    """Report what the read-back would refuse, from the chains as they are now.
+    """Report what the read-back would refuse. Reads only.
 
-    Reads only. The chains are listed once per family, and a family that cannot be listed
-    is reported as unreadable, with the tool's exit status and nothing else, instead of
-    failing: the summary is a plan's evidence, and a plan that stops cannot show the rest.
+    An unlistable family is reported as unreadable (with its exit status), not failed, so a plan still shows the rest.
 
     Raises:
-        PolicyError: when the policy's text is not usable, as the read-back would fail.
+        PolicyError: when the policy's text is not usable.
     """
     literals = _with_db_host(read_literals(params.reconciler_text), params.db_host)
     tables: dict[Family, Table | int] = {}
@@ -1137,11 +1066,9 @@ def _verdict(
     owned_positions: set[int],
     allowed_chains: frozenset[str],
 ) -> Verdict:
-    """Return the verdict on one rule the policy did not put in the chain.
+    """The verdict on one rule the policy did not put there.
 
-    Above the policy's last drop it is the read-back's own decision. Where the chain has no
-    drop of the policy yet, the policy goes in at the top, so every rule now there ends up
-    below it; the rules that could be refused are the ones a tool might put back above it.
+    With no policy drop yet, a rule that could bypass is at-risk: a tool could put it above the policy.
     """
     rule = observed[index]
     bypasses = _bypasses(rule, index, owned_positions, allowed_chains)
@@ -1170,11 +1097,7 @@ def _summarise_forward(family: Family, table: Table | int) -> ForwardSummary:
 
 
 def _list_table(family: Family, runner: Runner) -> Table:
-    """List one family's filter table.
-
-    Raises:
-        ListingError: when the tool exits non-zero.
-    """
+    """List one family's filter table. Raises ListingError on a non-zero exit."""
     listing = runner(family)
     if listing.status != 0:
         detail = listing.stderr.strip().splitlines()[:1]
@@ -1183,11 +1106,7 @@ def _list_table(family: Family, runner: Runner) -> Table:
 
 
 def params_from_mapping(values: Mapping[str, object]) -> Params:
-    """Build the typed parameters from the values AnsibleModule validated.
-
-    Raises:
-        ParameterError: when a value is not the type or shape it must be.
-    """
+    """Build the typed parameters from the validated values. Raises ParameterError on a bad shape."""
     path = values["reconciler_path"]
     if not isinstance(path, str):
         raise ParameterError("reconciler_path", str(path))
@@ -1200,11 +1119,7 @@ def params_from_mapping(values: Mapping[str, object]) -> Params:
 
 
 def summary_params_from_mapping(values: Mapping[str, object]) -> SummaryParams:
-    """Build the typed parameters of mode summary from the values AnsibleModule validated.
-
-    Raises:
-        ParameterError: when a value is not the type or shape it must be.
-    """
+    """Build the typed parameters of mode summary. Raises ParameterError on a bad shape."""
     text = values["reconciler_text"]
     if not isinstance(text, str):
         raise ParameterError("reconciler_text", type(text).__name__)
@@ -1217,14 +1132,12 @@ def summary_params_from_mapping(values: Mapping[str, object]) -> SummaryParams:
 
 
 def _db_host_from(values: Mapping[str, object]) -> str | None:
-    """Return the database host the parameters name, or None when they name none.
+    """The database host named, or None when empty (the program's own literal then applies).
 
-    An empty value names none, so the program's own literal is what the chains must carry. A
-    value that is not one IPv4 address is refused: it is the destination the one database
-    accept is written for, and a wrong one would make the read-back and the program disagree.
+    A non-IPv4 value is refused: a wrong host would make the read-back and the program disagree.
 
     Raises:
-        ParameterError: when the value is not an IPv4 address.
+        ParameterError: the value is not an IPv4 address.
     """
     given = values.get("policy_db_host", "")
     if given == "":
@@ -1251,11 +1164,7 @@ def _with_db_host(literals: Literals, db_host: str | None) -> Literals:
 
 
 def _variant_from(values: Mapping[str, object]) -> Variant:
-    """Return the variant the parameters name.
-
-    Raises:
-        ParameterError: when it is neither of the two.
-    """
+    """The variant named. Raises ParameterError unless it is one of the two."""
     given = values["variant"]
     if given == "standard":
         return "standard"
@@ -1265,11 +1174,7 @@ def _variant_from(values: Mapping[str, object]) -> Variant:
 
 
 def _allowlist_from(allowlist: object) -> frozenset[str]:
-    """Return the foreign-chain allowlist as a set of names.
-
-    Raises:
-        ParameterError: when it is not a list of chain names.
-    """
+    """The foreign-chain allowlist as a set of names. Raises ParameterError on a non-chain name."""
     if not isinstance(allowlist, list):
         raise ParameterError("foreign_chain_allowlist", str(allowlist))
     names = [str(name) for name in allowlist]
@@ -1280,11 +1185,7 @@ def _allowlist_from(allowlist: object) -> frozenset[str]:
 
 
 def summary_result(summary: Summary) -> dict[str, object]:
-    """Return what mode summary hands back: counts, positions, names and printable lines.
-
-    Every value is an integer, a flag, or a short name the module chose or checked against
-    CHAIN_NAME. The listing's text is not in it, so nothing a task registers can print it.
-    """
+    """What mode summary returns: counts, positions, names, lines. Never the listing's text, so no task can print it."""
     return {
         "msg": "the firewall chains were summarised; nothing was changed",
         "summary_lines": summary.lines(),
@@ -1297,12 +1198,7 @@ def summary_result(summary: Summary) -> dict[str, object]:
 
 
 def run(values: Mapping[str, object], runner: Runner) -> dict[str, object]:
-    """Do what the mode asks and return the module's result.
-
-    Raises:
-        PolicyError: when mode check finds the chains are not the policy, or either mode
-            cannot read the policy or its parameters.
-    """
+    """Do what the mode asks and return the result. Raises PolicyError if the chains or policy fail."""
     if values.get("mode", "check") == "summary":
         return summary_result(summarise(summary_params_from_mapping(values), runner))
     found = check_all(params_from_mapping(values), runner)
@@ -1314,11 +1210,7 @@ def run(values: Mapping[str, object], runner: Runner) -> dict[str, object]:
 
 
 def main() -> None:
-    """Run as an Ansible module.
-
-    Raises:
-        SystemExit: when Ansible cannot be imported, because there is no module to run.
-    """
+    """Run as an Ansible module. Exits if Ansible cannot be imported."""
     if AnsibleModule is None:
         message = "deploy_tooling_chain runs as an Ansible module, and Ansible is not importable"
         raise SystemExit(message)

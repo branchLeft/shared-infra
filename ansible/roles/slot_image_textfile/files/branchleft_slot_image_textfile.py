@@ -1,14 +1,12 @@
 #!/usr/bin/python3
 """Write each tenant stack's pinned image digest as a node_exporter textfile gauge.
 
-Reads every CONFIG_DIR/<stack>.image.env that branchleft_deploy.py writes, and replaces one
-.prom file atomically in the node_exporter textfile directory. One series per stack:
+Reads each CONFIG_DIR/<stack>.image.env into one atomically replaced .prom file, one series per stack:
 
     branchleft_slot_image_info{stack="<stack>",digest="sha256:<hex>"} 1
 
-A pin file that does not hold exactly one IMAGE= line naming a sha256 digest is refused. Its
-stack gets no series, the refusal names the file and never the value, and the exit status is
-1. The valid stacks are still exported. The program runs as root from a systemd timer.
+A pin file without exactly one IMAGE= line naming a sha256 digest is refused: its stack gets no
+series, the refusal names the file and never the value, and the exit status is 1.
 """
 
 from __future__ import annotations
@@ -26,18 +24,17 @@ DEFAULT_CONFIG_DIR = "/etc/branchleft"
 DEFAULT_OUTPUT = "/var/lib/branchleft/backup-worker-exporter/branchleft_slot_image.prom"
 METRIC = "branchleft_slot_image_info"
 PIN_SUFFIX = ".image.env"
-# A pin file is one short line. A larger file is not a pin and is refused unread.
+# A pin file is one short line; a larger file is refused unread.
 MAX_PIN_BYTES = 4096
 
-# The same stack name rule branchleft_deploy.py applies before it writes a pin file.
+# As branchleft_deploy.py's stack name rule.
 STACK_NAME = re.compile(r"\A[a-z][a-z0-9-]{0,31}\Z")
-# Exactly one line: IMAGE=<name>@sha256:<64 lower-case hex>. \A and \Z, not ^ and $, so a
-# trailing newline inside the value cannot pass.
+# One line: IMAGE=<name>@sha256:<64 hex>. \A and \Z, so a trailing newline cannot pass.
 PIN_LINE = re.compile(r"\AIMAGE=[^\s@]+@(?P<digest>sha256:[0-9a-f]{64})\Z")
 
 
 class Reason(enum.Enum):
-    """Why a pin file is refused. The message names the rule, never the value in the file."""
+    """Why a pin file is refused. Never names the value."""
 
     NOT_REGULAR = "not a regular file"
     TOO_LARGE = "file is larger than a pin file can be"
@@ -58,7 +55,7 @@ def read_digest(path: Path) -> str:
     """Return the sha256 digest a pin file names.
 
     Raises:
-        PinRefusedError: the file is not one regular file holding one digest-pinned IMAGE= line.
+        PinRefusedError: not one regular file holding one digest-pinned IMAGE= line.
     """
     status = os.lstat(path)
     if not stat.S_ISREG(status.st_mode):
@@ -75,7 +72,7 @@ def read_digest(path: Path) -> str:
 
 
 def collect(config_dir: Path) -> tuple[list[tuple[str, str]], list[str]]:
-    """Return the (stack, digest) pairs that are valid, and one refusal line per bad file."""
+    """Return valid (stack, digest) pairs and one refusal line per bad file."""
     pins: list[tuple[str, str]] = []
     refusals: list[str] = []
     for path in sorted(config_dir.glob("*" + PIN_SUFFIX)):
@@ -96,7 +93,7 @@ def collect(config_dir: Path) -> tuple[list[tuple[str, str]], list[str]]:
 
 
 def render(pins: list[tuple[str, str]]) -> str:
-    """Return the textfile body: one gauge line per valid stack, in stack order."""
+    """Return the textfile body: one gauge line per valid stack."""
     lines = [
         f"# HELP {METRIC} Image digest each tenant stack is pinned to.",
         f"# TYPE {METRIC} gauge",
@@ -107,11 +104,7 @@ def render(pins: list[tuple[str, str]]) -> str:
 
 
 def write_atomically(path: Path, text: str) -> None:
-    """Replace path with text in one rename, so a scrape never reads a partial file.
-
-    The temporary file lives in the destination's own directory, so the rename stays on
-    one filesystem, and its mode is set before the rename.
-    """
+    """Replace path with text in one rename, so a scrape never reads a partial file."""
     handle_fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".branchleft-slot-image-")
     try:
         with os.fdopen(handle_fd, "w", encoding="utf-8") as handle:

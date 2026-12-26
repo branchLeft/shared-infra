@@ -1,9 +1,8 @@
 #!/usr/bin/python3 -I
-"""Install the pinned, hash-locked Ansible environment, shared by both callers.
+"""Install the pinned, hash-locked Ansible environment, for both callers.
 
-It refuses a lock whose SHA-256 is not the one given, or with any unhashed requirement.
-Wheels only: a requirement with no wheel fails the install and is never built.
-The reasoning: ansible/roles/ansible_runtime/README.md, "Notes kept from install_runtime.py"."""
+Refuses a lock whose SHA-256 is not the one given, or with any unhashed requirement.
+Wheels only: a requirement with no wheel is never built. See ansible/roles/ansible_runtime/README.md."""
 
 import argparse
 import codecs
@@ -30,10 +29,9 @@ SHA256_HEX: Final = re.compile(r"[0-9a-f]{64}")
 FINGERPRINT_PATTERN: Final = re.compile(r"[0-9a-f]{16}")
 MAX_LOCK_BYTES: Final = 4_000_000
 
-# One pinned requirement: name, extras, exact version, optional marker, then hashes. Separators
-# are the space alone, as pip splits options on " ". The marker is a positive character set
-# (MARKER_CHARS, with no "-" or ";"), so no option such as --index-url can sit in it.
-# The pattern only refuses early; pip's --require-hashes with --only-binary is the real control.
+# One pinned requirement: name, extras, version, optional marker, hashes; space-separated.
+# The marker is a positive character set, so no option such as --index-url fits in it.
+# This only refuses early; pip's --require-hashes with --only-binary is the real control.
 MARKER_CHARS: Final = r"[A-Za-z0-9_.'\" =!<>()]"
 REQUIREMENT: Final = re.compile(
     r"[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[A-Za-z0-9._,-]+\])?"
@@ -42,14 +40,10 @@ REQUIREMENT: Final = re.compile(
     r"(?: +--hash=sha256:[0-9a-f]{64})+",
 )
 HASH_OPTION: Final = re.compile(r"--hash=sha256:[0-9a-f]{64}")
-# pip's own comment pattern (COMMENT_RE in pip's req_file.py), used with match: a line that is
-# only a comment, once any white space before the "#" is allowed for.
+# pip's COMMENT_RE (req_file.py): a comment-only line, white space before the "#" allowed.
 COMMENT_LINE: Final = re.compile(r"(^|\s+)#.*$")
-# How pip chooses the text encoding of a requirements file (_decode_req_file in pip's
-# req_file.py): a byte-order mark first, then a "coding:" or "coding=" declaration in a comment on
-# one of the first two lines (the file split on b"\n"), and UTF-8 otherwise. This program reads
-# UTF-8 only, so a lock that a mark or a declaration could make pip read in another encoding is
-# refused, as a lock that pip and this program would read as different text.
+# pip picks a file's encoding from a byte-order mark or a "coding:" declaration in the first
+# two lines (_decode_req_file), else UTF-8. This program reads UTF-8 only, so such a lock is refused.
 BYTE_ORDER_MARKS: Final = (
     codecs.BOM_UTF8,
     codecs.BOM_UTF16_LE,
@@ -116,11 +110,8 @@ class Outcome:
 
 
 def run_command(argv: Sequence[str], env: Mapping[str, str]) -> int:
-    """Run one command to completion and return its status.
-
-    Its standard output goes to this program's standard error, so that standard
-    output carries only the result line. Its standard error is passed through,
-    which is how a caller sees pip's own reason.
+    """Run one command and return its status. Its stdout goes to our stderr, so our stdout
+    carries only the result line. Its stderr passes through, showing pip's reason.
     """
     completed = subprocess.run(  # noqa: S603 - argv is built here from constants and checked values
         list(argv),
@@ -133,17 +124,14 @@ def run_command(argv: Sequence[str], env: Mapping[str, str]) -> int:
 
 
 def read_regular_file(path: Path, limit: int) -> bytes:
-    """Return the bytes of a regular file opened without following a link.
-
-    The check and the read use the same open file, so nothing swapped in between
-    can be read instead.
+    """Return a regular file's bytes, opened without following a link. The check and the
+    read share one descriptor, so nothing swapped in can be read.
 
     Raises:
         Refusal: The path is a link or not a regular file, or the file is over the limit.
     """
     try:
-        # O_NONBLOCK so that opening a FIFO does not wait for a writer; the check
-        # below then refuses it. It changes nothing for a regular file.
+        # O_NONBLOCK: a FIFO opens without waiting; the check below refuses it.
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
     except OSError as error:
         raise Refusal(Reason.LOCK_NOT_REGULAR, error.strerror or "") from error
@@ -160,11 +148,8 @@ def read_regular_file(path: Path, limit: int) -> bytes:
 
 
 def fingerprint(lock: bytes) -> str:
-    """Return the environment's name part: 16 hex digits of the lock text's SHA-256.
-
-    This reproduces the role's own expression: the lock is read as text with its
-    trailing whitespace removed (what Ansible's file lookup does), then hashed
-    as UTF-8. It is not the SHA-256 of the file, which is a different value.
+    """Return 16 hex digits: SHA-256 of the lock text, trailing whitespace stripped, as the
+    role computes it (Ansible's file lookup). This is not the SHA-256 of the file.
 
     Raises:
         Refusal: The lock is not UTF-8 text.
@@ -177,10 +162,8 @@ def fingerprint(lock: bytes) -> str:
 
 
 def logical_lines(text: str) -> list[tuple[int, str]]:
-    """Return the lock's requirement lines as pip joins them, each with its start line.
-
-    Joins follow pip's join_lines rule. One rule is stricter: a "#" left by a trailing comment
-    is refused, not stripped, so the lock reader fails closed."""
+    """Return requirement lines joined as pip's join_lines joins them, with start lines.
+    Stricter than pip: a "#" left by a trailing comment is kept and refused, so this fails closed."""
     lines: list[tuple[int, str]] = []
     pending: str | None = None
     start = 0
@@ -204,9 +187,7 @@ def logical_lines(text: str) -> list[tuple[int, str]]:
 
 
 def check_lock_encoding(lock: bytes) -> None:
-    """Refuse a lock pip could read in an encoding other than UTF-8.
-
-    A byte-order mark or a "coding:" declaration would change how pip reads the lock.
+    """Refuse a lock that pip would read in an encoding other than UTF-8.
 
     Raises:
         Refusal: The lock starts with a byte-order mark or declares an encoding.
@@ -219,11 +200,8 @@ def check_lock_encoding(lock: bytes) -> None:
 
 
 def check_lock_options(text: str) -> None:
-    """Refuse an option other than an exact --hash=sha256 token on any physical line.
-
-    Each line is the one str.splitlines gives, as pip splits them, judged before anything is
-    joined, so no reading of continuations can hide an option from it. A comment-only line is
-    skipped, as pip skips it. A token that starts with "-" is an option to pip.
+    """Refuse any option other than an exact --hash=sha256 token. Judged per physical line,
+    before joining, so continuations cannot hide an option. A token starting with "-" is an option.
 
     Raises:
         Refusal: A line holds an option that is not an exact SHA-256 hash.
@@ -237,9 +215,8 @@ def check_lock_options(text: str) -> None:
 
 
 def check_lock_is_hashed(lock: bytes) -> None:
-    """Refuse a lock unless every line is a pinned requirement with hashes.
-
-    pip's own hash checking stays the control; this refuses first, leaving nothing behind.
+    """Refuse a lock unless every line is a pinned requirement with hashes. pip's hash check
+    stays the control; this refuses first.
 
     Raises:
         Refusal: The lock is not UTF-8 text, names no requirement, or has an unhashed line.
@@ -314,10 +291,8 @@ def install_environment(
     env = pip_environment()
     pip_path = venv / "bin" / "pip"
     if not os.access(pip_path, os.X_OK):
-        # pip is what a finished venv has last: ``python -m venv`` puts bin/python down first
-        # and runs ensurepip after, so a venv that failed in between has the one and not the
-        # other. Without --clear the next run would find bin/python, skip this step, and fail
-        # on the missing pip every time, until someone removed the directory by hand.
+        # pip comes last in a finished venv: venv writes bin/python, then ensurepip. A venv that
+        # failed between the two has no pip; without --clear every later run would fail on it.
         make = [request.python, "-m", "venv", str(venv)]
         if os.path.lexists(venv):
             if venv.is_symlink():
@@ -331,11 +306,8 @@ def install_environment(
         "install",
         "--require-virtualenv",
         "--require-hashes",
-        # No source build, ever. pip does not hash-check the build dependencies of a source
-        # build (build_env.py passes require_hashes=False), so a lock entry with no wheel for
-        # this interpreter would otherwise run, as root, a build backend fetched from the index
-        # with no hash. With this flag such an entry fails the install instead (ruling 1C: the
-        # host stays un-enrolled), and every file pip installs is a wheel checked against the lock.
+        # No source build, ever: pip does not hash-check build dependencies, so one would run an
+        # unhashed backend as root. Such an entry fails the install; every file is a checked wheel.
         "--only-binary=:all:",
         "--no-input",
         "--disable-pip-version-check",
@@ -392,7 +364,7 @@ def install(request: Request, run: Runner = run_command) -> Outcome:
 
 
 def parse_request(argv: Sequence[str]) -> Request:
-    """Read the arguments. Every one is checked here, and none has a default that weakens a check.
+    """Read and check the arguments. No default weakens a check.
 
     Raises:
         Refusal: An argument is missing or malformed.
