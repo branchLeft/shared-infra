@@ -282,6 +282,24 @@ def load_zone(path: pathlib.Path) -> Zone:
     return Zone(data["zone"], rrsets, list(data.get("probe_names", [])), extra)
 
 
+def sites_name_traps(zone: Zone) -> list[str]:
+    """Owners at or below a customer's `<slug>.sites` name, other than the wildcard itself.
+
+    A record at or below a customer's name makes that name exist, and RFC 4592 then stops `*.sites`
+    answering for it, so the customer's site disappears. The zone therefore declares none: `sites`
+    and `*.sites` are the only owners allowed under the sites name.
+    """
+    traps = []
+    for name, _rtype in zone.rrsets:
+        labels = name.split(".")
+        if len(labels) < 2 or labels[-1] != "sites":
+            continue
+        if labels[-2] == "*":
+            continue
+        traps.append(name)
+    return sorted(set(traps))
+
+
 def zone_to_json(zone: Zone) -> str:
     rrsets = [
         {"name": name, "type": rtype, "ttl": ttl, "values": sorted(values)}

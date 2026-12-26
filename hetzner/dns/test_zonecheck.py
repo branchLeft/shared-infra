@@ -1101,5 +1101,39 @@ class WildcardTest(unittest.TestCase):
         self.assertEqual(zonecheck.check_capture(transcript.read_text(), self.zone), [])
 
 
+class SitesNameTrapTest(unittest.TestCase):
+    """A record at or below a customer's `<slug>.sites` name stops `*.sites` answering for that name (RFC 4592).
+
+    So the zone holds no record there at all: customers on our own address need none, and the mail
+    policy (ISSUE branchLeft/workspace#6004) is not published per customer. Only `sites` and the
+    wildcard `*.sites` may carry records under the sites name.
+    """
+
+    def _zone(self, records):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        return zonecheck.load_zone(write_zone(tmp, records, []))
+
+    def test_the_checked_in_zone_has_no_customer_name_trap(self):
+        zone = zonecheck.load_zone(CheckedInPublicPressTest.ZONE_FILE)
+        self.assertEqual(zonecheck.sites_name_traps(zone), [])
+
+    def test_a_txt_below_a_customer_name_is_a_trap(self):
+        zone = self._zone({("sites", "A"): (3600, ["192.0.2.60"]), ("_dmarc.alice.sites", "TXT"): (3600, ['"v=DMARC1; p=none"'])})
+        self.assertEqual(zonecheck.sites_name_traps(zone), ["_dmarc.alice.sites"])
+
+    def test_an_address_at_a_customer_name_is_a_trap_too(self):
+        zone = self._zone({("alice.sites", "A"): (3600, ["192.0.2.70"])})
+        self.assertEqual(zonecheck.sites_name_traps(zone), ["alice.sites"])
+
+    def test_the_wildcard_and_the_sites_name_itself_are_not_traps(self):
+        zone = self._zone({
+            ("sites", "A"): (3600, ["192.0.2.60"]),
+            ("sites", "MX"): (3600, ["10 mx1.example."]),
+            ("*.sites", "A"): (3600, ["192.0.2.70"]),
+            ("*.sites", "TXT"): (3600, ['"v=DMARC1; p=none"']),
+        })
+        self.assertEqual(zonecheck.sites_name_traps(zone), [])
+
+
 if __name__ == "__main__":
     unittest.main()
