@@ -258,6 +258,11 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   mail_collector_held_off:
     'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
   // See metricCrosscheck.comments.md, block 11.
+  // The content-safety service's hash-source gauge, written by the service on ops1 as a node_exporter textfile.
+  safety_hash_source_up:
+    'the content-safety service, a textfile gauge on ops1 set from its own hash-source lookups (ansible/roles/safety_service)',
+  safety_hash_source_expected:
+    'the safety_service role, a textfile marker on ops1 written beside the gauge while the switch and the service are on (ansible/roles/safety_service)',
   branchleft_storage_gateway_up:
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
   branchleft_storage_gateway_probe_timestamp_seconds:

@@ -140,6 +140,18 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     tenantScoped: false,
   },
   {
+    id: 'safety-hash-source-down',
+    name: 'The picture-safety service is not judging uploads',
+    reason:
+      'With no answer from its hash source, or with the service stopped or running without ' +
+      'its gauge, the picture-safety service cannot judge a new upload, so every upload is ' +
+      'held. The owner has to know before the held queue grows; the page resolves when it is back.',
+    alertName: 'SafetyHashSourceDown',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
+  {
     id: 'secret-scanning-alert',
     name: 'A secret-scanning alert',
     reason:
@@ -242,6 +254,28 @@ export function renderOwnedEdgeBanRoute(register: readonly PageRegisterEntry[]):
     "      group_by: ['alertname', 'reason']",
     '      group_wait: 30s',
     '      group_interval: 5m',
+  ].join('\n');
+}
+
+/** The content-safety alert that is re-sent at most once a day. The gauge changes only when an upload is
+ * looked up, so with no uploads its page would repeat every half hour and say nothing new. See
+ * pageRegister.comments.md. */
+export const SAFETY_HASH_SOURCE_ALERT_NAME = 'SafetyHashSourceDown';
+export const SAFETY_HASH_SOURCE_REPEAT_INTERVAL = '24h';
+
+/** The child route for SafetyHashSourceDown alone, before the generic page route. It has no `continue`,
+ * so the alert takes this route and the generic route's 30-minute repeat never applies to it. */
+export function renderSafetyHashSourceRoute(register: readonly PageRegisterEntry[]): string {
+  if (!pageAlertNames(register).includes(SAFETY_HASH_SOURCE_ALERT_NAME)) return '';
+  return [
+    '    - matchers:',
+    '        - severity = "page"',
+    `        - alertname = "${SAFETY_HASH_SOURCE_ALERT_NAME}"`,
+    `      receiver: ${PAGE_RECEIVER_NAME}`,
+    "      group_by: ['tenant']",
+    `      group_wait: ${PAGE_GROUP_WAIT}`,
+    `      group_interval: ${PAGE_GROUP_INTERVAL}`,
+    `      repeat_interval: ${SAFETY_HASH_SOURCE_REPEAT_INTERVAL}`,
   ].join('\n');
 }
 

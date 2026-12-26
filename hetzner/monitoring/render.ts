@@ -8,6 +8,7 @@ import {
   renderDiscardReceiverBlock,
   renderEdgeBanOwnerStaleDiscardRoute,
   renderOwnedEdgeBanRoute,
+  renderSafetyHashSourceRoute,
   renderPageReceiverBlock,
   renderPageRoute,
   renderPageTimingLines,
@@ -148,6 +149,11 @@ const SCANNER_SELECTOR = 'job="node", expected_up="true"';
 const STORAGE_GATEWAY_HOST = 'micros1';
 const STORAGE_GATEWAY_SELECTOR = `job="node", expected_up="true", host="${STORAGE_GATEWAY_HOST}"`;
 const STORAGE_GATEWAY_SPOOL_MOUNTPOINT = '/';
+/** The content-safety service runs on ops1; its hash-source gauge is a textfile on that host's node target. */
+const SAFETY_HASH_SOURCE_SELECTOR = `job="node", expected_up="true", ${OPS1_SERIES}`;
+/** The service's own unit, on the same node target. Its state is read from the systemd collector. */
+const SAFETY_UNIT_SELECTOR = `${SAFETY_HASH_SOURCE_SELECTOR}, name="content-safety.service", state="active"`;
+const SAFETY_UNIT_FAILED_SELECTOR = `${SAFETY_HASH_SOURCE_SELECTOR}, name="content-safety.service", state="failed"`;
 
 export const NODE_EXPORTER_PORT = 9100;
 export const MYSQLD_EXPORTER_PORT = 9104;
@@ -1383,6 +1389,30 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            owner sets the targets that would add a rate or an age',
     '            bound. One alert per kind (timeout, error) per tenant.',
     '',
+    // The content-safety service's hash-source gauge, a node_exporter textfile on ops1
+    // (ansible/roles/safety_service). The service sets it from its own lookups: a run of failures
+    // reads 0, one success reads 1. It is written on a change only, so it holds the last state.
+    '  - name: safety',
+    '    rules:',
+    '      - alert: SafetyHashSourceDown',
+    '        expr: >-',
+    `          (safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}} == 0 and on(instance) safety_hash_source_expected{${SAFETY_HASH_SOURCE_SELECTOR}} == 1)`,
+    `          or (node_systemd_unit_state{${SAFETY_UNIT_SELECTOR}} == 0 and on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}} and on(instance) safety_hash_source_expected{${SAFETY_HASH_SOURCE_SELECTOR}} == 1)`,
+    `          or ((node_systemd_unit_state{${SAFETY_UNIT_SELECTOR}} == 1 and on(instance) safety_hash_source_expected{${SAFETY_HASH_SOURCE_SELECTOR}} == 1) unless on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}})`,
+    `          or (max_over_time(node_systemd_unit_state{${SAFETY_UNIT_FAILED_SELECTOR}}[10m]) == 1 and on(instance) safety_hash_source_expected{${SAFETY_HASH_SOURCE_SELECTOR}} == 1 unless on(instance) safety_hash_source_up{${SAFETY_HASH_SOURCE_SELECTOR}})`,
+    '        for: 5m',
+    '        labels:',
+    '          severity: page',
+    '        annotations:',
+    '          summary: "The picture-safety service is not judging uploads."',
+    '          description: >-',
+    '            Uploads are refused only while the service does not answer its hash source; then nothing new',
+    '            is published. This alert pages once, and again at most once a day while it stands. It clears',
+    '            with the next upload that is looked up, because the gauge changes only on a lookup, so it can',
+    '            stay up while no uploads come in. Three things set it: the hash source has not answered; the',
+    '            service is stopped after it was set up; or it runs without writing its gauge. On ops1, read',
+    '            journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.',
+    '',
     // The storage gateway host's own probe, written as a node_exporter textfile
     // (ansible/roles/storage_gateway). Every rule is scoped to expected_up="true" on the
     // host's node target, so the group is silent until the host exists, is in
@@ -2055,6 +2085,7 @@ export function renderAlertmanagerTemplate(
   const routedRegister = edgeBanOwnerEnabled ? register : holdEdgeBanOwnerStale(register);
   const pageRoute = renderPageRoute(routedRegister);
   const ownedEdgeBanRoute = renderOwnedEdgeBanRoute(routedRegister);
+  const safetyHashSourceRoute = renderSafetyHashSourceRoute(routedRegister);
   const discardRoute = edgeBanOwnerEnabled ? '' : renderEdgeBanOwnerStaleDiscardRoute(register);
   return `${[
     ...GENERATED_BANNER,
@@ -2132,6 +2163,7 @@ export function renderAlertmanagerTemplate(
     // See render.comments.md, block 52.
     ...(discardRoute ? [discardRoute] : []),
     ...(ownedEdgeBanRoute ? [ownedEdgeBanRoute] : []),
+    ...(safetyHashSourceRoute ? [safetyHashSourceRoute] : []),
     ...(pageRoute ? [pageRoute] : []),
     '',
     // An alert whose cause is already firing adds nothing but another

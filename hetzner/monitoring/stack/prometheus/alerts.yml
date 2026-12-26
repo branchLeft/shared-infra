@@ -867,6 +867,27 @@ groups:
             owner sets the targets that would add a rate or an age
             bound. One alert per kind (timeout, error) per tenant.
 
+  - name: safety
+    rules:
+      - alert: SafetyHashSourceDown
+        expr: >-
+          (safety_hash_source_up{job="node", expected_up="true", host="ops1"} == 0 and on(instance) safety_hash_source_expected{job="node", expected_up="true", host="ops1"} == 1)
+          or (node_systemd_unit_state{job="node", expected_up="true", host="ops1", name="content-safety.service", state="active"} == 0 and on(instance) safety_hash_source_up{job="node", expected_up="true", host="ops1"} and on(instance) safety_hash_source_expected{job="node", expected_up="true", host="ops1"} == 1)
+          or ((node_systemd_unit_state{job="node", expected_up="true", host="ops1", name="content-safety.service", state="active"} == 1 and on(instance) safety_hash_source_expected{job="node", expected_up="true", host="ops1"} == 1) unless on(instance) safety_hash_source_up{job="node", expected_up="true", host="ops1"})
+          or (max_over_time(node_systemd_unit_state{job="node", expected_up="true", host="ops1", name="content-safety.service", state="failed"}[10m]) == 1 and on(instance) safety_hash_source_expected{job="node", expected_up="true", host="ops1"} == 1 unless on(instance) safety_hash_source_up{job="node", expected_up="true", host="ops1"})
+        for: 5m
+        labels:
+          severity: page
+        annotations:
+          summary: "The picture-safety service is not judging uploads."
+          description: >-
+            Uploads are refused only while the service does not answer its hash source; then nothing new
+            is published. This alert pages once, and again at most once a day while it stands. It clears
+            with the next upload that is looked up, because the gauge changes only on a lookup, so it can
+            stay up while no uploads come in. Three things set it: the hash source has not answered; the
+            service is stopped after it was set up; or it runs without writing its gauge. On ops1, read
+            journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.
+
   - name: storage-gateway
     rules:
       - alert: StorageGatewayDown
