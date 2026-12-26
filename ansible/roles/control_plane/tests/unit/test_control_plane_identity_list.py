@@ -72,7 +72,9 @@ class FrontdoorListFromSealedAddress(unittest.TestCase):
         self.assertLess(names.index(REMOVE_LIST), names.index(WRITE_LIST))
 
     def test_the_refusal_and_the_run_read_the_effective_list_path(self) -> None:
-        that = " ".join(str(item) for item in _section(_by_name()[REFUSAL], "ansible.builtin.assert")["that"])
+        that_items = _section(_by_name()[REFUSAL], "ansible.builtin.assert")["that"]
+        assert isinstance(that_items, list)
+        that = " ".join(str(item) for item in that_items)
         self.assertIn(LIST_PATH, that)
         self.assertIn(LIST_PATH + " ~ ':/state/frontdoor-accounts.txt:ro'", _text())
 
