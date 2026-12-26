@@ -937,6 +937,23 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            systemctl status ring-controller.timer and journalctl -u ring-controller.service on ops1: the',
     '            timer may be held off, or the sink may have stopped. The hold itself is still recorded and open.',
     '',
+    // A candidate slot the broker does not answer healthy, held or not. Gated on the heartbeat's age like
+    // NoFreeDemoSlot, so a stopped worker's frozen count does not page here; an absent gauge is silent.
+    '      - alert: DemoSlotUnhealthy',
+    '        expr: >-',
+    '          branchleft_demo_lifecycle_unhealthy_slots > 0',
+    '          and on(instance, host)',
+    '          (time() - branchleft_demo_lifecycle_last_pass_timestamp_seconds <= 1800)',
+    '        for: 15m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "A demo slot the broker does not report healthy."',
+    '          description: >-',
+    '            The demo lifecycle heartbeat reports at least one candidate demo slot whose status the broker did',
+    '            not answer healthy for fifteen minutes. A dead slot no demo holds is counted here too.',
+    '            Check the broker status of each slot and the demo lifecycle worker journal on the control host.',
+    '',
     // A hold record file on ops1 that cannot be read. The hold sink counts these in the gauge; each
     // one needs its own look, so the alert is warning and waits ten minutes before it fires.
     '      - alert: RingControllerHoldRecordsUnreadable',
