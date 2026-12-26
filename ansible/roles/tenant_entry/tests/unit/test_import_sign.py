@@ -129,6 +129,14 @@ class SigningTests(EntryTestCase):
     def test_no_key_for_this_attempt_is_refused(self) -> None:
         self.assert_refused(self.sign(attempt="attempt-0002"), "no-key")
 
+    def test_an_expired_import_key_is_swept_and_not_signed(self) -> None:
+        # The sweep runs before the key is read: an expired key is removed, so nothing is signed.
+        sidecar = Path(entry.sidecar_path(self.host, SLUG, PROMOTION, ATTEMPT))
+        record = json.loads(sidecar.read_text(encoding="utf-8"))
+        record["expires"] = 1
+        sidecar.write_text(json.dumps(record) + "\n", encoding="utf-8")
+        self.assert_refused(self.sign(), "no-key")
+
     def test_a_missing_signing_key_is_a_failure_not_a_signature(self) -> None:
         self.host.paths = dataclasses.replace(
             self.host.paths, signing_key=os.path.join(self._tmp.name, "absent")

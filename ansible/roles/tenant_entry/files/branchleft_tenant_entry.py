@@ -2177,6 +2177,8 @@ def step_import_sign(host: Host, slug: str) -> list[str]:
         refuse("bad-expiry")
     if deadline.timestamp() <= time.time():
         refuse("expired")
+    check_import_dir(host)
+    sweep_expired_keys(host)
     existing = read_sidecar(host, slug, promotion, attempt)
     if existing is None or not os.path.lexists(key_path(host, slug, promotion, attempt)):
         refuse("no-key")
