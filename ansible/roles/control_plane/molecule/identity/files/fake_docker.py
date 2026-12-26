@@ -72,6 +72,13 @@ def log(entry: dict[str, object]) -> None:
         handle.write(json.dumps(entry) + "\n")
 
 
+def list_lines(path: Path | None) -> list[str] | None:
+    """Return the lines of a mounted account list, or None when the call mounts none."""
+    if path is None or not path.is_file():
+        return None
+    return path.read_text(encoding="utf-8").splitlines()
+
+
 def snapshot(path: str) -> dict[str, object]:
     """Describe a mounted host path as it is when the call is made."""
     try:
@@ -149,6 +156,7 @@ def run(args: list[str]) -> int:
     STATE.mkdir(parents=True, exist_ok=True)
     token_host = host_path(mounts, "/state/reconciler.pat")
     work = host_path(mounts, "/work")
+    frontdoor_host = host_path(mounts, "/state/frontdoor-accounts.txt")
     entry: dict[str, object] = {
         "argv": ["docker", "run", *args],
         "env_names": sorted(env),
@@ -156,6 +164,11 @@ def run(args: list[str]) -> int:
         "token_mount": snapshot(str(token_host)) if token_host else {"exists": False},
         "token_read_only": mounts.get("/state/reconciler.pat", ("", False))[1],
         "work_mount": snapshot(str(work)) if work else {"exists": False},
+        # The front-door account list, when the call mounts one: its mount, whether read-only, and
+        # the lines the reconciler would read (an example address in this scenario).
+        "frontdoor_mount": snapshot(str(frontdoor_host)) if frontdoor_host else {"exists": False},
+        "frontdoor_read_only": mounts.get("/state/frontdoor-accounts.txt", ("", False))[1],
+        "frontdoor_accounts": list_lines(frontdoor_host),
     }
     if command == ["node", "dist/cli.js", "--check", "/dev/stdin"] and token_host is not None:
         return check(entry, token_host)

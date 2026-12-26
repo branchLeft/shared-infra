@@ -18,6 +18,7 @@ from check_enrolment import (
     _PARSED,
     BROKER_TUNNEL_CONTAINER_BIND_KEY,
     CONTROL_PLANE_BACKUP_TIMER_KEY,
+    CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
     CONTROL_PLANE_PROVISIONING_KEY,
     DEMO_LIFECYCLE_BROKER_URL_KEY,
     DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
@@ -1747,6 +1748,7 @@ class Sabotage(unittest.TestCase):
                     "tenants_paths_enabled",
                     "tenants_paths_micros1_host_key",
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
+                    CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
                     CONTROL_PLANE_PROVISIONING_KEY,
                     DEMO_LIFECYCLE_BROKER_URL_KEY,
                     HEALTH_COLLECTOR_HOSTS_KEY,
@@ -1798,6 +1800,38 @@ class Sabotage(unittest.TestCase):
             "demo_lifecycle_image_digest: 7\ndemo_lifecycle_broker_url: 'http",
         )
         self._assert_one("R10 owner_vars/ops1.yml: demo_lifecycle_image_digest must be text")
+
+    # The identity step's account list is 'listed' on ops1, which the real file holds. The one
+    # value passes; any other value, empty included, is refused by name; the key on another host
+    # is refused as a key that host does not allow.
+    def test_r10_ops1_identity_accounts_listed_passes(self) -> None:
+        self.assertIn(
+            f"{CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY}: listed",
+            (self.ansible / "owner_vars" / "ops1.yml").read_text(encoding="utf-8"),
+        )
+        self.assertEqual(check(self.root), [])
+
+    def test_r10_ops1_identity_accounts_refuses_any_other_value(self) -> None:
+        for bad in ("''", "true", "'Listed'", "'listed '", "['owner@example.test']"):
+            with self.subTest(value=bad):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    f"{CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY}: listed",
+                    f"{CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY}: {bad}",
+                )
+                self._assert_one(
+                    f"R10 owner_vars/ops1.yml: {CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY} "
+                    "must be 'listed'"
+                )
+
+    def test_r10_identity_accounts_on_another_host_is_refused(self) -> None:
+        self._edit(
+            "owner_vars/edge1.yml",
+            "ci_login_keys: []",
+            f"ci_login_keys: []\n{CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY}: listed",
+        )
+        self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
     def test_r10_ops1_may_hold_the_tunnel_container_bind_address(self) -> None:
         self.assertEqual(check(self.root), [])
@@ -1943,6 +1977,7 @@ class Sabotage(unittest.TestCase):
                     (
                         "control_plane_app_image",
                         CONTROL_PLANE_BACKUP_TIMER_KEY,
+                        CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
                         "demo_lifecycle_image_digest",
