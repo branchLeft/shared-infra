@@ -2573,8 +2573,9 @@ CONTROLLER_FINGERPRINT: Final = "SHA256:Lm48k5iloLSnPjuaSFRxmNr/fmHTi59fVmWQ1sql
 KEY_LABELS: Final[Mapping[str, str]] = {
     CONTROLLER_FINGERPRINT: "controller",
     "SHA256:MDIsZuEy3wpzqeeRSwksfA82kcNUyryjj0S6AjGr4gQ": "ci",
+    "SHA256:P2yXQ0tUdwTInIyMy/z4O2OhOTByi75vZj6Qp8S7jqs": "tenants-db",
 }
-KEY_LABEL_WORDS: Final[tuple[str, ...]] = ("controller", "ci", OTHER)
+KEY_LABEL_WORDS: Final[tuple[str, ...]] = ("controller", "ci", "tenants-db", OTHER)
 # The source address the tenants hosts see for a login that came through the second hop. Any other
 # source is printed as its kind (`private`, `loopback`, `public`, `link-local`), never as an
 # address.
@@ -2595,6 +2596,7 @@ KEY_ACCOUNTS: Final[tuple[str, ...]] = (
     "ansible-look",
     "ansible-ci",
     "dbtunnel",
+    "tenantspath",
     "root",
 )
 _FINGERPRINT: Final = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")

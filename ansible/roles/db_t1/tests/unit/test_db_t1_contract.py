@@ -937,7 +937,7 @@ class ListenerRuleContract(unittest.TestCase):
         unit = render("branchleft-dbt1-listener-rule.service.j2")
         command = (
             f"{VARS['db_t1_rule_program_dest']} --allow-source {VARS['db_t1_client_address']}"
-            f" --port {VARS['db_t1_port']}"
+            f" --self-address {VARS['db_t1_private_address']} --port {VARS['db_t1_port']}"
         )
         self.assertIn(f"\nExecStart={command}\n", unit)
         self.assertIn(f"\nExecReload={command}\n", unit)
@@ -1042,7 +1042,7 @@ class ListenerRuleContract(unittest.TestCase):
             self.assertIn(needle, that)
 
     def test_the_program_never_touches_a_policy_another_chain_or_another_port(self) -> None:
-        text = program.restore_text("10.20.1.201", "3306")
+        text = program.restore_text("10.20.1.201", "10.20.1.200", "3306")
         self.assertNotIn("INPUT", text)
         self.assertNotIn("-P ", text)
         self.assertNotIn("-X", text)
@@ -1058,6 +1058,38 @@ class ListenerRuleContract(unittest.TestCase):
             "listen on loopback only and the\n  compose file publishes nothing", readme
         )
         self.assertNotIn("**Loopback only.**", readme)
+
+    def test_systemd_reads_the_files_again_when_an_earlier_run_died_before_it_did(self) -> None:
+        names = [str(task.get("name")) for task in task_files()["_listener_rule.yml"]]
+        asked = names.index("Ask systemd whether it holds an older copy of the unit or the drop-in")
+        reload = names.index("Make systemd read the unit and the drop-in")
+        self.assertLess(names.index("Install the database port rule unit"), asked)
+        self.assertEqual(asked + 1, reload)
+        self.assertEqual(
+            sequence(task_files()["_listener_rule.yml"][asked]["loop"]),
+            ["{{ db_t1_rule_unit_name }}", "{{ db_t1_rule_docker_unit_name }}"],
+        )
+        when = str(task_files()["_listener_rule.yml"][reload]["when"])
+        self.assertIn("db_t1_rule_units_held.results", when)
+        self.assertIn("NeedDaemonReload", when)
+
+    def test_the_probe_is_skipped_in_a_plan_that_would_replace_the_program(self) -> None:
+        # In a plan the program is not replaced, so the installed one is the old program, which
+        # does not know --self-address. The probe must not ask it; the next task reports the
+        # change.
+        probe = task_named("Ask the rule program whether the loaded rule is the wanted one")
+        conditions = probe["when"]
+        if not isinstance(conditions, list):
+            self.fail("the probe's when is not a list of conditions")
+        self.assertIn(
+            "not (ansible_check_mode and (db_t1_rule_program.changed | default(false)))",
+            conditions,
+        )
+        self.assertIn("db_t1_rule_program_now.stat.exists", conditions)
+        report = task_named(
+            "Report in check mode that the database port rule would be installed or reloaded"
+        )
+        self.assertIn("db_t1_rule_program.changed", str(report["when"]))
 
 
 if __name__ == "__main__":

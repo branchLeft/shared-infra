@@ -157,10 +157,10 @@ APPLIED_ON_MAIN = {
         "provisioning_controller_host",
         "tenant_backup_enrol",
         "ops1_image_push",
-        "tenants_paths",
         "health_collector_host",
         "tunnel_keys",
         "database_login_values",
+        "tenants_paths",
         "broker_tunnel_client",
     ],
     "app1": [
@@ -660,14 +660,18 @@ class HostRoleLists(unittest.TestCase):
                 "provisioning_controller_host",
                 "tenant_backup_enrol",
                 "ops1_image_push",
-                "tenants_paths",
                 "health_collector_host",
                 "tunnel_keys",
                 "database_login_values",
+                "tenants_paths",
                 "broker_tunnel_client",
             ],
         )
         self.assertEqual(names[-1], "broker_tunnel_client")
+        # The paths role refuses a row that is on and has no key file, so the roles that make the
+        # keys come first: on a new host the other order would stop the run.
+        for maker in ("tunnel_keys", "provisioning_controller_host"):
+            self.assertLess(names.index(maker), names.index("tenants_paths"))
         # The step account follows the baseline directly, so no later role's failure holds back
         # the route a step is sent over.
         self.assertEqual(names.index("ci_step_login"), names.index("host_baseline") + 1)

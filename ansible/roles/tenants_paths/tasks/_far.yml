@@ -99,6 +99,41 @@
         quiet: true
         fail_msg: The sshd drop-in directory is missing. Is OpenSSH installed on this host?
 
+    - name: Look for a reload of sshd that an earlier run still owes
+      ansible.builtin.stat:
+        path: '{{ tenants_paths_reload_marker }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: tenants_paths_reload_owed
+      check_mode: false
+
+    # Only a comparison, in every mode: the drop-in itself is written in the block below.
+    - name: Ask whether the sshd drop-in is about to change
+      ansible.builtin.template:
+        src: sshd-drop-in.conf.j2
+        dest: '{{ tenants_paths_sshd_dropin }}'
+        owner: root
+        group: root
+        mode: '0644'
+      check_mode: true
+      diff: false
+      register: tenants_paths_dropin_plan
+
+    # Before the drop-in is written. A run that dies between the write and the reload leaves this, and the
+    # next run reloads sshd although the file by then reads as wanted. sshd -T reads the disk, so nothing
+    # else would tell. The authorized keys need no reload: sshd reads them at each login.
+    - name: Note that a reload of sshd is owed
+      ansible.builtin.copy:
+        content: ''
+        dest: '{{ tenants_paths_reload_marker }}'
+        owner: root
+        group: root
+        mode: '0600'
+        force: false
+      when: not ansible_check_mode and tenants_paths_dropin_plan.changed
+
     - name: Write the authorized keys and the sshd drop-in, then check and reload sshd
       block:
         - name: Write the authorized keys, one restricted line per row
@@ -128,11 +163,13 @@
           changed_when: false
           when: not ansible_check_mode
 
-        - name: Reload sshd when the path's files changed
+        - name: Reload sshd when the path's files changed or a reload was owed
           ansible.builtin.systemd_service:
             name: '{{ tenants_paths_sshd_service }}'
             state: reloaded
-          when: not ansible_check_mode and (tenants_paths_keys.changed or tenants_paths_dropin.changed)
+          when: >-
+            not ansible_check_mode and (tenants_paths_keys.changed or tenants_paths_dropin.changed
+            or tenants_paths_reload_owed.stat.exists)
 
         # What sshd applies to the account, read back from sshd -T for the loopback address. It is read
         # with the command module, read only and never reported as changed.
@@ -214,6 +251,12 @@
               {{ 'restrict,port-forwarding,permitopen="' ~ item.address ~ ':' ~ item.port ~ '",'
               ~ 'from="' ~ tenants_paths_hop_source ~ '",command="' ~ tenants_paths_nologin ~ '"' }}
               {{ item.public_key.split(' ')[0] }} {{ item.public_key.split(' ')[1] }}
+
+        # Last, so a failure anywhere above leaves the marker and the next run reloads again.
+        - name: Note that no reload of sshd is owed any more
+          ansible.builtin.file:
+            path: '{{ tenants_paths_reload_marker }}'
+            state: absent
 
       rescue:
         - name: Put the previous files back and reload sshd

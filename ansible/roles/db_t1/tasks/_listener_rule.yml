@@ -20,7 +20,8 @@
 
 # Mode 0755 and root ownership are load-bearing: systemd runs this file as root at every boot,
 # so a group- or world-writable copy is a root shell for whoever can write it. The program is on
-# disk before the unit that names it.
+# disk before the unit that names it, and it takes the arguments of the unit before this one too: a
+# host that restarts between the two tasks must still load a rule, because Docker requires the unit.
 - name: Install the database port rule program
   ansible.builtin.copy:
     src: '{{ db_t1_rule_program_src }}'
@@ -67,14 +68,32 @@
   when: db_t1_rule_dropin_dir_stat.stat.exists
   register: db_t1_rule_dropin_file
 
-# Only when a unit file changed (ANS-11), and not in check mode, which wrote none.
+# A run that died after it wrote a unit file and before the reload left systemd with the old text, and
+# this run finds the file unchanged. systemd says so itself: NeedDaemonReload.
+- name: Ask systemd whether it holds an older copy of the unit or the drop-in
+  ansible.builtin.systemd_service:
+    name: '{{ item }}'
+  loop:
+    - '{{ db_t1_rule_unit_name }}'
+    - '{{ db_t1_rule_docker_unit_name }}'
+  loop_control:
+    label: '{{ item }}'
+  register: db_t1_rule_units_held
+  when:
+    - db_t1_rule_systemd_running.stat.isdir | default(false)
+    - not ansible_check_mode
+
+# Only when a unit file changed or systemd holds an older copy (ANS-11), and not in check mode,
+# which wrote none.
 - name: Make systemd read the unit and the drop-in
   ansible.builtin.systemd_service:
     daemon_reload: true
   when:
     - db_t1_rule_systemd_running.stat.isdir | default(false)
     - not ansible_check_mode
-    - db_t1_rule_unit_file.changed or (db_t1_rule_dropin_file.changed | default(false))
+    - >-
+      db_t1_rule_unit_file.changed or (db_t1_rule_dropin_file.changed | default(false))
+      or 'yes' in (db_t1_rule_units_held.results | map(attribute='status.NeedDaemonReload', default='no') | list)
 
 - name: Enable the database port rule unit for boot
   ansible.builtin.systemd_service:
@@ -99,12 +118,16 @@
 # Reads the kernel and changes nothing, so it runs in check mode as in an apply (the program's
 # own --check, a stated reason, ANS-10). Exit 0 is as wanted, the differs status is a change the
 # apply would make and its output is the diff, anything else is a refusal that fails the plan.
+# A plan that would also replace the program is skipped here: the installed program is the old
+# one, which does not know --self-address, so the next task reports the change instead.
 - name: Ask the rule program whether the loaded rule is the wanted one
   ansible.builtin.command:
     argv:
       - '{{ db_t1_rule_program_dest }}'
       - --allow-source
       - '{{ db_t1_client_address }}'
+      - --self-address
+      - '{{ db_t1_private_address }}'
       - --port
       - '{{ db_t1_port }}'
       - --check
@@ -112,7 +135,9 @@
   changed_when: db_t1_rule_probe.rc == db_t1_rule_probe_differs_status
   failed_when: db_t1_rule_probe.rc not in [0, db_t1_rule_probe_differs_status]
   check_mode: false
-  when: db_t1_rule_program_now.stat.exists
+  when:
+    - db_t1_rule_program_now.stat.exists
+    - not (ansible_check_mode and (db_t1_rule_program.changed | default(false)))
 
 # A plan writes none of the files, so the program, the unit and the drop-in would be new, and
 # the rule would be loaded. Nothing is run: `true` only reports the change.
@@ -171,6 +196,8 @@
       - '{{ db_t1_rule_program_dest }}'
       - --allow-source
       - '{{ db_t1_client_address }}'
+      - --self-address
+      - '{{ db_t1_private_address }}'
       - --port
       - '{{ db_t1_port }}'
       - --check

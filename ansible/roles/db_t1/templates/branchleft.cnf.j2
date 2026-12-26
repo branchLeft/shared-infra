@@ -10,8 +10,9 @@
 # The host's private address only, never a wildcard and never loopback. The cloud
 # firewall does not filter the private network, so the application host is the one
 # source admitted, by the host firewall rule the same role loads before the server
-# starts (branchleft-dbt1-listener-rule: TCP {{ db_t1_port }} from {{ db_t1_client_address }},
-# every other source dropped). This file and that rule are delivered in one run.
+# starts (branchleft-dbt1-listener-rule: TCP {{ db_t1_port }} from {{ db_t1_client_address }}
+# and from this host itself, every other source dropped). This file and that rule are delivered
+# in one run.
 bind-address = {{ db_t1_private_address }}
 port = {{ db_t1_port }}
 # The X protocol listens on every address whatever bind-address says, so it is off.

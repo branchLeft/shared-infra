@@ -34,7 +34,7 @@ tenants_paths_targets:
     port: 3306
     listen: 127.0.3.200
     host_key_var: provisioning_controller_host_db_t1_host_key
-    public_key: ''
+    public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGCJUjnkV/bjV0StsiV0+pyxHn5cPrnZSwX/gtdWrmPU'
     private_key_file: /etc/branchleft/tunnel-keys/tenants-db/id_ed25519
   - name: tenants-gateway
     far_host: micros1
@@ -55,6 +55,9 @@ tenants_paths_credential_dir: /run/credentials
 tenants_paths_sshd_service: ssh
 tenants_paths_sshd_config_dir: /etc/ssh/sshd_config.d
 tenants_paths_sshd_dropin: '{{ tenants_paths_sshd_config_dir }}/50-branchleft-tenants-path.conf'
+# There from before the drop-in is written until sshd has read it, so a run cut short in between is
+# finished by the next one. /run is emptied by a restart of the host, which makes sshd read it too.
+tenants_paths_reload_marker: /run/branchleft-tenants-path-reload-owed
 tenants_paths_authorized_keys_dir: /etc/ssh/branchleft-tenants-path
 tenants_paths_authorized_keys_file: '{{ tenants_paths_authorized_keys_dir }}/authorized_keys'
 
