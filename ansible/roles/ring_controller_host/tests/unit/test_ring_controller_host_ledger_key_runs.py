@@ -122,7 +122,19 @@ def load(path: Path) -> object:
 def key_tasks() -> list[dict[str, object]]:
     """Return the role's tasks that name the writer key, in order."""
     every = cast("list[dict[str, object]]", load(ROLE / "tasks" / "main.yml"))
-    return [task for task in every if KEY_NAME in str(task)]
+    # The play has no handlers, so a notify would name a handler that is not there; the restart is
+    # the handler file's to test, and the lab checks the file's mode and owner only. The exit-status
+    # read is a systemd call and the flush is a meta task: neither can run in a scratch tree, and
+    # the removal that reads the status is gated on it being defined, so it is left out here too.
+    # Its gate is tested by the key order test and by a direct evaluation of its conditions.
+    lab_free = [
+        task
+        for task in every
+        if KEY_NAME in str(task)
+        and "ansible.builtin.systemd_service" not in task
+        and "ansible.builtin.meta" not in task
+    ]
+    return [{k: v for k, v in task.items() if k != "notify"} for task in lab_free]
 
 
 def group_name() -> str:
@@ -181,6 +193,10 @@ class Lab:
                     "{{ ring_controller_host_account }}"
                 ):
                     module["group"] = group_name()
+                # A test cannot give a file to root, so the directory's owner is this test's user,
+                # the same stand-in as the group: the mode and the group are what the test checks.
+                if isinstance(module, dict) and module.get("owner") == "root":
+                    module["owner"] = getpass.getuser()
         play = [
             {
                 "hosts": "localhost",
@@ -222,7 +238,7 @@ class Lab:
 
     @property
     def directory(self) -> Path:
-        return self.config / "ledger-writer"
+        return self.config / "ledger-key"
 
     @property
     def key_file(self) -> Path:
@@ -282,10 +298,10 @@ class LedgerKeyRunTests(unittest.TestCase):
         code, _ = self.lab.run(check=True, tasks=loosened)
         self.assertNotEqual(code, 0)
 
-    def test_an_apply_makes_the_file_the_accounts_at_0400_in_a_0700_directory(self) -> None:
+    def test_an_apply_makes_the_file_the_accounts_at_0400_in_a_0750_directory(self) -> None:
         code, _ = self.lab.run(check=False)
         self.assertEqual(code, 0)
-        self.assertEqual(self.lab.directory.stat().st_mode & 0o7777, 0o700)
+        self.assertEqual(self.lab.directory.stat().st_mode & 0o7777, 0o750)
         self.assertEqual(self.lab.key_file.stat().st_mode & 0o7777, 0o400)
         self.assertEqual(
             self.lab.key_file.read_text(encoding="utf-8"), FAKE_KEY.replace(" ", "\n") + "\n"

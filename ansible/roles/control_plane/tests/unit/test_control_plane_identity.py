@@ -92,7 +92,7 @@ RECORD_WRITES = (REMOVE_RECORD, WRITE_RUNNING, WRITE_CLEAN, WRITE_FAILED)
 # either, and nor does the file that says what the check found. No other task of the file may.
 QUIET = {
     "Make the scratch directory for the reconciler's configuration and outputs",
-    "Write the reconciler's configuration",
+    "Write the reconciler's configuration, root's and readable by the image user",
     "Remove the scratch directory",
     CHECK_RUN,
     CHECK_IMAGE,
