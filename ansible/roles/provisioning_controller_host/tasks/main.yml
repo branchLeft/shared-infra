@@ -153,16 +153,6 @@
     quiet: true
     fail_msg: provisioning_controller_host_rollout_sites must be a list of site slugs when the rollout is on.
 
-# The offline attestation store is written only with the rollout on. Refused here, not skipped in silence.
-- name: Refuse the offline attestation switch on while the rollout is off
-  ansible.builtin.assert:
-    that:
-      - not (provisioning_controller_host_offline_attestation_enabled | bool) or (provisioning_controller_host_rollout_enabled | bool)
-    quiet: true
-    fail_msg: >-
-      provisioning_controller_host_offline_attestation_enabled needs provisioning_controller_host_rollout_enabled on;
-      the offline attestation store is written only with the rollout.
-
 # The release-records reader is written with the rollout (config.json.j2) and version 0.3.0 refuses a
 # releaseRecord it cannot read, so the rollout on needs each of its five inputs in the shape 0.3.0 reads.
 - name: Refuse a rollout switched on with a release-records reader that is not set or has the wrong shape
@@ -213,6 +203,17 @@
       region is not in the shape the controller reads (an https:// origin, a bucket name and a region name). Set
       them in that shape, then apply again. No value is shown.
   when: provisioning_controller_host_offline_attestation_enabled | bool
+
+# The offline attestation store is written only with the rollout on. Refused after the store checks above,
+# so a bad store still names its own input, and before the reader key check.
+- name: Refuse the offline attestation switch on while the rollout is off
+  ansible.builtin.assert:
+    that:
+      - not (provisioning_controller_host_offline_attestation_enabled | bool) or (provisioning_controller_host_rollout_enabled | bool)
+    quiet: true
+    fail_msg: >-
+      provisioning_controller_host_offline_attestation_enabled needs provisioning_controller_host_rollout_enabled on;
+      the offline attestation store is written only with the rollout.
 
 - name: Refuse the offline attestation switch on while the reader key is absent from the host
   ansible.builtin.assert:
@@ -846,27 +847,6 @@
       unset. The configuration, the ssh client files and the pinned host keys are not written,
       and the units stay off. This is a stated skip, not a pass.
   when: not provisioning_controller_host_configured
-
-# --- The offline attestation reader key. Off by default. The configuration below carries the
-# offlineAttestation section only when the switch is on AND this key is on the host, so the check runs
-# before any configuration is written.
-- name: Look for the release-records reader key on the host
-  ansible.builtin.stat:
-    path: '{{ provisioning_controller_host_release_records_reader_file }}'
-  register: provisioning_controller_host_reader_stat
-  when: provisioning_controller_host_offline_attestation_enabled | bool
-
-- name: Refuse the offline attestation switch on while the reader key is absent from the host
-  ansible.builtin.assert:
-    that:
-      - provisioning_controller_host_reader_stat.stat.exists
-    quiet: true
-    fail_msg: >-
-      provisioning_controller_host_offline_attestation_enabled is on, but the release-records reader key is not on
-      the host at {{ provisioning_controller_host_release_records_reader_file }}. Seal it to this host's public key
-      and list it in host_age_identity_sealed with that dest (the owner's card), then apply again.
-      No value is shown.
-  when: provisioning_controller_host_offline_attestation_enabled | bool
 
 - name: Refuse a rollout switched on without the controller account's uid read from the host
   ansible.builtin.assert:
