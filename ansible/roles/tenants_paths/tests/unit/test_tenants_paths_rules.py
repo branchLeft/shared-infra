@@ -398,6 +398,56 @@ class TheFarHalfKeepsItsFilesAndRollsBack(unittest.TestCase):
         self.assertIn("tenants_paths_before.results[0].stat.exists", text)
 
 
+class AReloadThatWasOwedIsMade(unittest.TestCase):
+    """A run cut short between the drop-in's write and the reload is finished by the next run."""
+
+    def setUp(self) -> None:
+        install = far_task("Install the far host's half")
+        self.block = cast(list[dict[str, Value]], install["block"])
+        self.names = [str(task.get("name", "")) for task in self.block]
+        write = far_task("Write the authorized keys and the sshd drop-in")
+        self.write = cast(list[dict[str, Value]], write["block"])
+
+    def _reloads(self, keys: bool, dropin: bool, owed: bool, check: bool = False) -> bool:
+        task = next(t for t in self.write if str(t["name"]).startswith("Reload sshd"))
+        context: Context = {
+            "ansible_check_mode": check,
+            "tenants_paths_keys": {"changed": keys},
+            "tenants_paths_dropin": {"changed": dropin},
+            "tenants_paths_reload_owed": {"stat": {"exists": owed}},
+        }
+        return bool(expressions.evaluate(expressions.environment(), str(task["when"]), context))
+
+    def test_the_marker_is_read_and_then_made_before_anything_is_written(self) -> None:
+        order = [
+            "Look for a reload of sshd that an earlier run still owes",
+            "Ask whether the sshd drop-in is about to change",
+            "Note that a reload of sshd is owed",
+            "Write the authorized keys and the sshd drop-in, then check and reload sshd",
+        ]
+        places = [self.names.index(name) for name in order]
+        self.assertEqual(places, sorted(places))
+
+    def test_the_question_never_writes_the_drop_in(self) -> None:
+        self.assertIs(far_task("Ask whether the sshd drop-in")["check_mode"], True)
+
+    def test_an_owed_reload_is_made_when_no_file_changes(self) -> None:
+        self.assertTrue(self._reloads(keys=False, dropin=False, owed=True))
+        self.assertTrue(self._reloads(keys=False, dropin=True, owed=False))
+        self.assertTrue(self._reloads(keys=True, dropin=False, owed=False))
+
+    def test_a_finished_host_and_a_plan_reload_nothing(self) -> None:
+        self.assertFalse(self._reloads(keys=False, dropin=False, owed=False))
+        self.assertFalse(self._reloads(keys=True, dropin=True, owed=True, check=True))
+
+    def test_the_marker_goes_last(self) -> None:
+        last = self.write[-1]
+        self.assertEqual(
+            {"path": "{{ tenants_paths_reload_marker }}", "state": "absent"},
+            last["ansible.builtin.file"],
+        )
+
+
 class TheUnitHoldsItsHardening(unittest.TestCase):
     """The unit carries each hardening setting of the role's list, with the same value."""
 

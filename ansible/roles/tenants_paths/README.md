@@ -98,8 +98,9 @@ account, 0640; holds the jump account's name, written with its output and diff h
 
 On a far host, once a row has a public key: the path account (no login shell), `/etc/ssh/branchleft-tenants-path/authorized_keys`
 (root, 0644, one line per row) and `/etc/ssh/sshd_config.d/50-branchleft-tenants-path.conf`. The previous files are kept in
-memory; if sshd refuses the new configuration or its read-back differs from what was written, they are put back and the run
-fails with `TENANTS_PATHS_SSHD_REFUSED`.
+memory. While a reload of sshd is owed, `/run/branchleft-tenants-path-reload-owed` is there, so a run cut short
+before the reload is finished by the next one. If sshd refuses the new configuration or its read-back differs
+from what was written, the previous files are put back and the run fails with `TENANTS_PATHS_SSHD_REFUSED`.
 
 ## Threat model
 

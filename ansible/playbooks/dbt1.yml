@@ -1,6 +1,6 @@
 ---
 # dbt1: the logical name of the database host db-t1 (HOST_NAME allows [a-z][a-z0-9]*; the
-# server and its hostname keep the hyphen). Under the gated pull. Thirteen roles, in order: the
+# server and its hostname keep the hyphen). Under the gated pull. The roles, in order: the
 # Ansible toolchain the host runs this playbook with, the trigger that runs it, the loader of the
 # host's private inputs (host_inputs: the controller's key and address for the tenant database
 # entry point), the seeding tool of those inputs (seed_host_inputs_tool: it keeps the tool at its

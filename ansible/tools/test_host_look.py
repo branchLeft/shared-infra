@@ -5121,7 +5121,12 @@ class JournalSshKeysTests(unittest.TestCase):
         by_label = {
             words[entry["key"]]: _key_fingerprint(entry["key"]) for entry in doc["ci_jump_keys"]
         }
-        self.assertEqual(dict(look.KEY_LABELS), {fp: label for label, fp in by_label.items()})
+        # A path that is closed has no key in its row and none on the jump host. Its label may
+        # stay, so closing it needs no change of the look.
+        labels = dict(look.KEY_LABELS)
+        if not rows["tenants-db"]:
+            labels = {fp: label for fp, label in labels.items() if label != "tenants-db"}
+        self.assertEqual(labels, {fp: label for label, fp in by_label.items()})
         self.assertEqual(look.KEY_SOURCES, {doc["ci_jump_own_address"]: "edget"})
         owners = {
             "tenant-entry": "ansible/roles/tenant_entry/vars/main.yml",

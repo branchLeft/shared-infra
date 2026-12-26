@@ -104,8 +104,10 @@ class TheDatabaseRowsTwoEnds(unittest.TestCase):
 
     def test_the_jump_host_lets_the_key_through_to_db_t1_and_nowhere_else(self) -> None:
         entries = cast(list[Row], _mapping(ANSIBLE / "owner_vars" / "edget.yml")["ci_jump_keys"])
-        mine = [entry for entry in entries if entry["key"] == self.row["public_key"]]
-        self.assertEqual([[self.row["address"]]], [entry.get("destinations") for entry in mine])
+        mine = [entry for entry in entries if entry["key"] == DATABASE_KEY]
+        # A row whose key is taken out is closed at both ends: the jump host's line goes with it.
+        wanted = [[self.row["address"]]] if self.row["public_key"] else []
+        self.assertEqual(wanted, [entry.get("destinations") for entry in mine])
 
     def test_the_address_is_db_t1s_in_the_address_plan(self) -> None:
         plan = (ROOT / "hetzner-host" / "addressPlan.ts").read_text(encoding="utf-8")
@@ -118,7 +120,7 @@ class TheDatabaseRowsTwoEnds(unittest.TestCase):
             undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True
         )
         text = environment.from_string(template).render(
-            tenants_paths_far_rows=[row for row in _table() if row["far_host"] == "dbt1"],
+            tenants_paths_far_rows=[{**self.row, "public_key": DATABASE_KEY}],
             tenants_paths_hop_source="10.20.1.210",
             tenants_paths_nologin="/usr/sbin/nologin",
         )
