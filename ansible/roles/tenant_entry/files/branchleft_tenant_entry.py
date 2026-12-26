@@ -1623,15 +1623,9 @@ def step_owner(host: Host, slug: str) -> list[str]:
     name = text_field(payload, "name", OWNER_TEXT_PATTERN)
     title = text_field(payload, "site_title", SITE_WORDS_PATTERN)
     # Absent when the customer gave none: the script then opens the site with an empty tagline.
-    tagline = (
-        text_field(payload, "tagline", SITE_WORDS_PATTERN) if "tagline" in payload else None
-    )
+    tagline = text_field(payload, "tagline", SITE_WORDS_PATTERN) if "tagline" in payload else None
     site_url = text_field(payload, "site_url", SITE_URL_PATTERN)
-    if (
-        len(name) > 64
-        or len(title) > SITE_TITLE_LIMIT
-        or len(tagline or "") > TAGLINE_LIMIT
-    ):
+    if len(name) > 64 or len(title) > SITE_TITLE_LIMIT or len(tagline or "") > TAGLINE_LIMIT:
         refuse("field-length")
     container = running_colour(host, slug, colour)
     outcome = host.runner(
