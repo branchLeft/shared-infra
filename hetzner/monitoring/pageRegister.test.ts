@@ -25,6 +25,7 @@ import {
   renderPageRoute,
   renderPageTimingLines,
   renderUnresolvedPageReceiverBlock,
+  UNRESOLVED_PAGE_ALERT_NAMES,
   UNRESOLVED_PAGE_RECEIVER_NAME,
   type PageRegisterEntry,
 } from './pageRegister';
@@ -646,9 +647,11 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
   });
 
   it('sends the resolved notice from the page receiver in the whole template', () => {
+    // The page receiver ends where the unresolved one begins: that one sends no
+    // resolved notice on purpose, and it is pinned by its own test above.
     const receiver = rendered.slice(
       rendered.indexOf('  - name: ntfy-page\n'),
-      rendered.indexOf('  - name: email\n')
+      rendered.indexOf(`  - name: ${UNRESOLVED_PAGE_RECEIVER_NAME}\n`)
     );
     expect(receiver).toContain('send_resolved: true');
     expect(receiver).not.toContain('send_resolved: false');
@@ -685,10 +688,14 @@ describe('the amtool routing cases (OBS-3)', () => {
   it('has a case for every live page entry, which must reach the phone receiver', () => {
     // The classifier's staleness entry is held dormant while the role ships
     // disabled, so it routes to the discard receiver, not the phone, and has
-    // no phone case until the role is switched on.
+    // no phone case until the role is switched on. A page that never sends a
+    // resolved notice reaches its own receiver, which is also a phone receiver.
     for (const name of pageAlertNames(holdEdgeBanOwnerStale(PAGE_REGISTER))) {
+      const receiver = UNRESOLVED_PAGE_ALERT_NAMES.includes(name)
+        ? UNRESOLVED_PAGE_RECEIVER_NAME
+        : PAGE_RECEIVER_NAME;
       expect(workflow, `no amtool case for ${name}`).toMatch(
-        new RegExp(`route ${PAGE_RECEIVER_NAME} alertname=${name} severity=page`)
+        new RegExp(`route ${receiver} alertname=${name} severity=page`)
       );
     }
   });

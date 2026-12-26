@@ -340,6 +340,8 @@ jobs:
           route ntfy-page alertname=TierTwoSafetyMatch severity=page tenant=acme
           route ntfy-page alertname=TenantFailedUnsafe severity=page tenant=acme
           route ntfy-page alertname=ReadersCannotRead severity=page tenant=acme
+          # A refused copy still served: its own receiver, which sends no resolved notice.
+          route ntfy-page-unresolved alertname=ScannerFreezeIncomplete severity=page tenant=acme
           # The edge ban is a warning, never a page (owner ruling 26 Nov): it
           # reaches the on-host mailbox and no ntfy receiver. The page
           # register holds it dormant, and pageRegister.test.ts pins that.
@@ -395,7 +397,7 @@ jobs:
           # read the answer: a click or action value the server refuses is a
           # 400 here and not a page that never arrives. The first is
           # `wget` exiting non-zero; the second is the title and the button.
-          page_url=$(grep -o "http://ntfy:80/branchleft-pages[^']*" hetzner/monitoring/stack/alertmanager/alertmanager.yml | sed 's|http://ntfy:80|http://127.0.0.1:80|')
+          page_url=$(grep -o "http://ntfy:80/branchleft-pages[^']*" hetzner/monitoring/stack/alertmanager/alertmanager.yml | head -1 | sed 's|http://ntfy:80|http://127.0.0.1:80|')
           [ -n "$page_url" ]
           for status in firing resolved; do
             payload='{"version":"4","groupKey":"ci","status":"'$status'","receiver":"ntfy-page","groupLabels":{},"commonLabels":{"alertname":"EdgeBanIssued","severity":"page"},"commonAnnotations":{},"externalURL":"http://alertmanager:9093","alerts":[{"status":"'$status'","labels":{"alertname":"EdgeBanIssued","severity":"page","reason":"ci-probe"},"annotations":{"summary":"CI publish probe."},"startsAt":"2026-01-01T00:00:00Z","endsAt":"0001-01-01T00:00:00Z","generatorURL":"http://prometheus:9090/graph","fingerprint":"ci"}]}'
