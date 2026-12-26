@@ -943,7 +943,7 @@ PERCONA = f"ghcr.io/branchleft/percona-server@sha256:{PERCONA_DIGEST}"
 # sha256 of the program the deploy_verifier role installs, the Python port of
 # ghost-platform's scripts/verify-image-attestation.sh. Change the program and this
 # constant in the same change, and carry the change to ghost-platform's script.
-VERIFIER_SHA256 = "e4ea42757d48571146645a42523bad2eef4d502dd7c802920a758ba771d8b59a"
+VERIFIER_SHA256 = "b8a1a243c85c7634a4763052b6b22b50536120be536a93d32933c48f95a58895"
 
 # The verifier's whole environment, exactly. Nothing is inherited from the host.
 # No GitHub API credential is in it; the one credential path is DOCKER_CONFIG,

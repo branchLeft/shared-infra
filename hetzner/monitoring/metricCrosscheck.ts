@@ -257,7 +257,21 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
   mail_collector_held_off:
     'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
+  // The Sweego limit readings: written on ops1 by the mail_collector_metrics role's timer.
+  mail_collector_sweego_account_cap_reached:
+    'the mail_collector_metrics Ansible role collector on ops1, a textfile gauge written by its timer',
+  mail_collector_sweego_newsletters_oldest_wait_seconds:
+    'the mail_collector_metrics Ansible role collector on ops1, a textfile gauge written by its timer',
+  branchleft_mail_collector_reader_ok:
+    'the mail_collector_metrics Ansible role collector on ops1, a textfile gauge written by its timer',
+  branchleft_mail_collector_reader_timestamp_seconds:
+    'the mail_collector_metrics Ansible role collector on ops1, a textfile gauge written by its timer',
   // See metricCrosscheck.comments.md, block 11.
+  // The content-safety service's hash-source gauge, written by the service on ops1 as a node_exporter textfile.
+  safety_hash_source_up:
+    'the content-safety service, a textfile gauge on ops1 set from its own hash-source lookups (ansible/roles/safety_service)',
+  safety_hash_source_expected:
+    'the safety_service role, a textfile marker on ops1 written beside the gauge while the switch and the service are on (ansible/roles/safety_service)',
   branchleft_storage_gateway_up:
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
   branchleft_storage_gateway_probe_timestamp_seconds:
@@ -295,6 +309,15 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     "the control_plane_backup Ansible role's program (branchleft_control_plane_backup.py mark-failed), a textfile gauge on ops1",
   control_plane_backup_enabled:
     "the control_plane_backup Ansible role's timer task (tasks/main.yml), a textfile gauge on ops1 written at every apply",
+  // The erasure count, written on ops1 by the erasure_late_textfile Ansible role's program, and its switch file.
+  branchleft_erasure_waiting:
+    "the erasure_late_textfile Ansible role's program (branchleft_erasure_late_textfile.py), a textfile gauge on ops1",
+  branchleft_erasure_oldest_requested_timestamp_seconds:
+    "the erasure_late_textfile Ansible role's program (branchleft_erasure_late_textfile.py), a textfile gauge on ops1, present only while a request waits",
+  branchleft_erasure_waiting_last_success_timestamp_seconds:
+    "the erasure_late_textfile Ansible role's program (branchleft_erasure_late_textfile.py), a textfile gauge on ops1",
+  branchleft_erasure_late_switch:
+    "the erasure_late_textfile Ansible role's switch file (tasks/main.yml), a textfile gauge on ops1 present only while the switch is on",
   // The binary-log pull's textfile gauges, written on ops1 by the program the binlog_pull Ansible
   // role installs (ansible/roles/binlog_pull/files): the success time and the counts the gap rule
   // reads. The program lives outside this directory, so a unit test in the role pins these names to
@@ -313,6 +336,10 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   // See metricCrosscheck.comments.md, block 14.
   ghost_release_watcher_last_success_timestamp_seconds:
     'the release watcher, services/release-watcher in branchLeft/ghost-platform, scraped by the release_watcher job from the state/release-watcher branch (no source under this root to check against)',
+  ghost_platform_release_held_info:
+    'promote-candidate in branchLeft/ghost-platform, written to the state/release-held branch and scraped by the release_held job (no source under this root to check against)',
+  ghost_platform_release_held_timestamp_seconds:
+    'promote-candidate in branchLeft/ghost-platform, written beside the held-release gauge on the state/release-held branch and scraped by the release_held job; the first-held time of the version, kept across nightly reruns (no source under this root to check against)',
   // The slot gauge is a node_exporter textfile on each app host, read by the node job. The newest-image
   // gauge is written by the image push onto the state/tenant-image branch.
   branchleft_slot_image_info:
@@ -331,6 +358,18 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   // ansible/roles/node_exporter/files/branchleft_tenant_metrics_reader.py on each app host.
   branchleft_tenant_metrics_reader_run_timestamp_seconds:
     'the tenant metrics reader, ansible/roles/node_exporter/files/branchleft_tenant_metrics_reader.py, on each host the node_exporter role runs on',
+  branchleft_tenant_mail_held:
+    'the tenant mail reader, ansible/roles/node_exporter/files/branchleft_tenant_mail_reader.py, on each app host that holds tenant sites',
+  branchleft_tenant_public_open:
+    'the tenant public reader, ansible/roles/node_exporter/files/branchleft_tenant_public_reader.py, on the edge that publishes tenant names',
+  branchleft_tenant_public_reader_run_timestamp_seconds:
+    'the tenant public reader, ansible/roles/node_exporter/files/branchleft_tenant_public_reader.py, on the edge that publishes tenant names',
+  branchleft_tenant_mail_reader_read_failed:
+    'the tenant mail reader, ansible/roles/node_exporter/files/branchleft_tenant_mail_reader.py, on each app host that holds tenant sites',
+  branchleft_tenant_public_reader_read_failed:
+    'the tenant public reader, ansible/roles/node_exporter/files/branchleft_tenant_public_reader.py, on the edge that publishes tenant names',
+  branchleft_tenant_mail_reader_run_timestamp_seconds:
+    'the tenant mail reader, ansible/roles/node_exporter/files/branchleft_tenant_mail_reader.py, on each host the node_exporter role runs on',
   branchleft_tenant_metrics_file_state:
     'the tenant metrics reader, ansible/roles/node_exporter/files/branchleft_tenant_metrics_reader.py, on each host the node_exporter role runs on',
   scanning_storage_freeze_incomplete_total:

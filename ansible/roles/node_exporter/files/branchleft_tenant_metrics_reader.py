@@ -1,16 +1,11 @@
 #!/usr/bin/python3
-"""Copy each tenant's scanner metrics file into the one textfile directory the node exporter reads.
+"""Copy each tenant's scanner metrics file into the node exporter's textfile directory.
 
-Each tenant volume is a Docker named volume called ghost-<slug>-metrics. Its file is scanner.prom
-under the volume's data directory, <volume>/_data/scanner.prom. For every such volume this program
-opens that file without following any link, checks it, keeps the series the monitoring's list
-names whose tenant label equals the slug taken from the volume name, and writes <slug>.prom into
-the output directory. Anything it refuses is dropped whole, counted, and the output for that slug
-is removed, so an old file never looks fresh. Every run also writes reader.prom, a heartbeat with
-no tenant label.
-
-The program runs as root from a systemd timer. The tenant owns the volume, so nothing read from it
-is trusted: every path component is opened relative to a directory already open, with no-follow.
+For each volume ghost-<slug>-metrics this opens <volume>/_data/scanner.prom without following
+links, keeps the listed series whose tenant label equals the slug, and writes <slug>.prom. A
+refused file drops its output, so an old file never looks fresh. Each run writes reader.prom, a
+heartbeat. The tenant owns the volume, so every path component is opened relative to an open
+directory, with no-follow.
 """
 
 from __future__ import annotations
@@ -32,7 +27,7 @@ DEFAULT_OUTPUT = "/var/lib/branchleft/tenant-metrics-exporter"
 
 VOLUME_PATTERN = re.compile(r"\Aghost-(?P<slug>[a-z](?:[a-z0-9-]*[a-z0-9])?)-metrics\Z")
 MAX_SLUG_LENGTH = 26
-# reader.prom is this program's heartbeat; a tenant with this slug would collide with it.
+# reader.prom is the heartbeat; a tenant with this slug would collide with it.
 RESERVED_SLUGS = frozenset({"reader"})
 DATA_DIRECTORY = "_data"
 METRICS_FILE = "scanner.prom"
@@ -42,14 +37,13 @@ HEARTBEAT_FILE = "reader.prom"
 HEARTBEAT_METRIC = "branchleft_tenant_metrics_reader_run_timestamp_seconds"
 STATE_METRIC = "branchleft_tenant_metrics_file_state"
 STATES = ("ok", "missing", "refused")
-# Tries at opening and reading a site's file when the site replaces it by rename in between.
+# Tries to open and read a site's file when the site renames a new one in between.
 READ_ATTEMPTS = 3
 MARKER = "# written by branchleft_tenant_metrics_reader"
 TENANT_LABEL = "tenant"
 
-# The series the monitoring's own list names, each with the exact label names beyond `tenant` that
-# the adapter writes on it (adapters/scanning-storage/src/metrics.md). A test holds the keys equal
-# to the scanning_storage_ keys of EXTERNAL_METRICS in hetzner/monitoring/metricCrosscheck.ts.
+# The monitoring's series, with the labels beyond `tenant` that the adapter writes on each
+# (adapters/scanning-storage/src/metrics.md). A test holds the keys equal to EXTERNAL_METRICS.
 SERIES_LABELS: dict[str, tuple[str, ...]] = {
     "scanning_storage_freeze_incomplete_total": (),
     "scanning_storage_metrics_written_timestamp_seconds": (),
@@ -59,7 +53,7 @@ SERIES_LABELS: dict[str, tuple[str, ...]] = {
     "scanning_storage_verdict_errors_total": ("kind",),
 }
 SERIES = frozenset(SERIES_LABELS)
-# Bounds that keep every check linear: a line, the number of lines, and a value's characters.
+# Bounds keeping every check linear: a line, the line count, a value's characters.
 MAX_LINE_BYTES = 1024
 MAX_LINES = 1024
 MAX_VALUE_CHARS = 32
@@ -132,10 +126,8 @@ def open_metrics_file(parent_fd: int) -> int:
 
 
 def read_pinned(fd: int) -> bytes:
-    """Read one already open file: checked by its descriptor, read at most the limit plus one byte.
-
-    A file the site replaced by rename (link count 0, or a moved ctime or identity) raises
-    ReplacedError, so the caller opens it again. A link count above 1 is refused at once.
+    """Read one open file, at most the limit plus one byte. A file replaced by rename (link
+    count 0, or a moved identity) raises ReplacedError; a link count above 1 is refused.
 
     Raises:
         ReplacedError: the open file was unlinked or changed while it was checked or read.
@@ -178,10 +170,8 @@ def _identity(status: os.stat_result) -> tuple[int, int, int, int, int, int]:
 
 
 def read_site(root_fd: int, volume: str) -> bytes:
-    """Return the bytes of one volume's metrics file, opening it again if the site replaced it.
-
-    The site rewrites its file by rename every 15 seconds, so a read can race a rename. Each try
-    opens the whole path again from the volume directory. READ_ATTEMPTS tries in all, then refused.
+    """Return one volume's metrics file bytes. The site renames its file every 15 seconds, so
+    each try opens the whole path again; READ_ATTEMPTS tries in all, then refused.
 
     Raises:
         MissingError: the volume holds no metrics file yet.
@@ -308,9 +298,8 @@ def parse_sample(line: str) -> Sample:
 def parse_text(text: str, slug: str) -> list[Sample]:
     """Return the kept samples of a file, or refuse the whole file.
 
-    A series in SERIES must carry exactly its own label names, the tenant label equal to the
-    slug, a finite non-negative value, and appear once. Any other series is checked only as a
-    plain sample (length, count, grammar), then dropped.
+    A SERIES entry must carry exactly its label names, tenant equal to the slug, a finite
+    non-negative value, once. Other series are checked as plain samples, then dropped.
 
     Raises:
         RefusedError: a line is too long or there are too many, a line is not a plain sample or a
@@ -331,8 +320,7 @@ def parse_text(text: str, slug: str) -> list[Sample]:
             if HELP_OR_TYPE.fullmatch(line) is None:
                 raise RefusedError(Reason.NOT_A_SAMPLE)
             continue
-        # Every line must be a plain sample in the exposition grammar; past that, a series outside
-        # SERIES is dropped: its labels, tenant and value are neither judged nor copied, so the
+        # Every line must be a plain sample; a series outside SERIES is dropped unjudged, so the
         # adapter's other series cannot refuse the file.
         sample = parse_sample(line)
         if sample.name not in SERIES:
@@ -340,8 +328,7 @@ def parse_text(text: str, slug: str) -> list[Sample]:
         tenants = [value for key, value in sample.labels if key == TENANT_LABEL]
         if tenants != [slug]:
             raise RefusedError(Reason.TENANT_LABEL)
-        # The exact label names the series may carry: tenant, and the adapter's own labels for it.
-        # A name beyond that set, a missing one, or a repeated one refuses the whole file.
+        # Exactly tenant plus the adapter's own labels; any other or missing name refuses the file.
         names = {key for key, _ in sample.labels}
         if names != {TENANT_LABEL, *SERIES_LABELS.get(sample.name, ())}:
             raise RefusedError(Reason.LABEL_NOT_ALLOWED)
@@ -364,8 +351,8 @@ def render_tenant(slug: str, samples: list[Sample]) -> str:
     """Return the file the exporter reads for one tenant: a marker, then its kept samples."""
     lines = [MARKER]
     for sample in samples:
-        # Built anew from the parsed values: the name, then tenant and the series' own labels in
-        # their fixed order, each value escaped, then the parsed number. Nothing is copied as text.
+        # Rebuilt from parsed values, never copied as text: name, tenant and own labels in fixed
+        # order.
         values = dict(sample.labels)
         ordered = [(TENANT_LABEL, slug)]
         ordered.extend((label, values[label]) for label in SERIES_LABELS[sample.name])
@@ -375,10 +362,8 @@ def render_tenant(slug: str, samples: list[Sample]) -> str:
 
 
 def render_heartbeat(now: float, states: dict[str, str]) -> str:
-    """Return reader.prom: the run time, then one state series per volume found.
-
-    The slug is the volume's name, never the file's: a site that writes a bad file still gets a
-    series, with state refused, so its page does not go quiet.
+    """Return reader.prom: the run time, then one state series per volume. The slug is the
+    volume's name, so a bad file still gets a series (state refused).
     """
     lines = [
         MARKER,
@@ -395,7 +380,7 @@ def render_heartbeat(now: float, states: dict[str, str]) -> str:
 
 
 def write_atomically(directory: Path, name: str, text: str) -> None:
-    """Replace directory/name with text in one rename. The temporary name does not end in .prom."""
+    """Replace directory/name with text in one rename; the temporary name does not end in .prom."""
     stem = name[: -len(".prom")]
     handle_fd, temporary = tempfile.mkstemp(dir=directory, prefix=f".{stem}.", suffix=".tmp")
     try:
@@ -455,7 +440,7 @@ def list_volumes(root_fd: int) -> list[tuple[str, str]]:
 
 
 def run(volumes_root: Path, output: Path, now: float) -> tuple[int, list[str]]:
-    """Export every valid site. Return (files written, one note per refused or missing site)."""
+    """Export every valid site. Return (files written, one note per bad or missing site)."""
     notes: list[str] = []
     written: set[str] = set()
     states: dict[str, str] = {}
@@ -476,10 +461,7 @@ def run(volumes_root: Path, output: Path, now: float) -> tuple[int, list[str]]:
 
 
 def export_site(root_fd: int, volume: str, slug: str, output: Path, notes: list[str]) -> str:
-    """Export one site and return its state: ok, missing or refused.
-
-    Any error at this site, expected or not, ends this site only. The next site is still tried.
-    """
+    """Export one site; return its state. Any error ends this site only."""
     if slug in RESERVED_SLUGS:
         notes.append(f"{slug}: refused (the slug is reserved)")
         return "refused"

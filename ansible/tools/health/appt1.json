@@ -22,6 +22,10 @@
     {
       "timer": "branchleft-tenant-metrics-reader.timer",
       "service": "branchleft-tenant-metrics-reader.service"
+    },
+    {
+      "timer": "branchleft-tenant-mail-reader.timer",
+      "service": "branchleft-tenant-mail-reader.service"
     }
   ],
   "compose": [],

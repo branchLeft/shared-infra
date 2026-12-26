@@ -1,46 +1,26 @@
-# Installed at /etc/systemd/system/node_exporter.service by the node_exporter
-# role (ansible/roles/node_exporter). Deliberately not a Compose service: ops1 runs
-# the DOCKER-USER isolation policy (branchleft_docker_user_policy.sh), which
-# sees every *forwarded* packet a published container port receives and
-# drops everything to the estate subnet with no carve-out for this host --
-# see that script's own header. A native process bound to the host's own
-# private address is delivered locally via INPUT, which DOCKER-USER never
-# sees, so this is the one shape of "install an exporter on ops1" that does
-# not need a firewall change to be reachable from edge1's Prometheus. The
-# same reasoning is why edge1's node_exporter alone runs inside the
-# monitoring Compose project (RUNBOOK-monitoring.md) -- it is reached by
-# Compose service name from a container on the same host, never forwarded.
+# Installed by the node_exporter role (ansible/roles/node_exporter). Native, not Compose: the
+# DOCKER-USER policy (branchleft_docker_user_policy.sh) on ops1 drops every forwarded packet to the estate subnet, with no carve-out
+# for this host. A process bound to the host's private address is reached via INPUT, which
+# DOCKER-USER never sees, so no firewall change is needed for edge1's Prometheus. (edge1's own
+# exporter runs in the monitoring Compose project, reached by service name, never forwarded.)
 [Unit]
 Description=Prometheus node_exporter (native, not Compose -- see the header above)
 After=network-online.target
 Wants=network-online.target
 
 [Service]
-# Written by the installer from this host's own self-identified estate
-# address -- never 0.0.0.0 and never the public interface, matching the
-# "a service binds its private address" rule hetzner-host/firewalls.ts states
-# for every other exporter in this estate.
+# Bound to the host's own estate address, never 0.0.0.0 or the public interface (hetzner-host/
+# firewalls.ts rule).
 EnvironmentFile=/etc/default/node-exporter
-# The textfile directory is the one ghost-platform's backup worker writes its
-# per-tenant gauges to, on this same host. Until its first run the directory
-# is absent, and node_textfile_scrape_error reads 1 rather than failing.
-# The second directory is the one the break-glass textfile writer on an app host
-# replaces its support-access file in (the breakglass_grant_host role); the flag
-# repeats, and the same unit is installed on every host, where the directory is
-# made empty by the node_exporter role.
-# The fourth directory is the tenant metrics reader's (branchleft-tenant-metrics-reader.timer): one file per
-# paying tenant, copied in by a root timer. The role makes it on every host, empty where no tenant volume exists.
-# The systemd collector is limited to the compose template's instances, the provisioning
-# controller's pass and relay, and the tenant backup enrolment's run, and it counts restarts:
-# ComposeUnitRestartLoop and ComposeUnitFailed (hetzner/monitoring/render.ts) read
-# node_systemd_unit_state and node_systemd_service_restart_total for the compose instances, so a
-# stack that hangs to its start timeout and retries is seen. ProvisioningRunStopped reads the
-# unit state of the other three, so a customer's set-up or first backup that has stopped is seen.
-# The pattern has no backslash because ExecStart= reads escapes: [.] is the literal dot. It is
-# anchored by the exporter, so it names no other unit: the timers and paths beside these
-# services are not matched. The exporter reads the system bus as its own unprivileged user, which
-# systemd allows for these read-only queries.
-ExecStart=/usr/local/bin/node_exporter --web.listen-address=${NODE_EXPORTER_LISTEN_ADDRESS}:9100 --collector.textfile.directory=/var/lib/branchleft/backup-worker-exporter --collector.textfile.directory=/var/lib/branchleft/support-access-exporter --collector.textfile.directory=/var/lib/branchleft/ring-controller-exporter --collector.textfile.directory=/var/lib/branchleft/tenant-metrics-exporter --collector.systemd --collector.systemd.unit-include=(branchleft-compose@[^.]+|provisioning-controller|provisioning-controller-relay|branchleft-enrol-tenant-backup)[.]service --collector.systemd.enable-restarts-metrics
+# Textfile directories, one per exporter; each is made on every host by the node_exporter role,
+# empty where its source is absent. The flag repeats. The tenant one is the tenant metrics
+# reader's (branchleft-tenant-metrics-reader.timer).
+# The systemd collector counts restarts and unit state for the compose instances and the
+# provisioning and enrolment units that monitoring alerts on (hetzner/monitoring/render.ts).
+# No backslash in the pattern: ExecStart= reads escapes, so [.] is the literal dot. It is anchored,
+# so the timers and paths beside these services are not matched. The exporter reads the system
+# bus as its unprivileged user, which systemd allows for these read-only queries.
+ExecStart=/usr/local/bin/node_exporter --web.listen-address=${NODE_EXPORTER_LISTEN_ADDRESS}:9100 --collector.textfile.directory=/var/lib/branchleft/backup-worker-exporter --collector.textfile.directory=/var/lib/branchleft/support-access-exporter --collector.textfile.directory=/var/lib/branchleft/ring-controller-exporter --collector.textfile.directory=/var/lib/branchleft/tenant-metrics-exporter --collector.textfile.directory=/var/lib/branchleft/safety-exporter --collector.systemd --collector.systemd.unit-include=(branchleft-compose@[^.]+|provisioning-controller|provisioning-controller-relay|branchleft-enrol-tenant-backup|content-safety)[.]service --collector.systemd.enable-restarts-metrics
 Restart=always
 RestartSec=5
 User=node-exporter

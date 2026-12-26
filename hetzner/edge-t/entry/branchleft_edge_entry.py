@@ -1,9 +1,11 @@
 #!/usr/bin/python3
 """Publish or withdraw one tenant's hostname descriptor on edge-t, and keep the edge's routes in step.
 
-It is the only writer of the descriptor directory the certificate check reads and of the routes
-file Caddy reads, and it writes both under one lock. A tenant's entry cannot take another's
-hostname or backend. See hetzner/edge-t/render.md, "Tenant names are data".
+It is the only writer of the descriptor directory the certificate check reads, of the routes
+file Caddy reads, and of the media folder file Caddy reads, and it writes them under one lock. A
+tenant's entry cannot take another's hostname, backend or media folder. A descriptor that names
+media gets one `<folder> <shard>` line; a descriptor that names none leaves the stored line alone.
+See hetzner/edge-t/render.md, "Tenant names are data" and "The media address".
 
 Exit codes: 0 done; 1 refused, nothing written (permanent); 2 usage; 3 failed on the host (retry).
 """
@@ -38,6 +40,15 @@ ROUTES_NAME = "routes.map"
 # named this way would be read as routes and refuse the whole configuration.
 LIVE_COLOURS_NAME = "live-colours.txt"
 LOCK_NAME = ".lock"
+# The media side (render.md, "The media address"). One `<folder> <shard>` line per tenant whose media is
+# served, in one file under FOLDERS_DIR that Caddy imports from a read-only mount of MEDIA_DIR. The
+# bucket-to-shard file is rendered from media.ts and is the one list of shards this program reads.
+MEDIA_DIR = "/etc/branchleft/edge-media"
+FOLDERS_DIR_NAME = "folders"
+FOLDER_MAP_NAME = "media.map"
+SHARDS_FILE = "/etc/branchleft/edge-media-shards.json"
+# What Caddy's folder lookup maps a folder to (media.ts, `{media_shard}`), read back from the running configuration.
+MEDIA_PLACEHOLDER = "{media_shard}"
 
 # Read at most one byte past the limit, so an oversize body is detected
 # without buffering all of it.
@@ -66,6 +77,11 @@ PRIVATE_NETWORKS = tuple(
 ROUTE_LINE = re.compile(r"\A[a-z0-9.-]+ [0-9.]+:[0-9]+\Z")
 # The addresses file is a short list of hosts; more than this is a mistake, not a fleet.
 MAX_TARGETS = 256
+# A media folder is the gateway's rule (16 to 128 of letters, digits, `_` and `-`), the same pattern as
+# media.ts FOLDER_PATTERN; a bucket is media.ts BUCKET_NAME; a shard is media.ts SHARD_NAME.
+FOLDER = re.compile(r"\A[A-Za-z0-9_-]{16,128}\Z")
+BUCKET = re.compile(r"\A(?!-)[a-z0-9-]{3,63}(?<!-)\Z")
+SHARD = re.compile(r"\A[a-z][a-z0-9]{0,15}\Z")
 # What the Caddyfile's lookup maps a Host to (hetzner/edge-t/tenants.ts, TENANT_UPSTREAM). The running
 # configuration is read by this name to see which routes Caddy is serving.
 UPSTREAM_PLACEHOLDER = "{tenant_upstream}"
@@ -134,6 +150,8 @@ class Claim:
     upstream: str
     live: str
     live_port: int
+    # (folder, bucket) when the descriptor names media, else None.
+    media: Optional[Tuple[str, str]] = None
 
 
 def is_fqdn(value: Any) -> bool:
@@ -284,7 +302,64 @@ def claim_of(slug: str, descriptor: Dict[str, Any], zones: Zones) -> Claim:
         raise EntryError("hostname or backend has a shape no route may carry")
     live = live_colour(descriptor)
     # backend_of has already checked that ports[live] is a whole number in the range.
-    return Claim(slug, hostname, upstream, live, descriptor["ports"][live])
+    return Claim(slug, hostname, upstream, live, descriptor["ports"][live], media_shape(descriptor))
+
+
+def media_shape(descriptor: Dict[str, Any]) -> Optional[Tuple[str, str]]:
+    """The (folder, bucket) a descriptor names, or None when it names no media. Only the shape is checked
+    here; the bucket must also be one this edge serves, which `media_line` checks at publish."""
+    if "media" not in descriptor:
+        return None
+    spec = descriptor["media"]
+    if not isinstance(spec, dict) or set(spec) != {"folder", "bucket"}:
+        raise EntryError("media must be an object with folder and bucket")
+    folder, bucket = spec["folder"], spec["bucket"]
+    if not isinstance(folder, str) or not FOLDER.match(folder):
+        raise EntryError("media.folder is not a media folder")
+    if not isinstance(bucket, str) or not BUCKET.match(bucket):
+        raise EntryError("media.bucket is not a bucket name")
+    return folder, bucket
+
+
+def load_shards(path: str) -> Dict[str, str]:
+    """The media buckets this edge serves, each with its shard name: {"bucket": "shard", ...}, rendered from
+    media.ts. Read only when a descriptor names media. A missing or unusable file is the host's fault (exit 3);
+    an empty one is a refusal of the descriptor (`media_line`)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        with os.fdopen(fd, "rb") as handle:
+            info = os.fstat(handle.fileno())
+            body = handle.read(STDIN_LIMIT + 1)
+    except OSError:
+        raise HostError("media shards file is missing or unreadable") from None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.geteuid()) or info.st_mode & 0o022:
+        raise HostError("media shards file is not a file that only root can write")
+    if len(body) > STDIN_LIMIT:
+        raise HostError("media shards file is not usable")
+    try:
+        raw = json.loads(body.decode("utf-8"))
+    except ValueError:
+        raise HostError("media shards file is not usable") from None
+    if not isinstance(raw, dict):
+        raise HostError("media shards file is not usable")
+    shards: Dict[str, str] = {}
+    for bucket, shard in raw.items():
+        if not BUCKET.match(bucket) or not isinstance(shard, str) or not SHARD.match(shard):
+            raise HostError("media shards file is not usable")
+        if shard in shards.values():
+            raise HostError("media shards file is not usable")
+        shards[bucket] = shard
+    return shards
+
+
+def media_line(media: Tuple[str, str], shards: Mapping[str, str]) -> Tuple[str, str]:
+    """(folder, shard) for a descriptor's media, or a refusal that names why nothing is written."""
+    folder, bucket = media
+    if not shards:
+        raise EntryError("no media shard is set up on this edge; nothing written")
+    if bucket not in shards:
+        raise EntryError("the media bucket is not one this edge serves; nothing written")
+    return folder, shards[bucket]
 
 
 def stored_claims(directory: str, zones: Zones, *, skip: Optional[str] = None) -> List[Claim]:
@@ -304,13 +379,17 @@ def stored_claims(directory: str, zones: Zones, *, skip: Optional[str] = None) -
     return claims
 
 
-def contested(claims: Sequence[Claim]) -> set:
-    """Slugs that share a hostname or a backend with another: the edge serves none of them."""
+def contested(claims: Sequence[Claim], keys: Sequence[str] = ("hostname", "upstream")) -> set:
+    """Slugs that share a hostname or a backend with another: the edge serves none of them. With `keys`
+    set to ("folder",), the slugs that share a media folder; their sites' routes are not affected."""
     out = set()
-    for key in ("hostname", "upstream"):
+    for key in keys:
         owners: Dict[str, List[str]] = {}
         for claim in claims:
-            owners.setdefault(getattr(claim, key), []).append(claim.slug)
+            value = claim.media[0] if key == "folder" and claim.media is not None else getattr(claim, key, None)
+            if value is None:
+                continue
+            owners.setdefault(value, []).append(claim.slug)
         for slugs in owners.values():
             if len(slugs) > 1:
                 out.update(slugs)
@@ -377,6 +456,11 @@ def admin_request(
 
 def served_routes() -> List[Dict[str, str]]:
     """The routes Caddy is serving now, one table per place the lookup appears in its configuration."""
+    return served_tables(UPSTREAM_PLACEHOLDER)
+
+
+def served_tables(destination: str) -> List[Dict[str, str]]:
+    """The tables Caddy is serving for one destination, one per place its lookup appears in the configuration."""
     status, data = admin_request("GET", "/config/")
     if status != 200:
         raise ServeError(f"Caddy's admin socket answered {status} to a read of the configuration")
@@ -389,7 +473,7 @@ def served_routes() -> List[Dict[str, str]]:
     while pending:
         node = pending.pop()
         if isinstance(node, dict):
-            if node.get("handler") == "map" and node.get("destinations") == [UPSTREAM_PLACEHOLDER]:
+            if node.get("handler") == "map" and node.get("destinations") == [destination]:
                 table: Dict[str, str] = {}
                 for entry in node.get("mappings") or []:
                     outputs = entry.get("outputs") if isinstance(entry, dict) else None
@@ -409,7 +493,19 @@ def is_served(expected: Dict[str, str]) -> bool:
     return bool(tables) and all(table == expected for table in tables)
 
 
-def reload_caddy(expected: Dict[str, str]) -> None:
+def is_served_folders(expected: Dict[str, str], names_media: bool = False) -> bool:
+    """True when the folder lookup is served as expected. A lookup that exists must hold exactly the
+    expected folder lines, in full. A lookup that is absent is accepted, whatever the stored folders are,
+    unless the call itself names media: then Caddy must have the lookup it is asking it to serve."""
+    tables = served_tables(MEDIA_PLACEHOLDER)
+    if not tables:
+        return not names_media
+    return all(table == expected for table in tables)
+
+
+def reload_caddy(
+    expected: Dict[str, str], expected_folders: Optional[Dict[str, str]] = None, names_media: bool = False
+) -> None:
     """Load the Caddyfile (which imports the routes file) and read the configuration back. Caddy adapts
     and starts the new one before it stops the old, so a configuration it refuses leaves the old
     serving; connections in flight finish on the servers they began on."""
@@ -426,7 +522,9 @@ def reload_caddy(expected: Dict[str, str]) -> None:
         with contextlib.suppress(ValueError, AttributeError):
             detail = str(json.loads(data.decode("utf-8")).get("error", ""))[:300]
         raise ServeError(f"Caddy refused the configuration (HTTP {status}) {detail}".rstrip())
-    if not is_served(expected):
+    if not is_served(expected) or (
+        expected_folders is not None and not is_served_folders(expected_folders, names_media)
+    ):
         raise ServeError("Caddy took the configuration but is not serving the routes file")
 
 
@@ -438,13 +536,17 @@ def read_if_there(path: str) -> Optional[bytes]:
         return None
 
 
-def write_routes(directory: str, routes_dir: str, zones: Zones) -> None:
+def write_routes(directory: str, routes_dir: str, zones: Zones, names_media: bool = False) -> None:
     """Write the routes file from the descriptors, then make Caddy serve it, or put the file back.
 
     Caddy reads the file only when it loads its configuration, so this does not return until it has
     been read back from Caddy. Caddy is asked first, so a run that cannot reach it writes nothing, and
     asked again before any load, so a run that finds the file already served reloads nothing and a run
     that finds it written and not served (the one before it died between the two) serves it.
+
+    The folder lookup is read back only when the call names media or changes the folder file. A call
+    that does neither is not blocked by a lookup Caddy does not have: it serves no media, as before.
+    Any failure, a write included, puts all three files back as they were.
     """
     claims = stored_claims(directory, zones)
     refused = contested(claims)
@@ -455,23 +557,61 @@ def write_routes(directory: str, routes_dir: str, zones: Zones) -> None:
         print(f"routes: {len(refused)} descriptor(s) share a name or backend and are not served", file=sys.stderr)
     text = "\n".join([ROUTES_HEADER, *lines]) + "\n"
     colours = "\n".join([LIVE_COLOURS_HEADER, *sorted(live_line(c) for c in kept)]) + "\n"
-    already = is_served(served)
+    folders = folder_lines(claims, contested(claims, ("folder",)))
+    folders_dir = os.path.join(MEDIA_DIR, FOLDERS_DIR_NAME)
+    folder_text = "\n".join([ROUTES_HEADER, *sorted(f"{f} {s}" for f, s in folders.items())]) + "\n"
     target = os.path.join(routes_dir, ROUTES_NAME)
     live_target = os.path.join(routes_dir, LIVE_COLOURS_NAME)
+    folder_target = os.path.join(folders_dir, FOLDER_MAP_NAME)
     before = read_if_there(target)
     before_live = read_if_there(live_target)
-    if before != text.encode("ascii"):
-        write_atomic(routes_dir, ROUTES_NAME, text.encode("ascii"))
-    if before_live != colours.encode("ascii"):
-        write_atomic(routes_dir, LIVE_COLOURS_NAME, colours.encode("ascii"))
-    if already:
-        return
+    before_folders = read_if_there(folder_target)
+    # A host with no media and no folder file is written exactly as before: no file is made for it.
+    folder_write = (bool(folders) or before_folders is not None) and before_folders != folder_text.encode("ascii")
+    check_folders = names_media or folder_write
+    already = is_served(served) and (not check_folders or is_served_folders(folders, names_media))
     try:
-        reload_caddy(served)
-    except ServeError:
+        if before != text.encode("ascii"):
+            write_atomic(routes_dir, ROUTES_NAME, text.encode("ascii"))
+        if before_live != colours.encode("ascii"):
+            write_atomic(routes_dir, LIVE_COLOURS_NAME, colours.encode("ascii"))
+        if folder_write:
+            write_atomic(folders_dir, FOLDER_MAP_NAME, folder_text.encode("ascii"))
+        if already:
+            return
+        reload_caddy(served, folders if check_folders else None, names_media)
+    except (OSError, ServeError):
         put_back(routes_dir, ROUTES_NAME, before)
         put_back(routes_dir, LIVE_COLOURS_NAME, before_live)
+        put_back(folders_dir, FOLDER_MAP_NAME, before_folders)
         raise
+
+
+def folder_lines(claims: Sequence[Claim], refused: set) -> Dict[str, str]:
+    """folder -> shard for every stored tenant whose media is on this edge. A folder two tenants share is
+    served to neither; a bucket this edge does not serve, or a shards file that is unusable, serves no folder
+    and says so on stderr. None of these empties the routes."""
+    media = [c for c in claims if c.media is not None]
+    for claim in media:
+        if claim.slug in refused:
+            print(f"media: {claim.slug}'s folder is held by another tenant; not served", file=sys.stderr)
+    media = [c for c in media if c.slug not in refused]
+    if not media:
+        return {}
+    try:
+        shards = load_shards(SHARDS_FILE)
+    except HostError as error:
+        print(f"media: {error}; no media folder is served", file=sys.stderr)
+        shards = {}
+    lines: Dict[str, str] = {}
+    for claim in media:
+        assert claim.media is not None
+        folder, bucket = claim.media
+        if bucket in shards:
+            lines[folder] = shards[bucket]
+        else:
+            print(f"media: {claim.slug}'s bucket is not served; its folder is not served", file=sys.stderr)
+    return lines
 
 
 def live_line(claim: Claim) -> str:
@@ -553,7 +693,23 @@ def stored_form(descriptor: Dict[str, Any]) -> Dict[str, Any]:
         ports["b"] = descriptor["ports"]["b"]
     if isinstance(descriptor.get("version"), int) and not isinstance(descriptor.get("version"), bool):
         out["version"] = descriptor["version"]
+    # Only the two facts the folder line is made from, and only when the descriptor names media.
+    if "media" in descriptor:
+        out["media"] = {"folder": descriptor["media"]["folder"], "bucket": descriptor["media"]["bucket"]}
     return out
+
+
+def stored_media(directory: str, slug: str) -> Optional[Dict[str, str]]:
+    """The media a slug's stored descriptor names, or None when it names none or is unreadable."""
+    try:
+        with open(os.path.join(directory, f"{slug}.json"), "rb") as handle:
+            raw = json.loads(handle.read(STDIN_LIMIT + 1).decode("utf-8"))
+        shape = media_shape(raw) if isinstance(raw, dict) else None
+    except (OSError, ValueError, EntryError):
+        return None
+    if shape is None:
+        return None
+    return {"folder": shape[0], "bucket": shape[1]}
 
 
 def publish(slug: str, descriptor: Dict[str, Any], directory: str, zones: Zones) -> None:
@@ -561,6 +717,23 @@ def publish(slug: str, descriptor: Dict[str, Any], directory: str, zones: Zones)
     for other in stored_claims(directory, zones, skip=slug):
         if other.hostname == claim.hostname or other.upstream == claim.upstream:
             raise EntryError("hostname or backend is held by another tenant")
+    if "media" in descriptor:
+        # Checked now, so a refusal names it at publish; the folder line itself is written by write_routes.
+        folder, bucket = claim.media or ("", "")
+        line = media_line((folder, bucket), load_shards(SHARDS_FILE))
+        for other in stored_claims(directory, zones, skip=slug):
+            if other.media is not None and other.media[0] == line[0]:
+                raise EntryError("media folder is held by another tenant")
+        # Checked before anything is written: a media publish needs Caddy's folder lookup, and without
+        # one its refusal names that reason and leaves this site's route, and Caddy, as they were.
+        if not served_tables(MEDIA_PLACEHOLDER):
+            raise HostError("Caddy serves no media lookup yet; nothing written")
+    else:
+        # A descriptor that names no media keeps the media already stored for the slug: absent means
+        # unchanged, and only withdraw removes a folder line.
+        held = stored_media(directory, slug)
+        if held is not None:
+            descriptor = {**descriptor, "media": held}
     body = json.dumps(stored_form(descriptor), separators=(",", ":"), sort_keys=True)
     write_atomic(directory, f"{slug}.json", body.encode("utf-8"))
 
@@ -625,7 +798,7 @@ def run(
             descriptor = read_descriptor(stdin)
             with locked(directory):
                 publish(slug, descriptor, directory, zones)
-                write_routes(directory, routes_dir, zones)
+                write_routes(directory, routes_dir, zones, names_media="media" in descriptor)
         elif verb == "withdraw":
             slug = validate_slug(argv[2])
             with locked(directory):
