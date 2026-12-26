@@ -31,7 +31,7 @@ DNS = "dns hetzner {file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}
 PINNED = {
     "branchleft_slot.py": "f27e44902c842be96f76ba91c3d88cdd8eca9d830b6e92c97988c9cec1f63f1d",
     "render_demo_site.py": "7390eaba80e7d32252ca058cc5fd9fb876e5f6b1bfdce99ba4f46dff6558ace9",
-    "demo_go_live.py": "b350298ea56b4b160d80d3596a9b367716db082fa593380228a5882c188da73b",
+    "demo_go_live.py": "ce45af5e549cdde546e288a5ade34c562d3c704e2a86ac59a857420471dbd797",
 }
 # The values the broker's render gives every demo slot today, copied here with the source of each.
 # The test below holds the role's file to them, so a change on either side is red.

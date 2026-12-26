@@ -149,7 +149,7 @@ def render(slots: Sequence[str] = SLOT_NAMES) -> str:
     return "\n".join(lines).rstrip("\n") + "\n"
 
 
-def write_generated_file(path: str, content: str) -> None:
+def write_generated_file(path: str, content: str, *, mode: int = 0o600) -> None:
     """Writes `content` to `path` atomically -- a temp file in the same
     directory, renamed into place -- so a reader (or the edge's own next
     start) never observes a partial write. See the module docstring for why
@@ -161,6 +161,7 @@ def write_generated_file(path: str, content: str) -> None:
     try:
         with os.fdopen(fd, "w", encoding="utf-8") as handle:
             handle.write(content)
+        os.chmod(tmp_path, mode)
         os.replace(tmp_path, path)
     except BaseException:
         if os.path.exists(tmp_path):
