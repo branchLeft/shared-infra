@@ -599,10 +599,35 @@
         file_type: any
       register: demo1_build_verify_under_slots
 
-    - name: Look for the wrapper's lock directory
+    # The wrapper's parent and its one entry. The wrapper's lock directory is a
+    # branchleft-slot-*.lock beside it; none may exist, so the wrapper never ran.
+    - name: Look at the wrapper's parent directory, without following a link
       ansible.builtin.stat:
         path: /run/branchleft
-      register: demo1_build_verify_wrapper_lock
+        follow: false
+      register: demo1_build_verify_run_parent
+
+    - name: List what is directly under the wrapper's parent directory
+      ansible.builtin.find:
+        paths: /run/branchleft
+        hidden: true
+        recurse: false
+        file_type: any
+      register: demo1_build_verify_run_entries
+
+    - name: Look at the run root the role declares, without following a link
+      ansible.builtin.stat:
+        path: /run/branchleft/slots
+        follow: false
+      register: demo1_build_verify_run_root
+
+    - name: Look for anything under the run root
+      ansible.builtin.find:
+        paths: /run/branchleft/slots
+        hidden: true
+        recurse: true
+        file_type: any
+      register: demo1_build_verify_under_run_root
 
     - name: Assert no live edge was written, no slot was reset and the wrapper was never run
       ansible.builtin.assert:
@@ -613,12 +638,17 @@
           - demo1_build_verify_slot_dirs.files | rejectattr('pw_name', 'equalto', 'root') | list | length == 0
           - demo1_build_verify_slot_dirs.files | rejectattr('gr_name', 'equalto', 'broker') | list | length == 0
           - demo1_build_verify_under_slots.files | map(attribute='path') | select('match', '^/opt/branchleft/demo-[0-9]+/') | list | length == 0
-          - not demo1_build_verify_wrapper_lock.stat.exists
+          - demo1_build_verify_run_parent.stat.isdir and demo1_build_verify_run_parent.stat.mode == '0755'
+          - demo1_build_verify_run_parent.stat.pw_name == 'root' and demo1_build_verify_run_parent.stat.gr_name == 'root'
+          - demo1_build_verify_run_entries.files | map(attribute='path') | map('basename') | list == ['slots']
+          - demo1_build_verify_run_root.stat.isdir and demo1_build_verify_run_root.stat.mode == '0700'
+          - demo1_build_verify_run_root.stat.pw_name == 'root' and demo1_build_verify_run_root.stat.gr_name == 'root'
+          - demo1_build_verify_under_run_root.files | length == 0
         quiet: true
         fail_msg: >-
           A Caddyfile other than the staged candidate exists, a slot directory is not root:broker 0770,
-          something is written inside a slot directory, or the wrapper's lock directory exists. The role
-          must do none of these.
+          something is written inside a slot directory, the wrapper's parent is not root 0755 holding only
+          slots, or the run root is not an empty root-only directory. The role must do none of these.
 
     # The sudoers grant is broker_deploy's: still root's mode 0440.
     - name: Look at the sudoers grant

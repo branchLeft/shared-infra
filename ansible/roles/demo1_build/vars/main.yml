@@ -227,6 +227,14 @@ demo1_build_installed_programs:
 demo1_build_python: /usr/bin/python3
 demo1_build_python_flags: ['-E', '-s', '-B']
 
+# The library the slot wrapper imports (PyYAML), from the Debian archive. The wrapper runs under
+# the host's own distribution Python, so the library must be the distribution's.
+demo1_build_yaml_package: python3-yaml
+
+# Root's own checked copy of each slot's two files, and the directory each colour unit runs from
+# (ghost-platform PR 1839). Root-only: the broker can write the slot directory, never this one.
+demo1_build_run_root: /run/branchleft/slots
+
 # The patterns end in \Z, not $, so a trailing line break does not pass.
 demo1_build_sha_pattern: '^[0-9a-f]{40}\Z'
 demo1_build_checksum_pattern: '^[0-9a-f]{64}\Z'
