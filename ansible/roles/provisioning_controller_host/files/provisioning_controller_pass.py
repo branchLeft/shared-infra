@@ -255,12 +255,17 @@ def run_pass(
     settings: Settings,
     runner: Runner = _run_executor,
     clock: Callable[[], datetime] = _utc_now,
+    hosts_finished: Callable[[], set[str]] | None = None,
 ) -> int:
     """Run the executor for each pending approval and return the exit status of the pass.
 
     A run that exits 1 is judged by the records it wrote (see `_verdict`); a waiting run ends the
     pass with 0, and a stopped one with 1. The journal line names the step key when it is
     printable, and the word waiting or stopped; the record's reason is never printed.
+
+    `hosts_finished` names the approvals the hosts report as already provisioned. After a restore
+    of the run record to an earlier minute, an approval can look pending while its hosts are done;
+    such an approval is never run, and the pass ends with 1 so a person sees it.
     """
     try:
         records = read_records(settings.state)
@@ -270,9 +275,14 @@ def run_pass(
         print(f"pass: refused {refusal}")
         return EXIT_REFUSED
     print(f"pass: {len(todo)} approval(s) pending")
+    finished = hosts_finished() if hosts_finished is not None else set()
     env = {"PATH": FIXED_PATH}
     status = EXIT_OK
     for approval_id in todo:
+        if approval_id in finished:
+            print(f"pass: approval {approval_id} not run (its hosts report it finished)")
+            status = max(status, EXIT_STOPPED)
+            continue
         before = sum(1 for r in records if r.get("approvalId") == approval_id)
         argv = [settings.program, "--config", settings.config, "--approval-id", approval_id]
         try:
