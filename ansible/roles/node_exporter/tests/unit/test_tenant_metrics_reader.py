@@ -84,6 +84,11 @@ class ReaderTest(unittest.TestCase):
 
 
 class DesignFixtures(ReaderTest):
+    def test_held_stuck_is_exported_so_its_alert_can_fire(self) -> None:
+        self.tree.put("blog", 'scanning_storage_held_stuck{tenant="blog"} 1\n')
+        self.run_reader()
+        self.assertIn('scanning_storage_held_stuck{tenant="blog"} 1.0', self.tenant_text("blog"))
+
     def test_four_fixtures_keep_only_the_valid_blog_file(self) -> None:
         self.tree.put(
             "blog",
@@ -553,7 +558,7 @@ class SeriesListParity(unittest.TestCase):
         )
         expected = set(PROG.SERIES) | {PROG.HEARTBEAT_METRIC, PROG.STATE_METRIC}
         self.assertEqual(names, expected)
-        self.assertEqual(len(names), 8)
+        self.assertEqual(len(names), 9)
 
 
 class RealAdapterOutput(unittest.TestCase):
@@ -586,6 +591,7 @@ class RealAdapterOutput(unittest.TestCase):
         t = self.TENANT
         expected = {
             ("scanning_storage_freeze_incomplete_total", (t,)): 1.0,
+            ("scanning_storage_held_stuck", (t,)): 0.0,
             ("scanning_storage_metrics_written_timestamp_seconds", (t,)): 1700000000.0,
             ("scanning_storage_reporting_clock_started_timestamp_seconds", (t,)): 1700000000.0,
             ("scanning_storage_unconfigured_instances", (t,)): 1.0,

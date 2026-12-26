@@ -1383,6 +1383,18 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            owner sets the targets that would add a rate or an age',
     '            bound. One alert per kind (timeout, error) per tenant.',
     '',
+    '      - alert: ScannerHeldStuck',
+    '        expr: sum by (instance, tenant) (scanning_storage_held_stuck) > 0',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "{{ $labels.tenant }} has an upload held unserved whose retries have stopped."',
+    '          description: >-',
+    '            A held upload stopped retrying after repeated failed writes, so it',
+    '            stays unserved until an operator acts. Nothing retries it on its',
+    '            own. Look for the stuck log line from the picture check on the',
+    '            host named in the instance label.',
+    '',
     // The storage gateway host's own probe, written as a node_exporter textfile
     // (ansible/roles/storage_gateway). Every rule is scoped to expected_up="true" on the
     // host's node target, so the group is silent until the host exists, is in
