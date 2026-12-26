@@ -65,7 +65,7 @@ changed path would install a program the rest of the host does not run.
 - With `PROVISION_TENANT_VOLUMES`, through the program: three Docker volumes named for the
   tenant, the claim directory `/etc/branchleft/tenant-uids` (root, 0700) and the tenant's
   claim file in it (root, 0600), and the owners and modes the program sets on each volume.
-- On every plain apply (`tasks/hop.yml`, `tasks/hop_slots.yml`): the machine's hop group
+- On every plain apply (`tasks/hop.yml`, and `verdict_hop`): the machine's hop group
   `branchleft-verdict-hop` at the fixed gid in `vars/main.yml` (a system group), the Docker
   volume `verdict-hop`, and one directory `slot-UID` in it for each UID the program holds,
   owned by root, group the hop group, mode `2770` (setgid). A sidecar mounts its own
