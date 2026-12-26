@@ -1,0 +1,17 @@
+---
+# Internal to the role. The root-only directory the slot wrapper keeps root's own checked copy of
+# each slot's two files in, and the directory each colour unit runs from. Root-only: the broker
+# can write the slot directory but never this one, so a file it writes there is never what runs.
+#
+# Declared as a directory, never followed: follow: false makes the module refuse a link at this
+# name. The wrapper also creates it (and each slot's directory under it) as root 0700, so the
+# declaration and the wrapper agree. /run is a tmpfs, so the directory is recreated by the next
+# apply or the next wrapper start after a reboot.
+- name: Create the root-only run directory the slot wrapper copies its checked files into
+  ansible.builtin.file:
+    path: '{{ demo1_build_run_root }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+    follow: false

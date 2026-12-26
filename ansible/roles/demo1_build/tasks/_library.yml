@@ -1,0 +1,10 @@
+---
+# Internal to the role. Installs the distribution's PyYAML, which the slot wrapper imports. The
+# wrapper runs under the host's own Python (/usr/bin/python3), so the library is the distribution's.
+# The wrapper refuses to start without it, so it is installed before the programs that run it.
+- name: Install the library the slot wrapper imports
+  ansible.builtin.apt:
+    name: '{{ demo1_build_yaml_package }}'
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
