@@ -23,7 +23,7 @@ The pull uses the registry read key the owner places at `/etc/branchleft/registr
 - It is in the ops1 playbook, gated on `ops1_image_push_command` being non-empty, so with the default
   it does not run. Its name is on `checks/host_roles/ops1.yml`, which is owner-owned and merges first.
 - It does not set `ops1_image_push_command`. That is the owner's choice of image for the command.
-- It has no Molecule scenario. The Python tools are tested under `files/` with unittest.
+- Its Molecule scenario is under `molecule/default`. The Python tools are tested under `files/` with unittest.
 
 ## The owner's steps
 
