@@ -7,8 +7,16 @@
 # that does not match stops the role before it writes. The commit must be at or after
 # 0a23634b652a37260d77e656ded3c37ff24d62ec, the commit that moved the drain flags to
 # /var/lib/branchleft-broker/drain-flags.
-demo1_build_source_sha: efa10ce0a60ccb6f27c2ca77b2f63749e21bdff2
+demo1_build_source_sha: 14009aaf6520b319348e59edc7932d5e0f3761ca
 
+# CARRIED PINS (the front door). The front door needs two programs. One is still a pull-request
+# head (the renderer is not merged), the other is on main:
+#   render_demo_site.py  from ghost-platform a pull-request head, commit 14009aaf (--front-door)
+#   branchleft_slot.py   from ghost-platform main, commit 726671d1 (merged; the front door's pin name)
+# demo1_build_source_sha is the first of those commits; the release directory is named for it.
+# The other programs are main's copies, unchanged from efa10ce. a pull-request head also changed demo_sidecar.py
+# and render_colour_units.py; they are not carried, so the release holds main's copies of them. The
+# last commit of the carry sets both pins above and demo1_build_source_sha to main's commits.
 # Every program the role carries, one path and one sha256 each, relative to the
 # repository root. This is the import closure of the programs the role runs
 # (render_*, the wrapper's constants) plus the two programs systemd runs and the
@@ -16,7 +24,7 @@ demo1_build_source_sha: efa10ce0a60ccb6f27c2ca77b2f63749e21bdff2
 # here: the role declares what they create with modules instead (README).
 demo1_build_release_files:
   - path: demo-host/provision/branchleft_slot.py
-    sha256: 55ac5b73f27906c2147e4653e7cee51c61d75e366e106663231d5a3259e56bae
+    sha256: f27e44902c842be96f76ba91c3d88cdd8eca9d830b6e92c97988c9cec1f63f1d
   - path: demo-host/provision/demo_go_live.py
     sha256: ef033f14770bb76c3de3759729bf7bd54e97e2b5db930b96a5f237e95c90ffcb
   - path: demo-host/provision/demo_sidecar.py
@@ -32,7 +40,7 @@ demo1_build_release_files:
   - path: demo-host/provision/render_demo_edge.py
     sha256: 8b42f5de63114d201844539c449b1466d0b504422724821351a2e6c712d619b0
   - path: demo-host/provision/render_demo_site.py
-    sha256: 73de185cdeec61670c98e16918abe8ad9733201250083fc1b37281e68dbb67d2
+    sha256: 4c9fea3bc9d11fb4fe79031fe4620969210377b2ceda01e53c85c45847689fe5
   - path: demo-host/provision/render_router_unit.py
     sha256: 3a0f71cc61e45e416f983ef86c02f1b419565a6c34511d1a60f35092454dab3a
   - path: demo-host/provision/render_slot_sudoers.py
@@ -55,6 +63,12 @@ demo1_build_wrapper_path: "{{ broker_deploy_wrapper_path | default('/usr/local/s
 # so. Lower-case, at least two labels, no wildcard character. This value is the demo domain;
 # setting it turns on candidate staging at the next apply.
 demo1_build_wildcard_base: trypublicpress.co.uk
+
+# The slot numbers the front door routes, as digit strings or integers 0 to 6, each once. [] is a
+# front door that refuses every trial (the renderer's empty list). Set by the caller; the role
+# refuses anything else with a plain sentence (_front_door.yml). It does not change the per-slot
+# candidate, which still renders every slot that has an owner-placed edge input.
+demo1_build_edge_slots: []
 
 # The root-only file holding the DNS-01 token of the demo's own DNS project, written
 # from what the gated delivery brings. The role never reads it into a variable: it looks

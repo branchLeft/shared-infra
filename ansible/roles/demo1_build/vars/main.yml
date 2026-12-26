@@ -700,3 +700,29 @@ demo1_build_sidecar_image_variable: DEMO_SIDECAR_IMAGE
 demo1_build_sidecar_image_name: branchleft/drain-sidecar
 demo1_build_sidecar_digest_pattern: '^sha256:[0-9a-f]{64}\Z'
 demo1_build_sidecar_image_line: '{{ demo1_build_sidecar_image_variable }}={{ demo1_build_sidecar_image_name }}@{{ demo1_build_sidecar_digest }}'
+
+# The front door's image pin (the front door): /etc/branchleft/demo-edge.image.env, written
+# from demo1_build_caddy_image and read by the slot wrapper and the front door's unit, on the gate's
+# pattern (the gate role's pin file). The name is the host's own label for the image, as the
+# wrapper's EDGE_IMAGE_NAME; the digest is the one the Caddy image is pinned to. The wrapper names a
+# loaded image branchleft/demo-edge only when its id is this digest.
+demo1_build_edge_pin_path: /etc/branchleft/demo-edge.image.env
+demo1_build_edge_image_name: branchleft/demo-edge
+demo1_build_edge_image_variable: DEMO_EDGE_IMAGE
+demo1_build_edge_digest: "{{ demo1_build_caddy_image.split('@') | last }}"
+demo1_build_edge_image_line: '{{ demo1_build_edge_image_variable }}={{ demo1_build_edge_image_name }}@{{ demo1_build_edge_digest }}'
+
+# The front door's candidate: the one static site the pinned renderer prints for the slot list
+# (demo1_build_edge_slots). It sits beside the production Caddyfile in the root-only candidate
+# directory. Nothing here reads it: the go-live step that would install it is not in this role.
+demo1_build_front_door_candidate: /var/lib/branchleft/demo-candidates/front-door.Caddyfile
+# The front door's stated skips, in the order the task checks them (tasks/_front_door.yml). Each names
+# the same thing as the per-slot skip it follows, so a plan reads the same for both candidates.
+demo1_build_front_door_wildcard_unset_text: 'Front door candidate NOT staged: the wildcard base (demo1_build_wildcard_base) is not set'
+demo1_build_front_door_token_missing_text: "{{ 'Front door candidate NOT staged: no DNS token file is placed at ' ~ demo1_build_dns_token_file }}"
+demo1_build_front_door_caddy_unset_text: 'Front door candidate NOT staged: no Caddy image (demo1_build_caddy_image) is set to judge the candidate with'
+demo1_build_front_door_caddy_missing_text: 'Front door candidate NOT staged: the Caddy image (demo1_build_caddy_image) is not loaded on this host'
+demo1_build_front_door_unstaged_text: 'Front door candidate NOT staged: the pinned site renderer is not staged on this host (check mode, first plan)'
+demo1_build_front_door_no_occupied_text: 'Front door candidate NOT staged: no slot has an owner-placed edge JSON to take the policy from'
+# A slot number of the slot table, 0 to 6 (render_slot_sudoers.SLOT_NAMES), held by the role too.
+demo1_build_front_door_slot_pattern: '^[0-6]\Z'
