@@ -21,6 +21,11 @@ safety_service_config_file: /etc/branchleft/safety-service/config.json
 safety_service_env_file: /etc/branchleft/safety-service/service.env
 safety_service_state_dir: /var/lib/branchleft/safety-service
 safety_service_audit_file: /var/lib/branchleft/safety-service/audit.jsonl
+# Ordinary lookups (the local answer only): a file of their own, rotated by size and count, so the
+# matches file above is the only one that keeps for ever. 10 MiB, three files.
+safety_service_lookups_file: /var/lib/branchleft/safety-service/lookups.jsonl
+safety_service_lookups_max_bytes: 10485760
+safety_service_lookups_max_files: 3
 
 # Paths the role names and never writes. The directory is made, and its key written, by the
 # safety_channel_key role, which refuses any file in it that is not the key: so the hash-source
@@ -34,8 +39,43 @@ safety_service_signing_key_file: /etc/branchleft/content-safety/channel-signing.
 safety_service_credential_dir: /etc/branchleft/arachnid
 safety_service_username_file: /etc/branchleft/arachnid/username
 safety_service_password_file: /etc/branchleft/arachnid/password
+# host_age_identity writes a listed sealed value only at /etc/branchleft/sealed/<name>, root-only, and
+# the service refuses a group-readable file. So the role copies each listed value into the credential
+# directory (tasks/main.yml), owned by the service's account, mode 0400; the local answer reads the
+# copies at the same paths the owner's hand-placed files use.
 
 safety_service_unit_dir: /etc/systemd/system
+# The local answer's paths and limits. The folder is a tmpfs of its own, written by the service and
+# entered by the storage gateway's group (safety_service_answer_group) and by nobody else. The socket
+# is the one path the gateway is told (storage_gateway's vars name the same path). The gauge folder
+# is where the service writes its hash-source gauge, which node_exporter reads.
+safety_service_answer_group: safety-answer
+safety_service_answer_dir: /run/safety-answer
+safety_service_answer_socket: /run/safety-answer/answer.sock
+safety_service_answer_mount_unit: 'run-safety\x2danswer.mount'
+safety_service_answer_mount_dest: '/etc/systemd/system/run-safety\x2danswer.mount'
+safety_service_gauge_dir: /var/lib/branchleft/safety-exporter
+safety_service_gauge_file: /var/lib/branchleft/safety-exporter/safety_hash_source.prom
+# The local unit: the same service, plus the answer folder, the gauge folder and the limits of its
+# own (its memory, its processes, its log). Installed in place of the unit above only while the switch
+# is on, so the unit the service has on ops1 is unchanged.
+safety_service_local_unit: content-safety-local.service
+# The limits the local unit names (written in that unit, which cannot read a variable): 256 MiB of
+# memory with no swap, 64 processes, half a CPU. The sum of every container's memory on micros1 is
+# in the change's notes: 1920 MiB for the picture reader, 256 MiB here, 384 MiB for the gateway.
+safety_service_local_memory_mib: 256
+safety_service_local_pids_limit: 64
+# The local answer's time limits, passed to the service in its configuration. The gateway waits a
+# little longer than the service's deadline (its own setting is 2000 ms), so the service answers first.
+safety_service_local_deadline_ms: 1500
+safety_service_local_max_concurrent: 8
+safety_service_local_max_question_bytes: 16384
+# The negative-cache size bound of the verdict cache, in entries. The service's own default is the
+# same figure; writing it keeps the bound visible in the configuration. Written only while the local
+# answer is on.
+safety_service_local_cache_max_entries: 100000
+# The hash-source gauge's failure count before it reads down. The service's own default is 3.
+safety_service_local_gauge_failures: 3
 safety_service_unit: content-safety.service
 safety_service_docker: /usr/bin/docker
 

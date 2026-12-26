@@ -409,6 +409,32 @@
     - not (storage_gateway_admin_on | bool)
     - storage_gateway_admin_keys_before.stat.exists
 
+# --- The local answer's group, which the gateway joins to connect to the safety service's socket. Read
+# only, and only while the picture check is on: the safety_service role makes the group and the folder.
+- name: Look for the local answer's group
+  ansible.builtin.getent:
+    database: group
+    key: '{{ storage_gateway_safety_group }}'
+    fail_key: false
+  when: storage_gateway_picture_check | bool
+
+- name: Note the local answer's group number
+  ansible.builtin.set_fact:
+    storage_gateway_safety_gid: "{{ getent_group[storage_gateway_safety_group][1] if getent_group[storage_gateway_safety_group] is not none else '' }}"
+  when: storage_gateway_picture_check | bool
+
+- name: Refuse the picture check on while the local answer's group is missing
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_safety_gid | length > 0
+    quiet: true
+    fail_msg: >-
+      storage_gateway_picture_check needs the local answer's group ({{ storage_gateway_safety_group }}) on this
+      host. The safety service makes it while its local answer is on; without it the gateway cannot connect.
+  when:
+    - storage_gateway_picture_check | bool
+    - not ansible_check_mode
+
 # --- The tenant port's input rule, loaded before the unit that needs it is installed or started.
 - name: Install and load the tenant port's input rule
   ansible.builtin.include_tasks: _listener_rule.yml

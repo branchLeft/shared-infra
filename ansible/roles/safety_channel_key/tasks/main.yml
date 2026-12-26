@@ -10,6 +10,18 @@
 # not a secret, and never the seed. The task is hidden anyway (ANS-16): its arguments are
 # only paths and names, but a future change to the module must not be able to show a value.
 
+# In check mode the owner account may not exist yet (a fresh host), and the module would refuse on it.
+# So the key tasks wait for the account in check mode; a real run always runs them, as before.
+- name: Look for the channel key's owner account
+  ansible.builtin.getent:
+    database: passwd
+    key: '{{ safety_channel_key_owner }}'
+    fail_key: false
+
+- name: Note whether the owner account exists
+  ansible.builtin.set_fact:
+    safety_channel_key_owner_present: '{{ getent_passwd[safety_channel_key_owner] is not none }}'
+
 - name: Make the channel signing key if it is absent
   safety_channel_key:
     directory: '{{ safety_channel_key_directory }}'
@@ -19,6 +31,7 @@
   failed_when: false
   no_log: true
   diff: false
+  when: not ansible_check_mode or safety_channel_key_owner_present
 
 # The module's own message is a fixed code and a path, never a value, so it is safe to show
 # although the task above is hidden. failed_when: false makes the result's failed flag false,
@@ -30,6 +43,7 @@
     fail_msg: >-
       {{ safety_channel_key_result.msg | default('the key module returned no result') }}
     quiet: true
+  when: not ansible_check_mode or safety_channel_key_owner_present
 
 # The one recorded output of the apply: the public half, for the host end of the verifier to
 # pin. It is not a secret. On a fresh host the plan cannot know it yet, so it says so.
@@ -38,3 +52,4 @@
     msg: >-
       Channel signing public half (base64):
       {{ safety_channel_key_result.public_key | default('not yet made', true) }}
+  when: not ansible_check_mode or safety_channel_key_owner_present
