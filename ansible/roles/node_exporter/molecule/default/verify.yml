@@ -19,6 +19,7 @@
         - /var/lib/branchleft/backup-worker-exporter
         - /var/lib/branchleft/support-access-exporter
         - /var/lib/branchleft/tenant-metrics-exporter
+        - /var/lib/branchleft/safety-exporter
       register: node_exporter_verify_installed
 
     - name: Read the unit in the repository, on the machine that runs the test
@@ -59,6 +60,7 @@
           - "'--collector.textfile.directory=/var/lib/branchleft/backup-worker-exporter' in lookup('ansible.builtin.file', verify_node_unit_src)"
           - "'--collector.textfile.directory=/var/lib/branchleft/support-access-exporter' in lookup('ansible.builtin.file', verify_node_unit_src)"
           - "'--collector.textfile.directory=/var/lib/branchleft/tenant-metrics-exporter' in lookup('ansible.builtin.file', verify_node_unit_src)"
+          - "'--collector.textfile.directory=/var/lib/branchleft/safety-exporter' in lookup('ansible.builtin.file', verify_node_unit_src)"
         quiet: true
         fail_msg: The exporter is not bound to the container's own address, or its unit does not name the textfile directory.
 

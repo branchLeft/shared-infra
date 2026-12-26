@@ -43,10 +43,10 @@ them when the role starts. Neither is a secret and neither needs a `host_inputs`
 | `safety_channel_key_owner` | `root`  | The account that owns the directory, the key and the public file. |
 | `safety_channel_key_group` | `root`  | The group that owns them.                                         |
 
-The default is `root:root` until the safety service has a definition that names the account it
-runs as. A service that does not run as root cannot read a root-owned `0400` key, so a later
-change sets the owner to that account, and the next apply **adopts** the existing key: it sets the
-owner and the mode and never touches the bytes.
+Both default to `safety_service_key_account`, a fact `safety_service` sets while its local answer
+is on, and to `root` when that fact is not set. A service that does not run as root cannot read a
+root-owned `0400` key, so when the owner changes the next apply **adopts** the existing key: it sets
+the owner and the mode and never touches the bytes.
 
 The directory, the file names and the modes are constants, not inputs (`vars/main.yml` and the
 module hold them, and a unit test holds the two equal): an inventory value cannot move them.

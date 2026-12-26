@@ -1,0 +1,17 @@
+# The local answer's folder, a tmpfs of its own. Its size is capped at 1 MiB with 16
+# inodes, so the socket and whatever else lands there cannot fill the host's memory or its inode table.
+# noexec, nosuid and nodev: nothing in it can run, be a setuid file or be a device. Owned by the service's
+# account (the service makes the socket in it) and by the answer group, mode 0750: the storage gateway,
+# in that group, enters it and connects; nobody else can enter it. Written only while the local answer
+# is on, so with it off there is no mount.
+[Unit]
+Description=The content-safety local answer's folder, a small tmpfs of its own
+
+[Mount]
+What=tmpfs
+Where={{ safety_service_answer_dir }}
+Type=tmpfs
+Options=size=1m,nr_inodes=16,noexec,nosuid,nodev,mode=0750,uid={{ safety_service_uid }},gid={{ safety_service_answer_gid }}
+
+[Install]
+WantedBy=local-fs.target

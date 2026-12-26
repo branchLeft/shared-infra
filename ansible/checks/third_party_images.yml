@@ -127,6 +127,8 @@ pull_sites:
     ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
   - path: ansible/roles/status_page/tasks/main.yml
     ends_when: the image arrives by push and the module says pull never, so a missing image fails the task and is never fetched
+  - path: ansible/roles/safety_service/files/content-safety-local.service
+    ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
   - path: ansible/roles/storage_gateway/templates/storage-gateway.service.j2
     ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
   - path: ansible/roles/tenant_entry/files/branchleft_tenant_entry.py

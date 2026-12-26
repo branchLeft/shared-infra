@@ -22,4 +22,6 @@
 - deploy_verifier
 - deploy_tooling
 - node_exporter
+- safety_service
+- safety_channel_key
 - storage_gateway
