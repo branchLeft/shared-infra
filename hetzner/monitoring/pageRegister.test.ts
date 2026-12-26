@@ -13,6 +13,8 @@ import {
   NTFY_PAGER_TOKEN_PLACEHOLDER,
   PAGE_GROUP_INTERVAL,
   PAGE_REGISTER,
+  NO_RESOLVE_PAGE_ALERTS,
+  PAGE_NO_RESOLVE_RECEIVER_NAME,
   PAGE_RECEIVER_NAME,
   findLiveEntriesWithoutPageRule,
   findUnregisteredPageSeverityAlerts,
@@ -24,6 +26,7 @@ import {
   renderPageReceiverBlock,
   renderPageRoute,
   renderPageTimingLines,
+  renderSafetyHashSourceRoute,
   type PageRegisterEntry,
 } from './pageRegister';
 import { renderAlertmanagerTemplate, renderAlertRules } from './render';
@@ -34,8 +37,8 @@ const EDGE_BAN_PAGING: readonly PageRegisterEntry[] = PAGE_REGISTER.map((entry) 
 );
 
 describe('PAGE_REGISTER', () => {
-  it('has exactly ten entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
-    expect(PAGE_REGISTER).toHaveLength(10);
+  it('has exactly fourteen entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
+    expect(PAGE_REGISTER).toHaveLength(14);
     expect(PAGE_REGISTER.map((entry) => entry.id)).toEqual([
       'tier2-safety-match',
       'tenant-failed-unsafe',
@@ -46,11 +49,15 @@ describe('PAGE_REGISTER', () => {
       'drain-worker-stopped',
       'abuse-report',
       'stopped-demo-reaper',
+      'safety-hash-source-down',
       'secret-scanning-alert',
+      'ghost-release-held',
+      'sweego-newsletter-wait-28-days',
+      'rollout-stopped',
     ]);
   });
 
-  it('routes seven entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
+  it('routes eleven entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
     const byPath = (path: PageRegisterEntry['deliveryPath']) =>
       PAGE_REGISTER.filter((entry) => entry.deliveryPath === path).map((entry) => entry.id);
     expect(byPath('alertmanager')).toEqual([
@@ -61,6 +68,10 @@ describe('PAGE_REGISTER', () => {
       'edge-ban',
       'edge-ban-owner-stale',
       'stopped-demo-reaper',
+      'safety-hash-source-down',
+      'ghost-release-held',
+      'sweego-newsletter-wait-28-days',
+      'rollout-stopped',
     ]);
     expect(byPath('healthchecks')).toEqual(['drain-worker-stopped']);
     expect(byPath('ntfy_direct')).toEqual(['abuse-report']);
@@ -135,7 +146,7 @@ describe('the secret-scanning-alert entry', () => {
   const withoutSecretEntry = PAGE_REGISTER.filter((entry) => entry.id !== SECRET_ENTRY_ID);
   const secretEntries = PAGE_REGISTER.filter((entry) => entry.id === SECRET_ENTRY_ID);
   const alertmanagerRouteMatcher =
-    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead)$"';
+    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days)$"';
 
   it('is delivered by a workflow, with no Alertmanager alertname, live and not tenant-scoped', () => {
     const entry = PAGE_REGISTER.find((candidate) => candidate.id === SECRET_ENTRY_ID);
@@ -197,6 +208,10 @@ describe('pageAlertNames', () => {
       'TenantFailedUnsafe',
       'ReadersCannotRead',
       'EdgeBanOwnerStale',
+      'SafetyHashSourceDown',
+      'GhostReleaseHeldNew',
+      'SweegoNewsletterWaitOver28Days',
+      'RolloutStoppedNew',
     ]);
   });
 
@@ -232,11 +247,11 @@ describe('pageAlertNames', () => {
 });
 
 describe('renderPageRoute', () => {
-  it('renders exactly the four live Alertmanager entries into the matcher, from the register and nothing else', () => {
+  it('renders exactly the five live Alertmanager entries into the matcher, from the register and nothing else', () => {
     const route = renderPageRoute(PAGE_REGISTER);
     expect(route).toContain('severity = "page"');
     expect(route).toContain(
-      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale)$"'
+      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days)$"'
     );
     // An edge ban is a warning now (owner ruling 26 Nov): no page route names it.
     expect(route).not.toContain('EdgeBanIssued');
@@ -385,14 +400,19 @@ describe('renderOwnedEdgeBanRoute', () => {
   });
 
   it('sits in the template immediately before the generic page route, in either mode', () => {
+    // Between the owned-ban route and the generic page route sits only the
+    // SafetyHashSourceDown child route, when the register names it.
     for (const installed of [true, false]) {
       const rendered = renderAlertmanagerTemplate(EDGE_BAN_PAGING, installed);
       const routed = installed ? EDGE_BAN_PAGING : holdEdgeBanOwnerStale(EDGE_BAN_PAGING);
       const owned = rendered.indexOf(renderOwnedEdgeBanRoute(routed));
       const generic = rendered.indexOf(renderPageRoute(routed));
+      const safety = renderSafetyHashSourceRoute(routed);
       expect(owned).toBeGreaterThan(-1);
       expect(generic).toBeGreaterThan(owned);
-      expect(rendered.slice(owned, generic).match(/- matchers:/g)).toHaveLength(1);
+      const between = rendered.slice(owned, generic);
+      expect(between.match(/- matchers:/g)).toHaveLength(safety === '' ? 1 : 2);
+      if (safety !== '') expect(between).toContain(safety);
     }
   });
 
@@ -566,22 +586,39 @@ function routeTimings(template: string): RouteTiming[] {
 
 describe('the page routes deliver fast and re-page inside the hour', () => {
   const rendered = renderAlertmanagerTemplate(EDGE_BAN_PAGING);
-  const pageNodes = routeTimings(rendered).filter((node) => node.receiver === PAGE_RECEIVER_NAME);
+  // Both phone receivers, so the held-release node is held to the same bounds.
+  const phoneReceivers = [PAGE_RECEIVER_NAME, PAGE_NO_RESOLVE_RECEIVER_NAME];
+  const pageNodes = routeTimings(rendered).filter((node) => phoneReceivers.includes(node.receiver));
 
   // The owned-ban child route (EdgeBanIssued) is its own phone-sending node
   // under the owned-ban model; its timings are main's, checked below.
   const ownedNodes = pageNodes.filter((node) =>
     node.matchers.includes('alertname = "EdgeBanIssued"')
   );
-  const fastNodes = pageNodes.filter((node) => !ownedNodes.includes(node));
+  // The SafetyHashSourceDown child route is the deliberate daily-repeat exception
+  // (see pageRegister.ts, SAFETY_HASH_SOURCE_REPEAT_INTERVAL); it is checked on its own below.
+  const safetyNodes = pageNodes.filter((node) =>
+    node.matchers.includes('alertname = "SafetyHashSourceDown"')
+  );
+  const fastNodes = pageNodes.filter(
+    (node) => !ownedNodes.includes(node) && !safetyNodes.includes(node)
+  );
 
-  it('has exactly three route nodes that send to the phone: the critical one, the owned-ban one, and the page one', () => {
+  it('has exactly six route nodes that send to the phone: the held-release one, the rollout one, the critical one, and the owned-ban, safety-hash and page ones', () => {
     expect(pageNodes.map((node) => node.matchers[0])).toEqual([
+      'alertname = "GhostReleaseHeldNew"',
+      'alertname = "RolloutStoppedNew"',
       'severity = "critical"',
+      'severity = "page"',
       'severity = "page"',
       'severity = "page"',
     ]);
     expect(ownedNodes).toHaveLength(1);
+    expect(safetyNodes).toHaveLength(1);
+  });
+
+  it('repeats the SafetyHashSourceDown page once a day, the one page exempt from the hour', () => {
+    expect(safetyNodes[0].repeatIntervalSeconds).toBe(86400);
   });
 
   it("notifies about a new or resolved alert within about a minute, not the root route's hour", () => {
@@ -626,11 +663,25 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
   it('sends the resolved notice from the page receiver in the whole template', () => {
     const receiver = rendered.slice(
       rendered.indexOf('  - name: ntfy-page\n'),
-      rendered.indexOf('  - name: email\n')
+      rendered.indexOf(`  - name: ${PAGE_NO_RESOLVE_RECEIVER_NAME}\n`)
     );
     expect(receiver).toContain('send_resolved: true');
     expect(receiver).not.toContain('send_resolved: false');
   });
+
+  it.each(['GhostReleaseHeldNew', 'RolloutStoppedNew'])(
+    'sends no resolved push for %s, so it pages exactly once',
+    (alert) => {
+      const route = rendered.match(new RegExp(`- alertname = "${alert}"\\n\\s+receiver: (\\S+)`));
+      expect(route).not.toBeNull();
+      const receiverName = route![1];
+      expect(receiverName).toBe(PAGE_NO_RESOLVE_RECEIVER_NAME);
+      const start = rendered.indexOf(`  - name: ${receiverName}\n`);
+      const block = rendered.slice(start, rendered.indexOf('\n  - name: ', start + 1));
+      expect(block).toContain('send_resolved: false');
+      expect(block).not.toContain('send_resolved: true');
+    }
+  );
 
   it('the reader itself sees a fast and a slow node as different, so a pass is not a blind one', () => {
     const slow = routeTimings(
@@ -665,8 +716,13 @@ describe('the amtool routing cases (OBS-3)', () => {
     // disabled, so it routes to the discard receiver, not the phone, and has
     // no phone case until the role is switched on.
     for (const name of pageAlertNames(holdEdgeBanOwnerStale(PAGE_REGISTER))) {
+      // The held-release and rollout pages go to the no-resolve receiver: their recovery
+      // would be a second page for one hold or stop.
+      const receiver = NO_RESOLVE_PAGE_ALERTS.includes(name)
+        ? PAGE_NO_RESOLVE_RECEIVER_NAME
+        : PAGE_RECEIVER_NAME;
       expect(workflow, `no amtool case for ${name}`).toMatch(
-        new RegExp(`route ${PAGE_RECEIVER_NAME} alertname=${name} severity=page`)
+        new RegExp(`route ${receiver} alertname=${name} severity=page`)
       );
     }
   });
@@ -683,7 +739,7 @@ describe('renderAlertmanagerTemplate wired to the page register', () => {
   it('renders every live register entry into the page route while the classifier is installed', () => {
     const rendered = renderAlertmanagerTemplate(PAGE_REGISTER, true);
     expect(rendered).toContain(
-      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale)$"'
+      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days)$"'
     );
     expect(rendered).toContain(`name: ${PAGE_RECEIVER_NAME}`);
   });
@@ -1183,5 +1239,26 @@ describe('the classifier gate in the page register helpers', () => {
 
   it('declares a receiver that is only a name', () => {
     expect(renderDiscardReceiverBlock()).toBe(`  - name: ${DISCARD_RECEIVER_NAME}`);
+  });
+});
+
+describe('the once-a-day route for SafetyHashSourceDown', () => {
+  // The content-safety gauge changes only when an upload is looked up, so a page that repeats every
+  // half hour while no uploads come in says nothing new. This alert has its own route, a day apart.
+  const rendered = renderAlertmanagerTemplate();
+  const ownStart = rendered.indexOf('alertname = "SafetyHashSourceDown"');
+
+  it('sends the alert to the page receiver with its own repeat of 24 hours', () => {
+    expect(ownStart).toBeGreaterThan(-1);
+    const next = rendered.indexOf('\n    - matchers:', ownStart);
+    const node = rendered.slice(ownStart, next === -1 ? undefined : next);
+    expect(node).toContain(`receiver: ${PAGE_RECEIVER_NAME}`);
+    expect(node).toContain('repeat_interval: 24h');
+  });
+
+  it('is matched before the generic page route, so the 30-minute repeat never applies to it', () => {
+    const generic = rendered.search(/- severity = "page"\n {8}- alertname =~ "\^\(/);
+    expect(generic).toBeGreaterThan(-1);
+    expect(ownStart).toBeLessThan(generic);
   });
 });

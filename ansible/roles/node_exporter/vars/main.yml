@@ -19,12 +19,22 @@ node_exporter_support_access_textfile_dir: /var/lib/branchleft/support-access-ex
 # The third textfile directory the unit names: the ring controller's hold gauge. The ring_controller_host
 # role owns it; this role makes it without an owner, so the two never change each other's mode.
 node_exporter_hold_textfile_dir: /var/lib/branchleft/ring-controller-exporter
+# The site rollout's textfile directory the unit names. The provisioning_controller_host role owns
+# it; this role makes it without an owner, as it does the hold gauge directory.
+node_exporter_provisioning_textfile_dir: /var/lib/branchleft/provisioning-controller-exporter
 # The fourth textfile directory the unit names: the tenant metrics reader's copies of each paying
 # tenant's scanner file. Made on every host; a host with no Docker reads an empty directory.
 node_exporter_tenant_metrics_textfile_dir: /var/lib/branchleft/tenant-metrics-exporter
 # The reader program and its units. The unit file names the program's path, so the two must agree.
 node_exporter_tenant_metrics_reader_bin: /usr/local/sbin/branchleft-tenant-metrics-reader
 node_exporter_tenant_metrics_reader_unit_dir: /etc/systemd/system
+# The mail reader program. Its units go in the same unit directory; it writes into the tenant textfile directory.
+node_exporter_tenant_mail_reader_bin: /usr/local/sbin/branchleft-tenant-mail-reader
+# The edge's public reader: the same units pattern, on the edge that publishes tenant names.
+node_exporter_tenant_public_reader_bin: /usr/local/sbin/branchleft-tenant-public-reader
+# The fifth textfile directory the unit names: the content-safety service's hash-source gauge, on
+# ops1. Made here too, empty, with no owner stated: the safety_service role owns it on that host.
+node_exporter_safety_textfile_dir: /var/lib/branchleft/safety-exporter
 
 # Mount types the disk check ignores: none of them is a disk the volume check is
 # about.

@@ -30,6 +30,10 @@ EnvironmentFile=/etc/default/node-exporter
 # made empty by the node_exporter role.
 # The fourth directory is the tenant metrics reader's (branchleft-tenant-metrics-reader.timer): one file per
 # paying tenant, copied in by a root timer. The role makes it on every host, empty where no tenant volume exists.
+# The fifth directory is the content-safety service's hash-source gauge (ansible/roles/safety_service),
+# on ops1 only. Like the others it is made on every host by the node_exporter role, empty elsewhere.
+# The sixth directory is the site rollout's textfile, written by the provisioning controller
+# (a stopped pass sets its gauge). The controller's unit is the only writer.
 # The systemd collector is limited to the compose template's instances, the provisioning
 # controller's pass and relay, and the tenant backup enrolment's run, and it counts restarts:
 # ComposeUnitRestartLoop and ComposeUnitFailed (hetzner/monitoring/render.ts) read
@@ -40,7 +44,7 @@ EnvironmentFile=/etc/default/node-exporter
 # anchored by the exporter, so it names no other unit: the timers and paths beside these
 # services are not matched. The exporter reads the system bus as its own unprivileged user, which
 # systemd allows for these read-only queries.
-ExecStart=/usr/local/bin/node_exporter --web.listen-address=${NODE_EXPORTER_LISTEN_ADDRESS}:9100 --collector.textfile.directory=/var/lib/branchleft/backup-worker-exporter --collector.textfile.directory=/var/lib/branchleft/support-access-exporter --collector.textfile.directory=/var/lib/branchleft/ring-controller-exporter --collector.textfile.directory=/var/lib/branchleft/tenant-metrics-exporter --collector.systemd --collector.systemd.unit-include=(branchleft-compose@[^.]+|provisioning-controller|provisioning-controller-relay|branchleft-enrol-tenant-backup)[.]service --collector.systemd.enable-restarts-metrics
+ExecStart=/usr/local/bin/node_exporter --web.listen-address=${NODE_EXPORTER_LISTEN_ADDRESS}:9100 --collector.textfile.directory=/var/lib/branchleft/backup-worker-exporter --collector.textfile.directory=/var/lib/branchleft/support-access-exporter --collector.textfile.directory=/var/lib/branchleft/ring-controller-exporter --collector.textfile.directory=/var/lib/branchleft/tenant-metrics-exporter --collector.textfile.directory=/var/lib/branchleft/safety-exporter --collector.systemd --collector.systemd.unit-include=(branchleft-compose@[^.]+|provisioning-controller|provisioning-controller-relay|branchleft-enrol-tenant-backup|content-safety)[.]service --collector.systemd.enable-restarts-metrics --collector.textfile.directory=/var/lib/branchleft/provisioning-controller-exporter
 Restart=always
 RestartSec=5
 User=node-exporter

@@ -242,6 +242,20 @@
     {
       "host": "ops1",
       "kind": "unit",
+      "name": "branchleft-mail-collector-metrics.service",
+      "reason": "off on ops1: mail_collector_metrics_enabled defaults to false and owner_vars/ops1.yml does not set it, so the service is installed but nothing starts it; its timer is held off",
+      "file": "ansible/roles/mail_collector_metrics/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-mail-collector-metrics.timer",
+      "reason": "off on ops1: mail_collector_metrics_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is held disabled and stopped",
+      "file": "ansible/roles/mail_collector_metrics/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
       "name": "node-exporter.service",
       "reason": "the role installs this file under the destination name node_exporter.service, which the list names",
       "file": "ansible/roles/node_exporter/files/node-exporter.service"
@@ -499,6 +513,20 @@
       "file": "ansible/roles/control_plane/files/branchleft-demo-lifecycle.timer"
     },
     {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-erasure-late-textfile.service",
+      "reason": "off on ops1: erasure_late_textfile_enabled defaults to false and owner_vars/ops1.yml does not set it, so the role removes the unit instead of installing it",
+      "file": "ansible/roles/erasure_late_textfile/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-erasure-late-textfile.timer",
+      "reason": "off on ops1: erasure_late_textfile_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not installed or enabled",
+      "file": "ansible/roles/erasure_late_textfile/defaults/main.yml"
+    },
+    {
       "host": "demo1",
       "kind": "unit",
       "name": "export-sweep.service",
@@ -560,6 +588,174 @@
       "name": "mail-spool-for-all-tenant-sites",
       "reason": "off on appt1: ansible/owner_vars/appt1.yml sets tenant_mail_spool_enabled to false, the role's own default, so the role starts no stack and writes its files only when the switch is on",
       "file": "ansible/roles/tenant_mail_spool/defaults/main.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-tenant-mail-reader.service",
+      "reason": "off on edge1: node_exporter_tenant_mail_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for edge1; the role installs this mail reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-tenant-mail-reader.timer",
+      "reason": "off on edge1: node_exporter_tenant_mail_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for edge1; the role installs this mail reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-tenant-mail-reader.service",
+      "reason": "off on app1: node_exporter_tenant_mail_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for app1; the role installs this mail reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-tenant-mail-reader.timer",
+      "reason": "off on app1: node_exporter_tenant_mail_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for app1; the role installs this mail reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-tenant-mail-reader.service",
+      "reason": "off on db1: node_exporter_tenant_mail_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for db1; the role installs this mail reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-tenant-mail-reader.timer",
+      "reason": "off on db1: node_exporter_tenant_mail_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for db1; the role installs this mail reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-tenant-mail-reader.service",
+      "reason": "off on dbt1: node_exporter_tenant_mail_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for dbt1; the role installs this mail reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-tenant-mail-reader.timer",
+      "reason": "off on dbt1: node_exporter_tenant_mail_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for dbt1; the role installs this mail reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-tenant-mail-reader.service",
+      "reason": "off on ops1: node_exporter_tenant_mail_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for ops1; the role installs this mail reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-tenant-mail-reader.timer",
+      "reason": "off on ops1: node_exporter_tenant_mail_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for ops1; the role installs this mail reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-tenant-mail-reader.service",
+      "reason": "off on edget: node_exporter_tenant_mail_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for edget; the role installs this mail reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "edget",
+      "kind": "unit",
+      "name": "branchleft-tenant-mail-reader.timer",
+      "reason": "off on edget: node_exporter_tenant_mail_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for edget; the role installs this mail reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-tenant-public-reader.service",
+      "reason": "off on edge1: node_exporter_tenant_public_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for edge1; the role installs this public reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "edge1",
+      "kind": "unit",
+      "name": "branchleft-tenant-public-reader.timer",
+      "reason": "off on edge1: node_exporter_tenant_public_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for edge1; the role installs this public reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-tenant-public-reader.service",
+      "reason": "off on app1: node_exporter_tenant_public_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for app1; the role installs this public reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-tenant-public-reader.timer",
+      "reason": "off on app1: node_exporter_tenant_public_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for app1; the role installs this public reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-tenant-public-reader.service",
+      "reason": "off on db1: node_exporter_tenant_public_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for db1; the role installs this public reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "db1",
+      "kind": "unit",
+      "name": "branchleft-tenant-public-reader.timer",
+      "reason": "off on db1: node_exporter_tenant_public_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for db1; the role installs this public reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-tenant-public-reader.service",
+      "reason": "off on dbt1: node_exporter_tenant_public_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for dbt1; the role installs this public reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-tenant-public-reader.timer",
+      "reason": "off on dbt1: node_exporter_tenant_public_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for dbt1; the role installs this public reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-tenant-public-reader.service",
+      "reason": "off on ops1: node_exporter_tenant_public_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for ops1; the role installs this public reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-tenant-public-reader.timer",
+      "reason": "off on ops1: node_exporter_tenant_public_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for ops1; the role installs this public reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-tenant-public-reader.service",
+      "reason": "off on appt1: node_exporter_tenant_public_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for appt1; the role installs this public reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "appt1",
+      "kind": "unit",
+      "name": "branchleft-tenant-public-reader.timer",
+      "reason": "off on appt1: node_exporter_tenant_public_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for appt1; the role installs this public reader only when that switch is on (tasks/main.yml, the include with its when: line)",
+      "file": "ansible/roles/node_exporter/tasks/main.yml"
     }
   ]
 }

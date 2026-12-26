@@ -4148,4 +4148,675 @@ tests:
     promql_expr_test:
       - expr: ALERTS{alertname="MailCollectorHeldOff", alertstate="firing"}
         eval_time: 15m
+
+  # SweegoAccountCapReached: the collector's account-cap gauge, copied by the mail collector reader
+  # into the ops1 textfile. Fires once the cap reads 1, and clears when it reads 0 again.
+  - interval: 1m
+    input_series:
+      - series: 'mail_collector_sweego_account_cap_reached{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '0x10 1x20 0x10'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SweegoAccountCapReached", alertstate="firing"}
+        eval_time: 5m
         exp_samples: []
+      - expr: ALERTS{alertname="SweegoAccountCapReached", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SweegoAccountCapReached", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+            value: 1
+      - expr: ALERTS{alertname="SweegoAccountCapReached", alertstate="firing"}
+        eval_time: 40m
+        exp_samples: []
+
+  # SweegoNewsletterWaitOver7Days: the oldest waiting newsletter, in seconds. 604800 is exactly seven
+  # days and is quiet; one second more fires.
+  - interval: 1m
+    input_series:
+      - series: 'mail_collector_sweego_newsletters_oldest_wait_seconds{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '604800x10 604801x10 0x10'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SweegoNewsletterWaitOver7Days", alertstate="firing"}
+        eval_time: 5m
+        exp_samples: []
+      - expr: ALERTS{alertname="SweegoNewsletterWaitOver7Days", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SweegoNewsletterWaitOver7Days", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+            value: 1
+      - expr: ALERTS{alertname="SweegoNewsletterWaitOver7Days", alertstate="firing"}
+        eval_time: 30m
+        exp_samples: []
+
+  # SweegoReadingFailedOrStopped, failed: the reader wrote 0 for the whole 30-minute window, so the
+  # newsletter and cap alerts are silent and this one says why. One failure after good readings is
+  # quiet: the window still holds a 1.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_mail_collector_reader_ok{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '1x30 0x40'
+      - series: 'branchleft_mail_collector_reader_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '0+60x70'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing"}
+        eval_time: 25m
+        exp_samples: []
+      - expr: ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing"}
+        eval_time: 62m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+            value: 1
+
+  # SweegoReadingFailedOrStopped, stopped: the reader has not written for more than 30 minutes. The
+  # last attempt was at 600 seconds, so at 40 minutes it is 1800 seconds old, which is not yet over.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_mail_collector_reader_ok{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '1x100'
+      - series: 'branchleft_mail_collector_reader_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '600x100'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing"}
+        eval_time: 40m
+        exp_samples: []
+      - expr: ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing"}
+        eval_time: 41m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+            value: 1
+
+  # A healthy reader: good readings and a fresh attempt. Nothing fires.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_mail_collector_reader_ok{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '1x100'
+      - series: 'branchleft_mail_collector_reader_timestamp_seconds{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '0+60x100'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SweegoReadingFailedOrStopped", alertstate="firing"}
+        eval_time: 50m
+        exp_samples: []
+
+  # SweegoNewsletterWaitOver28Days, the page: 2419200 seconds is exactly 28 days and is quiet; one
+  # second more pages. The seven-day warning fires on the same series from the 7-day mark.
+  - interval: 1m
+    input_series:
+      - series: 'mail_collector_sweego_newsletters_oldest_wait_seconds{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+        values: '2419200x10 2419201x10 0x10'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SweegoNewsletterWaitOver28Days", alertstate="firing"}
+        eval_time: 5m
+        exp_samples: []
+      - expr: ALERTS{alertname="SweegoNewsletterWaitOver28Days", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SweegoNewsletterWaitOver28Days", alertstate="firing", severity="page", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true"}'
+            value: 1
+      - expr: ALERTS{alertname="SweegoNewsletterWaitOver28Days", alertstate="firing"}
+        eval_time: 30m
+        exp_samples: []
+  # The heartbeat advances every sample on app1, so it is never older than ten minutes: silent.
+  # app2's heartbeat is frozen at 0, so it is stale from 600s and fires at 15m (silent at 5m).
+  - interval: 30s
+    input_series:
+      - series: 'branchleft_tenant_mail_reader_run_timestamp_seconds{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true"}'
+        values: '0+30x60'
+      - series: 'branchleft_tenant_mail_reader_run_timestamp_seconds{job="node", instance="10.20.1.31:9100", host="app2", expected_up="true"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantMailReaderStopped", alertstate="firing"}
+        eval_time: 5m
+        exp_samples: []
+      - expr: ALERTS{alertname="TenantMailReaderStopped", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantMailReaderStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.31:9100", host="app2", expected_up="true"}'
+            value: 1
+
+  # TenantMailHeldAndOpen, three sites over two hours at one-minute samples. t-closed is held and
+  # not open: silent. t-open is held and open: fires once its one-hour `for` is met (silent at 30m,
+  # firing at 65m). t-notheld is open and not held: silent. Mail is held on app1, the public gauge
+  # comes from the edge, and the join is on the tenant label.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_tenant_mail_held{job="node", expected_up="true", instance="10.20.1.30:9100", host="app1", tenant="t-closed"}'
+        values: '1x120'
+      - series: 'branchleft_tenant_public_open{job="node", expected_up="true", instance="10.20.2.1:9100", host="edge-t", tenant="t-closed"}'
+        values: '0x120'
+      - series: 'branchleft_tenant_mail_held{job="node", expected_up="true", instance="10.20.1.30:9100", host="app1", tenant="t-open"}'
+        values: '1x120'
+      - series: 'branchleft_tenant_public_open{job="node", expected_up="true", instance="10.20.2.1:9100", host="edge-t", tenant="t-open"}'
+        values: '1x120'
+      - series: 'branchleft_tenant_mail_held{job="node", expected_up="true", instance="10.20.1.30:9100", host="app1", tenant="t-notheld"}'
+        values: '0x120'
+      - series: 'branchleft_tenant_public_open{job="node", expected_up="true", instance="10.20.2.1:9100", host="edge-t", tenant="t-notheld"}'
+        values: '1x120'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantMailHeldAndOpen", alertstate="firing"}
+        eval_time: 30m
+        exp_samples: []
+      - expr: ALERTS{alertname="TenantMailHeldAndOpen", alertstate="firing"}
+        eval_time: 65m
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantMailHeldAndOpen", alertstate="firing", severity="warning", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="t-open"}'
+            value: 1
+
+  # TenantPublicReaderStopped: the edge heartbeat is frozen at 0, so it is stale from 600s and fires
+  # at 15m; silent at 5m.
+  - interval: 30s
+    input_series:
+      - series: 'branchleft_tenant_public_reader_run_timestamp_seconds{job="node", instance="10.20.2.1:9100", host="edge-t", expected_up="true"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantPublicReaderStopped", alertstate="firing"}
+        eval_time: 5m
+        exp_samples: []
+      - expr: ALERTS{alertname="TenantPublicReaderStopped", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantPublicReaderStopped", alertstate="firing", severity="warning", job="node", instance="10.20.2.1:9100", host="edge-t", expected_up="true"}'
+            value: 1
+
+  # TenantMailReadFailed and TenantPublicReadFailed: a failed read raises its gauge; silent at 14m,
+  # fires at 16m (for 15m). A reader not expected up raises nothing.
+  - interval: 30s
+    input_series:
+      - series: 'branchleft_tenant_mail_reader_read_failed{job="node", instance="10.20.1.30:9100", host="app1", expected_up="true"}'
+        values: '1x60'
+      - series: 'branchleft_tenant_public_reader_read_failed{job="node", instance="10.20.2.1:9100", host="edge-t", expected_up="true"}'
+        values: '1x60'
+      - series: 'branchleft_tenant_mail_reader_read_failed{job="node", instance="10.20.1.32:9100", host="app3", expected_up="false"}'
+        values: '1x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantMailReadFailed", alertstate="firing"}
+        eval_time: 14m
+        exp_samples: []
+      - expr: ALERTS{alertname="TenantMailReadFailed", alertstate="firing"}
+        eval_time: 16m
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantMailReadFailed", alertstate="firing", severity="warning", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true"}'
+            value: 1
+      - expr: ALERTS{alertname="TenantPublicReadFailed", alertstate="firing"}
+        eval_time: 16m
+        exp_samples:
+          - labels: 'ALERTS{alertname="TenantPublicReadFailed", alertstate="firing", severity="warning", job="node", instance="10.20.2.1:9100", host="edge-t", expected_up="true"}'
+            value: 1
+
+  # expected_up="false" stays quiet: the same held and open gauges on a host not expected up raise
+  # no held-and-open alert. Until the app and edge scrapes are expected up, none of these rules can
+  # fire, so this case holds that line.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_tenant_mail_held{job="node", expected_up="false", instance="10.20.1.32:9100", host="app3", tenant="t-quiet"}'
+        values: '1x120'
+      - series: 'branchleft_tenant_public_open{job="node", expected_up="false", instance="10.20.2.1:9100", host="edge-t", tenant="t-quiet"}'
+        values: '1x120'
+    promql_expr_test:
+      - expr: ALERTS{alertname="TenantMailHeldAndOpen", alertstate="firing"}
+        eval_time: 65m
+        exp_samples: []
+  # The erasure warnings (render.ts, ErasureRequestLate and ErasureWaitingStale). Both hold only while the
+  # switch metric reads 1, so a switch off fires neither. The count and the oldest moment come from the
+  # erasure_late_textfile reader on ops1, which writes nothing on a failed read.
+  #
+  # The oldest request's timestamp is stamped at -1813400s, so its age at test time t is t + 1813400s.
+  # Twenty-one days is 1814400s, so the age passes 21 days at 1000s, and the rule (for: 5m) holds from
+  # 1000s and fires at 1300s. Silent at 900s (under 21 days), silent at 1200s (held under five minutes),
+  # fires at 1410s with the count and the age in its text (410s over). The shift keeps the 21-day
+  # threshold and the for: exactly as written, while the walk stops at 1410s instead of 21 days.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_erasure_oldest_requested_timestamp_seconds{host="ops1"}'
+        values: '-1813400x30'
+      - series: 'branchleft_erasure_late_switch{host="ops1"}'
+        values: '1x30'
+      - series: 'branchleft_erasure_waiting{host="ops1"}'
+        values: '3x30'
+    alert_rule_test:
+      - eval_time: 900s
+        alertname: ErasureRequestLate
+        exp_alerts: []
+      - eval_time: 1200s
+        alertname: ErasureRequestLate
+        exp_alerts: []
+      - eval_time: 1410s
+        alertname: ErasureRequestLate
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: ops1
+            exp_annotations:
+              summary: 'An erasure request has waited more than 21 days.'
+              description: 'The oldest erasure request has waited 21d 0h 6m 50s. The number still to be carried out is 3. Warning, never page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service for the reason.'
+
+  # Switch off (no switch series): the same old request fires nothing.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_erasure_oldest_requested_timestamp_seconds{host="ops1"}'
+        values: '-1813400x30'
+    alert_rule_test:
+      - eval_time: 1410s
+        alertname: ErasureRequestLate
+        exp_alerts: []
+
+  # Nothing waits (no oldest series, the count is zero): silent with the switch on.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_erasure_late_switch{host="ops1"}'
+        values: '1x30'
+      - series: 'branchleft_erasure_waiting{host="ops1"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 1410s
+        alertname: ErasureRequestLate
+        exp_alerts: []
+
+  # A read from 1000s, fresh at 2000s (age 1000s, under 1800s): silent. Stale at 3000s (age 2000s): fires
+  # only after ten minutes of it, so at 3000s it is still pending, and at 3600s it fires.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_erasure_waiting_last_success_timestamp_seconds{host="ops1"}'
+        values: '1000x60'
+      - series: 'branchleft_erasure_late_switch{host="ops1"}'
+        values: '1x70'
+    alert_rule_test:
+      - eval_time: 2000s
+        alertname: ErasureWaitingStale
+        exp_alerts: []
+      - eval_time: 3000s
+        alertname: ErasureWaitingStale
+        exp_alerts: []
+      - eval_time: 3600s
+        alertname: ErasureWaitingStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: ops1
+            exp_annotations:
+              summary: 'The erasure count is missing or stale.'
+              description: 'branchleft_erasure_waiting_last_success_timestamp_seconds is written on ops1 by the erasure-late reader after each good read, every five minutes. This rule holds while that time is older than 30 minutes or is absent, for ten minutes. The count of erasures still to carry out is then unknown, not zero. Warning, never page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service and systemctl list-timers branchleft-erasure-late-textfile.timer.'
+
+  # No read has ever been written, the switch is on: absent counts as stale, after ten minutes.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_erasure_late_switch{host="ops1"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ErasureWaitingStale
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: ErasureWaitingStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              host: ops1
+            exp_annotations:
+              summary: 'The erasure count is missing or stale.'
+              description: 'branchleft_erasure_waiting_last_success_timestamp_seconds is written on ops1 by the erasure-late reader after each good read, every five minutes. This rule holds while that time is older than 30 minutes or is absent, for ten minutes. The count of erasures still to carry out is then unknown, not zero. Warning, never page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service and systemctl list-timers branchleft-erasure-late-textfile.timer.'
+
+  # Switch off and no read at all: the missing-number warning stays silent.
+  - interval: 1m
+    input_series: []
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: ErasureWaitingStale
+  # SafetyHashSourceDown. The gauge is set by the service from its own lookups; the unit state is
+  # the systemd collector's view of the service. A configured service that stops still has its
+  # gauge file, so it pages; a host where the service was never configured has neither the gauge
+  # nor an active unit, so it stays silent. Every case waits five minutes before it fires.
+
+  # The gauge reads 0 while the unit is active: fires after five minutes and resolves on the first 1.
+  - interval: 1m
+    input_series:
+      - series: 'safety_hash_source_up{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '0x10 1x10'
+      - series: 'safety_hash_source_expected{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '1x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              expected_up: 'true'
+              host: ops1
+              instance: 10.20.1.50:9100
+              job: node
+            exp_annotations:
+              summary: 'The picture-safety service is not judging uploads.'
+              description: 'Uploads are refused only while the service does not answer its hash source; then nothing new is published. This alert pages once, and again at most once a day while it stands. It clears with the next upload that is looked up, because the gauge changes only on a lookup, so it can stay up while no uploads come in. Three things set it: the hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
+      - eval_time: 12m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+
+  # A configured service that is stopped: its gauge file remains, so the unit's inactive state pages.
+  - interval: 1m
+    input_series:
+      - series: 'safety_hash_source_up{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '1x20'
+      - series: 'safety_hash_source_expected{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '1x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              expected_up: 'true'
+              host: ops1
+              instance: 10.20.1.50:9100
+              job: node
+              name: content-safety.service
+              state: active
+            exp_annotations:
+              summary: 'The picture-safety service is not judging uploads.'
+              description: 'Uploads are refused only while the service does not answer its hash source; then nothing new is published. This alert pages once, and again at most once a day while it stands. It clears with the next upload that is looked up, because the gauge changes only on a lookup, so it can stay up while no uploads come in. Three things set it: the hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
+
+  # A host where the service was never configured: the unit is inactive and there is no gauge file.
+  # It must stay silent, however long it has been inactive.
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+
+  # A configured service that failed or crash-loops and left no gauge file: the failed state pages.
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
+        values: '0x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="failed"}'
+        values: '1x20'
+      - series: 'safety_hash_source_expected{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              expected_up: 'true'
+              host: ops1
+              instance: 10.20.1.50:9100
+              job: node
+              name: content-safety.service
+              state: failed
+            exp_annotations:
+              summary: 'The picture-safety service is not judging uploads.'
+              description: 'Uploads are refused only while the service does not answer its hash source; then nothing new is published. This alert pages once, and again at most once a day while it stands. It clears with the next upload that is looked up, because the gauge changes only on a lookup, so it can stay up while no uploads come in. Three things set it: the hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
+
+  # A service that failed and was then switched off on purpose: the role removes the gauge and the
+  # marker, the failed state stays on the unit, and nothing asks for it to run. It must stay silent,
+  # however long the failed state is seen.
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
+        values: '0x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="failed"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+
+  # A configured unit stopped on purpose (inactive, never failed) with no gauge file: silent.
+  # So is a host whose only units are other services: the content-safety unit is never seen there.
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="inactive"}'
+        values: '1x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="failed"}'
+        values: '0x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="ssh.service", state="failed"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+
+  # The service runs but writes no gauge: the missing metric pages rather than staying silent.
+  # The marker says the switch is on, so the absence of the gauge is the service's fault.
+  - interval: 1m
+    input_series:
+      - series: 'safety_hash_source_expected{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '1x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              expected_up: 'true'
+              host: ops1
+              instance: 10.20.1.50:9100
+              job: node
+              name: content-safety.service
+              state: active
+            exp_annotations:
+              summary: 'The picture-safety service is not judging uploads.'
+              description: 'Uploads are refused only while the service does not answer its hash source; then nothing new is published. This alert pages once, and again at most once a day while it stands. It clears with the next upload that is looked up, because the gauge changes only on a lookup, so it can stay up while no uploads come in. Three things set it: the hash source has not answered; the service is stopped after it was set up; or it runs without writing its gauge. On ops1, read journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.'
+
+  # The switch is off and the service runs with no gauge and no marker: a host that was never set
+  # up for the gauge must stay silent, however long the unit has been active.
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+
+  # A leftover gauge reads 0 after the switch was turned off, with no marker: silent.
+  - interval: 1m
+    input_series:
+      - series: 'safety_hash_source_up{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '0x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+
+  # A healthy configured service: the gauge reads 1 and the unit is active. Silent.
+  - interval: 1m
+    input_series:
+      - series: 'safety_hash_source_up{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100"}'
+        values: '1x20'
+      - series: 'node_systemd_unit_state{job="node", expected_up="true", host="ops1", instance="10.20.1.50:9100", name="content-safety.service", state="active"}'
+        values: '1x20'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: SafetyHashSourceDown
+        exp_alerts: []
+
+  # GhostReleaseHeld (warning, daily email) and GhostReleaseHeldNew (page,
+  # the one page). promote-candidate writes ghost_platform_release_held_info and,
+  # beside it, the first-held time of that version, kept across nightly reruns.
+  # GhostReleaseHeldNew fires only in the 45 minutes after that time (time() is
+  # seconds from the start of the test). Version 1.4.0 is first held at t=0 and
+  # stays held for four hours; 1.5.0 is first held at two hours and two minutes.
+  - interval: 2m
+    input_series:
+      - series: 'ghost_platform_release_held_info{job="release_held", host="github", version="1.4.0", from_version="1.3.2", source="ghost-release-feed", reason="signature"}'
+        values: '1x120'
+      - series: 'ghost_platform_release_held_timestamp_seconds{job="release_held", host="github", version="1.4.0"}'
+        values: '0x130'
+      - series: 'ghost_platform_release_held_info{job="release_held", host="github", version="1.5.0", from_version="1.4.0", source="ghost-release-feed", reason="signature"}'
+        values: '_x61 1x60'
+      - series: 'ghost_platform_release_held_timestamp_seconds{job="release_held", host="github", version="1.5.0"}'
+        values: '_x61 7200x60'
+    alert_rule_test:
+      # First held: the page fires on the first evaluation inside the window,
+      # and the warning email fires with it.
+      - eval_time: 2m
+        alertname: GhostReleaseHeldNew
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: release_held
+              host: github
+              version: '1.4.0'
+              from_version: '1.3.2'
+              source: ghost-release-feed
+              reason: signature
+            exp_annotations:
+              summary: 'Ghost release 1.4.0 was just held back and is not rolling out.'
+              description: >-
+                The release check refused 1.4.0 (from 1.3.2) at source ghost-release-feed, for: signature. This page is sent once, in the first 45 minutes after the hold was first recorded. The daily email GhostReleaseHeld carries the hold from then on.
+      - eval_time: 2m
+        alertname: GhostReleaseHeld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: release_held
+              host: github
+              version: '1.4.0'
+              from_version: '1.3.2'
+              source: ghost-release-feed
+              reason: signature
+            exp_annotations:
+              summary: 'Ghost release 1.4.0 was held back and is not rolling out.'
+              description: >-
+                The release check refused 1.4.0 (from 1.3.2) at source ghost-release-feed, for: signature. The old version keeps serving. The gauge is written by promote-candidate in ghost-platform to its state/release-held branch; it clears when a release replaces the held candidate. Alertmanager repeats it daily by email until the hold clears.
+      # Still inside the window is a page; the 45-minute mark ends it.
+      - eval_time: 46m
+        alertname: GhostReleaseHeldNew
+        exp_alerts: []
+      # Two hours later: no page, but the warning email is still firing.
+      - eval_time: 2h
+        alertname: GhostReleaseHeldNew
+        exp_alerts: []
+      - eval_time: 2h
+        alertname: GhostReleaseHeld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: release_held
+              host: github
+              version: '1.4.0'
+              from_version: '1.3.2'
+              source: ghost-release-feed
+              reason: signature
+            exp_annotations:
+              summary: 'Ghost release 1.4.0 was held back and is not rolling out.'
+              description: >-
+                The release check refused 1.4.0 (from 1.3.2) at source ghost-release-feed, for: signature. The old version keeps serving. The gauge is written by promote-candidate in ghost-platform to its state/release-held branch; it clears when a release replaces the held candidate. Alertmanager repeats it daily by email until the hold clears.
+      # A new held version pages again, once, on its own first-held time; the
+      # old 1.4.0 hold, two hours old, does not page a second time.
+      - eval_time: 2h2m
+        alertname: GhostReleaseHeldNew
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: release_held
+              host: github
+              version: '1.5.0'
+              from_version: '1.4.0'
+              source: ghost-release-feed
+              reason: signature
+            exp_annotations:
+              summary: 'Ghost release 1.5.0 was just held back and is not rolling out.'
+              description: >-
+                The release check refused 1.5.0 (from 1.4.0) at source ghost-release-feed, for: signature. This page is sent once, in the first 45 minutes after the hold was first recorded. The daily email GhostReleaseHeld carries the hold from then on.
+      # Once the hold is released, the page clears; no series means no alert.
+      - eval_time: 4h10m
+        alertname: GhostReleaseHeld
+        exp_alerts: []
+
+  # RolloutStopped (warning, daily email) and RolloutStoppedNew (page, the one page).
+  # The provisioning controller writes ghost_platform_rollout_stopped beside the first-stopped
+  # time of that same stop, kept across controller restarts. RolloutStoppedNew fires only in the
+  # 45 minutes after that time (time() is seconds from the start of the test).
+  - interval: 2m
+    input_series:
+      - series: 'ghost_platform_rollout_stopped{job="node", instance="app-1:9100", reason="release-refused", release="abababababab"}'
+        values: '1x120'
+      - series: 'ghost_platform_rollout_stopped_first_timestamp_seconds{job="node", instance="app-1:9100", reason="release-refused", release="abababababab"}'
+        values: '0x130'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: RolloutStoppedNew
+        exp_alerts:
+          - exp_labels:
+              severity: page
+              job: node
+              instance: 'app-1:9100'
+              reason: release-refused
+              release: abababababab
+            exp_annotations:
+              summary: 'A Ghost site rollout just stopped on release abababababab: release-refused.'
+              description: >-
+                The site rollout stopped on release abababababab for: release-refused. This page is sent once, in the first 45 minutes after the stop was first seen. The daily email RolloutStopped carries the stop from then on.
+      - eval_time: 2m
+        alertname: RolloutStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: 'app-1:9100'
+              reason: release-refused
+              release: abababababab
+            exp_annotations:
+              summary: 'A Ghost site rollout stopped on release abababababab: release-refused.'
+              description: >-
+                The site rollout stopped on release abababababab for: release-refused. Sites keep the version they run and nothing moves until the cause is fixed. The gauge is written by the provisioning controller to its textfile on the app host, and clears when a pass is not stopped. Alertmanager repeats it daily by email until then.
+      # Still inside the window is a page; the 45-minute mark ends it.
+      - eval_time: 46m
+        alertname: RolloutStoppedNew
+        exp_alerts: []
+      # Two hours on: no page, but the warning email is still firing.
+      - eval_time: 2h
+        alertname: RolloutStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              job: node
+              instance: 'app-1:9100'
+              reason: release-refused
+              release: abababababab
+            exp_annotations:
+              summary: 'A Ghost site rollout stopped on release abababababab: release-refused.'
+              description: >-
+                The site rollout stopped on release abababababab for: release-refused. Sites keep the version they run and nothing moves until the cause is fixed. The gauge is written by the provisioning controller to its textfile on the app host, and clears when a pass is not stopped. Alertmanager repeats it daily by email until then.
+      # Once the stop clears, both alerts clear; no series means no alert.
+      - eval_time: 4h10m
+        alertname: RolloutStopped
+        exp_alerts: []

@@ -1,0 +1,48 @@
+# The tenant mail reader: a root timer that writes, for each tenant site, whether its installed
+# settings hold its mail. It writes into the textfile directory the exporter already reads, which the
+# tenant metrics reader makes on every host, so the exporter's flags do not change.
+- name: Install the tenant mail reader program
+  ansible.builtin.copy:
+    src: branchleft_tenant_mail_reader.py
+    dest: '{{ node_exporter_tenant_mail_reader_bin }}'
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the tenant mail reader service and timer
+  ansible.builtin.copy:
+    src: '{{ item }}'
+    dest: '{{ node_exporter_tenant_metrics_reader_unit_dir }}/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - branchleft-tenant-mail-reader.service
+    - branchleft-tenant-mail-reader.timer
+  notify: Reload systemd manager
+
+# Check mode writes no unit file on a fresh host, so the timer is enabled only in a real run (ANS-10).
+- name: Load the new units before the timer is enabled
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the tenant mail reader timer
+  ansible.builtin.systemd_service:
+    name: branchleft-tenant-mail-reader.timer
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+# Run the tenant mail reader once now and require its heartbeat file. A reader that has never run has no file, so
+# the apply fails here, not at the first timer tick. A failed read still writes the heartbeat, with its
+# read-failed gauge at 1, so this check holds for a reader whose input is bad too.
+- name: Run the tenant mail reader once
+  ansible.builtin.command: '{{ node_exporter_tenant_mail_reader_bin }}'
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Require the tenant mail reader's heartbeat file
+  ansible.builtin.stat:
+    path: '{{ node_exporter_tenant_metrics_textfile_dir }}/mail-reader.prom'
+  register: node_exporter_tenant_mail_reader_heartbeat
+  failed_when: not node_exporter_tenant_mail_reader_heartbeat.stat.exists
+  when: not ansible_check_mode

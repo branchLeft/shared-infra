@@ -135,6 +135,7 @@ class EgressNatSingleGateway(unittest.TestCase):
                 "edge_stack_generate_env": True,
                 "host_baseline_journal_retention_days": 30,
                 "deploy_tooling_third_party_register": REGISTER_ROWS,
+                "node_exporter_tenant_public_reader_enabled": True,
             },
         )
 

@@ -1,4 +1,4 @@
-{{ {
+{% set config = {
   'arachnid': {
     'baseUrl': safety_service_arachnid_base_url,
     'usernameFile': safety_service_username_file,
@@ -14,4 +14,8 @@
     'file': safety_service_audit_file
   },
   'hosts': safety_service_hosts
-} | to_nice_json }}
+} %}
+{% if safety_service_hash_source_gauge | bool %}
+{% set config = config | combine({'hashSourceGauge': {'textfile': safety_service_gauge_file}}) %}
+{% endif %}
+{{ config | to_nice_json }}
