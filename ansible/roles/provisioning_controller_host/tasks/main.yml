@@ -1161,6 +1161,21 @@
       apply again. No value is shown.
   when: provisioning_controller_host_offline_attestation_enabled | bool
 
+# The same shapes the rollout's reader assert holds (0.3.0 refuses a releaseRecord it cannot read), so a
+# malformed store is refused here too, not written into the controller's configuration.
+- name: Refuse the offline attestation switch on with a release-records store in the wrong shape
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_release_record_endpoint is match('^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$')
+      - provisioning_controller_host_release_record_bucket is match('^[a-z0-9][a-z0-9.-]{2,62}$')
+      - provisioning_controller_host_release_record_region is match('^[a-z0-9-]{2,32}$')
+    quiet: true
+    fail_msg: >-
+      provisioning_controller_host_offline_attestation_enabled is on, but the release-records endpoint, bucket or
+      region is not in the shape the controller reads (an https:// origin, a bucket name and a region name). Set
+      them in that shape, then apply again. No value is shown.
+  when: provisioning_controller_host_offline_attestation_enabled | bool
+
 - name: Refuse the offline attestation switch on while the reader key is absent from the host
   ansible.builtin.assert:
     that:
