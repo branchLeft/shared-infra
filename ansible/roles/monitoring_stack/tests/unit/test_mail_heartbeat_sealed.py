@@ -1,4 +1,5 @@
-"""The mail heartbeat address is read from the owner's sealed file on edge1, never from a host input.
+"""The mail heartbeat address is read from the owner's sealed file on edge1,
+never from a host input.
 
 Holds three facts, read from the committed tree:
 
@@ -19,14 +20,20 @@ import yaml  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[5]
 ROLE = ROOT / "ansible" / "roles" / "monitoring_stack"
-AGE = ROOT / "ansible" / "roles" / "host_age_identity" / "files" / "sealed" / "edge1" / "mail-heartbeat-address.age"
+AGE = (
+    ROOT / "ansible" / "roles" / "host_age_identity" / "files" / "sealed" / "edge1"
+    / "mail-heartbeat-address.age"
+)
 SEALED_PATH = "/etc/branchleft/sealed/mail-heartbeat-address"
 
 
 class MailHeartbeatSealed(unittest.TestCase):
     def test_edge1_lists_the_sealed_entry_with_the_closed_list_attributes(self) -> None:
-        doc = yaml.safe_load((ROOT / "ansible" / "owner_vars" / "edge1.yml").read_text(encoding="utf-8"))
-        entries = [e for e in doc["host_age_identity_sealed"] if e["name"] == "mail-heartbeat-address"]
+        owner_vars = ROOT / "ansible" / "owner_vars" / "edge1.yml"
+        doc = yaml.safe_load(owner_vars.read_text(encoding="utf-8"))
+        entries = [
+            e for e in doc["host_age_identity_sealed"] if e["name"] == "mail-heartbeat-address"
+        ]
         self.assertEqual(1, len(entries))
         entry = entries[0]
         self.assertEqual("sealed/edge1/mail-heartbeat-address.age", entry["src"])
@@ -46,7 +53,11 @@ class MailHeartbeatSealed(unittest.TestCase):
         self.assertEqual(SEALED_PATH, stat["ansible.builtin.stat"]["path"])
         slurp = by_name["Read the sealed mail heartbeat address"]
         self.assertEqual(SEALED_PATH, slurp["ansible.builtin.slurp"]["src"])
-        write = by_name["Write the mail heartbeat address into the monitoring secrets file, when the sealed value is there"]
+        write_name = (
+            "Write the mail heartbeat address into the monitoring secrets file, "
+            "when the sealed value is there"
+        )
+        write = by_name[write_name]
         self.assertEqual("^MAIL_HEARTBEAT_ADDRESS=", write["ansible.builtin.lineinfile"]["regexp"])
         when = write["when"]
         self.assertIn("monitoring_stack_heartbeat_sealed.stat.exists", when)
