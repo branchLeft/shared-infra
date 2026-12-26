@@ -36,6 +36,7 @@ class YamlLibraryTest(unittest.TestCase):
         self.assertTrue(LIBRARY_TASKS.is_file(), "tasks/_library.yml is missing")
         apt = [t["ansible.builtin.apt"] for t in load(LIBRARY_TASKS) if "ansible.builtin.apt" in t]
         self.assertEqual(len(apt), 1, "_library.yml must have exactly one apt task")
+        assert isinstance(apt[0], dict)
         self.assertEqual(apt[0].get("name"), "{{ demo1_build_yaml_package }}")
         self.assertEqual(apt[0].get("state"), "present")
 

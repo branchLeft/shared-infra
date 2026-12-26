@@ -41,6 +41,7 @@ class RunRootTest(unittest.TestCase):
     def test_the_run_root_is_root_only_and_never_followed(self) -> None:
         files = [t["ansible.builtin.file"] for t in load(RUN_TASKS) if "ansible.builtin.file" in t]
         args = files[0]
+        assert isinstance(args, dict)
         self.assertEqual(args.get("path"), "{{ demo1_build_run_root }}")
         self.assertEqual(args.get("state"), "directory")
         self.assertEqual(args.get("owner"), "root")
