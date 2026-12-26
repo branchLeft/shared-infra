@@ -213,6 +213,12 @@ IDENTITY_SWITCH_KEY = "control_plane_identity_enabled"
 # forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
 # type is read here.
 DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
+# The identity step's front-door account list switch. The one value an owner file may hold is
+# 'listed', which turns the list on: the sealed owner address becomes the list. Absent is off, the
+# role's default. ops1 only and optional. The role holds the rest (its argument checks), so only
+# the value is read here.
+CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY = "control_plane_identity_accounts"
+CONTROL_PLANE_IDENTITY_ACCOUNTS_VALUE = "listed"
 _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
         (
@@ -221,6 +227,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             CONTROL_PLANE_BACKUP_TIMER_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
+            CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
             IDENTITY_SWITCH_KEY,
         )
@@ -314,6 +321,7 @@ _BASE_OWNER_KEYS = {
         (
             HEALTH_COLLECTOR_HOSTS_KEY,
             DEMO_LIFECYCLE_BROKER_URL_KEY,
+            CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
             DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
             IDENTITY_HOSTNAMES_KEY,
             IDENTITY_SWITCH_KEY,
@@ -1353,6 +1361,14 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         doc[DEMO_LIFECYCLE_IMAGE_DIGEST_KEY], str
     ):
         problems.append(f"{DEMO_LIFECYCLE_IMAGE_DIGEST_KEY} must be text")
+    # Only the one value: any other, empty included, is refused, so a typo never reads as a list.
+    if CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY in doc and (
+        doc[CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY] != CONTROL_PLANE_IDENTITY_ACCOUNTS_VALUE
+    ):
+        problems.append(
+            f"{CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY} must be "
+            f"'{CONTROL_PLANE_IDENTITY_ACCOUNTS_VALUE}'"
+        )
     problems.extend(_mail_collector_problems(doc))
     problems.extend(_age_identity_problems(doc))
     if IDENTITY_SWITCH_KEY in doc and not isinstance(doc[IDENTITY_SWITCH_KEY], bool):
