@@ -4034,7 +4034,7 @@ STACK_REFS = {
     STACK_NAMES["portal"]: f"ghcr.io/branchleft/portal-apps@{STACK_PIN}",
     STACK_NAMES["console"]: f"registry.example/{TENANT}/portal-apps@{STACK_PIN}",
     STACK_NAMES["provisioning"]: f"ghcr.io/branchleft/portal-apps@{STACK_PIN}",
-    STACK_NAMES["zitadel"]: f"ghcr.io/zitadel/zitadel:v4.23.2@{ZITADEL_DIGEST}",
+    STACK_NAMES["zitadel"]: f"ghcr.io/zitadel/zitadel:v4.19.4@{ZITADEL_DIGEST}",
 }
 
 
@@ -4099,7 +4099,7 @@ class PortalStackTests(unittest.TestCase):
         )
         self.assertEqual(
             got["portal_stack_zitadel_image"],
-            f"ghcr.io/zitadel/zitadel:v4.23.2@{ZITADEL_DIGEST}",
+            f"ghcr.io/zitadel/zitadel:v4.19.4@{ZITADEL_DIGEST}",
         )
 
     def test_a_tenant_registry_reference_is_other_and_its_name_never_prints(self) -> None:
