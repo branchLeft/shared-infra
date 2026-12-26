@@ -646,7 +646,10 @@ An empty string counts as not given.
   `http` address whose host is a private IPv4 address (10/8, 172.16/12 or 192.168/16), with an
   optional port and an optional path of plain characters, and no login, query or fragment. It is
   never `127.0.0.1` and never a name: the worker runs in a container, where a loopback address is the
-  container itself (see "Blocked on"). `demo_lifecycle_owner_email` is one address with a plain
+  container itself (see "Blocked on"). On ops1 it is the trial broker network's gateway,
+  `172.31.250.1`, which only the worker's network reaches (`broker_tunnel_client` README, "The trial
+  broker network"). The worker's unit joins that network as well as `control-plane_default`, and its
+  start fails by name if the network is missing. `demo_lifecycle_owner_email` is one address with a plain
   local part and a dotted host; it is the owner's own address, so it is a **host input** of ops1
   (`host_inputs`, optional, typed once with the seed tool) and never a value in this repository.
   `demo_lifecycle_image_digest` is `sha256:` and 64 lower-case hex digits. The two strings go into an
