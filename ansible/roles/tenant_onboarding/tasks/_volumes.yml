@@ -85,8 +85,16 @@
     tenant_onboarding_hop_uids: ['{{ tenant_onboarding_uid | string }}']
   no_log: true
 
+- name: Read the verdict_hop role's defaults (a sibling role, read by path: include_role cannot find it)
+  ansible.builtin.include_vars:
+    file: '{{ role_path }}/../verdict_hop/defaults/main.yml'
+
+- name: Read the verdict_hop role's vars
+  ansible.builtin.include_vars:
+    file: '{{ role_path }}/../verdict_hop/vars/main.yml'
+
+# import_tasks by path, as in hop.yml: include_role cannot find a sibling role on a host.
 - name: Make the claimed slot's hop directory
-  ansible.builtin.include_role:
-    name: verdict_hop
+  ansible.builtin.import_tasks: '{{ role_path }}/../verdict_hop/tasks/main.yml'
   vars:
     verdict_hop_uids: '{{ tenant_onboarding_hop_uids }}'
