@@ -61,7 +61,9 @@
           - demo1_build_verify_release_tree.files | length == 13
           - demo1_build_verify_release_tree.files | map(attribute='path') | select('search', '__pycache__|[.]pyc') | list | length == 0
         quiet: true
-        fail_msg: "The release holds a file that is not one of the twelve pinned programs, or Python wrote bytecode into it: {{ demo1_build_verify_release_tree.files | map(attribute='path') | list }}"
+        fail_msg: >-
+          The release holds a file that is not one of the twelve pinned programs,
+          or Python wrote bytecode into it: {{ demo1_build_verify_release_tree.files | map(attribute='path') | list }}
 
     # The front door policy the role copies into the release, held to its own pin (defaults/main.yml).
     - name: Look at the front door policy in the release
