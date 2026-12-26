@@ -40,6 +40,8 @@
       - /var/lib/branchleft/demo-candidates
       - /var/lib/branchleft/demo-candidates/edge-upstreams.caddy
       - /var/lib/branchleft/demo-candidates/Caddyfile
+      - /var/lib/branchleft/demo-candidates/front-door.Caddyfile
+      - /etc/branchleft/demo-edge.image.env
       - /var/lib/branchleft-broker
       - /var/lib/branchleft-broker/drain-flags
       - /var/lib/branchleft-broker/drain-flags/0-a.drain
