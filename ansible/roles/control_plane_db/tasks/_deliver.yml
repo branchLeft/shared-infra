@@ -110,6 +110,9 @@
               control_plane_app_image from ansible/owner_vars/ops1.yml,
               so the next gated apply keeps the running image.
 
+    - name: Take the look login's grants away before the principals mode and the migration
+      ansible.builtin.import_tasks: _look_revoke.yml
+
     - name: Migrate on the delivered access rules
       block:
         # The module reads the server and the file and changes neither in check mode. Its failure shows
