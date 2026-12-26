@@ -18,6 +18,13 @@ storage_gateway_region: nbg1
 # 1 GiB at the default. A tenant's ceiling raised above 128 MiB multiplies that by 8, so raising
 # one is a decision that rechecks the disk first.
 storage_gateway_max_concurrent_uploads: 8
+# The picture reader: a second container beside the gateway, that opens pictures and can reach
+# nothing. Off by default. Off means no container, no folder, no unit and no
+# account of the reader's on the host, and the gateway's own check stays off too.
+storage_gateway_picture_reader_enabled: false
+# The gateway's picture check (its STORAGE_GATEWAY_PICTURE_CHECK). It may be on only while the
+# reader is on: a check with no reader to ask refuses every picture, so the plan refuses the pair.
+storage_gateway_picture_check: false
 # The admin listener, which mints and revokes tenant credentials, is served only when its callers'
 # public keys are given (README, "The admin listener"). Both are public Ed25519 keys, base64 of the
 # raw 32 bytes, so they are inputs and not secrets. The admin is on when the controller key is set

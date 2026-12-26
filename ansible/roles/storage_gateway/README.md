@@ -300,6 +300,95 @@ owner's placement of the master secret and the upstream key.
 - A new input that holds a value, not a path, is a secret: give it `no_log`, and keep it out of the
   environment files.
 
+## The picture reader
+
+A second container beside the gateway opens pictures for it and can reach nothing. It is off by
+default, and the switch is `storage_gateway_picture_reader_enabled`. The gateway's own picture
+check, `storage_gateway_picture_check` (the gateway's `STORAGE_GATEWAY_PICTURE_CHECK`), may be on
+only while the reader is on: the plan refuses the pair with a plain sentence, because a check with
+no reader to ask would refuse every picture.
+
+On, the role makes:
+
+- the account `picture-reader` (no login, no home), with its own group. Its uid is not used by the
+  container: the reader's parent runs as root inside it (see below);
+- the folder `/run/picture-reader`, a tmpfs of its own, from the mount unit
+  `run-picture\x2dreader.mount`: 1 MiB, 16 inodes, `noexec,nosuid,nodev`, owner root, group the
+  reader's group, mode 0750. The parent writes it, the gateway (in the group) enters it, and the
+  children (in neither) cannot. The reader empties it at each start, so a leftover socket or a
+  directory where the socket goes cannot stop it. `RequiresMountsFor` makes both the reader and the
+  gateway (with the check on) wait for the mount, not for each other;
+- `picture-reader.service`, a unit that runs the gateway's own image digest with `env -i` and
+  `node dist/reader/main.js`, under a `sh` wrapper that sets `umask 007`, so the socket is
+  group-writable and no one else can use it;
+- the two child numbers `storage_gateway_reader_child_uids` (60201 and 60202, below systemd's DynamicUser range from 61184 up, which no unit of this repository uses). The role reads them
+  with `getent` and refuses to run when either is taken by an account or a group, or when they are
+  not two distinct numbers above zero. No account is made for them.
+
+**Two users inside the reader.** The parent is root inside its container, in the reader's own group
+(`--user 0:<reader gid>`), with `--cap-drop ALL` and three capabilities back: SETUID, SETGID and KILL.
+It makes the socket under `umask 007`, so the socket takes the reader's group at mode 0770, and the
+gateway, which is in that group through `--group-add`, can enter the folder and connect. Each child
+that reads a picture runs as one of the two child numbers, with the same group, and holds no
+capability and no right to the folder. The reader is given the two numbers in
+`PICTURE_READER_CHILD_UIDS`, and it refuses to start when either is 0 or they are equal.
+
+**Restart.** The reader has no start limit (`StartLimitIntervalSec=0`), and `Restart=always` with
+`RestartSec=15`: it comes back every 15 seconds for good, and each picture meanwhile is refused.
+
+The container has `--network none`, a read-only root, `--log-driver none`, `no-new-privileges`, no
+`--env` or `--env-file`, a single read-write mount (its folder), and `--no-healthcheck`. It has no
+secret, and its environment is its own settings alone.
+
+**The reader's log is off** (`--log-driver none`), so an unbounded Docker log cannot fill the disk.
+To see that the reader is ill without a log, read the gateway's counters: `reader_no_answer` counts
+reader requests that got no answer, and `GET /v1/picture-counters` on the admin listener shows it.
+A rise in `reader_no_answer`, or the probe's `branchleft_storage_gateway_picture_reader_up` at 0,
+is the signal.
+
+Off, the role stops and disables the unit and the mount, and removes the unit, the mount unit, the
+folder, the account and the group. An off host has none of them.
+
+**The gateway never waits for the reader.** Its unit names no reader unit in `Requires`, `After`,
+`Wants` or `BindsTo`. With the check on, the gateway gets the folder read-only (`:ro`, enough to
+connect), the reader's group (`--group-add`), an out-of-memory score of -500, and
+`RequiresMountsFor` on the folder, and its environment gets `STORAGE_GATEWAY_LOCAL_ANSWER_SOCKET`
+from `storage_gateway_safety_socket`. The gateway starts and runs without the reader; while the
+reader is away it refuses pictures, which is its own rule.
+
+**The check is refused until its safety socket is named.** The gateway requires the safety
+service's socket with the check on, and the estate names no such path yet: `storage_gateway_safety_socket`
+is empty by default, and the role's second assertion refuses the check while it is empty. Its
+folder is not mounted into the gateway by this role; that is a later change.
+
+**Memory, written down.** One child that reads a picture reached 705 MiB when measured. Two run at
+once: 2 x 705 = 1410 MiB. The reader's own Node process is about 50 MiB (estimated). The parent holds
+the file bodies: two being read and four waiting, 64 MiB each, 384 MiB (the queued files alone are
+256 MiB). The sum is about 1844 MiB, and the reader's limit is 1920 MiB (`--memory`, with swap held to
+the same figure). The gateway's limit is 768 MiB (`storage_gateway_memory_mib`, 256 MiB of judged
+bytes, 32 uploads of 4 MiB, and the program itself), set in its unit whatever the check. The safety
+service is 256 MiB. Together 1920 + 768 + 256 = 2944 of the 4096 MiB host. All of these are
+calculated, not measured, and the gateway's unit is not yet on any host. When the reader reaches its
+limit, the kernel kills a child inside the reader's own limit, and that child's file is refused as
+unreadable. The reader's processes carry an out-of-memory score of 1000 and the gateway's -500, so
+under host-wide pressure the reader gives way first.
+
+**Health.** The probe asks the reader's `GET /healthz` over its socket each minute, and writes
+`branchleft_storage_gateway_picture_reader_up` (1 or 0). The line is written only while the
+reader's socket is named in the probe's environment file, so an off host writes none and raises no
+alert. `StoragePictureReaderDown` fires as a warning after 5 minutes at 0. The alert is generated
+from `hetzner/monitoring/render.ts`; its text in `stack/prometheus/alerts.yml` was synchronised by
+hand, since the generator's dependencies are not installed here, so `npm run render` must confirm
+it.
+
+**Tests.** `tests/unit/test_picture_reader.py` reads the real template and task files. It checks the
+reader's flags and mounts, the memory sum, the gateway unit on and off, the switch's refusal, the
+probe's reader line, and the reader's health over a real unix socket. Sabotage was run on the
+template (`--network host`, red; restored, green) and on the refusal in `tasks/main.yml` (red;
+restored, green). The Molecule converge checks that an off host has no unit, mount unit, folder or
+account. The on path is not run in Molecule: it needs a host with a reader image, which only the
+live read-back can give.
+
 ## Named limits
 
 - **The admin interface is served only when its callers' keys are given.** It is off by default, and

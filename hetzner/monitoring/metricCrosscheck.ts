@@ -272,6 +272,8 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
   branchleft_storage_gateway_outside_reachable:
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_picture_reader_up:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
   // db1's own dump and binlog shipper, written by the two scripts named
   // here to the textfile directory db1's node_exporter reads. The source
   // is branchLeft/ghost-platform's db/provision, not scannable from here.
