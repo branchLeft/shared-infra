@@ -847,6 +847,12 @@ class InputTests(unittest.TestCase):
             ],
         )
         self.assertIn("{{ demo_lifecycle_broker_url }}", text)
+        # The portal admits as many demos as the worker has places (#6128).
+        # ghost-platform portal/data/src/demoStates.ts pins ADMITTED_DEMOS to the same number.
+        portal_admitted_demos = 5
+        slot_lines = [line for line in lines if line.startswith("LIFECYCLE_SLOTS=")]
+        self.assertEqual(len(slot_lines), 1)
+        self.assertEqual(len(slot_lines[0].split("=", 1)[1].split(",")), portal_admitted_demos)
 
     def test_the_two_files_are_written_only_when_all_three_inputs_are_set(self) -> None:
         tasks = _named(_tasks(_text(WORKER_TASKS)))
