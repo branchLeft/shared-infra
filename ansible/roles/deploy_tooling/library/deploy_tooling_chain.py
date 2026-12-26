@@ -18,7 +18,8 @@ from typing import Literal
 try:
     from ansible.module_utils.basic import AnsibleModule
 except ModuleNotFoundError:
-    # Plain Python (the chain watcher imports the checks) builds no module; main() refuses without Ansible.
+    # Plain Python (the chain watcher imports the checks) builds no module; main() refuses without
+    # Ansible.
     AnsibleModule = None
 
 DOCUMENTATION = r"""
@@ -209,7 +210,8 @@ PROGRAM_CONSTANTS = {
 
 
 class PolicyError(Exception):
-    """A reason the chains are not the policy. No message carries a foreign rule's text: plan logs are public."""
+    """A reason the chains are not the policy. No message carries a foreign rule's text: plan logs
+    are public."""
 
 
 class ReconcilerUnreadableError(PolicyError):
@@ -302,7 +304,8 @@ class RuleForbiddenError(PolicyError):
 
 
 class RuleBypassError(PolicyError):
-    """A foreign rule above the policy's last drop could let a packet past. Names only its place and target."""
+    """A foreign rule above the policy's last drop could let a packet past. Names only its place and
+    target."""
 
     def __init__(self, family: Family, chain: str, position: int, target: str, others: int) -> None:
         shown = shown_target(target)
@@ -332,7 +335,8 @@ class ParameterError(PolicyError):
 
 @dataclasses.dataclass(frozen=True)
 class Params:
-    """The module's parameters. ``db_host`` is None when none was given (the program's literal applies)."""
+    """The module's parameters. ``db_host`` is None when none was given (the program's literal
+    applies)."""
 
     reconciler_path: Path
     variant: Variant
@@ -367,7 +371,8 @@ class Literals:
 
 @dataclasses.dataclass(frozen=True)
 class Rule:
-    """One rule as ``iptables -S`` prints it. An unknown option goes in ``extra``: never owned, and counted as a match."""
+    """One rule as ``iptables -S`` prints it. An unknown option goes in ``extra``: never owned, and
+    counted as a match."""
 
     target: str = ""
     goto: bool = False
@@ -438,7 +443,8 @@ class Result:
 
 @dataclasses.dataclass(frozen=True)
 class ForeignRow:
-    """One rule the policy did not put in a chain: its place, target name and verdict. Nothing else is kept."""
+    """One rule the policy did not put in a chain: its place, target name and verdict. Nothing else
+    is kept."""
 
     position: int
     target: str
@@ -563,7 +569,8 @@ def normalise_address(value: str) -> str:
 
 
 def read_literals(text: str) -> Literals:
-    """Read the policy's module-level string constants (``PROGRAM_CONSTANTS``); names inside functions are ignored.
+    """Read the policy's module-level string constants (``PROGRAM_CONSTANTS``); names inside
+    functions are ignored.
 
     Raises:
         LiteralUnreadableError: not valid Python.
@@ -595,7 +602,11 @@ def read_literals(text: str) -> Literals:
 
 
 def _checked_literals(values: Mapping[str, str]) -> Literals:
-    """Return the literals once each has the right shape. Raises LiteralInvalidError otherwise."""
+    """Return the literals once each has the right shape.
+
+    Raises:
+        LiteralInvalidError: when a value is not an address, a port or a bridge name.
+    """
     for name in (
         "SUBNET",
         "GATEWAY_PRIVATE_IP",
@@ -629,7 +640,8 @@ def _checked_literals(values: Mapping[str, str]) -> Literals:
 
 
 def _mail_range_usable(value: str, subnet: str) -> bool:
-    """Whether the mail range is a network written as itself, not /0, clear of the subnet: the program's own rule."""
+    """Whether the mail range is a network written as itself, not /0, clear of the subnet: the
+    program's own rule."""
     try:
         network = ipaddress.IPv4Network(value)
         estate = ipaddress.IPv4Network(subnet)
@@ -651,7 +663,8 @@ def _plausible(name: str, value: str) -> bool:
 
 
 def parse_rule(line: str) -> tuple[str, Rule]:
-    """Parse one ``-A`` line into its chain and rule. Unreadable lines and unknown options land in ``extra``: foreign."""
+    """Parse one ``-A`` line into its chain and rule. Unreadable lines and unknown options land in
+    ``extra``: foreign."""
     try:
         words = shlex.split(line)
     except ValueError:
@@ -861,7 +874,15 @@ def policies(literals: Literals, variant: Variant) -> tuple[ChainPolicy, ...]:
 def check_chain(
     policy: ChainPolicy, table: Table, variant: str, allowed_chains: frozenset[str]
 ) -> Result:
-    """Check one chain against its policy. Raises the matching PolicyError subclass on any mismatch."""
+    """Check one chain against its policy.
+
+    Raises:
+        ChainAbsentError: when a chain that must exist does not.
+        RuleMissingError: when an owned rule is not in the chain.
+        RuleMisplacedError: when an owned rule is in the chain, out of order.
+        RuleForbiddenError: when the chain carries a rule this variant must not.
+        RuleBypassError: when a foreign rule above the last drop could let a packet past it.
+    """
     if policy.chain not in table.chains:
         if policy.only_if_present:
             return Result(0, 0)
@@ -894,7 +915,8 @@ def check_chain(
 
 
 def _match_owned(policy: ChainPolicy, observed: Sequence[Rule]) -> dict[int, int]:
-    """For each owned rule found in order, its position in the chain. Out-of-order rules are left out."""
+    """For each owned rule found in order, its position in the chain. Out-of-order rules are left
+    out."""
     matched: dict[int, int] = {}
     for index, rule in enumerate(observed):
         wanted = len(matched)
@@ -918,7 +940,8 @@ def _last_drop(policy: ChainPolicy, matched: Mapping[int, int]) -> int:
 def _bypasses(
     rule: Rule, index: int, owned_positions: set[int], allowed_chains: frozenset[str]
 ) -> bool:
-    """Whether a rule above the last drop could let a packet past. The one decision, shared by check and summary."""
+    """Whether a rule above the last drop could let a packet past. The one decision, shared by check
+    and summary."""
     return index not in owned_positions and not _cannot_bypass(rule, allowed_chains)
 
 
@@ -967,14 +990,20 @@ def _displaced(policy: ChainPolicy, observed: Sequence[Rule], fallback: str) -> 
 
 
 def _cannot_bypass(rule: Rule, allowed_chains: frozenset[str]) -> bool:
-    """Whether a foreign rule cannot let a packet past: a drop or reject with a match, or a jump to an allow-listed chain."""
+    """Whether a foreign rule cannot let a packet past: a drop or reject with a match, or a jump to
+    an allow-listed chain."""
     if rule.target in DROPPING_TARGETS and rule.has_match:
         return True
     return rule.target in allowed_chains and not rule.goto and not rule.extra
 
 
 def check_all(params: Params, runner: Runner) -> Result:
-    """Read the program's literals, list both tables, check every chain. Raises PolicyError subclasses on failure."""
+    """Read the program's literals, list both tables, check every chain.
+
+    Raises:
+        PolicyError: a subclass of it, on any failure.
+        ReconcilerUnreadableError: when the reconciler's file cannot be read.
+    """
     try:
         text = params.reconciler_path.read_text(encoding="utf-8")
     except OSError as error:
@@ -1002,7 +1031,8 @@ def check_all(params: Params, runner: Runner) -> Result:
 def summarise(params: SummaryParams, runner: Runner) -> Summary:
     """Report what the read-back would refuse. Reads only.
 
-    An unlistable family is reported as unreadable (with its exit status), not failed, so a plan still shows the rest.
+    An unlistable family is reported as unreadable (with its exit status), not failed, so a plan
+    still shows the rest.
 
     Raises:
         PolicyError: when the policy's text is not usable.
@@ -1068,7 +1098,8 @@ def _verdict(
 ) -> Verdict:
     """The verdict on one rule the policy did not put there.
 
-    With no policy drop yet, a rule that could bypass is at-risk: a tool could put it above the policy.
+    With no policy drop yet, a rule that could bypass is at-risk: a tool could put it above the
+    policy.
     """
     rule = observed[index]
     bypasses = _bypasses(rule, index, owned_positions, allowed_chains)
@@ -1097,7 +1128,11 @@ def _summarise_forward(family: Family, table: Table | int) -> ForwardSummary:
 
 
 def _list_table(family: Family, runner: Runner) -> Table:
-    """List one family's filter table. Raises ListingError on a non-zero exit."""
+    """List one family's filter table.
+
+    Raises:
+        ListingError: on a non-zero exit.
+    """
     listing = runner(family)
     if listing.status != 0:
         detail = listing.stderr.strip().splitlines()[:1]
@@ -1106,7 +1141,11 @@ def _list_table(family: Family, runner: Runner) -> Table:
 
 
 def params_from_mapping(values: Mapping[str, object]) -> Params:
-    """Build the typed parameters from the validated values. Raises ParameterError on a bad shape."""
+    """Build the typed parameters from the validated values.
+
+    Raises:
+        ParameterError: on a bad shape.
+    """
     path = values["reconciler_path"]
     if not isinstance(path, str):
         raise ParameterError("reconciler_path", str(path))
@@ -1119,7 +1158,11 @@ def params_from_mapping(values: Mapping[str, object]) -> Params:
 
 
 def summary_params_from_mapping(values: Mapping[str, object]) -> SummaryParams:
-    """Build the typed parameters of mode summary. Raises ParameterError on a bad shape."""
+    """Build the typed parameters of mode summary.
+
+    Raises:
+        ParameterError: on a bad shape.
+    """
     text = values["reconciler_text"]
     if not isinstance(text, str):
         raise ParameterError("reconciler_text", type(text).__name__)
@@ -1164,7 +1207,11 @@ def _with_db_host(literals: Literals, db_host: str | None) -> Literals:
 
 
 def _variant_from(values: Mapping[str, object]) -> Variant:
-    """The variant named. Raises ParameterError unless it is one of the two."""
+    """The variant named.
+
+    Raises:
+        ParameterError: unless it is one of the two.
+    """
     given = values["variant"]
     if given == "standard":
         return "standard"
@@ -1174,7 +1221,11 @@ def _variant_from(values: Mapping[str, object]) -> Variant:
 
 
 def _allowlist_from(allowlist: object) -> frozenset[str]:
-    """The foreign-chain allowlist as a set of names. Raises ParameterError on a non-chain name."""
+    """The foreign-chain allowlist as a set of names.
+
+    Raises:
+        ParameterError: on a non-chain name.
+    """
     if not isinstance(allowlist, list):
         raise ParameterError("foreign_chain_allowlist", str(allowlist))
     names = [str(name) for name in allowlist]
@@ -1185,7 +1236,8 @@ def _allowlist_from(allowlist: object) -> frozenset[str]:
 
 
 def summary_result(summary: Summary) -> dict[str, object]:
-    """What mode summary returns: counts, positions, names, lines. Never the listing's text, so no task can print it."""
+    """What mode summary returns: counts, positions, names, lines. Never the listing's text, so no
+    task can print it."""
     return {
         "msg": "the firewall chains were summarised; nothing was changed",
         "summary_lines": summary.lines(),
@@ -1198,7 +1250,8 @@ def summary_result(summary: Summary) -> dict[str, object]:
 
 
 def run(values: Mapping[str, object], runner: Runner) -> dict[str, object]:
-    """Do what the mode asks and return the result. Raises PolicyError if the chains or policy fail."""
+    """Do what the mode asks and return the result. Raises PolicyError if the chains or policy
+    fail."""
     if values.get("mode", "check") == "summary":
         return summary_result(summarise(summary_params_from_mapping(values), runner))
     found = check_all(params_from_mapping(values), runner)
@@ -1210,7 +1263,11 @@ def run(values: Mapping[str, object], runner: Runner) -> dict[str, object]:
 
 
 def main() -> None:
-    """Run as an Ansible module. Exits if Ansible cannot be imported."""
+    """Run as an Ansible module.
+
+    Raises:
+        SystemExit: when Ansible cannot be imported.
+    """
     if AnsibleModule is None:
         message = "deploy_tooling_chain runs as an Ansible module, and Ansible is not importable"
         raise SystemExit(message)

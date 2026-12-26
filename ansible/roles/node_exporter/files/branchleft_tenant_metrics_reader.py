@@ -351,7 +351,8 @@ def render_tenant(slug: str, samples: list[Sample]) -> str:
     """Return the file the exporter reads for one tenant: a marker, then its kept samples."""
     lines = [MARKER]
     for sample in samples:
-        # Rebuilt from parsed values, never copied as text: name, tenant and own labels in fixed order.
+        # Rebuilt from parsed values, never copied as text: name, tenant and own labels in fixed
+        # order.
         values = dict(sample.labels)
         ordered = [(TENANT_LABEL, slug)]
         ordered.extend((label, values[label]) for label in SERIES_LABELS[sample.name])
@@ -460,8 +461,7 @@ def run(volumes_root: Path, output: Path, now: float) -> tuple[int, list[str]]:
 
 
 def export_site(root_fd: int, volume: str, slug: str, output: Path, notes: list[str]) -> str:
-    """Export one site; return its state. Any error ends this site only.
-    """
+    """Export one site; return its state. Any error ends this site only."""
     if slug in RESERVED_SLUGS:
         notes.append(f"{slug}: refused (the slug is reserved)")
         return "refused"

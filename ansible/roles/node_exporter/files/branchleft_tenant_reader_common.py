@@ -1,6 +1,7 @@
 """File handling shared by the tenant readers, installed in /usr/local/sbin.
 
-Reads never follow a link or block on a FIFO. A file is removed only when its first line is the writing reader's own marker.
+Reads never follow a link or block on a FIFO. A file is removed only when its first line is the
+writing reader's own marker.
 """
 
 from __future__ import annotations

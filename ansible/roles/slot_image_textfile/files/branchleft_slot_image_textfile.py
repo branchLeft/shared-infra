@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """Write each tenant stack's pinned image digest as a node_exporter textfile gauge.
 
-Reads each CONFIG_DIR/<stack>.image.env into one atomically replaced .prom file, one series per stack:
+Reads each CONFIG_DIR/<stack>.image.env into one atomically replaced .prom file, one series per
+stack:
 
     branchleft_slot_image_info{stack="<stack>",digest="sha256:<hex>"} 1
 

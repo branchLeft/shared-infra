@@ -2,7 +2,8 @@
 """Install the pinned, hash-locked Ansible environment, for both callers.
 
 Refuses a lock whose SHA-256 is not the one given, or with any unhashed requirement.
-Wheels only: a requirement with no wheel is never built. See ansible/roles/ansible_runtime/README.md."""
+Wheels only: a requirement with no wheel is never built. See
+ansible/roles/ansible_runtime/README.md."""
 
 import argparse
 import codecs
@@ -43,7 +44,8 @@ HASH_OPTION: Final = re.compile(r"--hash=sha256:[0-9a-f]{64}")
 # pip's COMMENT_RE (req_file.py): a comment-only line, white space before the "#" allowed.
 COMMENT_LINE: Final = re.compile(r"(^|\s+)#.*$")
 # pip picks a file's encoding from a byte-order mark or a "coding:" declaration in the first
-# two lines (_decode_req_file), else UTF-8. This program reads UTF-8 only, so such a lock is refused.
+# two lines (_decode_req_file), else UTF-8. This program reads UTF-8 only, so such a lock is
+# refused.
 BYTE_ORDER_MARKS: Final = (
     codecs.BOM_UTF8,
     codecs.BOM_UTF16_LE,
@@ -163,7 +165,8 @@ def fingerprint(lock: bytes) -> str:
 
 def logical_lines(text: str) -> list[tuple[int, str]]:
     """Return requirement lines joined as pip's join_lines joins them, with start lines.
-    Stricter than pip: a "#" left by a trailing comment is kept and refused, so this fails closed."""
+    Stricter than pip: a "#" left by a trailing comment is kept and refused, so this fails
+    closed."""
     lines: list[tuple[int, str]] = []
     pending: str | None = None
     start = 0
