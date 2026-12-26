@@ -87,7 +87,7 @@ demo1_build_tunnel_ops1_public_key: ''
 # the carry, and the role holds no registry address, because this host reaches none. The digest
 # is the identity; it is the digest of the published image the owner carries.
 # Empty, the production candidate is not staged, and the plan and apply say so.
-demo1_build_caddy_image: 'demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d'
+demo1_build_caddy_image: 'branchleft/demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d'
 
 # The drain sidecar's image, as the manifest digest the signed push delivers, pinned
 # to the build the owner attested: drain-sidecar-image.yml, run 43410699699.
