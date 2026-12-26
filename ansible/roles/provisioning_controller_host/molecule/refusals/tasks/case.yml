@@ -55,8 +55,8 @@
             provisioning_controller_host_edget_host_key: "{{ scenario_case_vars.provisioning_controller_host_edget_host_key | default('') }}"
             provisioning_controller_host_app_t1_host_key: "{{ scenario_case_vars.provisioning_controller_host_app_t1_host_key | default('') }}"
             provisioning_controller_host_db_t1_host_key: "{{ scenario_case_vars.provisioning_controller_host_db_t1_host_key | default('') }}"
-            provisioning_controller_host_rollout_enabled: "{{ scenario_case_vars.provisioning_controller_host_rollout_enabled | default(false) }}"
-            provisioning_controller_host_rollout_sites: "{{ scenario_case_vars.provisioning_controller_host_rollout_sites | default([]) }}"
+            provisioning_controller_host_rollout_enabled: '{{ scenario_case_vars.provisioning_controller_host_rollout_enabled | default(false) }}'
+            provisioning_controller_host_rollout_sites: '{{ scenario_case_vars.provisioning_controller_host_rollout_sites | default([]) }}'
             provisioning_controller_host_release_record_endpoint: "{{ scenario_case_vars.provisioning_controller_host_release_record_endpoint | default('') }}"
             provisioning_controller_host_release_record_bucket: "{{ scenario_case_vars.provisioning_controller_host_release_record_bucket | default('') }}"
             provisioning_controller_host_release_record_region: "{{ scenario_case_vars.provisioning_controller_host_release_record_region | default('') }}"
