@@ -1,0 +1,324 @@
+{
+  "about": "Recorded by the real program with fake age, docker and runner programs; regenerate with BRANCHLEFT_REGENERATE_TRANSCRIPT=1.",
+  "scenarios": {
+    "nothing_to_reset": [
+      {
+        "argv": "import-status example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": null,
+        "stdout": "state=none\n",
+        "step": "status with no record"
+      },
+      {
+        "argv": "import-publishing example-tenant",
+        "exit": 1,
+        "stderr": "refused: record-missing\n",
+        "stdin": "{\"approval_id\": \"approval-1\", \"promotion\": \"promo-1\"}",
+        "stdout": "",
+        "step": "publish with no record"
+      },
+      {
+        "argv": "import-reset example-tenant",
+        "exit": 1,
+        "stderr": "refused: record-missing\n",
+        "stdin": "{\"approval_id\": \"approval-2\", \"approved_at\": \"2026-12-23T03:26:40+00:00\", \"promotion\": \"promo-1\"}",
+        "stdout": "",
+        "step": "reset with no record"
+      },
+      {
+        "argv": "await-import example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"promotion\": \"promo-1\"}",
+        "stdout": "state=awaiting promotion=promo-1\n",
+        "step": "await"
+      },
+      {
+        "argv": "import-status example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": null,
+        "stdout": "state=awaiting promotion=promo-1\n",
+        "step": "status awaiting"
+      },
+      {
+        "argv": "import-reset example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"approval_id\": \"approval-2\", \"approved_at\": \"2026-12-23T03:26:40+00:00\", \"promotion\": \"promo-1\"}",
+        "stdout": "import-reset promotion=promo-1 state=none\n",
+        "step": "reset awaiting"
+      },
+      {
+        "argv": "import-publishing example-tenant",
+        "exit": 1,
+        "stderr": "refused: nothing-passed\n",
+        "stdin": "{\"approval_id\": \"approval-1\", \"promotion\": \"promo-1\"}",
+        "stdout": "",
+        "step": "publish before any pass"
+      },
+      {
+        "argv": "import-publishing example-tenant",
+        "exit": 1,
+        "stderr": "refused: bad-payload\n",
+        "stdin": "{\"promotion\": \"promo-1\"}",
+        "stdout": "",
+        "step": "publish bad payload"
+      }
+    ],
+    "publish": [
+      {
+        "argv": "await-import example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"promotion\": \"promo-1\"}",
+        "stdout": "state=awaiting promotion=promo-1\n",
+        "step": "await"
+      },
+      {
+        "argv": "import-key example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"approved_at\": \"2026-12-23T03:26:40+00:00\", \"attempt\": \"attempt-1\", \"promotion\": \"promo-1\"}",
+        "stdout": "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n",
+        "step": "key"
+      },
+      {
+        "argv": "import-key example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"approved_at\": \"2026-12-23T03:26:40+00:00\", \"attempt\": \"attempt-1\", \"promotion\": \"promo-1\"}",
+        "stdout": "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n",
+        "step": "key repeat"
+      },
+      {
+        "argv": "import-key example-tenant",
+        "exit": 1,
+        "stderr": "refused: payload-keys\n",
+        "stdin": "{\"attempt\": \"attempt-1\", \"promotion\": \"promo-1\", \"published\": false}",
+        "stdout": "",
+        "step": "key bad field"
+      },
+      {
+        "argv": "import-key example-tenant",
+        "exit": 1,
+        "stderr": "refused: bad-payload\n",
+        "stdin": "{\"approved_at\": \"soon\", \"attempt\": \"attempt-2\", \"promotion\": \"promo-1\"}",
+        "stdout": "",
+        "step": "key bad time"
+      },
+      {
+        "argv": "import example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"promotion\": \"promo-1\", \"attempt\": \"attempt-1\", \"colour\": \"a\", \"demo_origin\": \"https://demo.example.invalid\", \"sha256\": \"d0ae0911dbb078cc071d1c56d99c41f3bc5beac22637cbc664fcddedcab7088e\", \"length\": 93}\nAGE:age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq:TAR-PLAINTEXT-EXAMPLE-7f3a",
+        "stdout": "counts posts=2 pages=2 members=2\nuploads 1\n",
+        "step": "import"
+      },
+      {
+        "argv": "import-status example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": null,
+        "stdout": "state=passed promotion=promo-1\n",
+        "step": "status passed"
+      },
+      {
+        "argv": "import example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"promotion\": \"promo-1\", \"attempt\": \"attempt-1\", \"colour\": \"a\", \"demo_origin\": \"https://demo.example.invalid\", \"sha256\": \"d0ae0911dbb078cc071d1c56d99c41f3bc5beac22637cbc664fcddedcab7088e\", \"length\": 93}\nAGE:age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq:TAR-PLAINTEXT-EXAMPLE-7f3a",
+        "stdout": "counts posts=2 pages=2 members=2\nuploads 1\n",
+        "step": "import repeat"
+      },
+      {
+        "argv": "import-publishing example-tenant",
+        "exit": 1,
+        "stderr": "refused: other-request\n",
+        "stdin": "{\"approval_id\": \"approval-2\", \"promotion\": \"promo-9\"}",
+        "stdout": "",
+        "step": "publish other request"
+      },
+      {
+        "argv": "import-publishing example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"approval_id\": \"approval-2\", \"promotion\": \"promo-1\"}",
+        "stdout": "import-publishing promotion=promo-1 state=publishing\n",
+        "step": "publish"
+      },
+      {
+        "argv": "import-publishing example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"approval_id\": \"approval-2\", \"promotion\": \"promo-1\"}",
+        "stdout": "import-publishing promotion=promo-1 state=publishing\n",
+        "step": "publish repeat"
+      },
+      {
+        "argv": "import-status example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": null,
+        "stdout": "state=publishing promotion=promo-1\n",
+        "step": "status publishing"
+      },
+      {
+        "argv": "import example-tenant",
+        "exit": 1,
+        "stderr": "refused: publishing\n",
+        "stdin": "{\"promotion\": \"promo-1\", \"attempt\": \"attempt-1\", \"colour\": \"a\", \"demo_origin\": \"https://demo.example.invalid\", \"sha256\": \"d0ae0911dbb078cc071d1c56d99c41f3bc5beac22637cbc664fcddedcab7088e\", \"length\": 93}\nAGE:age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq:TAR-PLAINTEXT-EXAMPLE-7f3a",
+        "stdout": "",
+        "step": "import while publishing"
+      },
+      {
+        "argv": "import-reset example-tenant",
+        "exit": 1,
+        "stderr": "refused: publishing\n",
+        "stdin": "{\"approval_id\": \"approval-2\", \"approved_at\": \"2026-12-23T03:26:40+00:00\", \"promotion\": \"promo-1\"}",
+        "stdout": "",
+        "step": "reset while publishing"
+      },
+      {
+        "argv": "import-key example-tenant",
+        "exit": 1,
+        "stderr": "refused: record-passed\n",
+        "stdin": "{\"attempt\": \"attempt-2\", \"promotion\": \"promo-1\"}",
+        "stdout": "",
+        "step": "key while publishing"
+      }
+    ],
+    "reset": [
+      {
+        "argv": "await-import example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"promotion\": \"promo-1\"}",
+        "stdout": "state=awaiting promotion=promo-1\n",
+        "step": "await"
+      },
+      {
+        "argv": "import-key example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"approved_at\": \"2026-12-21T22:26:40+00:00\", \"attempt\": \"attempt-1\", \"promotion\": \"promo-1\"}",
+        "stdout": "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\n",
+        "step": "key"
+      },
+      {
+        "argv": "import example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"promotion\": \"promo-1\", \"attempt\": \"attempt-1\", \"colour\": \"a\", \"demo_origin\": \"https://demo.example.invalid\", \"sha256\": \"d0ae0911dbb078cc071d1c56d99c41f3bc5beac22637cbc664fcddedcab7088e\", \"length\": 93}\nAGE:age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq:TAR-PLAINTEXT-EXAMPLE-7f3a",
+        "stdout": "counts posts=2 pages=2 members=2\nuploads 1\n",
+        "step": "import"
+      },
+      {
+        "setup": "the site answers public"
+      },
+      {
+        "argv": "import-reset example-tenant",
+        "exit": 1,
+        "stderr": "refused: site-public\n",
+        "stdin": "{\"approval_id\": \"approval-2\", \"approved_at\": \"2026-12-23T03:26:40+00:00\", \"promotion\": \"promo-1\"}",
+        "stdout": "",
+        "step": "reset public site"
+      },
+      {
+        "setup": "the site cannot say whether it is private"
+      },
+      {
+        "argv": "import-reset example-tenant",
+        "exit": 1,
+        "stderr": "refused: site-unreadable\n",
+        "stdin": "{\"approval_id\": \"approval-2\", \"approved_at\": \"2026-12-23T03:26:40+00:00\", \"promotion\": \"promo-1\"}",
+        "stdout": "",
+        "step": "reset unreadable site"
+      },
+      {
+        "setup": "the site reports counts that differ from the import"
+      },
+      {
+        "argv": "import-reset example-tenant",
+        "exit": 1,
+        "stderr": "refused: site-used\n",
+        "stdin": "{\"approval_id\": \"approval-2\", \"approved_at\": \"2026-12-23T03:26:40+00:00\", \"promotion\": \"promo-1\"}",
+        "stdout": "",
+        "step": "reset used site"
+      },
+      {
+        "argv": "import-reset example-tenant",
+        "exit": 1,
+        "stderr": "refused: approval-not-later\n",
+        "stdin": "{\"approval_id\": \"approval-2\", \"approved_at\": \"2026-12-21T22:26:40+00:00\", \"promotion\": \"promo-1\"}",
+        "stdout": "",
+        "step": "reset approval not later"
+      },
+      {
+        "argv": "import-reset example-tenant",
+        "exit": 1,
+        "stderr": "refused: approval-expired\n",
+        "stdin": "{\"approval_id\": \"approval-2\", \"approved_at\": \"2026-12-22T03:26:40+00:00\", \"promotion\": \"promo-1\"}",
+        "stdout": "",
+        "step": "reset approval expired"
+      },
+      {
+        "argv": "import-reset example-tenant",
+        "exit": 1,
+        "stderr": "refused: bad-payload\n",
+        "stdin": "{\"approval_id\": \"approval-2\", \"approved_at\": \"2026-12-23T03:26:40+00:00\", \"promotion\": \"promo-1\", \"published\": false}",
+        "stdout": "",
+        "step": "reset bad field"
+      },
+      {
+        "argv": "import-reset example-tenant",
+        "exit": 1,
+        "stderr": "refused: other-request\n",
+        "stdin": "{\"approval_id\": \"approval-2\", \"approved_at\": \"2026-12-23T03:26:40+00:00\", \"promotion\": \"promo-9\"}",
+        "stdout": "",
+        "step": "reset other request"
+      },
+      {
+        "argv": "import-reset example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"approval_id\": \"approval-2\", \"approved_at\": \"2026-12-23T03:26:40+00:00\", \"promotion\": \"promo-1\"}",
+        "stdout": "import-reset promotion=promo-1 state=awaiting\n",
+        "step": "reset"
+      },
+      {
+        "argv": "import-reset example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"approval_id\": \"approval-2\", \"approved_at\": \"2026-12-23T03:26:40+00:00\", \"promotion\": \"promo-1\"}",
+        "stdout": "import-reset promotion=promo-1 state=none\n",
+        "step": "reset again"
+      },
+      {
+        "argv": "import-key example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": "{\"approved_at\": \"2026-12-23T03:26:40+00:00\", \"attempt\": \"attempt-2\", \"promotion\": \"promo-1\"}",
+        "stdout": "age1pppppppppppppppppppppppppppppppppppppppppppppppppppppppppp\n",
+        "step": "key for the next attempt"
+      },
+      {
+        "argv": "import example-tenant",
+        "exit": 1,
+        "stderr": "refused: key-missing\n",
+        "stdin": "{\"promotion\": \"promo-1\", \"attempt\": \"attempt-1\", \"colour\": \"a\", \"demo_origin\": \"https://demo.example.invalid\", \"sha256\": \"d0ae0911dbb078cc071d1c56d99c41f3bc5beac22637cbc664fcddedcab7088e\", \"length\": 93}\nAGE:age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq:TAR-PLAINTEXT-EXAMPLE-7f3a",
+        "stdout": "",
+        "step": "import of the old attempt"
+      },
+      {
+        "argv": "import-status example-tenant",
+        "exit": 0,
+        "stderr": "",
+        "stdin": null,
+        "stdout": "state=awaiting promotion=promo-1\n",
+        "step": "status after reset"
+      }
+    ]
+  }
+}
