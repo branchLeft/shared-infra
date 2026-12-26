@@ -424,12 +424,26 @@ class ParseTests(unittest.TestCase):
         self.assertEqual([], [(r.entry, r.why.value) for r in parsed.refusals])
         self.assertGreater(len(parsed.facts), 0)
 
-    def test_every_declared_playbook_exists_and_is_never_the_mail_host(self) -> None:
+    def test_every_declared_playbook_exists_and_the_mail_host_holds_exactly_one_fact(self) -> None:
+        """The mail host may carry one look fact: the public half of its DKIM key, and no other."""
         path = ANSIBLE / "tools" / "look" / "facts.json"
         for fact in trigger.parse_look(path.read_text(encoding="utf-8")).facts:
             with self.subTest(name=fact.name):
                 self.assertTrue((ANSIBLE.parent / fact.playbook).is_file(), fact.playbook)
-                self.assertNotIn("mx1", fact.playbook)
+        declared = json.loads(path.read_text(encoding="utf-8"))["facts"]
+        mail = [entry for entry in declared if entry["playbook"] == "ansible/playbooks/mx1.yml"]
+        self.assertEqual(
+            [
+                {
+                    "issue": 6003,
+                    "name": "mx1-sites-dkim",
+                    "playbook": "ansible/playbooks/mx1.yml",
+                    "kind": "ssh_public_key",
+                    "path": "/etc/branchleft/mail-sending/sites-dkim.pub",
+                }
+            ],
+            mail,
+        )
 
     def test_the_seeding_tool_is_looked_at_where_the_bootstrap_installs_it(self) -> None:
         """appt1 and dbt1 each show the digest of the one file their bootstrap installs.
@@ -1490,8 +1504,8 @@ class SshPublicKeyTests(unittest.TestCase):
                 self.assertEqual("/etc/ssh/ssh_host_ed25519_key.pub", declared[0].path)
         keyed = [f for f in facts if f.kind is trigger.LookKind.SSH_PUBLIC_KEY]
         # The eight host keys, the provisioning controller's key, ops1's broker tunnel key, ops1's
-        # key for a tunnel to a private host, and the spool path key of demo1.
-        self.assertEqual(len(hosts) + 4, len(keyed))
+        # key for a tunnel to a private host, the spool path key of demo1, and the mail host's DKIM key.
+        self.assertEqual(len(hosts) + 5, len(keyed))
 
 
 UPTIME_FACT = {
