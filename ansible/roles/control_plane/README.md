@@ -149,6 +149,103 @@ its kept copy stays in `postgres/` (the server reads only `pg_hba.conf`, so it d
 and the delivered file stays on disk. The next run copies again; if the file is by then the
 same, no new copy is made and the reload decides, as it did before the block.
 
+### A sign-in service version change: a database copy first
+
+When the pin of the `zitadel` service in `compose.yml` changes on a host where the stack is
+deployed, the role takes a copy of the databases and proves it before it delivers any stack file.
+The step is `tasks/_version_copy.yml`, included just before "Deliver the stack's compose files".
+
+- **When.** Only where the stack is deployed (its portal container exists), a sign-in container
+  exists, and the digest that container was created from differs from the digest the compose file
+  about to be delivered pins. Only digests are compared, as the portal's drift check does. A running
+  image with no digest, or a pin that cannot be read, counts as different. The digests agree: nothing
+  runs and nothing is reported as changed, so a second apply of one commit changes nothing. A new host
+  has no stack to copy and is never refused for it.
+- **In a plan.** No copy runs. One line says that a copy will be taken and proven before the sign-in
+  service moves from one digest to the other.
+- **How.** The role starts `branchleft-control-plane-backup.service` once, the nightly unit, and waits
+  for it. That runs the program's `run`: take both databases under the deploy lock, prove the copy by
+  restoring it into a throwaway server, seal it, ship it, and prune. The unit's umask, its two-hour
+  limit and its failure hook all apply, so a failed copy raises the same alert as a failed night. The
+  program's output goes to the unit's journal, not the job log; the job log shows the unit's exit
+  status, the digests and the stamp.
+- **Accepted only with a proof.** The apply goes on only when the unit exits 0 and a `<stamp>.proven`
+  mark, written by this run's restore, is newer than the moment this task began (the host's clock). A
+  unit that reports success with no new proof stops the apply.
+- **Where it goes.** On the host, `/var/backups/branchleft/control-plane/<stamp>/` with its proof mark
+  beside it (`<stamp>.proven`), root only. The encrypted copy goes to backup copy 1 at
+  `state/ops1-control-plane/generations/<stamp>/`.
+- **How long it is kept.** On the host, the newest seven proven copies, which is about seven nights.
+  The encrypted copy at backup copy 1 expires after 10 days under the bucket's lifecycle.
+- **When it fails.** The apply stops before anything is delivered, and says so. `control_plane[version-copy-missing]`
+  is a deployed host without the backup unit or its program (apply `control_plane_backup` to that host
+  first). `control_plane[version-copy-failed]` names the unit's exit status. `control_plane[version-copy-unproven]`
+  is a success with no new proof. In each case the stack still runs the version it ran.
+- **Why the stop is the unit's, and when a nightly run is already going.** A start of a oneshot unit
+  either waits for the run in progress or returns at once; the proof check decides which happened. A
+  proof finished after this task began still holds the database as the running version left it,
+  because nothing below has changed the stack yet.
+
+**The lock.** The program takes `/etc/branchleft/control-plane.deploy.lock` without waiting. Nothing in
+an apply holds that lock when the copy starts: the pull trigger takes its own host lock, not this one, and
+the deploy wrapper takes it only inside its own run, which comes later. A deploy already running (or a
+nightly take in progress) makes the copy refuse at once, and the apply stops there.
+
+**The time limit.** The pull trigger stops a playbook run after `pull_trigger_timeout_seconds` (3600 by
+default). The unit allows two hours. A copy that runs past an hour is cut by the apply's limit, and the
+apply stops with nothing delivered. How long a copy takes on `ops1` is not measured.
+
+**A held start, and the switch.** Once the wrapper has started the new version, a start that did not go
+through is handled by `tasks/_version_undo.yml`, included first in the delivery block's rescue. The rescue
+used to put the previous compose files back and start the unit on them at once. That starts the previous
+version on a database the new version may already have changed. The previous version is started that way only
+for a version change ghost-platform's rehearsal (pull request 1689) has run, and in which the previous version
+ran correctly on the changed database. The rehearsal has shown this for the change from 4.19.4 to 4.23.2, after 4.23.2 had started and finished its
+changes. It did not stop 4.23.2 part of the way through them, so the run's last message says the database may have
+been changed, and names the copy and the restore.
+For any other change, when the new version's start may have reached the database, the role stops the sign-in
+container by name, leaves it down, keeps the database up, and ends the run red with
+`control_plane[version-start-failed]`. The sign-in container is stopped with `docker stop` because the
+compose unit has no `ExecStop`, so `systemctl stop` would stop nothing. The switch that changes this is
+`control_plane_previous_version_proven_on_changed_database` in `vars/main.yml`. It is true only while the
+compose file pins the digest in `control_plane_rehearsed_sign_in_digest`, so a later pin turns it off without an
+edit. Change that digest only after the rehearsal has said yes for the new version.
+
+Three states are told apart from the containers that exist after the start. **Started:** a sign-in container
+whose start time is at or after the copy began. **Never started:** no such container, or none started since,
+which is the case when the image could not be pulled; the database was not touched and the present undo runs.
+**Unknown:** a listing or an inspection that failed, or a container with no row; held, as a start that may
+have started. A container created by an earlier run and no longer present is not seen (named limit below).
+
+**The deploy wrapper's own rollback cannot start the previous sign-in version.** `deploy()` in
+`hetzner/provision/branchleft_deploy.py` puts back the portal's image pin and restarts the unit when the
+new portal image is not up. The sign-in service's version is a literal line in `compose.yml`, which the
+wrapper never writes, so that restart runs the version just delivered. A unit test holds the line literal.
+If only the portal failed and the wrapper's restart went through, the new sign-in version may be up and
+healthy when this role stops it: the role cannot tell the two cases apart. A stop then costs sign-ins until someone looks, and no data.
+
+**What pages.** A held start leaves the sign-in service down. The existing alert `BlackboxProbeFailed`
+(critical, five minutes, `hetzner/monitoring/render.ts`) probes `https://id.publicpress.co.uk/.well-known/openid-configuration`
+from edge1 and fires when the probe fails. A stopped sign-in service should fail that probe. This is expected,
+not measured.
+
+### Going back after a version change
+
+Going back needs the previous pin and the database restored from the copy taken before the change. The
+owner does the restore, because it needs a root session on the host. The steps are in the private runbook,
+and the rehearsal in ghost-platform (pull request 1689) runs the same ones.
+
+**The version hold.** `control_plane_version_hold_marker` (`/var/lib/branchleft/control-plane/version-hold`) lists, one
+digest per line, versions that must not start on the changed database. The role writes the running version into it
+immediately before the compose files are delivered, once the copy is proven, and keeps every line already there. While
+the list holds the pin now in the compose file, the apply stops before anything is delivered. A newer pin, or the same
+new pin again, is allowed, so a fix forward needs no restore. A marker that exists but holds no readable digest refuses
+every pin. A failure after the write and before the start keeps the list: the new compose file may already be on disk.
+When the new version's container is seen never to have started, the rescue first puts the earlier compose files back,
+then the list goes back to exactly what it was before the run, or is removed if there was none. It is cleared once the
+new version has started healthy. An unknown state keeps it. The private runbook clears this hold.
+The switch does not lift it: a list on the host was written by a change nobody has rehearsed, whatever is pinned now.
+
 **The first apply after the directory mount ships** is the one that recreates the `db`
 container: the compose file's mount line changed, so Compose recreates it once, on the new
 mount, with its `db-data` volume untouched. Every apply after that only reloads. Compose may
@@ -441,8 +538,13 @@ its host side in place; it does not build or pull its image.
 - **Its two secrets, as copies.** The worker runs as its own uid, which can read neither original:
   the database login address (`/etc/branchleft/control-plane/provisioner-database-url`, made by the
   `control_plane_db` role as `root:root 0600` and, by that role's control C27, never mounted into a
-  container) and the owner-copy mail login (`/etc/branchleft/control-plane/portal-support/smtp-password`,
-  `root:1000 0440`). The role copies each, on the host (`remote_src`, `no_log`, no diff), to
+  container) and the mail collector's login (`/etc/branchleft/sealed/collector-smtp-password`,
+  `root:root 0600`, opened by the `host_age_identity` role earlier in the same play). The worker signs in as
+  `collector@trypublicpress.co.uk` and sends as `hello@trypublicpress.co.uk`, the only name a reader sees.
+  An image whose program refuses a sender that differs from its login does not start with these
+  settings, so the newer image reaches the host before the worker is switched on. A changed or closed
+  login stops the trial mail and the collector's mail together.
+  The portal's own mail password file is not read or written for the worker. The role copies each, on the host (`remote_src`, `no_log`, no diff), to
   `/etc/branchleft/demo-lifecycle/database-url` and `smtp-password`, owned by `demo-lifecycle` at
   mode `0400`, group `root`, in a directory that is `root:root 0700`, so only root can enter it. The copy is made only while the
   original exists and holds a value, and again whenever the original's content changes; owner, group
@@ -851,6 +953,12 @@ describes (Docker running locally, Python 3.12 or later):
 .venv/bin/python ansible/harness/run_harness.py ansible/roles/control_plane
 ```
 
+The unit tests of the copy and the undo, from the role directory (they run no container):
+
+```text
+python3 -B -m unittest discover -s tests/unit -p 'test_control_plane_version_copy.py'
+```
+
 The scenario in `molecule/default/` runs one systemd container with the Docker
 and systemd bring-up switched off. `converge.yml` applies the role. The second
 converge is the idempotence step. `verify.yml` checks:
@@ -969,6 +1077,19 @@ with `control_plane_db`.
 
 ## Named limits
 
+- **The copy before a sign-in version change is not run anywhere yet.** The unit tests read the tasks, the
+  expressions and the refusals; no Docker, Molecule or host run has taken the copy, started the unit or held
+  a start. The molecule scenario carries no copy case: it switches off the Docker reads the copy depends on,
+  and a stand-in program would need those reads faked. The first real version change on `ops1` is the proof.
+- **A sign-in container that was created by an earlier run and removed since is not seen by the held-start
+  check.** The check reads the containers that exist after the start, and a container of this run that the
+  deploy wrapper's rollback removed by recreating it is seen only through the rollback's own container.
+- **Role order on `ops1`.** `control_plane_backup` is applied after `control_plane` in `ansible/playbooks/ops1.yml`.
+  On a deployed host where the backup unit is not yet installed, a sign-in version change is refused
+  (`control_plane[version-copy-missing]`) until that role has been applied once. The fix is an owner-merged
+  playbook change that moves the backup role earlier.
+- **The held start is the rescue's, not the wrapper's.** See "A held start, and the switch" above.
+
 - **The reconciler is not exercised against a real sign-in service.** The scenario's stand-in prints the
   status lines the program prints and exits as it does. The first live apply is the proof, and what is
   seen there is the log's status lines, a second apply reporting `unchanged`, and the identifiers file.
@@ -1066,8 +1187,8 @@ The switch is `control_plane_db_controller_enabled` in `control_plane_db` (read 
 `control_plane_controller_socket_enabled`). On, this role: makes `/var/lib/branchleft/control-plane-db-socket`
 (owner uid 70, the database image's user; group `provisioning-controller`; mode 0710, so only that group can
 search it), delivers `stack/controller/compose.override.yml` as `compose.override.yml` (it mounts that directory
-into the database and adds it to `unix_socket_directories`), and delivers `stack/controller/postgres/pg_hba.conf`
-in place of the stack's own, which adds exactly one rule: `local portal portal_controller_login scram-sha-256`.
+into the database and adds it to `unix_socket_directories`), and renders the access rules from the stack's own
+file plus `stack/controller/postgres/rule-controller.conf`, which adds exactly one rule: `local portal portal_controller_login scram-sha-256`.
 The database still publishes no port and listens on no new address. Off, the stack's own files are delivered, a
 host that has the override this role delivered has it removed (only that file, by checksum), and nothing is made.
 
@@ -1081,3 +1202,23 @@ and are open to that group's members as to anyone who can open the socket, each 
 The first apply that turns it on recreates the database container (its command line changes): a few seconds'
 interruption of the portal and the console. The group must exist (the controller role makes the account), or the
 role refuses by name before it changes anything.
+
+## The provisioning API's socket (off until `control_plane_db_api_enabled` is true)
+
+With the switch on, the database listens on a second Unix socket in `/var/lib/branchleft/control-plane-db-api-socket`
+(owner uid 70, group 1000, mode 0710), mounted into the `db` service and, read-only, into the `provisioning`
+service alone, which then reads the portal's register as `portal_provisioning_api_login` (`PROVISIONING_TENANT_SOURCE`
+`database`, `tls` off, password by file). The compose override is one of three files in `stack/controller/`
+(the controller's, the API's, both), chosen by the two switches and removed only when it is one of them. The
+access rules are the stack's own file with one `local` rule for each login whose switch is on, rendered into the
+one delivery task from `stack/controller/postgres/rule-*.conf`; a rule names one login, so adding one never
+changes another's. Off, the stack's rules, compose files and unit are delivered as before, byte for byte.
+A rule names a login, not a socket: the API's container could try the controller's login, and is stopped by its
+password, which it does not hold. The container gets no more of the host than the directory: no network, no
+capability, no write to it.
+
+The directory and the password file are given to the numbers uid 1000 and gid 1000, the image's. While the
+switch is on the role first asks the host who holds those numbers and refuses by name
+(`control_plane[api-id-1000-held]`, nothing made) if an account or group other than those in
+`control_plane_api_host_id_1000_allowed_names` (empty; the owner's to widen in `vars/main.yml`) does,
+because that account could open the socket and read the password.

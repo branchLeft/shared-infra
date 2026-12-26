@@ -228,14 +228,55 @@ control_plane_controller_socket_dir: /var/lib/branchleft/control-plane-db-socket
 control_plane_controller_socket_owner: '70'
 control_plane_controller_socket_group: provisioning-controller
 control_plane_controller_socket_dir_mode: '0710'
-# The access rules the database reads, and the file the database's compose project merges. The
-# rules differ from the stack's own by the one rule for the controller's login; a test holds that.
-# The stack's own rules unless the switch is on, when the task below the group check sets the
-# variable to the second path (a plain value here, so the plan-diff scan's test can read the file).
+# ----- The provisioning API's reach into the portal database, off until its own switch is true -----
+# The switch is control_plane_db_api_enabled (roles/control_plane_db/vars/main.yml), read here with
+# default(false) for the same reason. It is separate from the controller's: either may be on without the other.
+# The service is a container, so its directory is one of its own, owned by the database's user and closed
+# but to the image's group (1000), which the service runs as and which also reads its password file. Off, no
+# directory is made and nothing below is delivered.
+control_plane_api_socket_enabled: '{{ control_plane_db_api_enabled | default(false) | ansible.builtin.bool }}'
+control_plane_api_socket_dir: /var/lib/branchleft/control-plane-db-api-socket
+control_plane_api_socket_owner: '70'
+control_plane_api_socket_group: '1000'
+control_plane_api_socket_dir_mode: '0710'
+# What this host may name uid 1000 and gid 1000, which the service's image runs as and which the directory and
+# the password file are given to by number. A host account or group at those numbers can open the socket and
+# read the password, so the role refuses by name unless the number is unnamed on the host or its name is in
+# this list (the owner's to widen, in this file).
+control_plane_api_host_id_1000_allowed_names: []
+# The password file the override mounts as the service's one secret. A test holds it equal to the file
+# control_plane_db keeps.
+control_plane_api_credential_file: /etc/branchleft/control-plane/provisioning-api-password
+control_plane_any_socket_enabled: >-
+  {{ control_plane_controller_socket_enabled | ansible.builtin.bool
+  or control_plane_api_socket_enabled | ansible.builtin.bool }}
+
+# The access rules the database reads: the stack's own file, with one rule for each login whose socket is on,
+# put before the rule that refuses everything else. The stack's file is delivered as it is when both are off,
+# and each rule comes from a file of its own, so one login's rule never changes the other's.
 control_plane_hba_source: stack/postgres/pg_hba.conf
-control_plane_hba_source_controller: stack/controller/postgres/pg_hba.conf
+control_plane_hba_rule_controller: stack/controller/postgres/rule-controller.conf
+control_plane_hba_rule_api: stack/controller/postgres/rule-provisioning-api.conf
+control_plane_hba_marker: "# Everything else is refused.\n"
+control_plane_hba_rules: >-
+  {{ (lookup('ansible.builtin.file', control_plane_hba_rule_controller, rstrip=false) if control_plane_controller_socket_enabled | ansible.builtin.bool else '')
+  ~ (lookup('ansible.builtin.file', control_plane_hba_rule_api, rstrip=false) if control_plane_api_socket_enabled | ansible.builtin.bool else '') }}
+control_plane_hba_rendered: >-
+  {{ lookup('ansible.builtin.file', control_plane_hba_source, rstrip=false)
+  | replace(control_plane_hba_marker, control_plane_hba_rules ~ control_plane_hba_marker) }}
+
+# The compose file the database's project merges beside the stack's own, one for each combination of the
+# two switches, and where it goes. Delivered only while a switch is on; removed when none is, and only if it
+# is one of these three files.
+control_plane_override_source_controller: stack/controller/compose.override.yml
+control_plane_override_source_api: stack/controller/compose.override.api.yml
+control_plane_override_source_both: stack/controller/compose.override.controller-api.yml
 control_plane_controller_override_source: stack/controller/compose.override.yml
 control_plane_controller_override_file: '{{ control_plane_project_dir }}/compose.override.yml'
+control_plane_override_shipped_checksums: >-
+  {{ [lookup('ansible.builtin.file', control_plane_override_source_controller, rstrip=false) | hash('sha256'),
+      lookup('ansible.builtin.file', control_plane_override_source_api, rstrip=false) | hash('sha256'),
+      lookup('ansible.builtin.file', control_plane_override_source_both, rstrip=false) | hash('sha256')] }}
 
 # The database container, as Compose names it: the project, the service and the replica
 # number. A unit test pins it to the project name in compose.yml. The role reloads the
@@ -374,15 +415,21 @@ control_plane_lifecycle_request_public_file: /etc/branchleft/broker-request-key.
 # earlier in the same play. It is always read, for the trial mail list; as the worker's copy address it
 # is used only when the host's inputs give none (tasks/main.yml).
 control_plane_lifecycle_sealed_owner_email_file: /etc/branchleft/sealed/demo-lifecycle-owner-email
+# The mail login's password: the mail collector's own, opened from its sealed file by the
+# host_age_identity role earlier in the same play. The mail server lets that account send as any
+# name of the domains it carries mail for, so the reader sees hello@ and never the login, and this
+# password must stay as well guarded as the collector's own copy. The portal's own mail password file
+# is not used here and stays as it is: a value in it turns the portal's support pages on.
+control_plane_lifecycle_sealed_smtp_password_file: /etc/branchleft/sealed/collector-smtp-password
 control_plane_lifecycle_state_dir: /var/lib/branchleft/demo-lifecycle
 control_plane_lifecycle_state_dir_mode: '0755'
 
 # The two secrets the worker reads are copied for it. The originals are root-only and stay so (the
-# database role holds the address file at root:root 0600 and never mounts it, and the mail login is
-# root:1000 0440 for the portal). The worker runs as its own uid, which can read neither, so each
+# database role holds the address file at root:root 0600 and never mounts it, and the sealed value
+# is opened at root:root 0600). The worker runs as its own uid, which can read neither, so each
 # gets a second copy, owned by that uid at mode 0400, in the configuration directory (root:root
 # 0700, so only root can enter it and a new copy is never readable by another account). A deliberate
-# second copy of an insert-only provisioning credential and of the owner-copy mail login, for the one
+# second copy of an insert-only provisioning credential and of the collector's mail login, for the one
 # process that uses each. Copied only while
 # the original exists and holds a value, and refreshed whenever the original's content changes.
 control_plane_lifecycle_secret_copies:
@@ -390,7 +437,7 @@ control_plane_lifecycle_secret_copies:
     source: /etc/branchleft/control-plane/provisioner-database-url
     dest: '{{ control_plane_lifecycle_database_url_file }}'
   - name: mail login
-    source: '{{ control_plane_portal_support_password_file }}'
+    source: '{{ control_plane_lifecycle_sealed_smtp_password_file }}'
     dest: '{{ control_plane_lifecycle_smtp_password_file }}'
 control_plane_lifecycle_secret_copy_owner: demo-lifecycle
 control_plane_lifecycle_secret_copy_group: root
@@ -534,9 +581,9 @@ control_plane_lifecycle_env_text: |
   OWNER_DUE_DILIGENCE_EMAIL={{ control_plane_lifecycle_owner_email }}
   LIFECYCLE_SMTP_HOST=mx1.branchleft.co.uk
   LIFECYCLE_SMTP_PORT=587
-  LIFECYCLE_SMTP_USER=sales@branchleft.co.uk
+  LIFECYCLE_SMTP_USER=collector@trypublicpress.co.uk
   LIFECYCLE_SMTP_PASSWORD_FILE=/run/lifecycle/smtp-password
-  LIFECYCLE_SMTP_SENDER=sales@branchleft.co.uk
+  LIFECYCLE_SMTP_SENDER=hello@trypublicpress.co.uk
 
 # The worker's service and timer, delivered as static files from files/. Neither has a line the
 # plan's secret scan reads as an assignment, so both show their diff; the plan-diff test fails if one
@@ -623,3 +670,41 @@ control_plane_sink_reader_ready: >-
 # its diff is not shown (ANS-16). The plan-diff test fails if the file loses that line.
 control_plane_sink_unit_dir: /etc/systemd/system
 control_plane_sink_reader_unit_name: branchleft-sink-reader.service
+
+# ----- The database copy before a sign-in service version change (tasks/_version_copy.yml) -----
+# The copy is taken by starting the backup unit, so it keeps that unit's umask, time limit and failure hook.
+# These are the control_plane_backup role's constants, copied because a role imports no role (ANS-12); a unit
+# test pins each pair equal, and the program's own store path is pinned too.
+control_plane_backup_program: /opt/branchleft/control-plane-backup/branchleft_control_plane_backup.py
+control_plane_backup_unit: branchleft-control-plane-backup.service
+control_plane_backup_unit_file: /etc/systemd/system/branchleft-control-plane-backup.service
+control_plane_backup_store: /var/backups/branchleft/control-plane
+
+# The sign-in service: its compose service name, and its container's name as Compose gives it (compose.yml names
+# no container, so the name is the project, the service and the replica number). Its pin is read from the compose
+# file the role delivers, the file the copy is compared with.
+control_plane_zitadel_service: zitadel
+control_plane_zitadel_container: control-plane-zitadel-1
+control_plane_zitadel_compose_document: "{{ lookup('ansible.builtin.file', 'stack/compose.yml') | ansible.builtin.from_yaml }}"
+control_plane_zitadel_compose_image: "{{ ((control_plane_zitadel_compose_document.services | default({})).zitadel | default({})).image | default('', true) }}"
+control_plane_zitadel_pinned_digest: '{{ control_plane_zitadel_compose_image | ansible.builtin.regex_search("sha256:[0-9a-f]{64}\Z") | default("", true) }}'
+# The format the undo reads each sign-in container with: its image, then when it started (zero for a container that never did).
+control_plane_zitadel_inspect_format: '{% raw %}{{.Config.Image}} {{.State.StartedAt}}{% endraw %}'
+
+# The switch of the undo after a failed start on a sign-in version change (tasks/_version_undo.yml). It is true only
+# while the compose file pins the version named here, the one ghost-platform's rehearsal (ghost-platform pull request
+# 1689) upgraded to before it showed the previous version running correctly on the changed database. Any other pin
+# turns it off by itself, so a later version change is held until it has a rehearsal of its own. True keeps the
+# present undo: the previous compose files go back and the unit starts the previous version at once.
+control_plane_rehearsed_sign_in_digest: sha256:4faf6b9c782592d2292f608baa730b9f93d24bba0104d0eb77475e7f6be95323
+control_plane_previous_version_proven_on_changed_database: '{{ control_plane_zitadel_pinned_digest == control_plane_rehearsed_sign_in_digest }}'
+
+# The version hold's list (tasks/_version_copy.yml reads it and keeps its content from before the run; tasks/main.yml
+# writes it immediately before the compose files are delivered, puts it back as it was after the earlier compose files
+# are restored when the new version's container never started, and clears it once the new version has started healthy).
+# One digest per line, each a version that must not start on the changed database.
+# Rule, in one line: an apply stops before anything is delivered when the pin in the compose file is on the list, unless
+# the switch above is true; a newer pin may go ahead, and a marker with no readable digest refuses every pin.
+control_plane_version_hold_marker: /var/lib/branchleft/control-plane/version-hold
+# The line break the list is written with. A YAML escape, because Jinja string literals in this role keep a backslash as it is.
+control_plane_newline: "\n"

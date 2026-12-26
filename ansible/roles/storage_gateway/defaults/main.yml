@@ -6,7 +6,7 @@
 # The image is the one build the unit runs, pinned by digest: the digest the gateway's image
 # workflow printed for a run on main whose scan and attestation both passed. A bump is a change to
 # this line and nothing else, and the owner's merge, as the whole role is.
-storage_gateway_image: ghcr.io/branchleft/priv/storage-gateway@sha256:ce3c89e2fa5771413aca918a6cba7f9a39d17fdb986ec7bfa9cc576d841e6ebd
+storage_gateway_image: ghcr.io/branchleft/priv/storage-gateway@sha256:6468801bc7305ed7a379b83d0fefdcbe60bf3ee19b2c2e92c3d3a64089a810c2
 # The object storage service the gateway forwards to, and the region every tenant's credential
 # scope must name. Public values, held equal to MEDIA_ENDPOINT and MEDIA_LOCATION in
 # hetzner/mediaBuckets.ts by a unit test, so a bucket's location cannot move without this.
@@ -18,3 +18,24 @@ storage_gateway_region: nbg1
 # 1 GiB at the default. A tenant's ceiling raised above 128 MiB multiplies that by 8, so raising
 # one is a decision that rechecks the disk first.
 storage_gateway_max_concurrent_uploads: 8
+# The picture reader: a second container beside the gateway, that opens pictures and can reach
+# nothing. Off by default. Off means no container, no folder, no unit and no
+# account of the reader's on the host, and the gateway's own check stays off too.
+storage_gateway_picture_reader_enabled: false
+# The gateway's picture check (its STORAGE_GATEWAY_PICTURE_CHECK). It may be on only while the
+# reader is on: a check with no reader to ask refuses every picture, so the plan refuses the pair.
+storage_gateway_picture_check: false
+# The admin listener, which mints and revokes tenant credentials, is served only when its callers'
+# public keys are given (README, "The admin listener"). Both are public Ed25519 keys, base64 of the
+# raw 32 bytes, so they are inputs and not secrets. The admin is on when the controller key is set
+# and exactly one of the erasure key or the erasure-caller-absent switch is given.
+storage_gateway_admin_controller_public_key: ''
+storage_gateway_admin_erasure_public_key: ''
+# True when the erasure job is not a caller: the keys file then holds the controller's key alone,
+# and the gateway is told so by its own setting (only an image built with that setting reads it).
+storage_gateway_admin_erasure_caller_absent: false
+
+# Replacing the master secret changes every site's storage key, so every upload fails until each site
+# has its new key. Off: a different master secret opened on the host then stops the run before any file
+# changes. It is set in the host's owner_vars file, for one deliberate replacement only.
+storage_gateway_master_secret_replace: false

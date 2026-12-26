@@ -2,12 +2,12 @@
 
 The text of the long comment blocks in this file, moved here verbatim (CMT-3). The code keeps a one-line pointer to each block.
 
-## Block 1 (above `export const BLOCKED_PAGE_PLACEHOLDERS = [`)
+## Block 1 (was above `export const BLOCKED_PAGE_PLACEHOLDERS = [`, now removed)
 
 ```text
-The words on the page are the owner's. Each is an ALL_CAPS placeholder until
-the owner supplies the copy; the pull request that ships this lists them. A
-placeholder is plain text, so the page works, unfinished, as it stands.
+The words on the page are the owner's and are approved. The page carries them
+as plain text in `BLOCKED_PAGE_HTML`; the tests hold the sentences it must carry
+and that no placeholder name is left in it.
 ```
 
 ## Block 2 (above `export const BLOCKED_PAGE_TIME_PLACEHOLDER = '{time.now.http}';`)

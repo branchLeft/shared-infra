@@ -9,13 +9,14 @@ argument_specs:
       host network with only the keys directory and the state directory mounted (the
       spool is inside the state directory), and installs the health and outside-reachability probe with its timer. Holds the gateway enabled
       and started only when its five secret files are on the host. No
-      input is a secret: the master secret, the upstream key and the TLS key are files the owner
-      places in a fixed directory under fixed names.
+      input is a secret: the master secret and the upstream key are opened by host_age_identity from
+      sealed values (all three or none), and the role makes the TLS key and certificate (a pair placed
+      by hand is left alone), in a fixed directory under fixed names.
     author: branchLeft
     options:
       storage_gateway_image:
         type: str
-        default: ghcr.io/branchleft/priv/storage-gateway@sha256:ce3c89e2fa5771413aca918a6cba7f9a39d17fdb986ec7bfa9cc576d841e6ebd
+        default: ghcr.io/branchleft/priv/storage-gateway@sha256:6468801bc7305ed7a379b83d0fefdcbe60bf3ee19b2c2e92c3d3a64089a810c2
         description: >-
           The image the unit runs, as ghcr.io/branchleft/priv/storage-gateway@sha256: and 64
           lowercase hex digits. A tag is not a pin and is refused.
@@ -31,9 +32,46 @@ argument_specs:
         description: >-
           The region name every tenant's credential scope must carry, lowercase letters, digits
           and hyphens, starting with a letter.
+      storage_gateway_master_secret_replace:
+        type: bool
+        default: false
+        description: >-
+          Replace the master secret with the one host_age_identity opened, when they differ. Off by
+          default: a different one then stops the run before any file changes. A replacement changes
+          every site's storage key, so uploads fail until each site has its new key.
       storage_gateway_max_concurrent_uploads:
         type: int
         default: 8
         description: >-
           The most uploads the gateway receives or forwards at once, from 1 to 32. Each spools its body to the
           local disk, up to the tenant's upload ceiling (128 MiB by default).
+      storage_gateway_picture_reader_enabled:
+        type: bool
+        default: false
+        description: >-
+          Whether the picture reader (a second container that opens pictures and can reach nothing)
+          runs on this host. Off removes its container, folder, unit and account.
+      storage_gateway_picture_check:
+        type: bool
+        default: false
+        description: >-
+          Whether the gateway checks pictures (its STORAGE_GATEWAY_PICTURE_CHECK). Only with the
+          picture reader on: the plan refuses it otherwise.
+      storage_gateway_admin_controller_public_key:
+        type: str
+        default: ''
+        description: >-
+          The provisioning controller's Ed25519 public key, base64 of the raw 32 bytes (44
+          characters). Empty keeps the admin listener off. A public value, not a secret.
+      storage_gateway_admin_erasure_public_key:
+        type: str
+        default: ''
+        description: >-
+          The erasure job's Ed25519 public key, base64 of the raw 32 bytes (44 characters), different
+          from the controller's. Given with the controller key; not with the caller-absent switch.
+      storage_gateway_admin_erasure_caller_absent:
+        type: bool
+        default: false
+        description: >-
+          True when the erasure job is not an admin caller. Needs the controller key and no erasure
+          key; the gateway is then told so by its own setting.

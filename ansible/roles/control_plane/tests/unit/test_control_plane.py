@@ -243,6 +243,14 @@ DIGEST_A = "example.invalid/app@sha256:" + "a" * 64
 DIGEST_B = "example.invalid/app@sha256:" + "b" * 64
 
 
+def _regex_search(value: object, pattern: str) -> str | None:
+    """Return what ansible.builtin.regex_search returns: the match, its first group, or None."""
+    match = re.search(pattern, str(value))
+    if match is None:
+        return None
+    return match.group(1) if match.re.groups else match.group()
+
+
 def _expression_environment() -> Environment:
     """Return a Jinja environment with the three Ansible names the image conditions use."""
     environment = Environment(undefined=StrictUndefined)  # noqa: S701 (conditions, not HTML)
@@ -250,6 +258,7 @@ def _expression_environment() -> Environment:
     environment.filters["ansible.builtin.regex_replace"] = lambda value, pattern, replacement: (
         re.sub(pattern, replacement, str(value))
     )
+    environment.filters["ansible.builtin.regex_search"] = _regex_search
     environment.tests["ansible.builtin.match"] = lambda value, pattern: bool(
         re.match(pattern, str(value))
     )
@@ -427,15 +436,18 @@ class HbaDeliveryTests(unittest.TestCase):
         task = self.by_name[DELIVER_RULES]
         copy = _section(task, "ansible.builtin.copy")
         self.assertIs(copy.get("backup"), True)
-        # The source is the stack's own rules, or those plus the controller's one rule while the
-        # controller's switch is on (test_controller_socket.py); the destination never changes.
+        # With no socket switch on the source is the stack's own rules as a file; with one on, a
+        # second task delivers them with one rule for each login whose socket is on
+        # (test_controller_socket.py). The destination never changes.
         self.assertEqual(copy["src"], "{{ control_plane_hba_source }}")
         self.assertEqual(
             copy["dest"], "{{ control_plane_project_dir }}/{{ control_plane_hba_file }}"
         )
-        self.assertEqual(task.get("register"), "control_plane_hba_delivery")
+        self.assertEqual(task.get("register"), "control_plane_hba_delivery_plain")
         self.assertNotIn("changed_when", task)
-        self.assertNotIn("when", task)
+        self.assertEqual(
+            task.get("when"), "not (control_plane_any_socket_enabled | ansible.builtin.bool)"
+        )
         self.assertIn(DELIVER_RULES, _names(self._block()["block"]))
         self.assertIn(
             "difference(control_plane_stack_files_in_block)",
@@ -1381,7 +1393,12 @@ WRITE_INTERPOLATION = (
     "Write the stack's interpolation file from whether the provisioning API is enabled"
 )
 RESTORE_STACK = "Put the kept stack files back on disk, where the stack reads them"
+REMOVE_NEW_OVERRIDE = (
+    "Remove the compose override this run made new, where the stack reads the files put back"
+)
 CLEAR_UNIT = "Clear the stack unit's failed state and its start limit"
+PUT_BACK_VERSION_LIST = "Put the version list back as it was before this run"
+REMOVE_NEW_VERSION_LIST = "Remove the version list, which was not there before this run"
 RESTART_STACK = "Start the stack again on the kept stack files"
 DROP_KEPT_STACK = "Remove the kept stack files, now that the delivered ones are in force"
 DROP_RESTORED_STACK = "Remove the kept stack files, now that they are back"
@@ -1425,8 +1442,13 @@ class StackFilesKeptOnFailedStartTests(unittest.TestCase):
             _names(self.block.get("rescue")),
             [
                 SHOW_WRAPPER_TAIL,
+                "Hold a sign-in version change whose start may have reached the database, "
+                "and say why",
                 RESTORE_STACK,
+                PUT_BACK_VERSION_LIST,
+                REMOVE_NEW_VERSION_LIST,
                 RESTORE,
+                REMOVE_NEW_OVERRIDE,
                 CLEAR_UNIT,
                 RESTART_STACK,
                 RELOAD_KEPT,

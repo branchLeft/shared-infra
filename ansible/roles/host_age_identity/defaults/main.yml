@@ -27,3 +27,8 @@ host_age_identity_sealed: []
 # The status file of the sealed values: one line per listed value, in list order, written atomically
 # (root:root 0644). Removed when the list is empty. Read by host-look (check host-age-key).
 host_age_identity_status_file: /etc/branchleft/sealed-status
+# The textfile metric of the refused values: one line per listed value, 1 when refused and 0 when opened.
+# Written only into the exporter's folder when that folder is already there (node_exporter makes it on a
+# fresh server, and this role never does). Removed when the list is empty. Check mode writes nothing.
+host_age_identity_metrics_dir: /var/lib/branchleft/backup-worker-exporter
+host_age_identity_metrics_file: '{{ host_age_identity_metrics_dir }}/sealed_values.prom'

@@ -94,6 +94,8 @@ ALLOWED_PREFIXES = (
     "/var/lib/branchleft/provisioning-controller",
     "/opt/branchleft/provisioning-controller",
     "/etc/systemd/system/provisioning-controller.",
+    # The site rollout's periodic service and timer (RolloutTimerTests).
+    "/etc/systemd/system/provisioning-controller-rollout.",
     # The approvals relay's own units (test_provisioning_controller_relay_units.py).
     "/etc/systemd/system/provisioning-controller-relay.",
     # The placement recorder's program, installed where its own header documents it (see
@@ -157,6 +159,8 @@ def render(template: Path, values: dict[str, object]) -> str:
         undefined=jinja2.StrictUndefined, keep_trailing_newline=True
     )
     env.filters["to_json"] = json.dumps
+    # Ansible's bool filter, as the role's switches read it (see role_vars).
+    env.filters["bool"] = lambda v: str(v).strip().lower() in ("true", "yes", "1")
     return env.from_string(template.read_text(encoding="utf-8")).render(**values)
 
 
@@ -222,7 +226,9 @@ class UnitTests(unittest.TestCase):
         self.assertIn(f"User={values['provisioning_controller_host_account']}\n", text)
         self.assertIn(f"Group={values['provisioning_controller_host_account']}\n", text)
         expected = (
-            f"ExecStart={values['provisioning_controller_host_pass_program']}"
+            "ExecStart=/usr/bin/flock --exclusive"
+            " /var/lib/branchleft/provisioning-controller/run-state.lock"
+            f" {values['provisioning_controller_host_pass_program']}"
             f" --program {values['provisioning_controller_host_program']}"
             f" --config {values['provisioning_controller_host_config_file']}"
             f" --approvals {values['provisioning_controller_host_approvals_file']}"
@@ -418,7 +424,7 @@ class InterfaceTests(unittest.TestCase):
     def test_the_defaults_pass_the_spec_and_only_the_customer_stack_has_a_value(self) -> None:
         defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
         # The customer stack's size, database host and port, and storage region and endpoint are
-        # set; every other default is empty.
+        # set; every other default is empty, or off.
         self.assertEqual(
             {
                 PREFIX + "customer_size",
@@ -427,7 +433,9 @@ class InterfaceTests(unittest.TestCase):
                 PREFIX + "customer_s3_region",
                 PREFIX + "customer_s3_endpoint",
             },
-            {k for k, v in defaults.items() if v != ""},
+            # The switches (false) and the empty lists are off; the release-records inputs are
+            # empty text.
+            {k for k, v in defaults.items() if not (v == "" or v is False or v == [])},
         )
         result = ArgumentSpecValidator(self.spec()).validate(defaults)
         self.assertFalse(result.error_messages)
@@ -537,6 +545,56 @@ class InterfaceTests(unittest.TestCase):
                     self.assertFalse(pattern.match(text))
 
 
+# The keys version 0.3.0 reads at each level (runConfig.ts TOP_KEYS; sshEntryConfig.ts REQUIRED_KEYS
+# and OPTIONAL_KEYS). A key outside these is refused by name, so a render with one is refused too.
+TOP_LEVEL_KEYS = {
+    "stateFile",
+    "approvalsFile",
+    "registerFile",
+    "source",
+    "database",
+    "hosts",
+    "sshEntry",
+    "dbEntry",
+    "edgeEntry",
+    "backupEnrolDir",
+    "retry",
+    "reportTimeoutMs",
+    "promotion",
+    "rollout",
+    "customerStack",
+    "storageGateway",
+}
+SSH_ENTRY_KEYS = {
+    "keyFile",
+    "knownHostsFile",
+    "jumpHops",
+    "target",
+    "inputs",
+    "sshConfigFile",
+    "sshProgram",
+    "timeoutMs",
+    "connectTimeoutSeconds",
+    "maxOutputBytes",
+    "maxPayloadBytes",
+    "requireImageBeforeDeploy",
+    "offlineAttestation",
+    "releaseRecord",
+}
+# Switched on, the rollout needs the release-records reader and the trusted keys
+# (sshEntry.releaseRecord).
+RELEASE_ON = {
+    PREFIX + "rollout_enabled": True,
+    PREFIX + "rollout_sites": ["alpha-site"],
+    PREFIX + "rollout_controller_uid": "1001",
+    PREFIX + "release_record_endpoint": "https://nbg1.your-objectstorage.com",
+    PREFIX + "release_record_bucket": "branchleft-release-records",
+    PREFIX + "release_record_region": "nbg1",
+    PREFIX + "release_record_credentials_file": "/root/.aws/release-reader",
+    PREFIX + "release_record_trusted_keys_file": "/etc/branchleft/release-keys.pub",
+}
+
+
 class ConfigTests(unittest.TestCase):
     """The controller's configuration, as the role renders it."""
 
@@ -620,6 +678,28 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("customerStack", plain)
         self.assertEqual(plain, with_values)
 
+    def test_switched_on_the_rollout_renders_a_release_record_that_version_0_3_0_accepts(
+        self,
+    ) -> None:
+        config = self.rendered(RELEASE_ON)
+        self.assertLessEqual(set(config), TOP_LEVEL_KEYS)
+        self.assertEqual(
+            config["rollout"], {"enabled": True, "sites": ["alpha-site"], "controllerUid": 1001}
+        )
+        ssh = cast(dict[str, object], config["sshEntry"])
+        self.assertLessEqual(set(ssh), SSH_ENTRY_KEYS)
+        record = cast(dict[str, object], ssh["releaseRecord"])
+        self.assertEqual(set(record), {"store", "trustedKeysFile"})
+        store = cast(dict[str, object], record["store"])
+        self.assertEqual(set(store), {"endpoint", "bucket", "region", "credentialsFile"})
+        # The rules of invalidStoreSettings (offlineProof and sshEntryTransport, 0.3.0).
+        self.assertRegex(str(store["endpoint"]), r"^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$")
+        self.assertRegex(str(store["bucket"]), r"^[a-z0-9][a-z0-9.-]{2,62}$")
+        self.assertRegex(str(store["region"]), r"^[a-z0-9-]{2,32}$")
+        for path in (store["credentialsFile"], record["trustedKeysFile"]):
+            self.assertRegex(str(path), r"^/[A-Za-z0-9._@+/-]+$")
+            self.assertNotIn("..", str(path).split("/"))
+
     def test_switched_on_the_customer_stack_names_the_required_keys_and_the_db_t1_host(
         self,
     ) -> None:
@@ -658,13 +738,13 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(on[key], off[key])
 
-    def test_the_edge_entry_is_off_and_absent_from_the_config(self) -> None:
-        self.assertIs(False, role_vars()[PREFIX + "edge_entry_enabled"])
-        self.assertNotIn("edgeEntry", self.rendered())
+    def test_switched_off_the_edge_entry_is_absent_from_the_config(self) -> None:
+        self.assertNotIn("edgeEntry", self.rendered({PREFIX + "edge_entry_enabled": False}))
 
-    def test_switched_on_the_edge_entry_is_reached_through_edge1_only(self) -> None:
+    def test_the_edge_entry_is_on_and_reached_through_edge1_only(self) -> None:
         values = role_vars()
-        config = self.rendered({PREFIX + "edge_entry_enabled": True})
+        self.assertIs(True, values[PREFIX + "edge_entry_enabled"])
+        config = self.rendered()
         self.assertEqual(
             config["edgeEntry"],
             {
@@ -1287,6 +1367,146 @@ class SshClientFileTests(unittest.TestCase):
                 "10.20.1.200 ssh-ed25519 AAAA4",
             ],
         )
+
+
+ROLLOUT_SERVICE = ROLE / "files" / "provisioning-controller-rollout.service"
+ROLLOUT_TIMER = ROLE / "files" / "provisioning-controller-rollout.timer"
+
+
+class RolloutTimerTests(unittest.TestCase):
+    """A periodic `--rollout` pass, so a stopped rollout is re-run and its stop record cleared.
+
+    Without it nothing runs the rollout pass, a stop stays at 1 and the daily stop email never ends.
+    """
+
+    def test_the_rollout_service_runs_the_rollout_pass_alone(self) -> None:
+        text = ROLLOUT_SERVICE.read_text(encoding="utf-8")
+        exec_lines = [line for line in text.splitlines() if line.startswith("ExecStart=")]
+        self.assertEqual(len(exec_lines), 1)
+        exec_line = exec_lines[0]
+        self.assertIn(
+            "/opt/branchleft/provisioning-controller/current/bin/provisioning-controller", exec_line
+        )
+        self.assertIn(
+            "--config /etc/branchleft/provisioning-controller/config-rollout.json --rollout",
+            exec_line,
+        )
+        self.assertNotIn("--approval", exec_line)
+        self.assertNotIn("provisioning-controller-pass", exec_line)
+        self.assertIn("Type=oneshot", text)
+        self.assertIn("User=provisioning-controller", text)
+        self.assertIn(
+            "ConditionPathExists=/opt/branchleft/provisioning-controller/current/bin/provisioning-controller",
+            text,
+        )
+
+    def test_the_rollout_timer_starts_the_rollout_service_periodically(self) -> None:
+        text = ROLLOUT_TIMER.read_text(encoding="utf-8")
+        self.assertIn("Unit=provisioning-controller-rollout.service\n", text)
+        self.assertIn("OnUnitActiveSec=", text)
+        self.assertIn("WantedBy=timers.target", text)
+
+    def test_the_rollout_units_are_in_the_role_lists(self) -> None:
+        values = role_vars()
+        units = cast(list[str], values["provisioning_controller_host_units"])
+        self.assertIn("provisioning-controller-rollout.service", units)
+        self.assertIn("provisioning-controller-rollout.timer", units)
+        hidden = cast(list[str], values["provisioning_controller_host_units_hidden"])
+        self.assertIn("provisioning-controller-rollout.service", hidden)
+
+    def test_a_task_holds_the_rollout_timer_to_the_rollout_switch(self) -> None:
+        holds = [t for t in tasks() if "rollout timer" in str(t.get("name", "")).lower()]
+        self.assertEqual(len(holds), 1, "exactly one task holds the rollout timer")
+        task = holds[0]
+        name = module_of(task)
+        args = cast(dict[str, object], task.get(name) or task[f"ansible.builtin.{name}"])
+        enabled = str(args.get("enabled", ""))
+        state = str(args.get("state", ""))
+        self.assertIn("provisioning_controller_host_rollout_enabled", enabled)
+        self.assertIn("provisioning_controller_host_bundle_sha256", enabled)
+        self.assertIn("provisioning_controller_host_rollout_enabled", state)
+        self.assertIn("stopped", state)
+
+    def test_the_rollout_unit_has_the_database_drop_in_the_service_unit_has(self) -> None:
+        by_name = {str(t["name"]): t for t in tasks()}
+        install = by_name[
+            "Install the drop-in that hands the rollout unit its database login's password file"
+        ]
+        args = cast(dict[str, object], install["ansible.builtin.copy"])
+        self.assertEqual(args["dest"], "{{ provisioning_controller_host_rollout_dropin }}")
+        self.assertEqual(install.get("diff"), False)
+        content = str(args["content"])
+        self.assertEqual(
+            content,
+            "[Service]\nLoadCredential={{ provisioning_controller_host_database_credential_id }}"
+            ":{{ provisioning_controller_host_database_password_file }}\n",
+        )
+        values = role_vars(SWITCH_ON_OUTSIDE)
+        self.assertEqual(
+            values["provisioning_controller_host_rollout_dropin"],
+            f"{values['provisioning_controller_host_unit_dir']}/"
+            f"{values['provisioning_controller_host_rollout_service_unit']}.d/database.conf",
+        )
+        remove = by_name[
+            "Remove the rollout unit's drop-in on a host where the database switch is off"
+        ]
+        self.assertEqual(remove.get("when"), "not provisioning_controller_host_database_enabled")
+
+    def test_the_rollout_unit_reads_a_configuration_that_names_its_own_credentials(self) -> None:
+        values = role_vars()
+        unit = str(values["provisioning_controller_host_rollout_service_unit"])
+        config = str(values["provisioning_controller_host_rollout_config_file"])
+        text = (ROLE / "files" / "provisioning-controller-rollout.service").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(f"--config {config} --rollout", text)
+        self.assertNotIn("/etc/branchleft/provisioning-controller/config.json", text)
+        self.assertEqual(
+            values["provisioning_controller_host_rollout_database_password_runtime_path"],
+            f"/run/credentials/{unit}/{values['provisioning_controller_host_database_credential_id']}",
+        )
+        self.assertEqual(
+            values["provisioning_controller_host_rollout_ssh_key_runtime_path"],
+            f"/run/credentials/{unit}/{values['provisioning_controller_host_ssh_key_id']}",
+        )
+        by_name = {str(t["name"]): t for t in tasks()}
+        write = by_name[
+            "Write the rollout pass's configuration, closed to everyone but the account"
+        ]
+        template = cast(dict[str, object], write["ansible.builtin.template"])
+        self.assertEqual(
+            template["dest"],
+            "{{ provisioning_controller_host_rollout_config_file }}",
+        )
+        override = cast(dict[str, object], write["vars"])
+        self.assertEqual(
+            override["provisioning_controller_host_database_password_runtime_path"],
+            "{{ provisioning_controller_host_rollout_database_password_runtime_path }}",
+        )
+        self.assertEqual(
+            override["provisioning_controller_host_ssh_key_runtime_path"],
+            "{{ provisioning_controller_host_rollout_ssh_key_runtime_path }}",
+        )
+        self.assertEqual(
+            override["provisioning_controller_host_ssh_config_file"],
+            "{{ provisioning_controller_host_rollout_ssh_config_file }}",
+        )
+
+    def test_both_passes_take_the_same_run_state_lock_before_they_run(self) -> None:
+        # The approvals and rollout passes both write the run state, so each waits on one lock.
+        lock = "/var/lib/branchleft/provisioning-controller/run-state.lock"
+        for name in (
+            "provisioning-controller.service",
+            "provisioning-controller-rollout.service",
+        ):
+            text = (ROLE / "files" / name).read_text(encoding="utf-8")
+            exec_lines = [line for line in text.splitlines() if line.startswith("ExecStart=")]
+            self.assertEqual(len(exec_lines), 1, name)
+            self.assertTrue(
+                exec_lines[0].startswith(f"ExecStart=/usr/bin/flock --exclusive {lock} /opt/"),
+                name,
+            )
+            self.assertIn(lock.rsplit("/", 1)[0], text)
 
 
 if __name__ == "__main__":

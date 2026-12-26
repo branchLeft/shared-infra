@@ -1,0 +1,56 @@
+---
+# micros1's order, on a fresh container: host_age_identity makes the identity and publishes its public half,
+# then storage_gateway makes the account. The owner then places the TLS key and certificate, seals the three
+# values to the host's key, and the two roles run again. Then: a second run changes nothing; a partial set
+# changes nothing and is named; a different master secret with no switch stops the run and changes nothing;
+# with the switch on it is replaced and the gateway is restarted; and a last run changes nothing.
+# Every task that touches a value is no_log and diff off. The values are made up.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Make the folder of the made-up values, root only
+      ansible.builtin.file:
+        path: '{{ storage_gateway_work_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    # Molecule's idempotence step runs this file again. The scenario seals fresh values and expects the
+    # first delivery's state, so it runs once, on a real run only. Check mode changes nothing and seals
+    # nothing (the age program is a command that check mode does not run), so it is skipped there too.
+    - name: Look for the marker that the scenario already ran
+      ansible.builtin.stat:
+        path: '{{ storage_gateway_work_dir }}/scenario.done'
+      register: storage_gateway_marker
+      changed_when: false
+
+    - name: Run the scenario once, on a real run
+      ansible.builtin.include_tasks: tasks/scenario.yml
+      when:
+        - not ansible_check_mode
+        - not storage_gateway_marker.stat.exists
+
+    # Every run ends here, also the second converge and both check-mode runs: the two roles as a delivery
+    # applies them, with the values that were sealed last. The second converge must change nothing.
+    - name: Look for the marker again, now that the scenario may have run
+      ansible.builtin.stat:
+        path: '{{ storage_gateway_work_dir }}/scenario.done'
+      register: storage_gateway_marker_now
+
+    - name: List the sealed values once they exist # noqa: var-naming[no-role-prefix]
+      ansible.builtin.set_fact:
+        host_age_identity_sealed: '{{ scenario_sealed_list if storage_gateway_marker_now.stat.exists else [] }}'
+
+    - name: Apply the identity role as a delivery does
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../../../host_age_identity' # noqa: role-name[path]
+      vars:
+        host_age_identity_enabled: true
+
+    - name: Apply the gateway role as a delivery does
+      ansible.builtin.include_role:
+        name: branchleft.storage_gateway
+      vars:
+        storage_gateway_master_secret_replace: true

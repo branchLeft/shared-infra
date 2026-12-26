@@ -1,0 +1,111 @@
+---
+# ops1's half. It checks the enabled rows' inputs before anything is written: the host keys, the jump
+# account's name, and each enabled row's key file, which must be root's regular file and not a link.
+# It then makes the path account, installs the unit, and writes the ssh config and pinned known_hosts
+# for each enabled row and starts that row's instance. This role makes no key and never reads, prints,
+# writes, moves or re-modes a key file: the unit's LoadCredential reads it, and tunnel_keys made it.
+- name: Refuse an enabled row whose host keys or jump account name are not set (nothing is written yet)
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.vars', item.host_key_var, default='') is match(tenants_paths_host_key_pattern)
+      - tenants_paths_jump_host_key is match(tenants_paths_host_key_pattern)
+      - tenants_paths_jump_user is match(tenants_paths_user_pattern)
+    quiet: true
+    fail_msg: >-
+      TENANTS_PATHS_BAD_INPUT: row {{ item.name }} is enabled, but its far host key (named by host_key_var), the
+      jump host key or the jump account name is not set or is malformed. No value is shown here.
+  loop: '{{ tenants_paths_targets | selectattr("name", "in", tenants_paths_enabled) | list }}'
+  loop_control:
+    label: '{{ item.name }}'
+
+# With no public key the far host has no account for this path, so each dial would be a failed login, and
+# the far host can ban the address it comes from. A test holds the owner file to the same rule.
+- name: Refuse an enabled row whose far end holds no key
+  ansible.builtin.assert:
+    that:
+      - item.public_key is match(tenants_paths_public_key_pattern)
+    quiet: true
+    fail_msg: >-
+      TENANTS_PATHS_FAR_END_CLOSED: row {{ item.name }} is enabled, but its public_key is empty or malformed, so
+      its far host lets nothing in. To turn a row off, take its name out of tenants_paths_enabled first.
+  loop: '{{ tenants_paths_targets | selectattr("name", "in", tenants_paths_enabled) | list }}'
+  loop_control:
+    label: '{{ item.name }}'
+
+# The file is only looked at, never read: stat does not follow a link, so a link is refused as a link.
+- name: Look at each enabled row's key file (a stat only; the file is never read)
+  ansible.builtin.stat:
+    path: '{{ item.private_key_file }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop: '{{ tenants_paths_targets | selectattr("name", "in", tenants_paths_enabled) | list }}'
+  loop_control:
+    label: '{{ item.name }}'
+  register: tenants_paths_key_stat
+  check_mode: false
+
+- name: Refuse an enabled row whose key file is absent, a link, not root's regular file, or open to group or others
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.isreg
+      - not item.stat.islnk
+      - item.stat.pw_name == 'root'
+      # The low six mode bits are the group's and the others' read, write and execute bits.
+      - (item.stat.mode | default('0777') | int(base=8)) % 64 == 0
+    quiet: true
+    fail_msg: >-
+      TENANTS_PATHS_NO_KEY_FILE: row {{ item.item.name }} is enabled, but its key file is absent, a link, not
+      root's regular file, or readable or writable by group or others. The file is not read here; the path is not shown.
+  loop: '{{ tenants_paths_key_stat.results | default([]) }}'
+  loop_control:
+    label: '{{ item.item.name }}'
+
+- name: Create the path account on ops1
+  ansible.builtin.include_tasks: _account.yml
+
+# Made here, before any file is written into it. Its group is the path account, so only root and the
+# path account can enter it. A check run on a host without the account made none, so there is no such
+# group to look up, and this task is left out of that check run only.
+- name: Create the directory of the ssh configs
+  ansible.builtin.file:
+    path: '{{ tenants_paths_config_dir }}'
+    state: directory
+    owner: root
+    group: '{{ tenants_paths_user }}'
+    mode: '0750'
+  when: not ansible_check_mode or tenants_paths_passwd.rc == 0
+
+- name: Install the tenants path unit template after its sha256 is held to the pin
+  ansible.builtin.assert:
+    that:
+      - lookup('ansible.builtin.file', role_path ~ '/files/branchleft-tenants-path@.service', rstrip=false) | hash('sha256') == tenants_paths_unit_sha256
+    quiet: true
+    fail_msg: The tenants path unit file in this role does not match its pinned sha256.
+
+- name: Install the tenants path unit template
+  ansible.builtin.copy:
+    src: branchleft-tenants-path@.service
+    dest: '{{ tenants_paths_unit_path }}'
+    owner: root
+    group: root
+    mode: '0644'
+  register: tenants_paths_unit
+
+- name: Reload systemd when the unit template changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: not ansible_check_mode and tenants_paths_unit.changed
+
+# Before the rows are written, the installed rows the switch no longer names are turned off.
+- name: Turn off each installed row the switch does not name
+  ansible.builtin.include_tasks: _ops1_remove.yml
+
+- name: Write each enabled row's ssh config and start its instance
+  ansible.builtin.include_tasks: _ops1_row.yml
+  loop: '{{ tenants_paths_targets | selectattr("name", "in", tenants_paths_enabled) | list }}'
+  loop_control:
+    loop_var: tenants_paths_row
+    label: '{{ tenants_paths_row.name }}'

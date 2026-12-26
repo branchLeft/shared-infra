@@ -71,7 +71,7 @@ images:
     hosts: [ops1]
     route: push
     check: digest
-  - image: ghcr.io/zitadel/zitadel:v4.19.4@sha256:90a3045b80a2b5b395e1e770302076906af3a5911225af7c464b4f3bd00d0a1b
+  - image: ghcr.io/zitadel/zitadel:v4.23.2@sha256:4faf6b9c782592d2292f608baa730b9f93d24bba0104d0eb77475e7f6be95323
     hosts: [ops1]
     route: push
     check: digest
@@ -127,7 +127,7 @@ pull_sites:
     ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
   - path: ansible/roles/status_page/tasks/main.yml
     ends_when: the image arrives by push and the module says pull never, so a missing image fails the task and is never fetched
-  - path: ansible/roles/storage_gateway/files/storage-gateway.service
+  - path: ansible/roles/storage_gateway/templates/storage-gateway.service.j2
     ends_when: the image arrives by push and the unit passes --pull never, so a missing image fails the start and is never fetched
   - path: ansible/roles/tenant_entry/files/branchleft_tenant_entry.py
     ends_when: never while the approved fetch-ahead design stands; it ends only if that design moves to a control-plane push (owner's decision)

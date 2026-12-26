@@ -53,7 +53,7 @@
         login: '{{ item.login }}'
         host: '{{ control_plane_db_database_host }}'
         credential_file: '{{ item.credential }}'
-        owner: root
+        owner: '{{ item.credential_owner | default("root") }}'
         group: '{{ item.credential_group | default("root") }}'
         mode: '{{ item.credential_mode | default("0600") }}'
         staged_file: '{{ item.staged }}'

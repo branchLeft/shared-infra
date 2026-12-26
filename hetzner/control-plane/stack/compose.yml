@@ -100,7 +100,7 @@ services:
     cpus: 2
 
   zitadel:
-    image: ghcr.io/zitadel/zitadel:v4.19.4@sha256:90a3045b80a2b5b395e1e770302076906af3a5911225af7c464b4f3bd00d0a1b
+    image: ghcr.io/zitadel/zitadel:v4.23.2@sha256:4faf6b9c782592d2292f608baa730b9f93d24bba0104d0eb77475e7f6be95323
     restart: unless-stopped
     # `external`: the edge terminates TLS for id.publicpress.co.uk and proxies
     # plain HTTP to the private listener below. start-from-setup is idempotent:
@@ -278,7 +278,7 @@ services:
       # bucket and the first image. The console reads the file once, at start. Compose recreates a service only
       # when its configuration changes, so the file's checksum is written here: a changed file changes it.
       CONSOLE_PLACEMENT_FILE: /run/placement/estate.json
-      CONSOLE_PLACEMENT_SHA256: f50d3bfdc4e7e876475f84632c49f636f5fbb83bb384e4172d1d844da2911831
+      CONSOLE_PLACEMENT_SHA256: f68aa24b152349886728fa496bdfba8b5375f01a9ca987acd9e25b03db5536db
       NODE_OPTIONS: --max-old-space-size=192
     volumes:
       - /etc/branchleft/control-plane/provisioning/owner:/run/provisioning/owner:ro

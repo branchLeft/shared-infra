@@ -1,0 +1,53 @@
+#!/usr/bin/env python3
+# Docker wrapper for the restore proof, placed first on the proof's PATH. Some of the
+# proof's own docker lines send stderr to /dev/null, so a failure there ends the run
+# with no message. This wrapper runs the real docker, appends the stderr of each call
+# to a log in the proof's state directory, then writes that stderr back and returns
+# the exit status unchanged. It logs stderr only, never the arguments.
+import os
+import subprocess
+import sys
+import time
+
+REAL_DOCKER: str = "{{ backup_restore_docker_path.stdout }}"
+STATE_DIR: str = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+LOG_PATH: str = os.path.join(STATE_DIR, "docker-stderr.log")
+# A pull that the registry refuses for its anonymous rate limit fails before any container
+# exists, so the same call is safe to repeat. Only that refusal is retried, and only a
+# bounded number of times; every other failure returns at once, as before.
+RATE_LIMIT_MARKER: str = "toomanyrequests"
+RATE_LIMIT_BACKOFF_SECONDS: tuple[int, ...] = (60, 120, 240)
+RETRIED_SUBCOMMANDS: frozenset[str] = frozenset({"pull", "run"})
+
+
+def run_once(args: list[str]) -> tuple[int, str]:
+    done = subprocess.run([REAL_DOCKER, *args], stderr=subprocess.PIPE, check=False)
+    return done.returncode, done.stderr.decode(errors="replace")
+
+
+def main() -> int:
+    args: list[str] = sys.argv[1:]
+    subcommand: str = args[0] if args else ""
+    returncode, captured = run_once(args)
+    attempts: int = 0
+    while (
+        returncode != 0
+        and subcommand in RETRIED_SUBCOMMANDS
+        and RATE_LIMIT_MARKER in captured
+        and attempts < len(RATE_LIMIT_BACKOFF_SECONDS)
+    ):
+        with open(LOG_PATH, "a", encoding="utf-8") as log:
+            log.write(f"--- docker {subcommand} exit={returncode}, rate limited, retry {attempts + 1}\n")
+            log.write(captured)
+        time.sleep(RATE_LIMIT_BACKOFF_SECONDS[attempts])
+        attempts += 1
+        returncode, captured = run_once(args)
+    with open(LOG_PATH, "a", encoding="utf-8") as log:
+        log.write(f"--- docker {subcommand} exit={returncode}\n")
+        log.write(captured)
+    sys.stderr.write(captured)
+    return returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

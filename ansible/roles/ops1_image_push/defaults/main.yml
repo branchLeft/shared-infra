@@ -12,3 +12,8 @@ ops1_image_push_state_dir: /var/lib/branchleft/image-push
 # through DOCKER_CONFIG, as branchleft-compose@ does.
 ops1_image_push_docker_config: /etc/branchleft/registry/docker
 ops1_image_push_verifier: /usr/local/sbin/branchleft-listed-image-verify
+# The push program: the listedImagePush.mjs file of a CI-built broker release, copied from the control
+# node and held to its sha256 on the host. Empty keeps the program off; the key is still made.
+ops1_image_push_program_src: ''
+ops1_image_push_program_sha256: ''
+ops1_image_push_program_dest: /usr/local/libexec/branchleft/listed-image-push.mjs

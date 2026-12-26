@@ -54,6 +54,11 @@ TASK_STARTS = (
     "Refuse a public key",
     "Make the directory of the account's key file",
     "Write the account's key and sshd settings",
+    "Refuse one of the two values given without the other",
+    "Note whether both values are given as variables",
+    "Refuse the values and the input files given together",
+    "Note whether the account is set up",
+    "Hold the inputs by name for this run, when given as variables",
 )
 # The tasks inside that block the scratch run leaves out: the whole-configuration check needs the
 # host's own sshd keys, so the real sshd test below reads the rendered file instead.
@@ -226,7 +231,13 @@ class Scratch:
                 path.chmod(mode)
 
     def run(
-        self, *, port: int = 8095, as_current_user: bool = True, sshd: str | None = None
+        self,
+        *,
+        port: int = 8095,
+        as_current_user: bool = True,
+        sshd: str | None = None,
+        public_key: str = "",
+        from_address: str = "",
     ) -> Result:
         """Run the play once and return what it did.
 
@@ -243,6 +254,8 @@ class Scratch:
         }
         if sshd is not None:
             variables["spool_path_account_sshd"] = sshd
+        variables["spool_path_account_public_key"] = public_key
+        variables["spool_path_account_from_address"] = from_address
         writer = YAML()
         writer.default_flow_style = False
         play = [
@@ -455,6 +468,54 @@ class Refusals(unittest.TestCase):
         done = scratch.run(port=70000)
         self.assertTrue(done.failed)
         self.assertIn("spool_path_account_spool_port must be a whole number", done.output)
+
+
+class ValuesOrFiles(unittest.TestCase):
+    """The two values given as variables are used when both are given, refused when one is, and
+    refused beside the files. With neither, the files are read as before. No value is ever shown.
+    Each control was run red on a sabotaged copy and green on the file as shipped."""
+
+    def test_one_value_without_the_other_is_refused_and_shows_no_value(self) -> None:
+        # Mechanism: the both-or-neither assert. Red when it is removed: the run then goes on.
+        scratch = Scratch(self)
+        result = scratch.run(from_address=FROM)
+        self.assertTrue(result.failed)
+        self.assertIn("must both be given", result.output)
+        self.assertNotIn(FROM, result.output)
+        self.assertFalse(scratch.key_file.exists())
+
+    def test_the_other_value_alone_is_refused_too(self) -> None:
+        scratch = Scratch(self)
+        result = scratch.run(public_key=PUBLIC_KEY)
+        self.assertTrue(result.failed)
+        self.assertIn("must both be given", result.output)
+        self.assertNotIn(BODY, result.output)
+
+    def test_both_values_set_up_the_key_with_no_file_placed(self) -> None:
+        # Mechanism: the values are the inputs when both are given, so no file is read.
+        scratch = Scratch(self)
+        result = scratch.run(public_key=PUBLIC_KEY, from_address=FROM)
+        self.assertFalse(result.failed, result.output)
+        line = scratch.key_file.read_text(encoding="utf-8")
+        self.assertIn(f'from="{FROM}"', line)
+        self.assertIn(BODY, line)
+
+    def test_values_beside_placed_files_are_refused_by_name(self) -> None:
+        # Mechanism: the both-ways assert. Red when it is removed: the values would win silently.
+        scratch = Scratch(self)
+        scratch.place()
+        result = scratch.run(public_key=PUBLIC_KEY, from_address=FROM)
+        self.assertTrue(result.failed)
+        self.assertIn("given as variables and the input files are also placed", result.output)
+        self.assertNotIn(FROM, result.output)
+
+    def test_with_neither_the_files_are_read_as_before(self) -> None:
+        # Mechanism: no values, so the file path is taken, unchanged.
+        scratch = Scratch(self)
+        scratch.place()
+        result = scratch.run()
+        self.assertFalse(result.failed, result.output)
+        self.assertIn(f'from="{FROM}"', scratch.key_file.read_text(encoding="utf-8"))
 
 
 class RealSshd(unittest.TestCase):

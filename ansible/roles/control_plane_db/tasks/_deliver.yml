@@ -18,8 +18,14 @@
 # Any case in which this image's migration does not complete stops the apply here, before the
 # control_plane role moves the stack: the configuration directory is absent, the database is not
 # running, the database is not on the delivered access rules, or the login or the migrate step
-# refuses. The stack never starts a digest whose marker is absent. A marker that exists skips all of
-# this, so a second apply changes nothing.
+# refuses. The stack never starts a digest whose marker is absent.
+#
+# A marker that exists skips the migration itself, so the migration never runs again. It does not skip
+# the login steps when the provisioning API's switch is on and its kept password file is absent: then
+# the same prerequisites are checked and the principals step runs, which makes that login and its
+# password file (or re-issues the password of a login whose file was lost; see vars/main.yml). Without
+# that, a host migrated before the switch was turned on could never get the file. With the switch off,
+# a host whose marker exists does nothing, as before.
 
 - name: Refuse an image that is not pinned by digest
   ansible.builtin.assert:
@@ -47,11 +53,29 @@
     get_checksum: false
   register: control_plane_db_delivery_marker_stat
 
+# The provisioning API's kept password file. Read on every plain apply with the switch on, so a switch turned on
+# after this image was migrated still gets its login (the principals step below), and the migration is not repeated.
+- name: Look at the provisioning API's kept password file
+  ansible.builtin.stat:
+    path: '{{ control_plane_db_api_credential_file }}'
+    get_checksum: false
+  register: control_plane_db_api_credential_stat
+  when: control_plane_db_api_enabled | ansible.builtin.bool
+
+- name: Note whether the provisioning API's login must be brought up by this run
+  ansible.builtin.set_fact:
+    control_plane_db_api_login_due: >-
+      {{ (control_plane_db_api_enabled | ansible.builtin.bool)
+         and not (control_plane_db_api_credential_stat.stat.exists | default(false)) }}
+
 # Its own name, not the migrate step's: that step's guard reads the marker again under control_plane_db_marker_stat,
 # and a skipped read overwrites a registered result with one that has no `stat`, which this condition (handed to
 # every imported task below) would then fail on.
+# Runs when the migration is due (no marker), or when only the provisioning API's login is due (marker present).
+# The migrate step itself is imported below only when the marker is absent.
 - name: Migrate this image's database before the stack is moved onto it
-  when: not control_plane_db_delivery_marker_stat.stat.exists
+  when:
+    - (not control_plane_db_delivery_marker_stat.stat.exists) or (control_plane_db_api_login_due | ansible.builtin.bool)
   block:
     # Every refusal in this block stops the apply before the control_plane role moves the stack onto the
     # image. A digest whose migration is not done is never started: there is no hold-back and no
@@ -169,11 +193,87 @@
               no_log: true
               diff: false
 
+            # With the provisioning API's switch on, the image must name its login before the principals step can make
+            # a password file for it: refused by name here, so no file is made for a login the image does not know.
+            - name: Refuse a portal image that does not name the provisioning API's login
+              ansible.builtin.import_tasks: _image.yml
+              vars:
+                control_plane_db_image_needle: '{{ control_plane_db_api_login }}'
+              when: control_plane_db_api_enabled | ansible.builtin.bool
+
             # An image whose manifest names principals the database lacks (a host provisioned before they
             # existed) is brought up to them first, with the administrator's URL given on standard input;
             # an image without the mode skips it. See _principals.yml.
             - name: Bring the database up to the principals the image's manifest names
-              ansible.builtin.import_tasks: _principals.yml
+              block:
+                - name: Run the principals step's tasks
+                  ansible.builtin.import_tasks: _principals.yml
+              rescue:
+                # A failed principals run may have kept the provisioning API's password file. Left behind, the next
+                # apply sees it, skips delivery and can report success while the API has no login. Only a file this
+                # run made is taken off; then the apply stops by name, so the next apply delivers again.
+                - name: Take off the provisioning API's password file this run made
+                  ansible.builtin.file:
+                    path: '{{ control_plane_db_api_credential_file }}'
+                    state: absent
+                  when: not (control_plane_db_api_credential_stat.stat.exists | default(true))
+
+                - name: Stop the apply by name after the principals run failed
+                  ansible.builtin.fail:
+                    msg: >-
+                      REFUSED: adding the principals of {{ control_plane_db_apps_image }} did not end clean (the refusal
+                      above). The provisioning API's password file this run made was taken off, so the next apply delivers
+                      again. The stack was not moved.
+
+            # With the switch on, the login must be on the server after the principals step, or the stack would
+            # start on a password file that suggests a login the database does not have. A failure takes off the
+            # password file this run made, and stops the apply by name.
+            - name: Check the provisioning API's login is on the server after the principals step
+              when: control_plane_db_api_enabled | ansible.builtin.bool
+              block:
+                - name: Ask the database whether the provisioning API's login exists
+                  ansible.builtin.command:
+                    argv:
+                      - docker
+                      - exec
+                      - -i
+                      - '{{ control_plane_db_hba_container }}'
+                      - sh
+                      - -c
+                      - >-
+                        PGPASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set in the db container}";
+                        export PGPASSWORD;
+                        PGOPTIONS="-c search_path=pg_catalog,pg_temp"; export PGOPTIONS;
+                        exec psql --username=postgres --dbname=postgres --no-password --no-psqlrc --quiet
+                        --set=ON_ERROR_STOP=1 --tuples-only --no-align --set=login="$1"
+                      - sh
+                      - '{{ control_plane_db_api_login }}'
+                    stdin: "select count(*) from pg_catalog.pg_roles where rolname = :'login';\n"
+                  register: control_plane_db_api_login_check
+                  changed_when: false
+                  failed_when: false
+
+                - name: Refuse a database that lacks the provisioning API's login
+                  ansible.builtin.assert:
+                    that:
+                      - control_plane_db_api_login_check.rc == 0
+                      - control_plane_db_api_login_check.stdout | ansible.builtin.trim == '1'
+                    quiet: true
+                    fail_msg: 'REFUSED: the login {{ control_plane_db_api_login }} is not on the server after the principals step.'
+              rescue:
+                - name: Take off the password file this run made, so that no file suggests the login exists
+                  ansible.builtin.file:
+                    path: '{{ control_plane_db_api_credential_file }}'
+                    state: absent
+                  when: not (control_plane_db_api_credential_stat.stat.exists | default(true))
+
+                - name: Stop the apply by name after the provisioning API's password file was taken off
+                  ansible.builtin.fail:
+                    msg: >-
+                      REFUSED: the login {{ control_plane_db_api_login }} is not on the database after the principals
+                      step, so its password file was not kept and the stack was not moved. The portal image
+                      ({{ control_plane_db_apps_image }}) must name the login (its manifest, the principals mode).
+                      Route: pin an image that names it in owner_vars/ops1.yml.
 
             # The migrate step's own tasks: its guard, its input check, the image check, the program, the
             # output check and the marker. The step's second key is given by this import: a delivery is
@@ -182,6 +282,7 @@
               ansible.builtin.import_tasks: _migrate.yml
               vars:
                 control_plane_db_step: migrate
+              when: not control_plane_db_delivery_marker_stat.stat.exists
           always:
             - name: Remove the staged copy of the credential on every way out
               ansible.builtin.file:
@@ -205,4 +306,6 @@
               - 'true'
           changed_when: true
           check_mode: false
-          when: ansible_check_mode
+          when:
+            - ansible_check_mode
+            - not control_plane_db_delivery_marker_stat.stat.exists

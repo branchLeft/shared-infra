@@ -1,0 +1,46 @@
+# The storage gateway, run as a container by the storage_gateway role. Templated only for the picture
+# reader's lines: with the picture check off the rendered unit is the unit it was
+# before, and with it on the unit adds the reader's socket folder (read-only), the reader's group
+# and the lower out-of-memory score. The image, the account's numeric ids and the private address
+# come from the environment file, and every other setting from the container's own environment file.
+# Nothing here names the picture reader's unit: the gateway never waits for the reader or stops with it.
+#
+# The container runs on the host network and listens on one private address, the host's own, which
+# the container's environment file names; it publishes nothing, because there is nothing to publish
+# on the host network. Its port is reached through the host's INPUT chain, where the tenant port
+# rule (branchleft-sgw-listener-rule.service, which this unit requires and follows) admits one
+# source and drops every other. When the admin listener is on, its port is on the same private
+# address and the rule admits one further source to it (the operations host), and drops the rest.
+# Only the keys directory (read-only)
+# and the state directory, which holds the spool and the anchor, are mounted; the container's own
+# filesystem is read-only and it holds no capability. A missing environment file means the unit
+# does not start (a condition, not a failure), and the gateway itself refuses to start without its
+# secret files.
+[Unit]
+Description=Storage gateway, signs and forwards tenant media to object storage
+Requires=docker.service branchleft-sgw-listener-rule.service
+After=docker.service branchleft-sgw-listener-rule.service network-online.target
+Wants=network-online.target
+ConditionPathExists=/etc/branchleft/storage-gateway/service.env
+ConditionPathExists=/etc/branchleft/storage-gateway/gateway.env
+StartLimitIntervalSec=600
+StartLimitBurst=5
+{% if storage_gateway_picture_check | bool %}
+# The socket's folder is a mount of its own: the gateway binds it only once the mount is up.
+RequiresMountsFor={{ storage_gateway_reader_socket_dir }}
+{% endif %}
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/branchleft/storage-gateway/service.env
+Environment=DOCKER_CONFIG={{ storage_gateway_registry_docker_config }}
+ExecStartPre=-/usr/bin/docker rm --force storage-gateway
+ExecStart=/usr/bin/docker run --rm --name storage-gateway --network host --user ${STORAGE_GATEWAY_USER}{% if storage_gateway_picture_check | bool %} --group-add {{ storage_gateway_reader_gid }} --oom-score-adj={{ storage_gateway_gateway_oom_score_adj }}{% endif %} --read-only --memory {{ storage_gateway_memory_mib }}m --memory-swap {{ storage_gateway_memory_mib }}m --tmpfs /tmp:rw,noexec,nosuid,size=64m --cap-drop ALL --security-opt no-new-privileges --env-file /etc/branchleft/storage-gateway/gateway.env --volume /etc/branchleft/storage-gateway-keys:/etc/branchleft/storage-gateway-keys:ro --volume /var/lib/storage-gateway:/var/lib/storage-gateway:rw{% if storage_gateway_picture_check | bool %} --volume {{ storage_gateway_reader_socket_dir }}:{{ storage_gateway_reader_socket_dir }}:ro{% endif %} ${STORAGE_GATEWAY_IMAGE}
+ExecStop=/usr/bin/docker stop --time 45 storage-gateway
+Restart=on-failure
+RestartSec=10
+TimeoutStartSec=300
+TimeoutStopSec=60
+
+[Install]
+WantedBy=multi-user.target

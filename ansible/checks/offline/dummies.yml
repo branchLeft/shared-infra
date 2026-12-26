@@ -98,6 +98,11 @@ overrides:
   storage_gateway_gid:
     type: str
     value: '992'
+  # The group id of the picture reader's socket group, read from the host's group database while
+  # the role runs. A throwaway id, and getent gives it as text.
+  storage_gateway_reader_gid:
+    type: str
+    value: '994'
   storage_gateway_private_address:
     type: str
     value: 10.20.1.202
@@ -167,6 +172,28 @@ overrides:
   provisioning_controller_host_demo_tenant_owner_email:
     type: str
     value: offline-render-dummy@example.invalid
+  # The rows of the tenants paths that the far half sets as a fact. A throwaway public key.
+  tenants_paths_far_rows:
+    type: list
+    value:
+      - name: offline-dummy
+        far_host: offline-dummy
+        address: 10.20.1.202
+        port: 8444
+        listen: 127.0.3.250
+        public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
+  # The row ops1's half loops over, for the ssh config and known hosts of one path.
+  tenants_paths_row:
+    type: dict
+    value:
+      name: offline-dummy
+      far_host: offline-dummy
+      address: 10.20.1.202
+      port: 8444
+      listen: 127.0.3.250
+      host_key_var: tenant_scrape_tunnel_target_host_key
+      private_key_file: /etc/branchleft/tunnel-keys/offline-dummy/id_ed25519
+      public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIF3xICRFpjKLiQq57/folErnf7oXJM0jK69qF5sHHm10
   # The tunnel role's two keys, which the role reads from its inputs. Throwaway public keys.
   tenant_scrape_tunnel_scraper_public_key:
     type: str

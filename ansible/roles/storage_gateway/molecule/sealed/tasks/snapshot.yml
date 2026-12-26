@@ -1,0 +1,19 @@
+---
+# The three gateway files as the role leaves them: inode, mtime, mode, owner and checksum, never content.
+# Every task is no_log, because a checksum of a value is kept off the log the same way its value is.
+- name: Take a snapshot of the three gateway values in place
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    checksum_algorithm: sha256
+  loop:
+    - '{{ storage_gateway_keys_dir }}/master-secret'
+    - '{{ storage_gateway_keys_dir }}/upstream-key-id'
+    - '{{ storage_gateway_keys_dir }}/upstream-secret'
+  register: storage_gateway_snapshot_now
+  no_log: true
+  diff: false
+
+- name: Read the gateway unit's start time, to see whether it was stopped and started again
+  ansible.builtin.systemd_service:
+    name: storage-gateway.service
+  register: storage_gateway_unit_now

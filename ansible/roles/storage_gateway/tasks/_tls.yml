@@ -1,0 +1,24 @@
+---
+# The role's own TLS pair, made on this host from a small certificate authority that the host also
+# makes. Clients pin ca.crt, so the server certificate is renewed with no client change. A pair placed
+# by hand is left alone. Included only when the service account exists. No key is read back, copied,
+# fetched or printed: every task that handles one hides its output.
+
+# The modules run under the host's own interpreter, so the library is the distribution's.
+- name: Install the library the certificate modules need
+  ansible.builtin.apt:
+    name: '{{ storage_gateway_tls_library_package }}'
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+  register: storage_gateway_tls_library
+
+# Check mode installs nothing, so a host that lacks the library cannot run the certificate modules.
+# They are skipped there with this stated reason (ANS-10); a real run never skips them.
+- name: Note whether the certificate modules can run
+  ansible.builtin.set_fact:
+    storage_gateway_tls_can_run: '{{ not (ansible_check_mode and storage_gateway_tls_library is changed) }}'
+
+- name: Make the authority and the server pair
+  ansible.builtin.include_tasks: _tls_pair.yml
+  when: storage_gateway_tls_can_run | bool

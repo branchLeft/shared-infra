@@ -1,0 +1,187 @@
+---
+# What the sealed scenario leaves on the host. The values are compared by checksum only, against the files
+# the converge wrote. The log of every run is searched for the canary tasks (so an empty log fails first)
+# and for each made-up value, which must not be in it. No value is printed.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Look at the three gateway values, by owner, group, mode and checksum
+      ansible.builtin.stat:
+        path: '{{ item.path }}'
+        checksum_algorithm: sha256
+      loop:
+        - path: '{{ storage_gateway_keys_dir }}/master-secret'
+          value: 'storage-gateway-master-secret.value'
+        - path: '{{ storage_gateway_keys_dir }}/upstream-key-id'
+          value: 'storage-gateway-upstream-key-id.value'
+        - path: '{{ storage_gateway_keys_dir }}/upstream-secret'
+          value: 'storage-gateway-upstream-secret.value'
+      loop_control:
+        label: '{{ item.path | basename }}'
+      register: storage_gateway_final
+      no_log: true
+      diff: false
+
+    - name: Require each value to be the account's, mode 0400
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.isreg
+          - item.stat.pw_name == 'storage-gateway'
+          - item.stat.gr_name == 'storage-gateway'
+          - item.stat.mode == '0400'
+        quiet: true
+        fail_msg: A gateway value is missing, not a regular file, not the account's, or not mode 0400.
+      loop: '{{ storage_gateway_final.results }}'
+      loop_control:
+        label: '{{ item.item.path | basename }}'
+      no_log: true
+      diff: false
+
+    - name: Look at the made-up value each file must hold, by checksum only
+      ansible.builtin.stat:
+        path: '{{ storage_gateway_work_dir }}/{{ item }}'
+        checksum_algorithm: sha256
+      loop:
+        - storage-gateway-master-secret.value
+        - storage-gateway-upstream-key-id.value
+        - storage-gateway-upstream-secret.value
+      register: storage_gateway_expected
+      no_log: true
+      diff: false
+
+    - name: Require each installed value to be the made-up value the converge sealed last
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_final.results[item].stat.checksum == storage_gateway_expected.results[item].stat.checksum
+        quiet: true
+        fail_msg: An installed gateway value is not the one that was sealed last.
+      loop: [0, 1, 2]
+      loop_control:
+        label: '{{ item }}'
+      no_log: true
+      diff: false
+
+    # The account reads each value; another account, with no part in the gateway, reads none. The test
+    # is by the kernel's own read permission for each user, run as that user, and it prints nothing.
+    - name: Ask whether the gateway's account can read each value, by status alone
+      ansible.builtin.command:
+        argv:
+          - setpriv
+          - --reuid=storage-gateway
+          - --regid=storage-gateway
+          - --clear-groups
+          - --
+          - test
+          - -r
+          - '{{ item.item.path }}'
+      loop: '{{ storage_gateway_final.results }}'
+      loop_control:
+        label: '{{ item.item.path | basename }}'
+      register: storage_gateway_gateway_reads
+      changed_when: false
+      failed_when: false
+      no_log: true
+      diff: false
+
+    - name: Ask whether the other account can read each value, by status alone
+      ansible.builtin.command:
+        argv:
+          - setpriv
+          - --reuid=sgw-other
+          - --regid=sgw-other
+          - --clear-groups
+          - --
+          - test
+          - -r
+          - '{{ item.item.path }}'
+      loop: '{{ storage_gateway_final.results }}'
+      loop_control:
+        label: '{{ item.item.path | basename }}'
+      register: storage_gateway_other_reads
+      changed_when: false
+      failed_when: false
+      no_log: true
+      diff: false
+
+    - name: Require the gateway's account to read every value and the other account none
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_gateway_reads.results | map(attribute='rc') | list == [0, 0, 0]
+          - storage_gateway_other_reads.results | map(attribute='rc') | list == [1, 1, 1]
+        quiet: true
+        fail_msg: The gateway's account cannot read a value, or another account can.
+      no_log: true
+      diff: false
+
+    - name: Read the gateway unit's state
+      ansible.builtin.systemd_service:
+        name: storage-gateway.service
+      register: storage_gateway_unit
+      no_log: true
+      diff: false
+
+    - name: Require the gateway to be running after the last run
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_unit.status.ActiveState == 'active'
+        quiet: true
+        fail_msg: The gateway is not running after the last run.
+
+    - name: Look for the staging folder and the plain files a run would leave behind
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - '{{ storage_gateway_staging_dir }}'
+        - '{{ storage_gateway_work_dir }}/storage-gateway-master-secret.plain'
+        - '{{ storage_gateway_work_dir }}/storage-gateway-upstream-key-id.plain'
+        - '{{ storage_gateway_work_dir }}/storage-gateway-upstream-secret.plain'
+      register: storage_gateway_leftovers
+      no_log: true
+      diff: false
+
+    - name: Require no staging folder and no plain file to be left
+      ansible.builtin.assert:
+        that:
+          - storage_gateway_leftovers.results | map(attribute='stat.exists') | select | list | length == 0
+        quiet: true
+        fail_msg: A staging folder or a plain value file was left behind.
+      no_log: true
+      diff: false
+
+    # The log of every run of this scenario. The canary is a task the converge always runs, so an empty log fails first.
+    - name: Read the log of this scenario's runs
+      ansible.builtin.set_fact:
+        storage_gateway_verify_log: "{{ lookup('ansible.builtin.file', scenario_log_path) }}"
+      no_log: true
+      diff: false
+
+    - name: Require the log to hold the runs, and the lines the refusals print
+      ansible.builtin.assert:
+        that:
+          - "'Compare each gateway value in place with the one opened, one at a time' in storage_gateway_verify_log"
+          - "'storage_gateway kept its files as they are' in storage_gateway_verify_log"
+          - "'these are not: storage-gateway-upstream-secret.' in storage_gateway_verify_log"
+          - "'storage_gateway refused to replace the master secret' in storage_gateway_verify_log"
+        quiet: true
+        fail_msg: The log does not hold the runs or the lines the refusals print.
+      no_log: true
+      diff: false
+
+    - name: Require no made-up value, no checksum of one and no key text to be in the log
+      ansible.builtin.assert:
+        that:
+          - 'storage_gateway_value_master_one not in storage_gateway_verify_log'
+          - 'storage_gateway_value_master_two not in storage_gateway_verify_log'
+          - 'storage_gateway_value_key_id not in storage_gateway_verify_log'
+          - 'storage_gateway_value_upstream not in storage_gateway_verify_log'
+          - "'NOT-A-REAL' not in storage_gateway_verify_log"
+          # Nor a checksum of a value, by each of the three kinds that Ansible's modules make.
+          - (scenario_made_up | map('hash', 'sha256') | select('in', storage_gateway_verify_log) | list | length) == 0
+          - (scenario_made_up | map('hash', 'sha1') | select('in', storage_gateway_verify_log) | list | length) == 0
+          - (scenario_made_up | map('hash', 'md5') | select('in', storage_gateway_verify_log) | list | length) == 0
+        quiet: true
+        fail_msg: A made-up value or key text reached the log.
+      no_log: true
+      diff: false
