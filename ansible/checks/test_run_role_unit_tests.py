@@ -374,9 +374,14 @@ class WorkflowCallsTheScript(unittest.TestCase):
         self.text = WORKFLOW.read_text(encoding="utf-8")
         self.lint = self.text.split("\n  lint:\n", 1)[1].split("\n  shard:\n", 1)[0]
 
-    def test_the_lint_job_calls_the_script_once(self) -> None:
-        self.assertEqual(1, self.lint.count("ansible/checks/run_role_unit_tests.py"))
-        self.assertEqual(1, self.text.count("ansible/checks/run_role_unit_tests.py"))
+    def test_the_lint_job_calls_the_script_once_per_part(self) -> None:
+        # Two legs, one call each: light (the units leg) and heavy.
+        self.assertEqual(2, self.lint.count("ansible/checks/run_role_unit_tests.py"))
+        self.assertEqual(2, self.text.count("ansible/checks/run_role_unit_tests.py"))
+
+    def test_each_part_is_run_by_its_own_leg(self) -> None:
+        self.assertIn("ROLE_UNIT_PART: light", self.lint)
+        self.assertIn("ROLE_UNIT_PART: heavy", self.lint)
 
     def test_no_second_unittest_run_reaches_the_role_tests(self) -> None:
         lines = self.text.splitlines()
