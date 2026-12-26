@@ -199,6 +199,22 @@ class EdgePin(unittest.TestCase):
         pattern = re.compile(r"DEMO_EDGE_IMAGE=branchleft/demo-edge@(sha256:[0-9a-f]{64})")
         self.assertIsNotNone(pattern.fullmatch(line))
 
+    def test_the_judge_image_name_is_the_pins_name_everywhere(self) -> None:
+        # One name, the wrapper's and the pin's: the judged image, its default in the argument spec,
+        # and the name the pin line carries must be the same string.
+        wrapper = (PROVISION / "branchleft_slot.py").read_text(encoding="utf-8")
+        name = re.search(r'EDGE_IMAGE_NAME = "([^"]+)"', wrapper)
+        if name is None:
+            self.fail("the wrapper names no edge image")
+        judged = str(load_role("defaults")["demo1_build_caddy_image"])
+        spec = yaml.safe_load((ROLE / "meta" / "argument_specs.yml").read_text(encoding="utf-8"))
+        options = spec["argument_specs"]["main"]["options"]
+        spec_default = str(options["demo1_build_caddy_image"]["default"])
+        for ref in (judged, spec_default):
+            self.assertEqual(ref.split("@")[0], name.group(1), ref)
+        self.assertEqual(judged, spec_default)
+        self.assertEqual(judged.split("@")[0], load_role("vars")["demo1_build_edge_image_name"])
+
     def test_the_role_path_is_the_one_the_unit_reads(self) -> None:
         vars_main = load_role("vars")
         self.assertEqual(vars_main["demo1_build_edge_pin_path"], PIN_PATH)
