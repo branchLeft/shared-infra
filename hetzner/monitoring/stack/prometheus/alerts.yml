@@ -474,6 +474,7 @@ groups:
             The demo lifecycle heartbeat reports no free candidate demo slot for fifteen minutes.
             New demos cannot be provisioned until a demo is released. Check the demo lifecycle
             worker journal on the control host and the bound slots it reads.
+
       - alert: RingControllerHoldRecordsUnreadable
         expr: ring_controller_hold_records_unreadable > 0
         for: 10m
