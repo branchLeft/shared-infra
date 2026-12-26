@@ -163,6 +163,33 @@ describe('dns.ts, as Pulumi resolves it', () => {
     for (const name of names(DEMO_ZONE)) expect(name).toMatch(/^trypublicpress-co-uk-/);
   });
 
+  it('declares the publicpress wildcard and the sites records as new record sets, and imports none of them', () => {
+    const publicpress = rrsetsOf('publicpress.co.uk');
+    const wildcard = publicpress.filter((r) => r.name === '*.sites');
+    expect(wildcard).toEqual([
+      { name: '*.sites', type: 'A', ttl: 3600, values: ['94.130.108.53'] },
+      {
+        name: '*.sites',
+        type: 'TXT',
+        ttl: 3600,
+        values: ['"v=DMARC1; p=none; adkim=r; aspf=s"'],
+      },
+    ]);
+    const created = registered.filter(
+      (r) => r.type === 'hcloud:index/zoneRrset:ZoneRrset' && r.inputs.zone === 'publicpress.co.uk'
+    );
+    expect(created.length).toBe(publicpress.length);
+    expect(created.filter((r) => r.name === 'publicpress-co-uk-*.sites-a').length).toBe(1);
+    for (const r of created) {
+      expect(r.id).not.toBe(
+        rrsetImportId('publicpress.co.uk', {
+          name: String(r.inputs.name),
+          type: String(r.inputs.type),
+        })
+      );
+    }
+  });
+
   it('leaves rrsets unprotected, so removing one from a zone file can delete it', () => {
     expect(program.zones.length).toBeGreaterThan(0);
     for (const built of program.zones) {
