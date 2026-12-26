@@ -1,5 +1,5 @@
 # Installed by the node_exporter role (ansible/roles/node_exporter). Native, not Compose: the
-# DOCKER-USER policy on ops1 drops every forwarded packet to the estate subnet, with no carve-out
+# DOCKER-USER policy (branchleft_docker_user_policy.sh) on ops1 drops every forwarded packet to the estate subnet, with no carve-out
 # for this host. A process bound to the host's private address is reached via INPUT, which
 # DOCKER-USER never sees, so no firewall change is needed for edge1's Prometheus. (edge1's own
 # exporter runs in the monitoring Compose project, reached by service name, never forwarded.)
