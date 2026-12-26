@@ -203,17 +203,20 @@ class CheckTests(unittest.TestCase):
         self.log = log_line(f"ssh-rsa {blob}") + "\n"
         self.record = dkim.record_from_log(self.log)
 
-    def write_zone(self, values: list[str]) -> pathlib.Path:
+    def write_zone(self, values: list[str] | None) -> pathlib.Path:
+        """The real zone with this name's record replaced, or taken out: a day it is published changes no test."""
         data = json.loads(ZONE.read_text(encoding="utf-8"))
-        data["rrsets"].append(
-            {"name": dkim.RECORD_NAME, "type": "TXT", "ttl": 3600, "values": values}
-        )
+        data["rrsets"] = [r for r in data["rrsets"] if (r["name"], r["type"]) != (dkim.RECORD_NAME, "TXT")]
+        if values is not None:
+            data["rrsets"].append(
+                {"name": dkim.RECORD_NAME, "type": "TXT", "ttl": 3600, "values": values}
+            )
         path = self.tmp / "zone.json"
         path.write_text(json.dumps(data), encoding="utf-8")
         return path
 
     def test_no_record_yet_exits_3(self) -> None:
-        code, out, _ = run_main(["check"], self.log)
+        code, out, _ = run_main(["check"], self.log, self.write_zone(None))
         self.assertEqual(3, code)
         self.assertIn("no record yet", out)
 

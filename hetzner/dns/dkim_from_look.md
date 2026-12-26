@@ -27,8 +27,8 @@ reason in words and nothing of the input echoed (no line, lines that differ,
 a result that is not an ssh-rsa key, a key that is not RSA 2048 with
 exponent 65537, or a key that is malformed); 3 the zone file has no record yet.
 
-Exit 3 is the state today: the zone file does not hold `bl._domainkey.sites`,
-and this program changes nothing in it.
+Exit 3 is the state before the record is first published. This program never
+changes the zone file.
 
 Needs nothing outside the standard library. `test_dkim_from_look.py` makes its
 keys at run time with `openssl` and `ssh-keygen`, and checks the conversion
