@@ -48,6 +48,14 @@ host_tls_identity_peer_cert: ''
 # while this is empty.
 edge_stack_acme_email: 'acme@branchleft.co.uk'
 # This host's age identity (host_age_identity role): made once on edge1, root-only, its public half published
-# for host-look's host-age-key check. Nothing is listed in host_age_identity_sealed yet, so this turns on the
-# key pair and no value.
+# for host-look's host-age-key check. The one sealed value is the mail heartbeat address the monitoring_stack
+# role reads (its alarm mail goes to the Healthchecks check). Its file is age ciphertext, committed under
+# files/sealed/edge1/. Absent, the heartbeat stays off.
 host_age_identity_enabled: true
+host_age_identity_sealed:
+  - name: mail-heartbeat-address
+    src: sealed/edge1/mail-heartbeat-address.age
+    dest: /etc/branchleft/sealed/mail-heartbeat-address
+    owner: root
+    group: root
+    mode: '0600'

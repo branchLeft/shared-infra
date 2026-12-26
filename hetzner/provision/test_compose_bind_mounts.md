@@ -15,6 +15,10 @@ what lives here.
 `monitoring.env` by `render_alertmanager_config.py` before every start, and is never committed: its base is
 owner-held. It is an empty scrape list when the base is unset.
 
+`prometheus/rules.d` is a directory the same script creates before every start. It holds the mail
+heartbeat's rule file when `MAIL_HEARTBEAT_ADDRESS` is set and is empty otherwise, which Prometheus's
+`rules.d/*.yml` glob accepts.
+
 `prometheus/mx1-metrics-password` is the same shape: the `stalwart` scrape
 job's `basic_auth` password, written 0600 on the host by the same script from
 `STALWART_PROMETHEUS_SECRET`. Committing it would put a live credential in a
