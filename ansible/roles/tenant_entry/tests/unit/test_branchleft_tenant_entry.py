@@ -28,7 +28,7 @@ import time
 import unittest
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from typing import IO, cast
+from typing import IO, Final, cast
 from unittest import mock
 
 import branchleft_tenant_entry as entry
@@ -1286,12 +1286,69 @@ class OwnerTests(EntryTestCase):
             "name that is an option": {"name": "--help"},
             "title starting with a dash": {"site_title": "-o"},
             "title that is a long option": {"site_title": "--container=x"},
+            "title with a line separator": {"site_title": "A\u2028B"},
+            "title with a direction override": {"site_title": "A\u202eB"},
+            "title with half a pair": {"site_title": "A\ud800B"},
+            "tagline not text": {"tagline": None},
+            "empty tagline": {"tagline": ""},
+            "tagline too long": {"tagline": "t" * 201},
+            "tagline with a line break": {"tagline": "A\nB"},
+            "tagline with a C1 control": {"tagline": "A\u0085B"},
+            "tagline that is a long option": {"tagline": "--container=x"},
+            "name in another script": {"name": "Zo\u00eb"},
+            "a key it does not know": {"email": "x"},
         }
         for name, change in cases.items():
             with self.subTest(name=name):
                 code, _out, err = self.owner(**change)
                 self.assertEqual(code, entry.EXIT_REFUSED, err)
         self.assertFalse(any(c.argv[0] in ("/fake/docker", "/fake/node") for c in self.host.calls))
+
+    # Both ends of every range the title and the tagline refuse, and the characters just outside it.
+    REFUSED_RANGES: Final = (
+        (0x00, 0x1F),
+        (0x7F, 0x9F),
+        (0x2028, 0x2029),
+        (0x202A, 0x202E),
+        (0x2066, 0x2069),
+        (0xD800, 0xDFFF),
+    )
+
+    def test_every_refused_range_is_refused_from_end_to_end(self) -> None:
+        for field in ("site_title", "tagline"):
+            for first, last in self.REFUSED_RANGES:
+                for point in (first, last):
+                    with self.subTest(field=field, point=f"U+{point:04X}"):
+                        self.assert_refused(
+                            self.owner(**{field: f"A{chr(point)}B"}), f"field-{field}"
+                        )
+        self.assertFalse(any(c.argv[0] in ("/fake/docker", "/fake/node") for c in self.host.calls))
+
+    def test_the_characters_beside_a_refused_range_are_taken(self) -> None:
+        for point in (0x20, 0x7E, 0xA0, 0x2027, 0x202F, 0x2065, 0x206A, 0xD7FF, 0xE000):
+            for field in ("site_title", "tagline"):
+                with self.subTest(field=field, point=f"U+{point:04X}"):
+                    code, _out, err = self.owner(**{field: f"A{chr(point)}B"})
+                    self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+
+    def test_the_customers_words_reach_the_script_as_typed(self) -> None:
+        title = "\U0001f4f0" * 120
+        tagline = "It\u2019s \u201c100%\u201d <\u00f1> & $HOME \\ " + "x" * 174
+        code, _out, err = self.owner(site_title=title, tagline=tagline)
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        node = [c for c in self.host.calls if c.argv[0] == "/fake/node"][0]
+        self.assertEqual(node.argv[-4:], ["--site-title", title, "--tagline", tagline])
+
+    def test_a_child_program_gets_words_in_any_script_unchanged(self) -> None:
+        words = "Caf\u00e9 \u5730\u65b9 \U0001f4f0"
+        outcome = entry.run_command(["/bin/echo", words], None)
+        self.assertEqual(outcome.stdout, words + "\n")
+
+    def test_a_child_programs_words_do_not_depend_on_this_process_locale(self) -> None:
+        done = subprocess.CompletedProcess([], 0, b"", b"")
+        with mock.patch.object(subprocess, "run", return_value=done) as run:
+            entry.run_command(["/bin/echo", "Caf\u00e9"], None)
+        self.assertEqual(run.call_args.args[0], [b"/bin/echo", "Caf\u00e9".encode()])
 
     def test_no_running_container_or_two_of_them_is_refused(self) -> None:
         for found in ("", CONTAINER_ID + "\n" + "b" * 64, "not-an-id"):
