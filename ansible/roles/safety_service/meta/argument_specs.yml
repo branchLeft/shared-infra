@@ -74,7 +74,7 @@ argument_specs:
           the hash source's origin set, no host listed, and the local answer's image.
       safety_service_local_answer_image:
         type: str
-        default: ghcr.io/branchleft/content-safety@sha256:1efa9ebecb8b8fe487a52e0d2a6be135ea65ac7cf3167fd11f1f220ebb26bd54
+        default: ghcr.io/branchleft/content-safety@sha256:c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066
         description: >-
           The image the local answer runs, as ghcr.io/branchleft/content-safety@sha256: and 64
           lowercase hex digits. Used only while the local answer is on.
