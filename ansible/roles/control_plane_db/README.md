@@ -592,13 +592,18 @@ The server part needs the database container running. When it is not, the module
 files only; the next apply makes the login. The local socket admits `look` with scram-sha-256 on the portal
 database alone (`hetzner/control-plane/stack/postgres/pg_hba.conf`). The stack test pins that rule.
 
-### While the look login's flag is off: its leftover grants
+### The revoke: the portal's migration check must not meet the grants
 
-A look login run that fails after it makes the login leaves three direct grants to `look`: CONNECT on the
-portal database, USAGE on the drizzle schema and SELECT on the migration table. While
+The look login holds three direct grants: CONNECT on the
+portal database, USAGE on the drizzle schema and SELECT on the migration table. The portal's image does not
+name `look`, so `tasks/_look_revoke.yml` takes those three away before the delivery's principals mode and
+migration and before the guarded `migrate` and `provision` steps, whatever the flag says. A plain apply's look
+login task grants them again afterwards. After a guarded step, or a run that stopped, the login has no grant
+and the host look's database check fails until the next plain apply. While
 `control_plane_db_look_enabled` is false, `library/control_plane_db_look_revoke.py` removes exactly those three,
-and only those that are present, before the migrations are delivered (`tasks/main.yml`). The portal's migration
+and only those that are present, on every plain apply (`tasks/main.yml`). The portal's migration
 check refuses an unknown login that holds any grant, so without this the next portal image would stop at its
 migration. The module reads direct grants from the catalogue's access lists, so PUBLIC's default CONNECT is
-never touched. It never drops the login. It does nothing when the login is absent or the server is not running,
-and check mode reports what it would revoke and changes nothing. With the flag on, this task does not run.
+never touched. It never drops the login. It does nothing when the login or the portal database is absent or
+the server is not running, and check mode reports what it would revoke and changes nothing. With the flag on,
+the task in `tasks/main.yml` does not run.

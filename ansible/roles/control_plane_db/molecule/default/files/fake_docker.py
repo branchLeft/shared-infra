@@ -344,6 +344,23 @@ def run_look_sql(sql: str, state: dict[str, object]) -> int:
     return 0
 
 
+def run_look_revoke_sql(sql: str, state: dict[str, object]) -> int:
+    """Answer the look revoke module: whether the login is there, its direct grants, the revoke."""
+    if sql.startswith("select count(*) from pg_catalog.pg_roles"):
+        print("1" if state.get("look_verifier") is not None else "0")
+        return 0
+    if "aclexplode" in sql:
+        if state.get("look_grants"):
+            print("connect\nusage\nselect")
+        return 0
+    if not sql.startswith("revoke "):
+        print(f"fake docker: unknown look revoke SQL {sql[:60]!r}", file=sys.stderr)
+        return 2
+    state["look_grants"] = []
+    pg_write(state)
+    return 0
+
+
 def run_psql(args: list[str]) -> int:
     """Answer the exec the login module makes: `-i <db> sh -c <script> sh <db> <login> <portal>`.
 
@@ -353,8 +370,10 @@ def run_psql(args: list[str]) -> int:
     server that echoes its statement would, to show that the module does not print it.
     """
     sql = sys.stdin.read()
-    login = args[-1] if args[-2] == "sh" else args[-2]
     state = pg_read()
+    if args[-1] == "look-revoke":
+        return run_look_revoke_sql(sql, state)
+    login = args[-1] if args[-2] == "sh" else args[-2]
     writes = state["writes"]
     assert isinstance(writes, list)  # noqa: S101 - the test's own state file
     if is_look_statement(sql):
@@ -480,6 +499,11 @@ def main() -> int:
             return 1
         print("[]")
         return 0
+    # The look revoke's own calls are not logged: the checks count the delivery's and the steps'
+    # calls. What the revoke did shows in the stand-in database, which the program reads below.
+    if argv[:2] == ["container", "inspect"]:
+        print("false" if mode() == "stopped" else "true")
+        return 0
     if argv[:1] == ["inspect"]:
         record(argv, {})
         if mode() == "no-db":
@@ -488,7 +512,8 @@ def main() -> int:
         print("false" if mode() == "stopped" else "true")
         return 0
     if argv[:1] == ["exec"]:
-        record(argv, {})
+        if argv[-1] != "look-revoke":
+            record(argv, {})
         return run_exec(argv[1:])
     if argv[:1] == ["run"]:
         mounts, env, command = parse_run(argv[1:])
@@ -499,6 +524,11 @@ def main() -> int:
             expected = f"postgres://postgres:{ADMIN_PASSWORD.read_text(encoding='utf-8')}@db:5432/postgres\n"
             shape = stdin == expected
         record(argv, mounts, shape)
+        # The portal's migration check, as far as the look login goes: it refuses while the login
+        # it does not know holds a grant.
+        if "dist/provision/provisionMain.js" in command and pg_read().get("look_grants"):
+            print("refused: look holds a grant the manifest does not name", file=sys.stderr)
+            return 1
         return run_program(command, mounts, env, stdin)
     record(argv, {})
     print(f"fake docker: unknown call {argv}", file=sys.stderr)

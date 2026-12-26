@@ -1650,8 +1650,8 @@ class SignInUrlTests(unittest.TestCase):
 class LookLoginGateTests(unittest.TestCase):
     """The look login is off until proven, and the two tasks that change a host wait on the gate."""
 
-    def test_the_look_login_is_off_by_default(self) -> None:
-        self.assertIs(_vars()["control_plane_db_look_enabled"], False)
+    def test_the_look_login_is_on(self) -> None:
+        self.assertIs(_vars()["control_plane_db_look_enabled"], True)
 
     def test_the_directory_and_the_login_tasks_both_wait_for_the_gate(self) -> None:
         tasks = {str(t["name"]): t for t in _tasks(ROLE / "tasks" / "main.yml")}
