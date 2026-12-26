@@ -2154,9 +2154,7 @@ def step_await_import(host: Host, slug: str) -> list[str]:
 # builds them. The answer is one line of base64 over the SSHSIG text, so it travels in one field.
 TENANT_NAMESPACE: Final = "branchleft-tenant-import"
 APPROVAL_PATTERN: Final = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
-INSTANT_PATTERN: Final = re.compile(
-    r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z"
-)
+INSTANT_PATTERN: Final = re.compile(r"\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\Z")
 
 
 def step_import_sign(host: Host, slug: str) -> list[str]:

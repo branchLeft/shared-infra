@@ -10,12 +10,14 @@ from __future__ import annotations
 
 import base64
 import dataclasses
+import json
 import os
 import shutil
 import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import branchleft_tenant_entry as entry
 from test_branchleft_tenant_entry import (
@@ -76,9 +78,22 @@ class SigningTests(EntryTestCase):
             sig = os.path.join(directory, "sig")
             Path(sig).write_bytes(armor)
             done = subprocess.run(  # noqa: S603 - the real ssh-keygen, run with fixed arguments
-                [SSH_KEYGEN, "-Y", "verify", "-f", signers, "-I", "tenant-host",
-                 "-n", NAMESPACE, "-s", sig],
-                input=message, capture_output=True, check=False,
+                [
+                    SSH_KEYGEN,
+                    "-Y",
+                    "verify",
+                    "-f",
+                    signers,
+                    "-I",
+                    "tenant-host",
+                    "-n",
+                    NAMESPACE,
+                    "-s",
+                    sig,
+                ],
+                input=message,
+                capture_output=True,
+                check=False,
             )
             return done.returncode == 0
 
@@ -121,6 +136,21 @@ class SigningTests(EntryTestCase):
         code, out, _err = self.sign()
         self.assertNotEqual(code, entry.EXIT_DONE)
         self.assertEqual(out, "")
+
+    def test_a_slug_not_enabled_is_refused_before_any_signature(self) -> None:
+        # Guard for require_enabled: with the unit not enabled, nothing is signed.
+        with mock.patch.object(entry, "unit_enabled", return_value=False):
+            self.assert_refused(self.sign(), "enable-first")
+
+    def test_a_record_already_passed_refuses_a_second_signature(self) -> None:
+        # Guard for the record-passed gate: once the record has passed, the answer is not signed.
+        record = self.host.awaiting_dir / f"{SLUG}.json"
+        record.write_text(
+            json.dumps({"slug": SLUG, "promotion": PROMOTION, "state": "passed", "report": []})
+            + "\n",
+            encoding="utf-8",
+        )
+        self.assert_refused(self.sign(), "record-passed")
 
     def test_the_signing_step_names_no_secret_in_its_answer(self) -> None:
         _c, out, err = self.sign()
