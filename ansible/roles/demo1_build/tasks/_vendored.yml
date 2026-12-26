@@ -31,3 +31,26 @@
   loop: '{{ demo1_build_vendored_stats.results }}'
   loop_control:
     label: '{{ item.item.path }}'
+
+# The front door's fixed policy is the role's own file, not a vendored program; it is held to its pin
+# the same way, before anything is written.
+- name: Hash the front door's fixed policy where the role runs
+  ansible.builtin.stat:
+    path: '{{ demo1_build_front_door_policy_src }}'
+    follow: false
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  register: demo1_build_policy_stat
+
+- name: Refuse a front door policy that is missing, is not a plain file or does not have its pinned sha256
+  ansible.builtin.assert:
+    that:
+      - demo1_build_policy_stat.stat.exists
+      - demo1_build_policy_stat.stat.isreg
+      - not demo1_build_policy_stat.stat.islnk
+      - demo1_build_policy_stat.stat.checksum == demo1_build_front_door_policy_sha256
+    quiet: true
+    fail_msg: >-
+      files/front_door_policy.json is missing, is not a plain file or does not match its pin.
+      Nothing has been written to the host.
