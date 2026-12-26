@@ -78,6 +78,11 @@
 - name: Write the drain sidecar's pinned image reference
   ansible.builtin.include_tasks: _sidecar_pin.yml
 
+# The front door's pin file, on the gate's pattern: the slot wrapper names its image by it, and the
+# front door's unit starts that image. Written from the Caddy image's digest; nothing starts.
+- name: Write the front door's image pin
+  ansible.builtin.include_tasks: _edge_pin.yml
+
 # Before the candidate, which looks at this file: a delivery that carries it is judged in the same apply.
 - name: Place the DNS-01 file the delivery brought
   ansible.builtin.include_tasks: _dns_file_delivery.yml

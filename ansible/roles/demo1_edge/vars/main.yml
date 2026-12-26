@@ -28,5 +28,7 @@ demo1_edge_state_dir: /var/lib/branchleft/demo-edge
 demo1_edge_data_dir: /var/lib/branchleft/demo-edge/data
 demo1_edge_config_mount_dir: /var/lib/branchleft/demo-edge/config
 
+# The front door's pin file, which the unit reads as its EnvironmentFile (demo1_build writes it).
+demo1_edge_pin_file: /etc/branchleft/demo-edge.image.env
 demo1_edge_unit_name: branchleft-demo-edge.service
 demo1_edge_unit_dest: /etc/systemd/system/branchleft-demo-edge.service
