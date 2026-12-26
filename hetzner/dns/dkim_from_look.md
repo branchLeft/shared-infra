@@ -6,7 +6,7 @@ nobody copies the public key by hand.
 The look (see `ansible/roles/pull_trigger`) prints the public key of the mail
 host's DKIM key as one line:
 
-    look issue=6003 name=mx1-sites-dkim kind=ssh_public_key result=ssh-rsa <base64>
+    look issue=N name=mx1-sites-dkim kind=ssh_public_key result=ssh-rsa <base64>
 
 This program reads that log on stdin and never touches the network, a secret
 or a file other than the zone file.
