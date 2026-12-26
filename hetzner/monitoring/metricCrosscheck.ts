@@ -317,6 +317,9 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   // to branchleft_demo_lifecycle.prom in its state directory. Wiring that directory to node_exporter is not in this repo.
   branchleft_demo_lifecycle_last_pass_timestamp_seconds:
     'the demo lifecycle worker heartbeat, services/broker src/controlPlaneDemoLifecycle.ts in branchLeft/ghost-platform (textfile, node job)',
+  // The free-slot count in the same heartbeat file (0 means every candidate slot is held).
+  branchleft_demo_lifecycle_free_slots:
+    'the demo lifecycle worker heartbeat, services/broker src/controlPlaneDemoLifecycle.ts in branchLeft/ghost-platform (textfile, node job)',
   // The slot gauge is a node_exporter textfile on each app host, read by the node job. The newest-image
   // gauge is written by the image push onto the state/tenant-image branch.
   branchleft_slot_image_info:
