@@ -827,6 +827,18 @@ class ConfigTests(unittest.TestCase):
         self.assertRegex(str(attestation["region"]), r"^[a-z0-9-]{2,32}$")
         self.assertRegex(str(attestation["credentialsFile"]), r"^/[A-Za-z0-9._@+/-]+$")
 
+    def test_the_reader_key_path_is_a_sealed_destination_the_sealing_role_accepts(self) -> None:
+        # host_age_identity accepts only dest /etc/branchleft/sealed/<name>, with a name of this shape
+        # (tasks/_sealed.yml and the NAME_PATTERN of seal_host_value.py). The exact path is accepted; a
+        # path outside that folder, the old one under inputs/, is refused.
+        sealed_dest = re.compile(r"^/etc/branchleft/sealed/[a-z][a-z0-9-]{0,62}$")
+        path = str(role_vars()[PREFIX + "release_records_reader_file"])
+        self.assertEqual(path, "/etc/branchleft/sealed/release-records-reader")
+        self.assertIsNotNone(sealed_dest.fullmatch(path))
+        old = "/var/lib/branchleft/provisioning-controller/inputs/release-records-reader.credentials"
+        self.assertIsNone(sealed_dest.fullmatch(old))
+        self.assertIsNone(sealed_dest.fullmatch("/etc/branchleft/sealed/nested/release-records-reader"))
+
     def test_switched_on_the_customer_stack_names_the_required_keys_and_the_db_t1_host(
         self,
     ) -> None:

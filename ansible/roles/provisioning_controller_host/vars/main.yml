@@ -263,10 +263,12 @@ provisioning_controller_host_recorder_sha256: e0c4df429d25da61ce361dabe66700015f
 # The offline attestation check's reader key. Off: the role holds no storage key and
 # checks nothing. On: the key must already be on the host at the path below, placed by the sealed
 # route (host_age_identity: the owner seals the key to ops1's public key, commits it, and lists it in
-# host_age_identity_sealed with this dest). The role refuses by name while it is absent. Its value is
+# host_age_identity_sealed with this dest: name release-records-reader, access provisioning-controller,
+# so the file is root:provisioning-controller 0640, read by the controller's own group). The role refuses
+# by name while it is absent. Its value is
 # never read or shown here.
 provisioning_controller_host_offline_attestation_enabled: false
-provisioning_controller_host_release_records_reader_file: '{{ provisioning_controller_host_inputs_dir }}/release-records-reader.credentials'
+provisioning_controller_host_release_records_reader_file: /etc/branchleft/sealed/release-records-reader
 
 # --- The storage gateway's admin key and configuration section. Off by default: the two inputs
 # (defaults/main.yml) are empty, and then nothing below is made and the rendered configuration is

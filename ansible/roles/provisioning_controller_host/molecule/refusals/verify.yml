@@ -246,7 +246,7 @@
           provisioning_controller_host_release_record_region: nbg1
         expect: >-
           provisioning_controller_host_offline_attestation_enabled is on, but the release-records reader key is not on
-          the host at /var/lib/branchleft/provisioning-controller/inputs/release-records-reader.credentials. Seal it to this
+          the host at /etc/branchleft/sealed/release-records-reader. Seal it to this
           host's public key and list it in host_age_identity_sealed with that dest (the owner's card), then apply again.
           No value is shown.
       - name: the offline attestation switch on without the release-records endpoint
@@ -275,13 +275,13 @@
           provisioning_controller_host_release_record_bucket: branchleft-release-records
           provisioning_controller_host_release_record_region: nbg1
         files:
-          - path: /var/lib/branchleft/provisioning-controller/inputs/release-records-reader.credentials
+          - path: /etc/branchleft/sealed/release-records-reader
             content: "placeholder, not a key\n"
             mode: '0400'
         restore:
           - - rm
             - -f
-            - /var/lib/branchleft/provisioning-controller/inputs/release-records-reader.credentials
+            - /etc/branchleft/sealed/release-records-reader
 
       # The last control: well-formed inputs and no digest are accepted, and this one writes the
       # configuration and the pinned host keys, so it is the one case that may change a path.
