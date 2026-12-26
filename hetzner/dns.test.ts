@@ -163,16 +163,25 @@ describe('dns.ts, as Pulumi resolves it', () => {
     for (const name of names(DEMO_ZONE)) expect(name).toMatch(/^trypublicpress-co-uk-/);
   });
 
-  it('leaves imported rrsets unprotected, so removing one from a zone file can delete it', () => {
+  it('leaves rrsets unprotected, so removing one from a zone file can delete it', () => {
     expect(program.zones.length).toBeGreaterThan(0);
+    // Every rrset except exactly these, which are created as new and protected on purpose.
+    const deliberatelyProtected = [`${DEMO_ZONE}/*/A`];
+    const found: string[] = [];
     zoneFiles.forEach((file, z) => {
       const built = program.zones[z];
       expect(built.rrsets.length).toBeGreaterThan(0);
       file.data.rrsets.forEach((rrset, index) => {
-        // A record listed as new is protected instead (see the demo zone's tests below).
-        if (!rrset.new) expect(resolvedProtect(built.rrsets[index])).not.toBe(true);
+        const id = rrsetImportId(file.data.zone, rrset);
+        if (deliberatelyProtected.includes(id)) {
+          found.push(id);
+          expect(resolvedProtect(built.rrsets[index])).toBe(true);
+        } else {
+          expect(resolvedProtect(built.rrsets[index])).not.toBe(true);
+        }
       });
     });
+    expect(found).toEqual(deliberatelyProtected);
   });
 
   describe('a record listed as new in an adopted zone', () => {
