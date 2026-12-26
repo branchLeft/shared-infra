@@ -39,6 +39,13 @@ control_plane_db_identity_hostnames:
   frontdoor: 'start.publicpress.co.uk'
   identity: 'id.publicpress.co.uk'
 #
+# The identity reconciler's switch (control_plane role, README "The identity reconciler"). true makes every
+# apply of ops1 bring the sign-in service's organisations, project, roles and applications to the
+# configuration above and write their identifiers for the portal, the console and the front door. It
+# creates what is missing, never overwrites a difference it finds (it names it and the run ends red), and
+# refuses to write identifiers that would drop a tenant. Absent or false keeps the reconciler off.
+control_plane_identity_enabled: true
+#
 pull_trigger_steps:
   - id: migrate
     tag: control_plane_db_migrate
