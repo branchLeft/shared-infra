@@ -16,15 +16,30 @@
     - { path: '{{ ops1_image_push_dir }}', mode: '0700' }
     - { path: '{{ ops1_image_push_state_dir }}', mode: '0700' }
 
+# The command runs on the host, so the script is copied there first: role_path is the
+# controller's path, which the host does not have.
+- name: Copy the key script to the host
+  ansible.builtin.copy:
+    src: make_push_key.py
+    dest: '{{ ops1_image_push_dir }}/make_push_key.py'
+    owner: root
+    group: root
+    mode: '0600'
+
 - name: Make ops1's request-signing key, once, on the host
   ansible.builtin.command:
     argv:
       - python3
       - -I
-      - '{{ role_path }}/files/make_push_key.py'
+      - '{{ ops1_image_push_dir }}/make_push_key.py'
       - '{{ ops1_image_push_dir }}/push.key'
       - '{{ ops1_image_push_dir }}/push.pub.hex'
     creates: '{{ ops1_image_push_dir }}/push.pub.hex'
+
+- name: Remove the key script from the host
+  ansible.builtin.file:
+    path: '{{ ops1_image_push_dir }}/make_push_key.py'
+    state: absent
 
 - name: Install the push program by checksum
   when: ops1_image_push_program_src | length > 0
