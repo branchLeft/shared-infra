@@ -19,7 +19,7 @@ backup_worker_install_prereqs: true
 # downloaded from this commit, never copied here, and each file is held to the
 # checksum below. Bump the commit and every checksum together: a checksum that
 # does not match the file at the commit fails the download.
-backup_worker_source_sha: e9f16425bbf7c6a5296bbc139fabb2d759963fbe
+backup_worker_source_sha: bf9cbc33ec2f9fdea24739069943016e0d5dcf04
 backup_worker_source_base_url: 'https://raw.githubusercontent.com/branchLeft/ghost-platform/{{ backup_worker_source_sha }}'
 
 # Every file of the release, relative to the release root: what the loop
@@ -30,9 +30,9 @@ backup_worker_source_base_url: 'https://raw.githubusercontent.com/branchLeft/gho
 # first-dump unit template; this role downloads that template and does not install it.
 backup_worker_release_files:
   - path: infra/provisioning/scripts/nightly_dump_loop.py
-    sha256: e7379e25883f34934b4c98f898332bcaf4ee1ab97f4a37bd3a1a462ff177c56f
+    sha256: 5cd528aedffb952e98d853a85c5d3c3a844e671243824f6c7473919d6a232c03
   - path: infra/provisioning/scripts/backup_worker.py
-    sha256: 669f29bfd1ed10f106e8dcc80fc301104776724e68a23547e2848277174d9b20
+    sha256: 3b41edf37d9df2d982f0aa1b1d10391e706ae8b4c7f9cc15d708969686e20a2a
   - path: infra/provisioning/scripts/backup_recipients.py
     sha256: 358feeead752e74c5bcaa12b5acdbdd63cee611d74c1354d2d50f715f8f6e207
   - path: infra/provisioning/scripts/backup_manifest.py
@@ -46,11 +46,11 @@ backup_worker_release_files:
   - path: infra/provisioning/scripts/shared_objectstorage.py
     sha256: 52e120f88ca806912532e187a4a8681a780995b40df24437eb36c7a48700a3c8
   - path: infra/provisioning/scripts/enrol_tenant_backup.py
-    sha256: 345b5fa55c2ab1c2bb545a970d295afd810366b39e075cd69e4b71dd6aa4a177
+    sha256: 00892d115d634e75d4f741333b6648c7e7c48cd31b22498ea45b4fe6c4581a59
   - path: infra/provisioning/scripts/erase_tenant_backup_identity.py
     sha256: 3b24450a5537136aad6cdb10d7148b6ce17e22687b0eb42bde9da54309c728c6
   - path: db/provision/bounded_snapshot.py
-    sha256: b7d64424cc578b36cb624ff5e2ddf13d87c9d0b9f32bdbb953fbbe9c4e17b3a9
+    sha256: 0d3816115e18ed1eb607f0bfb1c86536f845d3ae2f3dcc0a9e4c7c3ba7e4cd59
   - path: db/provision/gtid_snapshot.py
     sha256: ee734d1f996d2cf52ccce77ef4d74a60f438a2ab029a4b3ef463a047d434c771
   - path: db/provision/dump_tenant.py
@@ -68,13 +68,13 @@ backup_worker_release_files:
   - path: control/provision/branchleft-backup-worker.timer
     sha256: d37e46236c10754ce1171d5075f06acd54bd03aea5d58505db17a56639f3d6a2
   - path: control/provision/branchleft-backup-worker-first-dump@.service
-    sha256: 1da0269bc23439f9628628bd7c19b490467e2631424fcb675b3517e9ce74c944
+    sha256: 6a20b5623da064ea262b1804e5ba452069f35821de9b67a3a3d0980ecd5735e1
   # Staged for the backup_restore role, which installs the restore drill and
   # the state copy from this release and never downloads a file itself. They are
   # the installers' REQUIRED_RELEASE_FILES that the worker's list above does not
   # already hold, the two installers, nextcloud_backup.py, and the four units.
   - path: infra/provisioning/scripts/restore_drill.py
-    sha256: 7bfec5565ec5dd6b8fa6582f8b9cafa92b3ebf30bbe2f69f1b7353d24bb23def
+    sha256: 4d8a31e09313ccd57b72507c9dbdd1d5abd30338021daf8374287fe28e99b9a0
   - path: infra/provisioning/scripts/state_copy.py
     sha256: 0fb1031a373760d0bb81c32f02adbe8be286826f145e14a642a859a1359b8cd7
   - path: db/recovery/restore_drained.py

@@ -1,0 +1,19 @@
+---
+# The restore proof's own pins. The proof script lives in branchLeft/ghost-platform
+# at the same commit as backup_worker_source_sha (defaults/main.yml of backup_worker).
+# A pin bump that changes the script turns this shard red: bump the sha256 below
+# with the commit, in the same change, and read the new script first.
+#
+# The script pins its own drill image digests (db-recovery, mysql, ghost-tenant,
+# drain-sidecar, versitygw). The proof therefore covers those images, not whatever
+# the host is configured with.
+backup_restore_proof_script_path: infra/provisioning/scripts/prove-restore-drill.sh
+backup_restore_proof_script_sha256: ba1f96412c981ebd50d0de5ffe582669cafadd7f7e214e8a0f236db71c38f631
+backup_restore_proof_script_url: '{{ backup_worker_source_base_url }}/{{ backup_restore_proof_script_path }}'
+
+# Where the release tree and the proof's own state live, in the container only.
+backup_restore_proof_state_dir: /var/lib/branchleft-restore-proof
+backup_restore_proof_tree: '{{ backup_restore_proof_state_dir }}/tree'
+backup_restore_proof_log: '{{ backup_restore_proof_state_dir }}/proof.log'
+backup_restore_proof_passed: '{{ backup_restore_proof_state_dir }}/proof-passed'
+backup_restore_proof_one_row_result: '{{ backup_restore_proof_state_dir }}/one-row-result.json'

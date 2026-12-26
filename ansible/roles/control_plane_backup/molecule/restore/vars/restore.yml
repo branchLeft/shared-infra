@@ -1,0 +1,48 @@
+---
+# The scenario's own pins and fixtures. Every container and value here exists only
+# inside this run's nested Docker daemon, which destroy removes; none is an estate
+# credential.
+#
+# The database image is the one the control-plane stack runs (the db service of
+# hetzner/control-plane/stack/compose.yml). verify reads that file and asserts this
+# string is in it, so the two cannot drift apart silently.
+control_plane_backup_restore_db_image: 'docker.io/library/postgres:17-alpine@sha256:b0f9560a2de083e2cc7382e75f808c7381a32852a7ec49117deedb300e552b24'
+control_plane_backup_restore_db_container: control-plane-restore-db
+control_plane_backup_restore_db_password: restore-proof-db-password
+control_plane_backup_restore_compose_file: '{{ playbook_dir }}/../../../../../hetzner/control-plane/stack/compose.yml'
+
+# The S3 gateway is the digest the ghost-platform proof script pins for its own
+# gateway (S3_IMAGE in infra/provisioning/scripts/prove-restore-drill.sh at the
+# commit backup_worker_source_sha names). Copied, not downloaded.
+control_plane_backup_restore_s3_image: 'versity/versitygw@sha256:a13b9adbda0ea9d4b1d929e4bed327e4eccc18d13c23f7e5d192d987dde5651d'
+control_plane_backup_restore_s3_container: control-plane-restore-s3
+control_plane_backup_restore_s3_port: 9443
+control_plane_backup_restore_s3_key_id: restore-proof-access-key
+control_plane_backup_restore_s3_secret: restore-proof-secret-key-123456
+control_plane_backup_restore_bucket: restore-proof-bucket
+control_plane_backup_restore_region: us-east-1
+
+# Where the test's own files live, in the container only.
+control_plane_backup_restore_state_dir: /var/lib/branchleft-control-plane-restore
+control_plane_backup_restore_cert_dir: '{{ control_plane_backup_restore_state_dir }}/certs'
+control_plane_backup_restore_s3_data: '{{ control_plane_backup_restore_state_dir }}/s3data'
+control_plane_backup_restore_bucket_dir: '{{ control_plane_backup_restore_s3_data }}/{{ control_plane_backup_restore_bucket }}'
+control_plane_backup_restore_identity: '{{ control_plane_backup_restore_state_dir }}/identity.txt'
+control_plane_backup_restore_read_env: '{{ control_plane_backup_restore_state_dir }}/read.env'
+control_plane_backup_restore_sabotage: '{{ control_plane_backup_restore_state_dir }}/restore_sabotage.py'
+control_plane_backup_restore_scratch: '{{ control_plane_backup_restore_state_dir }}/sabotage'
+control_plane_backup_restore_backup_root: /var/backups/branchleft/control-plane
+control_plane_backup_restore_env_file: /etc/branchleft/state-copy.env
+control_plane_backup_restore_program: /opt/branchleft/control-plane-backup/branchleft_control_plane_backup.py
+control_plane_backup_restore_release_root: /opt/branchleft/backup-worker/current
+
+# The two files of the backup worker's release the program loads by path: the
+# signing client and the module it loads from db/provision. Both are held to the
+# sha256 that backup_worker_release_files pins.
+control_plane_backup_restore_staged_files:
+  - infra/provisioning/scripts/shared_objectstorage.py
+  - db/provision/objectstorage.py
+
+# The label of the program's throwaway database, and the one the sabotage and the
+# leftover checks read.
+control_plane_backup_restore_throwaway_label: branchleft.control-plane-backup
