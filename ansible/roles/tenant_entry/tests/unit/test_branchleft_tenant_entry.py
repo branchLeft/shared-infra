@@ -1333,7 +1333,7 @@ class OwnerTests(EntryTestCase):
 
     def test_the_customers_words_reach_the_script_as_typed(self) -> None:
         title = "\U0001f4f0" * 120
-        tagline = "It\u2019s \u201c100%\u201d <\u00f1> & $HOME \\ " + "x" * 170
+        tagline = "It\u2019s \u201c100%\u201d <\u00f1> & $HOME \\ " + "x" * 174
         code, _out, err = self.owner(site_title=title, tagline=tagline)
         self.assertEqual((code, err), (entry.EXIT_DONE, ""))
         node = [c for c in self.host.calls if c.argv[0] == "/fake/node"][0]
@@ -1343,6 +1343,12 @@ class OwnerTests(EntryTestCase):
         words = "Caf\u00e9 \u5730\u65b9 \U0001f4f0"
         outcome = entry.run_command(["/bin/echo", words], None)
         self.assertEqual(outcome.stdout, words + "\n")
+
+    def test_a_child_programs_words_do_not_depend_on_this_process_locale(self) -> None:
+        done = subprocess.CompletedProcess([], 0, b"", b"")
+        with mock.patch.object(subprocess, "run", return_value=done) as run:
+            entry.run_command(["/bin/echo", "Caf\u00e9"], None)
+        self.assertEqual(run.call_args.args[0], [b"/bin/echo", "Caf\u00e9".encode()])
 
     def test_no_running_container_or_two_of_them_is_refused(self) -> None:
         for found in ("", CONTAINER_ID + "\n" + "b" * 64, "not-an-id"):

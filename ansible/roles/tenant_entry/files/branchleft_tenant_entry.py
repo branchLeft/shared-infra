@@ -71,9 +71,9 @@ PRINTABLE_PATTERN: Final = re.compile(r"\A[ -~]+\Z")
 # a dash would be read there as an option, so it is refused here.
 OWNER_TEXT_PATTERN: Final = re.compile(r"\A(?!-)[ -~]+\Z")
 # The site's title and tagline are the customer's own words: one line, in any script. Refused: a
-# control character, a line or paragraph separator, a character that changes the direction of the
-# text around it, and half of a surrogate pair, which no argv can carry. The sign-up form's rule
-# is the same or stricter, so a value it took is never refused here.
+# control character, a line or paragraph separator, a direction embedding, override or isolate, and
+# half of a surrogate pair, which no argv can carry. The sign-up form's rule is the same or
+# stricter, so a value it took is never refused here.
 SITE_WORDS_PATTERN: Final = re.compile(
     r"\A(?!-)[^\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]+\Z"
 )
@@ -539,7 +539,8 @@ def run_command(
     """Run one fixed argument list with a clean environment, a timeout and no shell."""
     try:
         done = subprocess.run(  # noqa: S603  # argv holds fixed program paths and checked words.
-            list(argv),
+            # As bytes, so that this process's own locale does not decide whether a word can be passed.
+            [word.encode("utf-8") for word in argv],
             input=stdin,
             stdin=None if stdin is not None else subprocess.DEVNULL,
             capture_output=True,
