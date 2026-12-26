@@ -93,6 +93,10 @@ excludes:
 # Files whose content differs between two equal hosts but whose presence, mode and owner are
 # compared. Each was measured to differ between two containers that ran the same older commit.
 names_only_trees:
+  /etc/branchleft/host-age/identity.txt: >-
+    the age identity host_age_identity makes once with age-keygen (creates: guard); the content differs between two equal hosts
+  /etc/branchleft/host-age.pub: >-
+    the public half of the age identity host_age_identity makes; the content differs between two equal hosts
   /etc/branchleft/tenant-scrape/id_ed25519: >-
     the key tenant_scrape_tunnel makes at random on first run; the content differs between two equal hosts
   /etc/branchleft/tenant-scrape/id_ed25519.pub: >-

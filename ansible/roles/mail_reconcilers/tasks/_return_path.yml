@@ -1,0 +1,41 @@
+---
+# The delivery report mailboxes switch, run by a plain apply when mail_reconcilers_return_path_enabled
+# is set (see main.yml, which carries the condition). It runs the placed mailboxes program with
+# --return-path-only, which makes outcomes@ on each return-path domain only when that address is
+# absent, and prints one JSON answer. The sites domain exists only after the sites_key switch, so the
+# switch runs after it. A second run makes nothing and reports no change; an absent domain is named
+# in the debug line and changes nothing.
+
+- name: Check the install directory and the credential files before the delivery report mailboxes
+  ansible.builtin.import_tasks: _preconditions.yml
+
+- name: Run the mailboxes program for the delivery report mailboxes only
+  ansible.builtin.command:
+    argv:
+      - '{{ mail_reconcilers_install_dir }}/{{ mail_reconcilers_return_path_program }}'
+      - --return-path-only
+  environment: '{{ mail_reconcilers_program_environment }}'
+  register: mail_reconcilers_run
+  changed_when: 'mail_reconcilers_run.rc == 0 and mail_reconcilers_run.stdout is search(''"created"'')'
+  failed_when: false
+  no_log: true
+  when: not ansible_check_mode
+
+# The answer is checked whole before it is used: exactly the two addresses, and only the known words.
+- name: Refuse a delivery report answer that is not the one the program gives
+  ansible.builtin.assert:
+    that:
+      - mail_reconcilers_run.rc == 0
+      - mail_reconcilers_run.stdout is match('(?s)\\s*\\{.*\\}\\s*\\Z')
+      - (mail_reconcilers_run.stdout | from_json).keys() | sort | list == mail_reconcilers_return_path_addresses | sort | list
+      - (mail_reconcilers_run.stdout | from_json).values() | reject('in', ['present', 'created', 'domain-absent']) | list | length == 0
+    quiet: true
+    fail_msg: >-
+      REFUSED: the delivery report mailboxes program did not answer with the two addresses (exit
+      {{ mail_reconcilers_run.rc }}). Its output is withheld; its refusal lines: {{ mail_reconcilers_shown_lines }}
+  when: not ansible_check_mode
+
+- name: Print the delivery report answer, one line
+  ansible.builtin.debug:
+    msg: 'delivery report mailboxes: {{ (mail_reconcilers_run.stdout | from_json) | to_json }}'
+  when: not ansible_check_mode

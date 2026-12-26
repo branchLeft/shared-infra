@@ -393,3 +393,40 @@
   when:
     - backup_worker_release_stat.stat.exists
     - backup_worker_timer_enabled | bool or backup_worker_timer_may_disable | bool
+
+# Part 6.4 of the install runbook, as a task. Runs only when the timer is on, and
+# only once the loop has written a metric file: the first apply after enabling the
+# timer has nothing to read yet and skips. A stale, slow or missing series after a
+# run fails the apply, so the bounds are checked where the metrics are written.
+- name: Copy the metrics checker beside the release
+  ansible.builtin.copy:
+    src: check_backup_metrics.py
+    dest: '{{ backup_worker_metrics_checker }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: backup_worker_timer_enabled | bool
+
+- name: Find the backup worker's metric files
+  ansible.builtin.find:
+    paths: '{{ backup_worker_metrics_dir }}'
+    # The worker's own three files only: the directory is shared with another role's
+    # textfile on the same host, which must not start a check of this worker's metrics.
+    patterns:
+      - backup_worker.prom
+      - backup_worker_lock_wait.prom
+      - backup_worker_lock_bound.prom
+  register: backup_worker_metric_files
+  when: backup_worker_timer_enabled | bool
+
+- name: Check the first run's metrics against their bounds
+  ansible.builtin.command:
+    argv:
+      - python3
+      - '{{ backup_worker_metrics_checker }}'
+      - --dir
+      - '{{ backup_worker_metrics_dir }}'
+  changed_when: false
+  when:
+    - backup_worker_timer_enabled | bool
+    - backup_worker_metric_files.matched | default(0) | int > 0

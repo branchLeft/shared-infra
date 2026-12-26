@@ -47,7 +47,7 @@ const MEDIA_RATE_LIMIT_ZONE = 'media_per_ip';
 
 /** What readers' browsers keep, and what the edge keeps; a missing object is remembered briefly. */
 export const MEDIA_BROWSER_MAX_AGE = 86400;
-export const MEDIA_EDGE_TTL_SECONDS = 604800;
+export const MEDIA_EDGE_TTL_SECONDS = 3600;
 export const MEDIA_MISSING_TTL_SECONDS = 30;
 /** What a reader is told to wait when the bucket says it is busy. */
 export const MEDIA_RETRY_AFTER_SECONDS = 2;
@@ -77,6 +77,16 @@ const TRAVERSAL_EXPRESSION =
 const INERT_HEADERS = [
   'header >X-Content-Type-Options "nosniff"',
   `header >Content-Security-Policy "default-src 'none'; sandbox"`,
+];
+/** The raster types a reader sees inline. Exact matches only: anything else is a download. */
+const INLINE_IMAGE_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
 ];
 const BUCKET_HEADERS_STRIPPED = [
   'x-amz-request-id',
@@ -126,6 +136,8 @@ export function renderMediaSnippet(shards: readonly MediaShard[], posture: EdgeP
   const body: string[] = [
     ...logDirective(ACCESS_LOG),
     'route {',
+    // First, so Caddy's own refusals below carry the inert headers too.
+    ...tab(INERT_HEADERS),
     ...tab(
       protectionChain(posture, MEDIA_RATE_LIMIT_ZONE, {
         appsec: 'none',
@@ -148,7 +160,6 @@ export function renderMediaSnippet(shards: readonly MediaShard[], posture: EdgeP
     '\t\t}',
     `\t\t@media_known expression \`${known}\``,
     '\t\thandle @media_known {',
-    ...tab(INERT_HEADERS, 3),
     `\t\t\treverse_proxy 127.0.0.1:${MEDIA_CACHE_PORT} {`,
     `\t\t\t\theader_up Host {media_shard}.${SHARD_HOST_SUFFIX}`,
     '\t\t\t\theader_up -Cookie',
@@ -157,6 +168,24 @@ export function renderMediaSnippet(shards: readonly MediaShard[], posture: EdgeP
     '\t\t\t\ttransport http {',
     '\t\t\t\t\tdial_timeout 1s',
     '\t\t\t\t\tresponse_header_timeout 25s',
+    '\t\t\t\t}',
+    // A 304 has no Content-Type, so it would fall to the attachment block below. A browser
+    // merges a 304's headers into the stored answer, so it must copy through unchanged.
+    '\t\t\t\t@media_unchanged status 304',
+    '\t\t\t\thandle_response @media_unchanged {',
+    '\t\t\t\t\tcopy_response',
+    '\t\t\t\t}',
+    // Caddy's response matchers take one header value each, so each inline type is its own
+    // matcher that copies through. Everything else, errors included, falls to the last block.
+    ...INLINE_IMAGE_TYPES.flatMap((type, index) => [
+      `\t\t\t\t@media_inline_${index} header Content-Type ${type}`,
+      `\t\t\t\thandle_response @media_inline_${index} {`,
+      '\t\t\t\t\tcopy_response',
+      '\t\t\t\t}',
+    ]),
+    '\t\t\t\thandle_response {',
+    '\t\t\t\t\theader >Content-Disposition "attachment"',
+    '\t\t\t\t\tcopy_response',
     '\t\t\t\t}',
     '\t\t\t}',
     '\t\t}',

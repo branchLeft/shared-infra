@@ -17,13 +17,18 @@ ROOT = Path(__file__).resolve().parents[2]
 HOST = "ops1"
 
 # Made once on the host by a role at its first run, with regenerate: never or a creates: guard
-# (the tasks of the broker_tunnel_client and host_age_identity roles). Their content differs
-# between two equal hosts, so they are compared by name, mode and owner.
+# (the tasks of the broker_tunnel_client, host_age_identity and provisioning_controller_host
+# roles). Their content differs between two equal hosts, so they are compared by name, mode
+# and owner.
 MADE_ONCE = (
     "/etc/branchleft/broker-tunnel/id_ed25519",
     "/etc/branchleft/broker-tunnel/id_ed25519.pub",
+    "/etc/branchleft/tunnel-keys/tenants-db/id_ed25519",
+    "/etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub",
     "/etc/branchleft/host-age/identity.txt",
     "/etc/branchleft/host-age.pub",
+    "/etc/branchleft/provisioning-controller/storage-gateway/storage-gateway.key",
+    "/etc/branchleft/provisioning-controller/storage-gateway.pub",
 )
 
 

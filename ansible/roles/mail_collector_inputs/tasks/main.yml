@@ -1,19 +1,77 @@
 ---
-# One module does the whole read, so that no line of the owner's file passes through a task
-# variable, a lookup, a slurp or a stat. It returns fixed codes and a count, never a value.
-# The task is hidden anyway (ANS-16): a later change to the module must not be able to show
-# a value. The module only reads, so it runs the same in check mode (ANS-10) and the plan the
-# approver reads fails on the same codes an apply would.
+# One module does the whole read and the write, so that no line of the sealed files or of the
+# input file passes through a task variable, a lookup, a slurp or a stat. It returns fixed codes
+# and a count, never a value. The task is hidden anyway (ANS-16): a later change to the module
+# must not be able to show a value. In a plan the module opens no sealed file and writes nothing
+# (ANS-10), and says what an apply would do where that is known.
 
-- name: Check the collector's input file and its descriptor directory
+# The state the collector's role reads (mail_collector_inputs_state). It is set first, so every path
+# through this role leaves a value: 'not-judged' in check mode, which judges nothing, and 'held'
+# otherwise. Only the last task of a real run with a host listed sets 'ready'. The collector's role
+# reads the same three words (its README names this role); a test holds them equal.
+- name: Set the collector's input state to its default
+  ansible.builtin.set_fact:
+    mail_collector_inputs_state: "{{ 'not-judged' if ansible_check_mode else 'held' }}"
+
+# The two directories the input file and its descriptors sit in. The collector's role makes them
+# after this one, so on first setup they do not exist yet. They are made here with the owner and
+# mode the collector's role gives them, and only when a host is listed: with no host the role
+# makes nothing. A link at either path is refused, never followed.
+- name: Look at the input file's directory and the descriptor directory without following a link
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - '{{ mail_collector_inputs_config_dir }}'
+    - '{{ mail_collector_inputs_descriptor_dir }}'
+  register: mail_collector_inputs_dir_stats
+  loop_control:
+    label: '{{ item }}'
+  when: (mail_collector_hosts | default([])) | length > 0
+
+- name: Require those directories to be directories, never links
+  ansible.builtin.assert:
+    that:
+      - not item.stat.exists or item.stat.isdir
+    quiet: true
+    fail_msg: The input file's directory or the descriptor directory is a link or is not a directory. The role does not follow it or change it.
+  loop: '{{ mail_collector_inputs_dir_stats.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when: (mail_collector_hosts | default([])) | length > 0
+
+- name: Make the input file's directory and the descriptor directory, as the collector's role does
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: '{{ mail_collector_inputs_dir_owner }}'
+    group: '{{ mail_collector_inputs_dir_group }}'
+    mode: '{{ mail_collector_inputs_dir_mode }}'
+  loop:
+    - '{{ mail_collector_inputs_config_dir }}'
+    - '{{ mail_collector_inputs_descriptor_dir }}'
+  when: (mail_collector_hosts | default([])) | length > 0
+
+# The module makes the file when a host is listed, from the two sealed files, and then checks it.
+# The count of listed hosts is read here and never set. The collector's role writes a descriptor
+# for each host after this check, so a listed host counts as named before its file exists. With
+# the collector's role absent the variable is undefined and the count is zero.
+- name: Make the collector's input file from the sealed files, then check it
   mail_collector_inputs_check:
     credentials_path: '{{ mail_collector_inputs_credentials_path }}'
     descriptor_dir: '{{ mail_collector_inputs_descriptor_dir }}'
-    # The number of hosts the owner has listed for the collector, read here and never set. The
-    # collector's role writes a descriptor for each after this check, so a listed host counts
-    # as named before its file exists. With the collector's role absent the variable is undefined
-    # and the count is zero.
+    sealed_password_path: '{{ mail_collector_inputs_sealed_password_path }}'
+    sealed_url_path: '{{ mail_collector_inputs_sealed_url_path }}'
+    smtp_user: '{{ mail_collector_inputs_smtp_user }}'
     declared_hosts: '{{ mail_collector_hosts | default([]) | length }}'
+    # The sealed values this run accepted, by name, and whether this run judged them at all. The
+    # host_age_identity role sets both. Undefined (it is not in the play, or its change is not
+    # merged) counts as not judged and nothing accepted, so the module holds every value.
+    sealed_ok: '{{ host_age_identity_sealed_ok | default([]) }}'
+    sealed_judged: '{{ host_age_identity_sealed_judged | default(false) | bool }}'
   register: mail_collector_inputs_result
   failed_when: false
   no_log: true
@@ -29,23 +87,75 @@
       {{ mail_collector_inputs_result.msg | default('the check module returned no result') }}
     quiet: true
 
-# The codes name a line number or a key the collector defines, never a value, so they are
-# safe to show although the task above is hidden.
+# The codes name a line number, a key the collector defines or a file's name, never a value, so
+# they are safe to show although the task above is hidden. Only a problem stops the run: the input
+# file or its directory is a link or not the owner's, or a line is malformed.
 - name: Stop if the input file or the drain list is wrong
   ansible.builtin.assert:
     that:
       - mail_collector_inputs_result.problems | length == 0
     fail_msg: >-
-      The collector's inputs are not ready:
+      The collector's input file is not ready:
       {{ mail_collector_inputs_result.problems | join(', ') }}.
       Each code is defined in the role's README.
     quiet: true
 
-# An absent file is the state before the owner places it. Saying so is the plan's only output,
-# and it changes nothing.
+# A held code writes nothing and removes nothing, and leaves an existing input file as it is. By
+# itself it stops nothing. A file that names no host is held too: the collector's role keeps the
+# collector off when no host is listed. The codes name a file, never its content.
+- name: Say which code held the input file, and that nothing was written or removed
+  ansible.builtin.debug:
+    msg: >-
+      Held, nothing written or removed, the input file left as it is:
+      {{ mail_collector_inputs_result.held | join(', ') }}. A code that names the input file
+      (not-ours, drain-token-line, descriptor-in-use) means a person looks at that file. No value is
+      shown.
+  when: mail_collector_inputs_result.held | length > 0
+
+- name: Say that the input file was removed, because no host is listed
+  ansible.builtin.debug:
+    msg: The collector's input file was removed, because no host is listed.
+  when: mail_collector_inputs_result.action == 'removed'
+
+# In a plan the sealed files are not opened, so the plan says that, and changes nothing.
+- name: Say that a plan does not open the sealed files
+  ansible.builtin.debug:
+    msg: >-
+      In a plan the collector's sealed files are not opened and nothing is written. An apply makes
+      the collector's input file from them.
+  when: mail_collector_inputs_result.action == 'not-opened-in-plan'
+
+# An absent file is the state before a host is listed. Saying so is the plan's only output, and it
+# changes nothing.
 - name: Say that the collector's inputs are not placed yet
   ansible.builtin.debug:
     msg: >-
       The collector's input file is not on this host, so the collector is not meant to run yet.
       Nothing is checked and nothing is changed.
-  when: not mail_collector_inputs_result.present
+  when:
+    - not mail_collector_inputs_result.present
+    - mail_collector_inputs_result.action != 'removed'
+
+# In a plan the apply decides whether the input file is removed, because the sealed files are not
+# opened in a plan. The plan refuses nothing about the file.
+- name: Say that the apply decides whether the input file is removed
+  ansible.builtin.debug:
+    msg: >-
+      In a plan the collector's sealed files are not opened. The apply decides whether the
+      collector's input file is removed, and the plan refuses nothing about it. If the apply
+      keeps the file, the collector stays off, because no host is listed. A file that is
+      malformed, a link or not the owner's still stops the apply.
+  when: mail_collector_inputs_result.action == 'unknown-removal-in-plan'
+
+# The last task. A real run with a host listed, in which both values were accepted and judged,
+# nothing is held, nothing is a problem, and the input file is there, is ready. Every other path
+# leaves 'held' (or 'not-judged' in check mode) from the first task.
+- name: Set the collector's input state to ready
+  ansible.builtin.set_fact:
+    mail_collector_inputs_state: ready
+  when:
+    - not ansible_check_mode
+    - (mail_collector_hosts | default([])) | length > 0
+    - mail_collector_inputs_result.held | length == 0
+    - mail_collector_inputs_result.problems | length == 0
+    - mail_collector_inputs_result.present

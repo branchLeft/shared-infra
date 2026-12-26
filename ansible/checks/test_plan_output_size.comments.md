@@ -6,7 +6,7 @@ The source keeps a pointer to each block here.
 
 ```text
 The plan job of the gated apply reads one host's check-mode output and withholds all of it when it
-is over 300,000 bytes (900,000 in all) or matches the secret scan. demo1's plan was once
+is over 350,000 bytes (900,000 in all) or matches the secret scan. demo1's plan was once
 1,029,385 bytes, far more than the files its roles ship, so two things are held here:
 
 - a task of demo1's roles loops over nothing the host decides. A loop prints one line per item in
@@ -26,11 +26,11 @@ is over 300,000 bytes (900,000 in all) or matches the secret scan. demo1's plan 
 See README.md, "test_plan_output_size.py".
 ```
 
-## Block 2 (above `SHOWN_DIFF_BUDGET = 300_000`)
+## Block 2 (above `SHOWN_DIFF_BUDGET = 350_000`)
 
 ```text
 The shown diff of the files demo1's and app1's roles copy, in bytes, for the worst single plan.
-The plan's cap per host is 300,000, and this is not an estimate of a plan: Ansible shows a diff
+The plan's cap per host is 350,000, and this is not an estimate of a plan: Ansible shows a diff
 only for a file that changes, and the plans measured on 27 Nov for hosts that were not changing
 were 35,000 to 134,000 bytes in all. Two plans are held to the budget, and worst_plan_bytes
 takes the larger:

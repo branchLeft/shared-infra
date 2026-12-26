@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import subprocess
 import tempfile
 import unittest
@@ -103,7 +105,15 @@ class VendoredCheckTest(unittest.TestCase):
             check.read_pin(self.role_dir, ROLE)
 
     def test_the_command_line_exits_one_on_a_difference(self) -> None:
-        others = [role for role in check.ROLES if role != ROLE]
+        exempt = self.tmp / "repo" / check.ROLES_DIR / "export_bundler" / check.VENDORED / PATH
+        exempt.parent.mkdir(parents=True)
+        exempt.write_bytes(CONTENT + b"built\n")  # exempt: not compared, and not an --upstream
+        others = [
+            "demo1_egress_spool",
+            "demo1_gate",
+            "health_collector_host",
+            "provisioning_controller_host",
+        ]
         argv = ["--root", str(self.tmp / "repo"), "--upstream", f"{ROLE}={self.upstream}"]
         for other in others:
             other_dir = self.tmp / "repo" / check.ROLES_DIR / other
@@ -119,8 +129,8 @@ class VendoredCheckTest(unittest.TestCase):
         self.assertEqual(check.main(argv), 1)
 
     def test_the_real_pins_are_well_formed(self) -> None:
-        """Both roles in this repository carry one 40-hex pin and at least one vendored file."""
-        for role in check.ROLES:
+        """Every checked role in this repository carries one 40-hex pin and a vendored file."""
+        for role in check.checked_roles(check.REPO_ROOT):
             role_dir = check.REPO_ROOT / check.ROLES_DIR / role
             check.read_pin(role_dir, role)
             self.assertTrue(check.vendored_files(role_dir), role)
@@ -169,6 +179,67 @@ class PinLocationTest(unittest.TestCase):
         self.write("vars", f"{ROLE}_source_sha: 5c2519bf\n")
         with self.assertRaises(check.VendoredCheckError):
             check.read_pin(self.role_dir, ROLE)
+
+
+NINE_CARRIERS = (
+    "db1_backup_timers",
+    "demo1_build",
+    "demo1_egress_spool",
+    "demo1_gate",
+    "export_bundler",
+    "health_collector_host",
+    "provisioning_controller_host",
+    "tenant_health_router",
+    "tenant_mail_spool",
+)
+
+
+class DiscoveryTest(unittest.TestCase):
+    """Roles are found by their files/ghost-platform folder, not by a list kept in the check."""
+
+    def setUp(self) -> None:
+        scratch = tempfile.TemporaryDirectory(prefix="discovery-test-")
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name) / "repo"
+
+    def make_carrier(self, role: str, pin: bool) -> Path:
+        """Write a role with one vendored file, and a source pin in its defaults when ``pin``."""
+        role_dir = self.root / check.ROLES_DIR / role
+        (role_dir / check.VENDORED / PATH).parent.mkdir(parents=True)
+        (role_dir / check.VENDORED / PATH).write_bytes(CONTENT)
+        if pin:
+            (role_dir / "defaults").mkdir()
+            (role_dir / "defaults" / "main.yml").write_text(
+                f"{role}_source_sha: {SHA}\n", encoding="utf-8"
+            )
+        return role_dir
+
+    def test_a_new_carrier_role_with_no_pin_is_found_and_named(self) -> None:
+        """Sabotage: on the old check this role is never read, so its name is never printed."""
+        self.make_carrier("new_carrier_role", pin=False)
+        self.make_carrier("export_bundler", pin=True)  # its exemption must name a real role
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = check.main(["--root", str(self.root)])
+        self.assertEqual(code, 1)
+        self.assertIn("new_carrier_role", out.getvalue())
+
+    def test_the_real_tree_has_nine_carriers_and_checks_eight(self) -> None:
+        self.assertEqual(check.discover_roles(check.REPO_ROOT), NINE_CARRIERS)
+        self.assertEqual(
+            check.checked_roles(check.REPO_ROOT),
+            tuple(role for role in NINE_CARRIERS if role != "export_bundler"),
+        )
+
+    def test_an_exemption_for_a_role_that_does_not_exist_is_refused(self) -> None:
+        self.make_carrier("demo1_build", pin=True)
+        with self.assertRaises(check.VendoredCheckError):
+            check.checked_roles(self.root, {"gone_role": "a reason"})
+
+    def test_an_exemption_for_a_role_without_the_folder_is_refused(self) -> None:
+        (self.root / check.ROLES_DIR / "no_copy_role" / "defaults").mkdir(parents=True)
+        with self.assertRaises(check.VendoredCheckError):
+            check.checked_roles(self.root, {"no_copy_role": "a reason"})
 
 
 if __name__ == "__main__":

@@ -1,0 +1,42 @@
+---
+# The role's own play. converge.yml runs it with ansible-playbook, because the refusal of a router that
+# stays down is raised by the role's last task, and only a separate run can read that outcome and still
+# let the molecule converge succeed. The play: an earlier role's work that notifies a restart handler, the
+# role, then a later role's work. With a router down the play must stop at the role's end: the handler
+# still runs, and the later work does not start.
+- name: The tenant routers, with an earlier and a later role's work around them
+  hosts: all
+  gather_facts: false
+  vars:
+    tenant_health_router_enabled: true
+  tasks:
+    - name: An earlier role's work, which notifies a restart handler of its own
+      ansible.builtin.copy:
+        dest: /srv/fixture-marker
+        owner: root
+        group: root
+        mode: '0644'
+        content: marker
+      notify: Record the fixture restart
+
+    - name: Apply the role
+      ansible.builtin.include_role:
+        # Molecule links the role under its namespace and name, from meta/main.yml.
+        name: branchleft.tenant_health_router
+
+    - name: A later role's work, which must not start while a router is down
+      ansible.builtin.copy:
+        dest: /srv/fixture-after-routers
+        owner: root
+        group: root
+        mode: '0644'
+        content: done
+
+  handlers:
+    - name: Record the fixture restart
+      ansible.builtin.copy:
+        dest: /srv/fixture-handler-ran
+        owner: root
+        group: root
+        mode: '0644'
+        content: ran

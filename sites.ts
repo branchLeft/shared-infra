@@ -51,6 +51,10 @@ export const sites: EdgeSite[] = [
     // sessions". It is the only AppSec exemption this site has: no path skips
     // AppSec for any other client, the Content API included.
     trustedSession: 'ghost-staff',
+    // No page of this site reads anything else from it: hetzner/edge/render.md, "Content API".
+    contentApi: 'sign-up-box-only',
+    // No page of this site uses them: hetzner/edge/render.md, "Webmentions".
+    webmentions: 'refused',
   },
 
   {
@@ -136,6 +140,8 @@ export const sites: EdgeSite[] = [
     // Branding files the login pages show. Zitadel takes an upload on the same
     // prefix, so only a read is forwarded.
     publicReadOnlyPaths: ['/assets/v1/*'],
+    // Accounts are made by the portal, never by the service's own sign-up forms.
+    refusedPaths: ['/ui/login/register', '/ui/login/register/*', '/ui/login/externaluser/*'],
     // The root is answered 404 by the edge, so the uptime probe reads the one
     // document both applications fetch before every sign-in.
     probePath: '/.well-known/openid-configuration',

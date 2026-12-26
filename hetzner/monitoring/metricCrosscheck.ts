@@ -216,15 +216,16 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   backup_worker_last_success_timestamp_seconds:
     "the tenant backup worker's own textfile-collector export, backup_worker.py in branchLeft/ghost-platform, on ops1 " +
     '(no source under this root to check against -- this repo only renders the rule).',
+  backup_worker_tenant_configured: 'backup_worker.py, in branchLeft/ghost-platform, on ops1',
   // Writers, in branchLeft/ghost-platform: infra/provisioning/scripts/backup_worker.py and
   // infra/provisioning/scripts/state_copy.py, both on ops1 (the control host); db/provision/dump_nightly.py,
   // on db1 (lock gauges under tenant="db1-all-databases", and its own status gauges). None is a collector
   // this repo can scan; render.md, "The `backup` rule group", gives the hosts.
   state_copy_last_success_timestamp_seconds: 'state_copy.py, in branchLeft/ghost-platform, on ops1',
-  // PROPOSED contract, not yet exported: the safety service's per-incident reporting clock. One series per running clock,
-  // labelled with its tenant, present from the seal until a recorded report removes it. No producer on main yet.
+  // Writer, in branchLeft/ghost-platform: adapters/scanning-storage. The per-incident reporting clock, one series per
+  // running clock, labelled with its tenant, present from the seal until a recorded report removes it.
   scanning_storage_reporting_clock_started_timestamp_seconds:
-    'proposed: scanning-storage adapter in branchLeft/ghost-platform, once the clock is exported (no producer yet)',
+    'scanning-storage upload adapter, in branchLeft/ghost-platform, on a site running a version that exports it',
   state_copy_bucket_configured: 'state_copy.py, in branchLeft/ghost-platform, on ops1',
   backup_worker_lock_wait_seconds:
     'backup_worker.py, in branchLeft/ghost-platform, on ops1; dump_nightly.py, on db1',
@@ -251,6 +252,11 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
   ring_controller_hold_records_unreadable:
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
+  // The mail collector's two state gauges: a textfile the mail_collector Ansible role writes on ops1 on every apply.
+  mail_collector_left_running_on_older_value:
+    'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
+  mail_collector_held_off:
+    'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
   // See metricCrosscheck.comments.md, block 11.
   branchleft_storage_gateway_up:
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
@@ -297,9 +303,20 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     "the binlog_pull Ansible role's program (branchleft_binlog_pull.py pull), a textfile gauge on ops1",
   binlog_pull_unshipped_logs:
     "the binlog_pull Ansible role's program (branchleft_binlog_pull.py pull), a textfile gauge on ops1",
+  // The sealed-value refusal gauge: the host_age_identity Ansible role writes one line per listed value
+  // (templates/sealed-values.prom.j2) to the exporter's textfile folder on each host that holds sealed
+  // values. The writer is a role template, not a Python collector under this root, so nothing here can scan it.
+  branchleft_sealed_value_refused:
+    'the host_age_identity Ansible role (templates/sealed-values.prom.j2), a textfile gauge on each host that holds sealed values',
   // See metricCrosscheck.comments.md, block 14.
   ghost_release_watcher_last_success_timestamp_seconds:
     'the release watcher, services/release-watcher in branchLeft/ghost-platform, scraped by the release_watcher job from the state/release-watcher branch (no source under this root to check against)',
+  // The slot gauge is a node_exporter textfile on each app host, read by the node job. The newest-image
+  // gauge is written by the image push onto the state/tenant-image branch.
+  branchleft_slot_image_info:
+    'the slot image textfile role, ansible/roles/slot_image_textfile, one series per tenant stack on each app host (node job)',
+  ghost_platform_tenant_image_info:
+    'the newest attested tenant image, written by ghost-platform scripts/tenant_image_gauge.py to tenant-image.prom on the state/tenant-image branch, scraped by the tenant_image job',
   scanning_storage_unconfigured_instances:
     "the scanning storage adapter's textfile export, branchLeft/ghost-platform (src/metrics.md)",
   scanning_storage_metrics_written_timestamp_seconds:
@@ -308,6 +325,14 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     "the scanning storage adapter's textfile export, branchLeft/ghost-platform (src/metrics.md)",
   scanning_storage_verdict_errors_total:
     "the scanning storage adapter's textfile export, branchLeft/ghost-platform (src/metrics.md)",
+  // The tenant metrics reader's own heartbeat and per-volume state, written by
+  // ansible/roles/node_exporter/files/branchleft_tenant_metrics_reader.py on each app host.
+  branchleft_tenant_metrics_reader_run_timestamp_seconds:
+    'the tenant metrics reader, ansible/roles/node_exporter/files/branchleft_tenant_metrics_reader.py, on each host the node_exporter role runs on',
+  branchleft_tenant_metrics_file_state:
+    'the tenant metrics reader, ansible/roles/node_exporter/files/branchleft_tenant_metrics_reader.py, on each host the node_exporter role runs on',
+  scanning_storage_freeze_incomplete_total:
+    "the scanning storage adapter's textfile export, branchLeft/ghost-platform (src/metrics.md), through the tenant metrics reader",
 };
 
 /** See metricCrosscheck.comments.md, block 15. */

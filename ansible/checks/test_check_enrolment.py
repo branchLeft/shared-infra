@@ -16,11 +16,16 @@ import yaml  # type: ignore[import-untyped]
 from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
+    BROKER_TUNNEL_CONTAINER_BIND_KEY,
     CONTROL_PLANE_BACKUP_TIMER_KEY,
     CONTROL_PLANE_PROVISIONING_KEY,
     DEMO_LIFECYCLE_BROKER_URL_KEY,
+    DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
     HEALTH_COLLECTOR_HOSTS_KEY,
+    HOST_AGE_IDENTITY_HOSTS,
     HOST_AGE_IDENTITY_KEY,
+    HOST_AGE_IDENTITY_KEYS,
+    HOST_AGE_IDENTITY_SEALED_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
     JUMP_HOSTS,
@@ -28,17 +33,22 @@ from check_enrolment import (
     MAIL_COLLECTOR_KEYS,
     OPTIONAL_OWNER_KEYS,
     OWNER_VARS_KEYS,
+    PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS,
     PROVISIONING_CONTROLLER_TEXT_KEYS,
     PULL_ROLES,
     RING_CONTROLLER_OPTIONAL_TEXT_KEYS,
     RING_CONTROLLER_TEXT_KEYS,
     ROOT,
     SEED_TOOL_DEST,
+    SPOOL_APPT1_KEYS,
     SPOOL_JUMP_HOSTS,
     SPOOL_JUMP_VARS,
+    SPOOL_OPS1_KEYS,
+    STORAGE_GATEWAY_REPLACE_KEY,
     _AnyTagLoader,
     _construct_any_tag,
     _load,
+    _owner_key_problems,
     check,
 )
 
@@ -56,6 +66,21 @@ class RealTree(unittest.TestCase):
     def test_the_real_tree_passes(self) -> None:
         self.assertEqual(check(ROOT), [])
 
+    def test_mx1_file_as_committed_turns_the_switches_on_and_the_collector_off(
+        self,
+    ) -> None:
+        doc = yaml.safe_load(
+            (ROOT / "ansible" / "owner_vars" / "mx1.yml").read_text(encoding="utf-8")
+        )
+        self.assertEqual(
+            doc,
+            {
+                "mail_reconcilers_sites_key_enabled": True,
+                "mail_reconcilers_collector_enabled": False,
+                "mail_reconcilers_return_path_enabled": True,
+            },
+        )
+
 
 class RealBootstraps(unittest.TestCase):
     """Reads the real bootstrap playbooks without the check, so the check is not alone."""
@@ -64,7 +89,10 @@ class RealBootstraps(unittest.TestCase):
         return sorted((ROOT / "ansible" / "playbooks" / "bootstrap").glob("*.yml"))
 
     def test_the_hosts_that_have_a_bootstrap(self) -> None:
-        self.assertEqual([path.stem for path in self._bootstraps()], ["appt1", "dbt1", "micros1"])
+        self.assertEqual(
+            [path.stem for path in self._bootstraps()],
+            ["app1", "appt1", "dbt1", "micros1", "ops1"],
+        )
 
     def test_a_bootstrap_applies_the_two_pull_roles_and_no_service_role(self) -> None:
         for path in self._bootstraps():
@@ -1428,9 +1456,9 @@ class Sabotage(unittest.TestCase):
     # R10 and R2: an enrolled host that has no owner_vars keys may have no file, and its
     # playbook, which does not load it, disagrees with the file.
     def test_r10_owner_vars_file_for_a_host_with_no_keys(self) -> None:
-        self._write("owner_vars/app1.yml", "---\nci_login_keys: []\n")
-        self._assert_one("R10 owner_vars/app1.yml: this host has no owner_vars keys")
-        self._assert_one("R2 app1.yml: vars_files must be exactly")
+        self._write("owner_vars/dbt1.yml", "---\nci_login_keys: []\n")
+        self._assert_one("R10 owner_vars/dbt1.yml: this host has no owner_vars keys")
+        self._assert_one("R2 dbt1.yml: vars_files must be exactly")
 
     # R10 for the ci_jump values: each of the four keys is required, and each has a shape.
     def test_r10_owner_vars_lacks_a_ci_jump_key(self) -> None:
@@ -1716,6 +1744,8 @@ class Sabotage(unittest.TestCase):
                     "control_plane_db_identity_hostnames",
                     "broker_tunnel_client_demo1_address",
                     "broker_tunnel_client_demo1_host_key",
+                    "tenants_paths_enabled",
+                    "tenants_paths_micros1_host_key",
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
                     CONTROL_PLANE_PROVISIONING_KEY,
                     DEMO_LIFECYCLE_BROKER_URL_KEY,
@@ -1726,7 +1756,18 @@ class Sabotage(unittest.TestCase):
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
                 ]
             ),
-            sorted(self._ops1_keys()),
+            # The sealed list comes and goes with the values the owner seals. The others are
+            # optional public values that arrive with the release that needs them.
+            sorted(
+                set(self._ops1_keys())
+                - {
+                    HOST_AGE_IDENTITY_SEALED_KEY,
+                    DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
+                    BROKER_TUNNEL_CONTAINER_BIND_KEY,
+                    *PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS,
+                    *MAIL_COLLECTOR_KEYS,
+                }
+            ),
         )
 
     # The demo lifecycle broker URL is public text on ops1 alone. A non-text value is refused by
@@ -1738,6 +1779,45 @@ class Sabotage(unittest.TestCase):
             "demo_lifecycle_broker_url: 7\n#",
         )
         self._assert_one(f"R10 owner_vars/ops1.yml: {DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
+
+    # The trial image's digest is public text on ops1 alone, and optional: the real file passes
+    # without it, a file that carries it passes, and a non-text value is refused by name.
+    def test_r10_ops1_may_hold_the_demo_lifecycle_image_digest(self) -> None:
+        self.assertEqual(check(self.root), [])
+        self._edit(
+            "owner_vars/ops1.yml",
+            "demo_lifecycle_broker_url: 'http",
+            f"demo_lifecycle_image_digest: 'sha256:{'a' * 64}'\ndemo_lifecycle_broker_url: 'http",
+        )
+        self.assertEqual(check(self.root), [])
+
+    def test_r10_ops1_demo_lifecycle_image_digest_must_be_text(self) -> None:
+        self._edit(
+            "owner_vars/ops1.yml",
+            "demo_lifecycle_broker_url: 'http",
+            "demo_lifecycle_image_digest: 7\ndemo_lifecycle_broker_url: 'http",
+        )
+        self._assert_one("R10 owner_vars/ops1.yml: demo_lifecycle_image_digest must be text")
+
+    def test_r10_ops1_may_hold_the_tunnel_container_bind_address(self) -> None:
+        self.assertEqual(check(self.root), [])
+        self._edit(
+            "owner_vars/ops1.yml",
+            "demo_lifecycle_broker_url: 'http",
+            "broker_tunnel_client_container_bind_address: '172.17.0.1'\n"
+            "demo_lifecycle_broker_url: 'http",
+        )
+        self.assertEqual(check(self.root), [])
+
+    def test_r10_ops1_tunnel_container_bind_address_must_be_text(self) -> None:
+        self._edit(
+            "owner_vars/ops1.yml",
+            "demo_lifecycle_broker_url: 'http",
+            "broker_tunnel_client_container_bind_address: 7\ndemo_lifecycle_broker_url: 'http",
+        )
+        self._assert_one(
+            "R10 owner_vars/ops1.yml: broker_tunnel_client_container_bind_address must be text"
+        )
 
     # The identity hostnames are a mapping of exactly the four names, each text. A fifth name, a
     # missing name or a non-text value is refused by name, so the identity step never gets a
@@ -1865,12 +1945,19 @@ class Sabotage(unittest.TestCase):
                         CONTROL_PLANE_BACKUP_TIMER_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
-                        HOST_AGE_IDENTITY_KEY,
+                        "demo_lifecycle_image_digest",
+                        "broker_tunnel_client_container_bind_address",
                     )
                 )
+                | HOST_AGE_IDENTITY_KEYS
+                | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
                 | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
+                | SPOOL_OPS1_KEYS
                 | MAIL_COLLECTOR_KEYS,
+                **{host: HOST_AGE_IDENTITY_KEYS for host in ("app1", "db1", "edge1")},
+                "micros1": HOST_AGE_IDENTITY_KEYS | frozenset((STORAGE_GATEWAY_REPLACE_KEY,)),
                 "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
+                "appt1": SPOOL_APPT1_KEYS,
             },
             dict(OPTIONAL_OWNER_KEYS),
         )
@@ -1967,6 +2054,45 @@ class Sabotage(unittest.TestCase):
             path.read_text(encoding="utf-8") + "edge_stack_enabled: false\n", encoding="utf-8"
         )
         self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
+
+    MX1_SITES = "mail_reconcilers_sites_key_enabled"
+    MX1_COLLECTOR = "mail_reconcilers_collector_enabled"
+    MX1_RETURN_PATH = "mail_reconcilers_return_path_enabled"
+
+    def _write_mx1(self, text: str) -> None:
+        self._write("owner_vars/mx1.yml", text)
+
+    def test_r10_mx1_must_hold_all_three_switches(self) -> None:
+        self._write_mx1(f"{self.MX1_SITES}: true\n")
+        self._assert_one("R10 owner_vars/mx1.yml: must hold exactly")
+        self._write_mx1(f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\n")
+        self._assert_one("R10 owner_vars/mx1.yml: must hold exactly")
+
+    def test_r10_mx1_return_path_switch_is_a_bool(self) -> None:
+        self._write_mx1(
+            f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\n{self.MX1_RETURN_PATH}: 'true'\n"
+        )
+        self._assert_one(f"R10 owner_vars/mx1.yml: {self.MX1_RETURN_PATH} must be a bool")
+
+    def test_r10_mx1_may_not_hold_another_key(self) -> None:
+        self._write_mx1(
+            f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\nedge_entry_enabled: false\n"
+        )
+        self._assert_one("R10 owner_vars/mx1.yml: must hold exactly")
+
+    def test_r10_mx1_switches_are_bools(self) -> None:
+        for value in ("'true'", "1"):
+            with self.subTest(value=value):
+                self._write_mx1(f"{self.MX1_SITES}: {value}\n{self.MX1_COLLECTOR}: false\n")
+                self._assert_one(f"R10 owner_vars/mx1.yml: {self.MX1_SITES} must be a bool")
+                self._reset()
+
+    def test_r10_ops1_may_not_set_the_mx1_switches(self) -> None:
+        path = self.ansible / "owner_vars" / "ops1.yml"
+        path.write_text(
+            path.read_text(encoding="utf-8") + f"{self.MX1_SITES}: true\n", encoding="utf-8"
+        )
+        self._assert_one("R10 owner_vars/ops1.yml: must hold exactly")
 
     def test_r10_edget_must_hold_the_acme_mailbox(self) -> None:
         self._edit("owner_vars/edget.yml", "edge_stack_acme_email: 'acme@branchleft.co.uk'\n", "")
@@ -2082,6 +2208,37 @@ class Sabotage(unittest.TestCase):
             with self.subTest(host=host):
                 self.assertNotIn(key, OWNER_VARS_KEYS[host])
 
+    # The storage gateway's admin origin and CA certificate are ops1's optional owner values:
+    # absent keeps the gateway off, and each is text and ops1's alone. The certificate is several
+    # lines, so it is tried as the block the owner would write.
+    def test_r10_ops1_storage_gateway_inputs_are_optional_text(self) -> None:
+        url, certificate = sorted(PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS, reverse=True)
+        self.assertEqual(url, "provisioning_controller_host_storage_gateway_url")
+        self.assertEqual(check(self.root), [])
+        anchor = "ring_controller_host_bundle_url: ''\n"
+        given = (
+            f"{url}: 'https://192.0.2.1:8444'\n"
+            f"{certificate}: |\n"
+            "  -----BEGIN CERTIFICATE-----\n  MIIB\n  -----END CERTIFICATE-----\n"
+        )
+        for lines in (given, f"{url}: ''\n{certificate}: ''\n"):
+            with self.subTest(lines=lines):
+                self._reset()
+                self._edit("owner_vars/ops1.yml", anchor, anchor + lines)
+                self.assertEqual(check(self.root), [])
+        for key in (url, certificate):
+            for value in ("7", "true", "[a]"):
+                with self.subTest(key=key, wrong=value):
+                    self._reset()
+                    self._edit("owner_vars/ops1.yml", anchor, f"{anchor}{key}: {value}\n")
+                    self._assert_one(f"R10 owner_vars/ops1.yml: {key} must be text")
+
+    def test_r10_the_storage_gateway_inputs_are_ops1s_alone(self) -> None:
+        for key in PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS:
+            for host, allowed in OWNER_VARS_KEYS.items():
+                with self.subTest(key=key, host=host):
+                    self.assertEqual(key in allowed, host == "ops1")
+
     # The mail collector role's eight inputs are ops1's owner values: the owner sets the
     # image, the sending host, the demo domain and the drained hosts there. Each is optional, as
     # an absent key leaves the role's own inert default. The positive control: a file that sets
@@ -2189,6 +2346,20 @@ class Sabotage(unittest.TestCase):
         self._set_health_hosts("health_collector_host_hosts: app-t1\n")
         self._assert_one("R10 owner_vars/ops1.yml: health_collector_host_hosts must be a list")
 
+    def test_r10_the_tenants_paths_switch_must_be_a_list_of_text(self) -> None:
+        self.assertEqual(check(self.root), [])
+        for value in ("tenants-gateway", "[7]", "true"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    "tenants_paths_enabled: []\n",
+                    f"tenants_paths_enabled: {value}\n",
+                )
+                self._assert_one(
+                    "R10 owner_vars/ops1.yml: tenants_paths_enabled must be a list of text entries"
+                )
+
     def test_r10_the_health_collector_hosts_are_ops1s_alone(self) -> None:
         for host in ("edge1", "edget"):
             with self.subTest(host=host):
@@ -2199,6 +2370,111 @@ class Sabotage(unittest.TestCase):
                     encoding="utf-8",
                 )
                 self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
+
+    # The host_age_identity role's two keys. The real ops1 file already sets the switch, so its
+    # cases add only the list; edge1's file sets neither.
+    SEALED_ENTRY = (
+        "host_age_identity_sealed:\n  - name: probe\n    src: sealed/HOST/probe.age\n"
+        "    dest: /etc/branchleft/sealed/probe\n"
+        "    owner: root\n    group: root\n    mode: '0600'\n"
+    )
+
+    def _append(self, host: str, text: str) -> None:
+        path = self.ansible / "owner_vars" / f"{host}.yml"
+        path.write_text(path.read_text(encoding="utf-8") + text, encoding="utf-8")
+
+    def test_r10_a_sealed_value_may_be_listed_once_the_switch_is_on(self) -> None:
+        switch = "host_age_identity_enabled: true\n"
+        for host, text in (
+            ("ops1", self.SEALED_ENTRY),
+            ("edge1", switch + self.SEALED_ENTRY),
+            ("edge1", switch),
+            ("edge1", "host_age_identity_sealed: []\n"),
+        ):
+            with self.subTest(host=host, text=text[:32]):
+                self._reset()
+                self._append(host, text.replace("HOST", host))
+                self.assertEqual(check(self.root), [])
+
+    def test_r10_a_sealed_value_with_the_switch_off_is_refused(self) -> None:
+        # edge1's own file turns the switch on (the switch commit), so the case first takes that
+        # line out: a switch that is absent or false is what this test is about.
+        for switch in ("", "host_age_identity_enabled: false\n"):
+            with self.subTest(switch=switch):
+                self._reset()
+                path = self.ansible / "owner_vars" / "edge1.yml"
+                path.write_text(
+                    path.read_text(encoding="utf-8").replace(
+                        "host_age_identity_enabled: true\n", ""
+                    ),
+                    encoding="utf-8",
+                )
+                self._append("edge1", switch + self.SEALED_ENTRY.replace("HOST", "edge1"))
+                self._assert_one(
+                    "R10 owner_vars/edge1.yml: host_age_identity_sealed needs "
+                    "host_age_identity_enabled: true"
+                )
+
+    def test_r10_the_age_identity_keys_have_their_types(self) -> None:
+        for text, problem in (
+            ("host_age_identity_enabled: 'true'\n", "host_age_identity_enabled must be a bool"),
+            ("host_age_identity_enabled: 1\n", "host_age_identity_enabled must be a bool"),
+            ("host_age_identity_sealed: probe\n", "host_age_identity_sealed must be a list"),
+        ):
+            with self.subTest(text=text):
+                self._reset()
+                self._append("edge1", text)
+                self._assert_one(f"R10 owner_vars/edge1.yml: {problem}")
+
+    def test_r10_the_age_identity_keys_are_allowed_only_where_the_role_is_applied(self) -> None:
+        for host, keys in OWNER_VARS_KEYS.items():
+            wanted = HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset()
+            self.assertEqual(HOST_AGE_IDENTITY_KEYS & keys, wanted, host)
+        self._append("edget", "host_age_identity_sealed: []\n")
+        self._assert_one("R10 owner_vars/edget.yml: must hold")
+
+    # The storage gateway's replace switch is micros1's alone, and a bool. micros1's owner_vars file
+    # comes in a later change than this rule, so the rule is read from the table and the checker.
+    def test_r10_the_storage_replace_key_is_micros1s_alone(self) -> None:
+        for host, keys in OWNER_VARS_KEYS.items():
+            with self.subTest(host=host):
+                self.assertEqual(STORAGE_GATEWAY_REPLACE_KEY in keys, host == "micros1")
+                optional = OPTIONAL_OWNER_KEYS.get(host, frozenset())
+                self.assertEqual(STORAGE_GATEWAY_REPLACE_KEY in optional, host == "micros1")
+
+    def test_r10_the_storage_replace_key_is_refused_on_any_other_host(self) -> None:
+        # Each host with an owner_vars file in the tree: a host without one cannot be appended to.
+        for host in ("ops1", "edge1", "demo1", "appt1", "edget"):
+            with self.subTest(host=host):
+                self._reset()
+                self._append(host, f"{STORAGE_GATEWAY_REPLACE_KEY}: true\n")
+                self._assert_one(f"R10 owner_vars/{host}.yml: must hold exactly")
+
+    def test_r10_the_storage_replace_key_must_be_a_bool(self) -> None:
+        problem = [f"{STORAGE_GATEWAY_REPLACE_KEY} must be a bool"]
+        for value in ("true", 1, None):
+            with self.subTest(value=value):
+                doc: dict[str, object] = {STORAGE_GATEWAY_REPLACE_KEY: value}
+                self.assertIn(problem[0], _owner_key_problems(doc))
+        self.assertNotIn(problem[0], _owner_key_problems({STORAGE_GATEWAY_REPLACE_KEY: True}))
+        self.assertNotIn(problem[0], _owner_key_problems({STORAGE_GATEWAY_REPLACE_KEY: False}))
+
+    def test_r10_micros1_lists_the_age_identity_role(self) -> None:
+        self.assertIn("micros1", HOST_AGE_IDENTITY_HOSTS)
+        roles_file = ROOT / "ansible" / "checks" / "host_roles" / "micros1.yml"
+        roles = yaml.safe_load(roles_file.read_text(encoding="utf-8"))
+        self.assertIn("host_age_identity", roles)
+        self.assertEqual(check(self.root), [])
+
+    def test_r10_the_age_identity_hosts_are_the_hosts_that_list_the_role(self) -> None:
+        for host, old, new, problem in (
+            ("mx1", "- host_inputs\n", "- host_inputs\n- host_age_identity\n", "lists"),
+            ("db1", "- host_age_identity\n", "", "is in HOST_AGE_IDENTITY_HOSTS but does not list"),
+        ):
+            with self.subTest(host=host):
+                self._reset()
+                self._edit(f"checks/host_roles/{host}.yml", old, new)
+                self._assert_one(f"R10 checks/host_roles/{host}.yml: {host} {problem}")
 
     def test_r10_ops1_control_plane_pin_must_be_text(self) -> None:
         self._edit(

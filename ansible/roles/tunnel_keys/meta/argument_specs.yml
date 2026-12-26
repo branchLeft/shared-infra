@@ -1,0 +1,10 @@
+---
+argument_specs:
+  main:
+    short_description: Make the keypairs of ops1's tunnels, once each
+    description: >-
+      Makes one ed25519 keypair per name in vars/main.yml under /etc/branchleft/tunnel-keys,
+      once: an existing key is never replaced. The private half is root's 0600 and no task
+      reads it. The role takes no input: the names are role variables.
+    author: branchLeft
+    options: {}

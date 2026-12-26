@@ -14,6 +14,14 @@ export const SHARED_TENANT_ABUSE_CONTACT = 'abuse@branchleft.co.uk';
 
 const TEXT_CONTENT_TYPE = 'text/plain; charset=utf-8';
 
+/** The hosting notice, the same at the top of both files. */
+const HOSTING_NOTICE = [
+  '# This site is hosted by PublicPress. PublicPress provides the hosting only.',
+  '# Each site on this domain is written and published by its own publisher,',
+  '# who is responsible for its content. PublicPress is not its author or publisher.',
+  `# To report a problem with a site on this domain, write to ${SHARED_TENANT_ABUSE_CONTACT}`,
+].join('\n');
+
 /**
  * Expiry for `security.txt` (RFC 9116 requires it, and a client must not trust
  * an expired file). A year from when this was written; renew before it passes.
@@ -27,13 +35,13 @@ export const SHARED_TENANT_FILES: Record<string, StaticTextFile[]> = {
       // crawl policy; the AI-crawler default stays an open editorial question.
       path: '/robots.txt',
       contentType: TEXT_CONTENT_TYPE,
-      body: '# HOSTING_NOTICE_PLACEHOLDER\n',
+      body: `${HOSTING_NOTICE}\n`,
     },
     {
       path: '/.well-known/security.txt',
       contentType: TEXT_CONTENT_TYPE,
       body: [
-        '# HOSTING_NOTICE_PLACEHOLDER',
+        HOSTING_NOTICE,
         `Contact: mailto:${SHARED_TENANT_ABUSE_CONTACT}`,
         `Expires: ${SECURITY_TXT_EXPIRES}`,
         '',

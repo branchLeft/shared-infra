@@ -11,7 +11,7 @@
 # content cannot be compared. They are listed under names_only_trees, not excluded: for each one
 # the round trip proves that the file is present and that its mode and owner are the older
 # release's, after a release and its return. It does NOT prove anything about the content of those
-# twelve files: a return that left a different key, or a release that replaced one, would not
+# sixteen files: a return that left a different key, or a release that replaced one, would not
 # show. The roles' units, directories and other files are compared in full.
 host: ops1
 skip_roles:
@@ -72,6 +72,10 @@ names_only_trees:
     the key provisioning_controller_host makes at random on first run; the content differs between two equal hosts
   /etc/branchleft/provisioning-controller/ssh.pub: >-
     the public half of the random key of provisioning_controller_host; the content differs between two equal hosts
+  /etc/branchleft/provisioning-controller/storage-gateway/storage-gateway.key: >-
+    the storage gateway admin key provisioning_controller_host makes at random on first run; the content differs between two equal hosts
+  /etc/branchleft/provisioning-controller/storage-gateway.pub: >-
+    the public half of the random storage gateway admin key; the content differs between two equal hosts
   /etc/branchleft/ring-controller/record-signing/record-signing.key: >-
     the record-signing key ring_controller_host makes at random on first run; the content differs between two equal hosts
   /etc/branchleft/ring-controller/record-signing.pub: >-
@@ -80,6 +84,10 @@ names_only_trees:
     the keypair broker_tunnel_client makes once on the host (regenerate: never); the content differs between two equal hosts
   /etc/branchleft/broker-tunnel/id_ed25519.pub: >-
     the public half of the broker tunnel's keypair; the content differs between two equal hosts
+  /etc/branchleft/tunnel-keys/tenants-db/id_ed25519: >-
+    the keypair tunnel_keys makes once on the host (regenerate: never); the content differs between two equal hosts
+  /etc/branchleft/tunnel-keys/tenants-db/id_ed25519.pub: >-
+    the public half of that keypair; the content differs between two equal hosts
   /etc/branchleft/host-age/identity.txt: >-
     the age identity host_age_identity makes once with age-keygen (creates: guard); the content differs between two equal hosts
   /etc/branchleft/host-age.pub: >-

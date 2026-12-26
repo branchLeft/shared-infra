@@ -78,7 +78,28 @@
 		}
 		@tenant_routed expression `{tenant_upstream} != ""`
 		redir @tenant_routed https://{http.request.host}{http.request.uri} 308
-		respond "No site is served at this name." 503
+		handle {
+			header Content-Type "text/html; charset=utf-8"
+			header Cache-Control "no-store"
+			header X-Robots-Tag "noindex"
+			header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			respond <<EDGE_NO_SITE_PAGE_EOF
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>No site here</title>
+</head>
+<body style="font-family: system-ui, sans-serif; font-size: 1.125rem; line-height: 1.55; max-width: 36rem; margin: 4rem auto; padding: 0 1.25rem">
+<h1 style="font-size: 1.75rem; line-height: 1.2; margin: 0 0 1.25rem; padding-bottom: 0.9rem; border-bottom: 2px solid">No site at this address.</h1>
+<p>It may not be ready yet, or it may have closed. Check the address, or try again later.</p>
+</body>
+</html>
+EDGE_NO_SITE_PAGE_EOF 503
+		}
 	}
 }
 
@@ -155,14 +176,14 @@ http://edge-probe.invalid:8080 {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
-<title>BLOCKED_PAGE_TITLE</title>
+<title>Request refused</title>
 </head>
-<body style="font-family: system-ui, sans-serif; line-height: 1.5; max-width: 40rem; margin: 3rem auto; padding: 0 1rem">
-<h1>BLOCKED_PAGE_HEADING</h1>
-<p>BLOCKED_PAGE_EXPLANATION</p>
-<p>BLOCKED_PAGE_NEXT_STEPS</p>
-<p>BLOCKED_PAGE_CONTACT</p>
-<p style="font-size: 0.875rem">BLOCKED_PAGE_REFERENCE_LABEL: {time.now.http}</p>
+<body style="font-family: system-ui, sans-serif; font-size: 1.125rem; line-height: 1.55; max-width: 36rem; margin: 4rem auto; padding: 0 1.25rem">
+<h1 style="font-size: 1.75rem; line-height: 1.2; margin: 0 0 1.25rem; padding-bottom: 0.9rem; border-bottom: 2px solid">That request was refused.</h1>
+<p>This site&#39;s protection stopped it. That happens when a request looks like an attack, or after several such requests from one connection.</p>
+<p>If you were only reading, wait and try again. A block lifts by itself, in four hours at most.</p>
+<p>If it keeps happening, tell the site&#39;s host: email info@branchleft.co.uk and give the time below.</p>
+<p style="font-family: ui-monospace, monospace; font-size: 0.875rem; margin-top: 2.5rem">Time of this refusal: {time.now.http}</p>
 </body>
 </html>
 EDGE_BLOCKED_PAGE_EOF 403
@@ -243,14 +264,14 @@ EDGE_BLOCKED_PAGE_EOF 403
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
-<title>BLOCKED_PAGE_TITLE</title>
+<title>Request refused</title>
 </head>
-<body style="font-family: system-ui, sans-serif; line-height: 1.5; max-width: 40rem; margin: 3rem auto; padding: 0 1rem">
-<h1>BLOCKED_PAGE_HEADING</h1>
-<p>BLOCKED_PAGE_EXPLANATION</p>
-<p>BLOCKED_PAGE_NEXT_STEPS</p>
-<p>BLOCKED_PAGE_CONTACT</p>
-<p style="font-size: 0.875rem">BLOCKED_PAGE_REFERENCE_LABEL: {time.now.http}</p>
+<body style="font-family: system-ui, sans-serif; font-size: 1.125rem; line-height: 1.55; max-width: 36rem; margin: 4rem auto; padding: 0 1.25rem">
+<h1 style="font-size: 1.75rem; line-height: 1.2; margin: 0 0 1.25rem; padding-bottom: 0.9rem; border-bottom: 2px solid">That request was refused.</h1>
+<p>This site&#39;s protection stopped it. That happens when a request looks like an attack, or after several such requests from one connection.</p>
+<p>If you were only reading, wait and try again. A block lifts by itself, in four hours at most.</p>
+<p>If it keeps happening, tell the site&#39;s host: email info@branchleft.co.uk and give the time below.</p>
+<p style="font-family: ui-monospace, monospace; font-size: 0.875rem; margin-top: 2.5rem">Time of this refusal: {time.now.http}</p>
 </body>
 </html>
 EDGE_BLOCKED_PAGE_EOF 403
@@ -294,12 +315,25 @@ EDGE_BLOCKED_PAGE_EOF 403
 		path /ghost/api/admin/themes/upload /ghost/api/admin/themes/upload/ /ghost/api/admin/themes/install /ghost/api/admin/themes/install/ /ghost/api/*/admin/themes/upload /ghost/api/*/admin/themes/upload/ /ghost/api/*/admin/themes/install /ghost/api/*/admin/themes/install/
 	}
 	@break_glass_strip expression `{http.request.orig_uri}.matches('^[^?]*[?](?:[^&]*&)*(?:b|%62)(?:l|%6[Cc])(?:_|%5[Ff])(?:b|%62)(?:r|%72)(?:e|%65)(?:a|%61)(?:k|%6[Bb])(?:_|%5[Ff])(?:g|%67)(?:l|%6[Cc])(?:a|%61)(?:s|%73)(?:s|%73)(?:=|&|$)') && (!{http.request.orig_uri}.matches('^/ghost(?:[/?]|$)') || {http.request.orig_uri}.matches('^[^?]*(?:[.]|%2[Ee])(?:[.]|%2[Ee])'))`
+	@members_body {
+		path /members/*
+	}
+	@admin_json_body {
+		path /ghost/api/*
+		not path /ghost/api/admin/images/upload* /ghost/api/admin/media/upload* /ghost/api/admin/files/upload* /ghost/api/admin/themes/upload* /ghost/api/admin/members/upload* /ghost/api/admin/db*
+	}
 	route {
 		header Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		header >X-Content-Type-Options "nosniff"
 		uri @break_glass_strip query -bl_break_glass
 		request_body {
 			max_size 64MiB
+		}
+		request_body @members_body {
+			max_size 1MiB
+		}
+		request_body @admin_json_body {
+			max_size 8MiB
 		}
 		rate_limit {
 			zone tenant_per_ip {
@@ -339,6 +373,15 @@ EDGE_BLOCKED_PAGE_EOF 403
 			path_regexp (?i)^/+content/+(?:files|images|media)/.*\.(?:js|mjs|cjs|html|htm|shtml|xhtml|xht|xml|xsl|xslt|css|svg|svgz|kml|gpx)/*$
 		}
 		respond @active_upload_by_pattern 403
+		@widget_assets {
+			method GET HEAD
+			path /bl-assets/*
+		}
+		encode @widget_assets zstd gzip
+		header @widget_assets Cache-Control "public, max-age=3600"
+		file_server @widget_assets {
+			root /srv
+		}
 		map {http.request.host} {tenant_upstream} {
 			default ""
 			import /etc/caddy-tenants/*.map
@@ -347,7 +390,28 @@ EDGE_BLOCKED_PAGE_EOF 403
 		handle @tenant_routed {
 			reverse_proxy {tenant_upstream}
 		}
-		respond "No site is served at this name." 503
+		handle {
+			header Content-Type "text/html; charset=utf-8"
+			header Cache-Control "no-store"
+			header X-Robots-Tag "noindex"
+			header Content-Security-Policy "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			respond <<EDGE_NO_SITE_PAGE_EOF
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="robots" content="noindex">
+<title>No site here</title>
+</head>
+<body style="font-family: system-ui, sans-serif; font-size: 1.125rem; line-height: 1.55; max-width: 36rem; margin: 4rem auto; padding: 0 1.25rem">
+<h1 style="font-size: 1.75rem; line-height: 1.2; margin: 0 0 1.25rem; padding-bottom: 0.9rem; border-bottom: 2px solid">No site at this address.</h1>
+<p>It may not be ready yet, or it may have closed. Check the address, or try again later.</p>
+</body>
+</html>
+EDGE_NO_SITE_PAGE_EOF 503
+		}
 	}
 	handle_errors {
 		header >X-Content-Type-Options "nosniff"
@@ -365,14 +429,14 @@ EDGE_BLOCKED_PAGE_EOF 403
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
-<title>BLOCKED_PAGE_TITLE</title>
+<title>Request refused</title>
 </head>
-<body style="font-family: system-ui, sans-serif; line-height: 1.5; max-width: 40rem; margin: 3rem auto; padding: 0 1rem">
-<h1>BLOCKED_PAGE_HEADING</h1>
-<p>BLOCKED_PAGE_EXPLANATION</p>
-<p>BLOCKED_PAGE_NEXT_STEPS</p>
-<p>BLOCKED_PAGE_CONTACT</p>
-<p style="font-size: 0.875rem">BLOCKED_PAGE_REFERENCE_LABEL: {time.now.http}</p>
+<body style="font-family: system-ui, sans-serif; font-size: 1.125rem; line-height: 1.55; max-width: 36rem; margin: 4rem auto; padding: 0 1.25rem">
+<h1 style="font-size: 1.75rem; line-height: 1.2; margin: 0 0 1.25rem; padding-bottom: 0.9rem; border-bottom: 2px solid">That request was refused.</h1>
+<p>This site&#39;s protection stopped it. That happens when a request looks like an attack, or after several such requests from one connection.</p>
+<p>If you were only reading, wait and try again. A block lifts by itself, in four hours at most.</p>
+<p>If it keeps happening, tell the site&#39;s host: email info@branchleft.co.uk and give the time below.</p>
+<p style="font-family: ui-monospace, monospace; font-size: 0.875rem; margin-top: 2.5rem">Time of this refusal: {time.now.http}</p>
 </body>
 </html>
 EDGE_BLOCKED_PAGE_EOF 403
@@ -396,6 +460,8 @@ EDGE_BLOCKED_PAGE_EOF 403
 		}
 	}
 	route {
+		header >X-Content-Type-Options "nosniff"
+		header >Content-Security-Policy "default-src 'none'; sandbox"
 		rate_limit {
 			zone media_per_ip {
 				key {http.request.remote.host}
@@ -420,8 +486,6 @@ EDGE_BLOCKED_PAGE_EOF 403
 			}
 			@media_known expression `false`
 			handle @media_known {
-				header >X-Content-Type-Options "nosniff"
-				header >Content-Security-Policy "default-src 'none'; sandbox"
 				reverse_proxy 127.0.0.1:18081 {
 					header_up Host {media_shard}.media-shard.invalid
 					header_up -Cookie
@@ -430,6 +494,42 @@ EDGE_BLOCKED_PAGE_EOF 403
 					transport http {
 						dial_timeout 1s
 						response_header_timeout 25s
+					}
+					@media_unchanged status 304
+					handle_response @media_unchanged {
+						copy_response
+					}
+					@media_inline_0 header Content-Type image/jpeg
+					handle_response @media_inline_0 {
+						copy_response
+					}
+					@media_inline_1 header Content-Type image/png
+					handle_response @media_inline_1 {
+						copy_response
+					}
+					@media_inline_2 header Content-Type image/gif
+					handle_response @media_inline_2 {
+						copy_response
+					}
+					@media_inline_3 header Content-Type image/webp
+					handle_response @media_inline_3 {
+						copy_response
+					}
+					@media_inline_4 header Content-Type image/avif
+					handle_response @media_inline_4 {
+						copy_response
+					}
+					@media_inline_5 header Content-Type image/x-icon
+					handle_response @media_inline_5 {
+						copy_response
+					}
+					@media_inline_6 header Content-Type image/vnd.microsoft.icon
+					handle_response @media_inline_6 {
+						copy_response
+					}
+					handle_response {
+						header >Content-Disposition "attachment"
+						copy_response
 					}
 				}
 			}

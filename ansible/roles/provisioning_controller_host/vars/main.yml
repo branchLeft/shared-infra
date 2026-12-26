@@ -54,8 +54,8 @@ provisioning_controller_host_owners_file: /var/lib/branchleft/provisioning-contr
 # controller refuses the whole run configuration on an unknown key in sshEntry.inputs (its parser's
 # "sshEntry.inputs has unknown keys"), so the key goes on only with a bundle that reads it. This is
 # code, not an owner input: it is flipped in the same change that moves the bundle digest to a release
-# that reads the key. True with provisioning-controller-v0.1.4 (owner_vars/ops1.yml), a release whose parser
-# accepts sshEntry.inputs.ownersFile.
+# that reads the key. True since provisioning-controller-v0.1.4, whose parser accepts
+# sshEntry.inputs.ownersFile; the release in use is pinned in owner_vars/ops1.yml.
 provisioning_controller_host_owners_key_enabled: true
 # Where the controller reads its tenants and approvals: the two files above (off, the default), or the
 # portal database (on). On, the config names source "database" and neither file; the controller refuses
@@ -90,6 +90,16 @@ provisioning_controller_host_database_password_runtime_path: /run/credentials/pr
 # unit it has today, byte for byte.
 provisioning_controller_host_database_dropin_dir: /etc/systemd/system/provisioning-controller.service.d
 provisioning_controller_host_database_dropin: /etc/systemd/system/provisioning-controller.service.d/database.conf
+# The rollout unit's own drop-in, the same one line for its own credential directory.
+provisioning_controller_host_rollout_dropin_dir: /etc/systemd/system/provisioning-controller-rollout.service.d
+provisioning_controller_host_rollout_dropin: /etc/systemd/system/provisioning-controller-rollout.service.d/database.conf
+# systemd gives each unit its own credential directory, and the controller reads absolute paths only (no
+# $CREDENTIALS_DIRECTORY expansion). So the rollout unit reads a configuration and an ssh client file that
+# name its own credential paths; the service unit keeps the files above.
+provisioning_controller_host_rollout_config_file: /etc/branchleft/provisioning-controller/config-rollout.json
+provisioning_controller_host_rollout_ssh_config_file: /etc/branchleft/provisioning-controller/ssh_config-rollout
+provisioning_controller_host_rollout_database_password_runtime_path: /run/credentials/provisioning-controller-rollout.service/database-login
+provisioning_controller_host_rollout_ssh_key_runtime_path: /run/credentials/provisioning-controller-rollout.service/ssh-key
 # A CA file for verified TLS; empty means the system's authorities. Unused for a socket directory.
 provisioning_controller_host_database_tls_ca_file: ''
 # Where the stack passphrase of each tenant waits, one file each, for the escrow bucket's step.
@@ -150,10 +160,11 @@ provisioning_controller_host_db_entry_user: tenantdb
 
 # The controller's `edgeEntry` section (config.json.j2): the tenant edge's forced-command account on
 # edge-t (the edge_entry role's, shared-infra#1648), reached through edge1 only, and the platform zone
-# a tenant's name sits under. Code, not an owner input, like the owners key: false until that account
-# exists on edge-t, because a publish sent to an account that is not there is refused at every
-# approval. The zone is the one edge-t's zone file holds (roles/edge_stack, edge_stack_entry_zones).
-provisioning_controller_host_edge_entry_enabled: false
+# a tenant's name sits under. Code, not an owner input, like the owners key: on, so an approved
+# tenant's name is published on edge-t. False leaves the section out, and an approval then stops at
+# its publish step. The zone is the one edge-t's zone file holds (roles/edge_stack,
+# edge_stack_entry_zones).
+provisioning_controller_host_edge_entry_enabled: true
 provisioning_controller_host_edge_entry_user: edge-entry
 provisioning_controller_host_platform_zone: sites.publicpress.co.uk
 
@@ -171,8 +182,12 @@ provisioning_controller_host_relay_program: /opt/branchleft/provisioning-control
 provisioning_controller_host_relay_source: provisioning_controller_relay.py
 provisioning_controller_host_relay_path_unit: provisioning-controller-relay.path
 provisioning_controller_host_relay_service_unit: provisioning-controller-relay.service
+provisioning_controller_host_rollout_service_unit: provisioning-controller-rollout.service
+provisioning_controller_host_rollout_timer_unit: provisioning-controller-rollout.timer
 provisioning_controller_host_units:
   - '{{ provisioning_controller_host_service_unit }}'
+  - '{{ provisioning_controller_host_rollout_service_unit }}'
+  - '{{ provisioning_controller_host_rollout_timer_unit }}'
   - '{{ provisioning_controller_host_path_unit }}'
   - '{{ provisioning_controller_host_timer_unit }}'
   - '{{ provisioning_controller_host_relay_path_unit }}'
@@ -188,6 +203,7 @@ provisioning_controller_host_units_own:
 # such line, or if a file left out of it has one.
 provisioning_controller_host_units_hidden:
   - '{{ provisioning_controller_host_service_unit }}'
+  - '{{ provisioning_controller_host_rollout_service_unit }}'
 # The two units the digest turns on: the path unit starts a pass when the API records an approval
 # and the timer starts one to resume a run that stopped. The service is started by neither's role
 # task, only by them.
@@ -208,6 +224,15 @@ provisioning_controller_host_email_pattern: '^[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9]
 # One ed25519 host key as ssh writes it: the type, a space, 68 base64 characters, no comment. The
 # first 24 are the fixed start of every ed25519 key blob.
 provisioning_controller_host_host_key_pattern: '^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAA[A-Za-z0-9+/]{44}\Z'
+# The customer stack's shapes (the controller's customerStack, which it reads from the same file). A size is
+# one of its three words. A host is a host name or an address. A region is a short lower-case word.
+provisioning_controller_host_customer_size_pattern: '^(small|standard|large)\Z'
+provisioning_controller_host_customer_host_pattern: '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\Z'
+provisioning_controller_host_customer_region_pattern: '^[a-z0-9]([a-z0-9-]{0,62}[a-z0-9])?\Z'
+# An https address with no path, for the gateway and the media address.
+provisioning_controller_host_customer_origin_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?\Z'
+# The object store's https address: a path is allowed, a trailing slash is not.
+provisioning_controller_host_customer_endpoint_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?(/[A-Za-z0-9._~/+-]*[A-Za-z0-9._~+-])?\Z'
 
 # The tenant's secrets template: the key names the app host's secrets program fills, no value.
 # It is the render core's own output for the one slot the register names (branchLeft/ghost-platform,
@@ -242,3 +267,30 @@ provisioning_controller_host_recorder_sha256: e0c4df429d25da61ce361dabe66700015f
 # never read or shown here.
 provisioning_controller_host_offline_attestation_enabled: false
 provisioning_controller_host_release_records_reader_file: '{{ provisioning_controller_host_inputs_dir }}/release-records-reader.credentials'
+
+# --- The storage gateway's admin key and configuration section. Off by default: the two inputs
+# (defaults/main.yml) are empty, and then nothing below is made and the rendered configuration is
+# the one it was before the section existed. Both inputs are set or neither, and the section needs
+# the route (sshEntry and dbEntry are written only with it), so the role refuses the other cases
+# before anything changes (tasks/main.yml).
+#
+# The key is the controller's own, made on the host and never sent off it. It lives in a root-made
+# directory the account can traverse and not write, so the file holds the account's signature key
+# alone; the public half is written beside it for the people who register the key with the gateway.
+provisioning_controller_host_storage_gateway_key_directory: /etc/branchleft/provisioning-controller/storage-gateway
+provisioning_controller_host_storage_gateway_key_file: '{{ provisioning_controller_host_storage_gateway_key_directory }}/storage-gateway.key'
+provisioning_controller_host_storage_gateway_public_file: /etc/branchleft/provisioning-controller/storage-gateway.pub
+# The CA the admin interface's certificate must chain to. Public text, the account's, world-readable.
+provisioning_controller_host_storage_gateway_ca_file: /etc/branchleft/provisioning-controller/storage-gateway-ca.pem
+# The upload ceiling every mint carries, in MiB: the gateway's decided value, not an owner input.
+provisioning_controller_host_storage_gateway_upload_ceiling_mib: 128
+# Whether the pinned controller bundle reads the storageGateway section. A bundle that does not
+# refuses the whole configuration file, so every pass would stop. It turns true in the change that
+# pins a bundle built with the section.
+provisioning_controller_host_storage_gateway_supported: false
+# The shapes the two inputs must have when set. The origin has no path, query, fragment or user name,
+# and a trailing slash is refused as well, so the value is exactly the origin the controller reads.
+# The certificate is one PEM certificate block of base64 lines: no key, no second block, no text
+# around it.
+provisioning_controller_host_storage_gateway_url_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?\Z'
+provisioning_controller_host_storage_gateway_ca_pattern: '^-----BEGIN CERTIFICATE-----\n([A-Za-z0-9+/=]+\n)+-----END CERTIFICATE-----\n?\Z'

@@ -16,6 +16,7 @@ import {
   tenantGlobalOptions,
 } from './tenants';
 import { TENANT_POSTURE, renderTenantCaddyfile } from './render';
+import { NO_SITE_PAGE_HEREDOC } from './noSitePage';
 
 // Why: render.md, "Tenant names are data". The behaviour these lines describe is run on stock
 // Caddy by tenants.live.test.ts; this file holds the shape of the rendered files.
@@ -56,7 +57,9 @@ describe('the tenant site is one block that names no host', () => {
     expect(handle).toBeGreaterThan(block.indexOf('map {http.request.host}'));
     expect(block.slice(handle, proxy)).not.toContain('}');
     expect(block).toContain('default ""');
-    const refusals = block.split('\n').filter((line) => line.startsWith('\t\trespond "No site'));
+    const refusals = block
+      .split('\n')
+      .filter((line) => line.trim() === `respond <<${NO_SITE_PAGE_HEREDOC}`);
     expect(refusals).toHaveLength(1);
   });
 
@@ -89,6 +92,57 @@ describe('the tenant site is one block that names no host', () => {
   });
 });
 
+// Why: render.md, "Request body caps". The members API and the Admin API's JSON routes take a
+// smaller body than the site-wide ceiling; the upload routes and the content import keep it.
+describe('the tenant site narrows the body cap on Ghost’s JSON routes', () => {
+  const block = blockOf(caddyfile, ':443');
+  const UPLOAD_EXEMPTIONS = [
+    '/ghost/api/admin/images/upload*',
+    '/ghost/api/admin/media/upload*',
+    '/ghost/api/admin/files/upload*',
+    '/ghost/api/admin/themes/upload*',
+    '/ghost/api/admin/members/upload*',
+    '/ghost/api/admin/db*',
+  ];
+
+  it('keeps the site-wide ceiling as the first request_body in the route', () => {
+    expect(block).toContain('\t\trequest_body {\n\t\t\tmax_size 64MiB\n\t\t}');
+  });
+
+  it('caps /members/* at one mebibyte, with its own matcher', () => {
+    expect(block).toContain('\t@members_body {\n\t\tpath /members/*\n\t}');
+    expect(block).toContain('\t\trequest_body @members_body {\n\t\t\tmax_size 1MiB\n\t\t}');
+  });
+
+  it('caps /ghost/api/* at eight mebibytes, excepting the upload routes and the import', () => {
+    const matcher =
+      /\t@admin_json_body \{\n\t\tpath \/ghost\/api\/\*\n\t\tnot path (.+)\n\t\}/.exec(block);
+    expect(matcher, 'the @admin_json_body matcher').not.toBeNull();
+    const exempt = (matcher?.[1] ?? '').split(' ');
+    expect(exempt).toEqual(UPLOAD_EXEMPTIONS);
+    expect(block).toContain('\t\trequest_body @admin_json_body {\n\t\t\tmax_size 8MiB\n\t\t}');
+  });
+
+  it('defines both matchers before the route, and applies the narrower caps after the site-wide one', () => {
+    const route = block.indexOf('\troute {');
+    expect(route).toBeGreaterThan(block.indexOf('\t@members_body {'));
+    expect(route).toBeGreaterThan(block.indexOf('\t@admin_json_body {'));
+    const site = block.indexOf('\t\trequest_body {\n');
+    const members = block.indexOf('\t\trequest_body @members_body {');
+    const admin = block.indexOf('\t\trequest_body @admin_json_body {');
+    expect(site).toBeGreaterThan(route);
+    expect(members).toBeGreaterThan(site);
+    expect(admin).toBeGreaterThan(members);
+    expect(admin).toBeLessThan(block.indexOf('reverse_proxy {tenant_upstream}'));
+  });
+
+  it('is the block the renderer writes, so the committed Caddyfile carries it', () => {
+    expect(renderTenantHttpsBlock(TENANT_POSTURE).body.join('\n')).toContain(
+      'request_body @admin_json_body {'
+    );
+  });
+});
+
 describe('both ports read the same routes file', () => {
   it('imports the routes glob in the plain-HTTP catch-all and in the tenant site', () => {
     expect(TENANT_ROUTES_GLOB).toBe(`${TENANT_DATA_DIR}/*.map`);
@@ -98,7 +152,8 @@ describe('both ports read the same routes file', () => {
     expect(http).toContain(
       'redir @tenant_routed https://{http.request.host}{http.request.uri} 308'
     );
-    expect(http).toContain('respond "No site is served at this name." 503');
+    expect(http).toContain('respond <<EDGE_NO_SITE_PAGE_EOF');
+    expect(http).toContain('EDGE_NO_SITE_PAGE_EOF 503');
     expect(http).not.toContain('reverse_proxy');
   });
 

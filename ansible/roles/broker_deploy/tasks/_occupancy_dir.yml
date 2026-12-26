@@ -1,0 +1,28 @@
+# Internal to the role. The slot wrapper's record directory, root's and closed to everyone else. The
+# unit lists it under ReadWritePaths, so it must exist before the unit is written: a listed path that
+# is missing stops the unit from starting. Like the admin-keys directory, the path is read without
+# following a link and refused when it is a link or anything but a directory, in a plan as well as an
+# apply; the file task sets follow: false so the module itself refuses to turn a link into a directory.
+- name: Look at the directory of the slot occupancy records, without following a link
+  ansible.builtin.stat:
+    path: /var/lib/branchleft/demo-occupancy
+    follow: false
+  register: broker_deploy_occupancy_dir_stat
+
+- name: Refuse a directory of slot occupancy records that is a link or is not a directory
+  ansible.builtin.assert:
+    that:
+      - not broker_deploy_occupancy_dir_stat.stat.exists or broker_deploy_occupancy_dir_stat.stat.isdir
+    quiet: true
+    fail_msg: >-
+      /var/lib/branchleft/demo-occupancy is a link or is not a directory. The role declares it as a
+      directory and never follows a link.
+
+- name: Create the directory of the slot occupancy records, root-only
+  ansible.builtin.file:
+    path: /var/lib/branchleft/demo-occupancy
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+    follow: false

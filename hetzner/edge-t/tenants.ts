@@ -1,4 +1,5 @@
 import { blockedPageErrorBlock } from '../edge/blockedPage';
+import { ghostBodyCapDirectives, ghostBodyCapMatchers } from '../edge/ghostRequests';
 import type { EdgePosture } from '../edge/posture';
 import {
   ACCESS_LOG,
@@ -15,8 +16,10 @@ import {
   protectionChain,
   tlsDirective,
   uploadGuard,
+  widgetAssets,
   type Block,
 } from '../edge/render';
+import { noSiteAnswerLines } from './noSitePage';
 
 // Why: the tenant edge's names are data, never text in this repository. Pure strings,
 // spliced into the tenant Caddyfile. See render.md, "Tenant names are data".
@@ -34,7 +37,6 @@ export const TENANT_ROUTED = 'tenant_routed';
 const TENANT_ZONE = 'tenant_per_ip';
 /** The bound on one request body until a tenant's own limit is data (render.md). */
 export const TENANT_REQUEST_BODY_MAX = '64MiB';
-
 /** Where Caddy's admin socket is, inside its container; the host's end is held equal to the entry program's. */
 export const TENANT_ADMIN_DIR = '/run/caddy-admin';
 export const TENANT_ADMIN_SOCKET = `${TENANT_ADMIN_DIR}/admin.sock`;
@@ -79,7 +81,7 @@ export function tenantProxyLines(): string[] {
     `handle @${TENANT_ROUTED} {`,
     `\treverse_proxy {${TENANT_UPSTREAM}}`,
     '}',
-    'respond "No site is served at this name." 503',
+    ...noSiteAnswerLines(),
   ];
 }
 
@@ -95,6 +97,7 @@ export function renderTenantHttpsBlock(posture: EdgePosture): Block {
     ...ghostSetupMatcher(),
     ...ghostThemeInstallMatcher(),
     ...breakGlassStripMatcher(),
+    ...ghostBodyCapMatchers(),
     'route {',
     ...hstsDirective().map((line) => `\t${line}`),
     ...nosniffDirective().map((line) => `\t${line}`),
@@ -102,12 +105,17 @@ export function renderTenantHttpsBlock(posture: EdgePosture): Block {
     '\trequest_body {',
     `\t\tmax_size ${TENANT_REQUEST_BODY_MAX}`,
     '\t}',
+    // Ordered after the site-wide cap: each later request_body wraps the body in a smaller limit.
+    ...ghostBodyCapDirectives().map((line) => `\t${line}`),
     ...protectionChain(posture, TENANT_ZONE, { appsec: 'all', membersMagicLink: true }).map(
       (line) => `\t${line}`
     ),
     `\t${ghostSetupRefusal()}`,
     `\t${ghostThemeInstallRefusal()}`,
     ...uploadGuard().map((line) => `\t${line}`),
+    // After the protection chain and the upload guard, before the route lookup: a name the
+    // edge does not hold is a 404 here, never a proxied request (render.md, "Widget assets").
+    ...widgetAssets().map((line) => `\t${line}`),
     ...tenantRouteLookup().map((line) => `\t${line}`),
     ...tenantProxyLines().map((line) => `\t${line}`),
     '}',

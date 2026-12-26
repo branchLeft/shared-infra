@@ -1,0 +1,7 @@
+# The refusal scenario proves the end-of-play refusal (converge.yml). Its checks of a plan and of
+# idempotence are the default scenario's: a plan of the refusal case has nothing to refuse, and the healthy
+# claims' idempotence is proven there. A red run is not idempotent by design.
+check-fresh
+check-configured
+molecule-check
+idempotence

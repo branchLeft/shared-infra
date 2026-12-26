@@ -191,6 +191,17 @@ export const RELEASE_WATCHER_HOST = 'raw.githubusercontent.com';
 export const RELEASE_WATCHER_METRICS_PATH =
   '/branchLeft/ghost-platform/state/release-watcher/release-watcher.prom';
 
+/** The newest attested tenant image, written by the same repository's image push, on its own state branch. */
+export const TENANT_IMAGE_METRICS_PATH =
+  '/branchLeft/ghost-platform/state/tenant-image/tenant-image.prom';
+
+/**
+ * Stacks TenantImageBehind leaves out, by stack name. The owner's blog runs an old image on purpose
+ * until it moves to the new platform. Remove its entry here once the blog has moved to the new
+ * platform, so that it alerts like every other stack. The rule test fails for any other stack.
+ */
+export const TENANT_IMAGE_EXEMPT_STACKS: readonly string[] = ['blog'];
+
 /** See render.comments.md, block 24. */
 function mailProbeStaticConfig(ports: readonly number[], module: string): string {
   const targetLines = ports.map((port) => `          - ${MX1_HOSTNAME}:${port}`).join('\n');
@@ -437,6 +448,16 @@ export function renderPrometheusConfig(
     // No expected_up label, on purpose: an outage of GitHub's raw host is not
     // ours to page for. TargetDownUnmarked reads it at 24 hours instead, and
     // ReleaseWatcherStale's absent() branch is the signal that matters.
+    '        labels: {host: github}',
+    '',
+    // The same raw host and the same no-credential pull as release_watcher, so no new outgoing
+    // address from edge1. Unmarked for the same reason: GitHub's outage is not ours to page for.
+    '  - job_name: tenant_image',
+    '    scrape_interval: 2m',
+    '    scheme: https',
+    `    metrics_path: ${TENANT_IMAGE_METRICS_PATH}`,
+    '    static_configs:',
+    `      - targets: ['${RELEASE_WATCHER_HOST}:443']`,
     '        labels: {host: github}',
   ].join('\n')}\n`;
 }
@@ -795,11 +816,12 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '        expr: >-',
     '          (time() - backup_worker_last_success_timestamp_seconds > 129600)',
     '          or label_replace(absent(backup_worker_last_success_timestamp_seconds), "scope", "family", "", "")',
+    '          or label_replace(backup_worker_tenant_configured unless on(tenant) backup_worker_last_success_timestamp_seconds, "scope", "never", "", "")',
     '        labels:',
     '          severity: warning',
     '        annotations:',
     '          summary: >-',
-    '            {{ if eq $labels.scope "family" }}No tenant\'s backup age is being reported at all.{{ else }}{{ $labels.tenant }}\'s last successful backup is over 36 hours old.{{ end }}',
+    '            {{ if eq $labels.scope "family" }}No tenant\'s backup age is being reported at all.{{ else if eq $labels.scope "never" }}No successful backup of {{ $labels.tenant }} has ever been recorded.{{ else }}{{ $labels.tenant }}\'s last successful backup is over 36 hours old.{{ end }}',
     '          description: >-',
     '            backup_worker_last_success_timestamp_seconds only advances on',
     '            a floor-verified successful dump, so a stopped or',
@@ -813,7 +835,11 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            series at all, not a large number. That branch is tagged',
     '            scope="family" and carries no tenant label, so its summary says',
     '            no tenant is being reported instead of rendering an empty',
-    '            tenant name. 129600s',
+    '            tenant name. The third branch is a tenant the nightly run',
+    '            is set up to back up (backup_worker_tenant_configured) that has no',
+    '            success series at all, which neither of the other two can see while',
+    '            another tenant reports; it is tagged scope="never".',
+    '            129600s',
     "            (36h) is 1.5x the nightly (24h) cadence, following this file's",
     '            own SNDSCollectorStale threshold convention -- LLD-9 names the',
     '            cadence, not a number of missed runs. Warning, never page: a',
@@ -1130,6 +1156,24 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            cannot see. Warning, never page. On ops1, read journalctl -u',
     '            branchleft-control-plane-backup.service and systemctl list-timers.',
     '',
+    // A value a host refused to open, written by the host_age_identity Ansible role on each host that
+    // holds sealed values: one series per listed value, 1 when refused. One rule for every host, so no
+    // list of servers; the host and the value come from the labels. A warning, never a page: the refusal
+    // alone stops nothing, and an older value may still be in use.
+    '      - alert: SealedValueRefused',
+    '        expr: >-',
+    '          branchleft_sealed_value_refused == 1',
+    '        for: 5m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "{{ $labels.host }} refused the sealed value {{ $labels.name }}."',
+    '          description: >-',
+    '            The host refused to open the sealed value {{ $labels.name }}; its state is',
+    '            {{ $labels.state }}, so no new value was installed. An older value may still be in use.',
+    '            The delivery can be green all the same. Run the host-look check host-age-key on that host, then',
+    "            seal the value again to that server's key, and this clears on the next apply that opens it.",
+    '',
     // See render.comments.md, block 39.
     '      - alert: BinlogPullGap',
     '        expr: >-',
@@ -1214,6 +1258,41 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            restart is refused as repeated too quickly until the reset-failed.',
     '            The ten minutes keep a deploy that is mid-rollback from alerting.',
     '            Warning, never page.',
+    // See render.comments.md, block 54.
+    '      - alert: ProvisioningRunStopped',
+    '        expr: >-',
+    '          max_over_time(node_systemd_unit_state{expected_up="true", name=~"provisioning-controller[.]service|branchleft-enrol-tenant-backup[.]service", state="failed"}[3h]) == 1',
+    '          unless on (instance, name)',
+    '          max_over_time(node_systemd_unit_state{expected_up="true", name=~"provisioning-controller[.]service|branchleft-enrol-tenant-backup[.]service", state="inactive"}[40m]) == 1',
+    '        for: 15m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "{{ $labels.name }} on {{ $labels.host }} has failed and has not ended cleanly since: a customer set-up or first backup has stopped."',
+    '          description: >-',
+    '            The unit failed on a run that did not finish, and no clean end has followed',
+    '            for 40 minutes. A run that is only waiting (a first backup) exits 0 and',
+    '            never fails the unit. On the host, read journalctl -u {{ $labels.name }}.',
+    '            For provisioning-controller.service it names the run and the step that',
+    '            stopped it. The next run tries again by itself once the cause is gone, and',
+    '            the alert clears on its own after a clean end. Warning, never page.',
+    '',
+    '      - alert: ProvisioningRelayStopped',
+    '        expr: >-',
+    '          max_over_time(node_systemd_unit_state{expected_up="true", name=~"provisioning-controller-relay[.]service", state="failed"}[3h]) == 1',
+    '          unless on (instance, name)',
+    '          max_over_time(node_systemd_unit_state{expected_up="true", name=~"provisioning-controller-relay[.]service", state="inactive"}[40m]) == 1',
+    '        for: 15m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "{{ $labels.name }} on {{ $labels.host }} has failed and has not ended cleanly since: the approvals relay has stopped."',
+    '          description: >-',
+    '            The relay copies the provisioning API approvals into the controller ledger.',
+    '            It does not retry on a timer: it runs again only when the API approvals or',
+    '            owners file changes, or after a reboot. On the host, read journalctl -u',
+    '            {{ $labels.name }}, fix the cause, then run systemctl start',
+    '            {{ $labels.name }}. Warning, never page.',
     // See render.comments.md, block 41.
     '  - name: scanner',
     '    rules:',
@@ -1236,6 +1315,35 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            it open. A warning, never a page: it goes to the on-host',
     '            mailbox like every warning, and whether it is carried by',
     "            owner_action or the page register is the owner's call.",
+    '',
+    '      - alert: TenantMetricsReaderStopped',
+    '        expr: >-',
+    `          time() - branchleft_tenant_metrics_reader_run_timestamp_seconds{${SCANNER_SELECTOR}} > 600`,
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The tenant metrics reader on {{ $labels.host }} has not run for ten minutes."',
+    '          description: >-',
+    '            The reader copies each paying tenant scanner file into the',
+    '            exporter directory every minute. Its heartbeat is older than',
+    '            ten minutes, so every tenant file on this host is older too. A',
+    '            host with no reader writes no heartbeat and this rule reads',
+    '            nothing. A warning, never a page.',
+    '',
+    '      - alert: TenantMetricsFileRefused',
+    '        expr: >-',
+    `          branchleft_tenant_metrics_file_state{state="refused", ${SCANNER_SELECTOR}} == 1`,
+    '        for: 15m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The metrics file of {{ $labels.tenant }} has been refused for 15 minutes, so its scanner series are missing."',
+    '          description: >-',
+    '            The reader refused the tenant file on every try for fifteen',
+    '            minutes: a link, a file over 256 KiB, an invalid line, or a',
+    '            series whose tenant label is not the tenant. Its scanner series',
+    '            are absent until the file is fixed, so an absent series says',
+    '            nothing. A warning, never a page.',
     '',
     '      - alert: ScannerUploadsRefused',
     '        expr: >-',
@@ -1557,6 +1665,33 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            born: Stalwart publishes a counter only once it has counted',
     '            something, and increase() cannot see a first sample.',
     '            See RUNBOOK-monitoring.md.',
+    '',
+    // See render.comments.md, block 55.
+    '      - alert: MailCollectorOnOlderValue',
+    '        expr: mail_collector_left_running_on_older_value == 1',
+    '        for: 10m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The mail collector still uses an older password or alarm address because the new one was refused."',
+    '          description: >-',
+    '            The old value is STILL IN USE, so do not treat it as switched off. On ops1,',
+    '            the host look host-age-key names the refused value and its state, and',
+    '            unit-status shows decision left-running. Seal the value again and deliver it.',
+    '            The alert clears after a delivery that accepts both values. Warning, never page.',
+    '',
+    '      - alert: MailCollectorHeldOff',
+    '        expr: mail_collector_held_off == 1',
+    '        for: 10m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The mail collector is held off because its password or alarm address was missing or refused."',
+    '          description: >-',
+    "            Customers' mail waits on their own servers and is not lost. On ops1, the host",
+    '            look host-age-key names the refused value and its state, and unit-status shows',
+    '            decision off with reason value-not-usable. Seal the value again and deliver it.',
+    '            The alert clears after a delivery that accepts both values. Warning, never page.',
     '  - name: alerting-pipeline',
     // See render.comments.md, block 44.
     '    rules:',
@@ -1791,6 +1926,47 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            repository with no activity for 60 days has its schedules disabled',
     '            by GitHub, which is the other silent stop this alert exists for.',
     '            See render.md#the-release-watcher-scrape-path.',
+    '',
+    // branchleft_slot_image_info is written on each app host (the slot image textfile role) and
+    // ghost_platform_tenant_image_info by the release watcher's image push; both reach Prometheus
+    // through the node job and the tenant_image job. Warning, routed to the on-host mailbox: a slot
+    // on an old image is a chore to schedule, never a page.
+    `  - name: tenant-image`,
+    '    rules:',
+    '      - alert: TenantImageBehind',
+    '        expr: >-',
+    `          count by (stack) (branchleft_slot_image_info{stack!~"${TENANT_IMAGE_EXEMPT_STACKS.join('|')}"} unless on(digest) ghost_platform_tenant_image_info)`,
+    '          and on() ghost_platform_tenant_image_info',
+    '        for: 48h',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "A tenant slot has run an image behind the newest attested one for 48 hours."',
+    '          description: >-',
+    '            A tenant stack on this app host is pinned to a digest other than the newest',
+    '            one attested in ghost-platform (tenant-image.prom on the state/tenant-image',
+    '            branch, read by the tenant_image job). The stack label names it. The',
+    '            `and on()` half keeps this silent when the newest-image gauge is absent,',
+    '            which TenantImageMetricAbsent reports instead. `for: 48h` survives a',
+    '            restart of Prometheus within its default one-hour tolerance (the stack',
+    '            sets no --rules.alert.for-outage-tolerance). A longer outage, or a sample',
+    '            missing for one evaluation, restarts the clock, so the alert can come up',
+    '            to 48 hours late. The owner blog is left out on purpose',
+    '            (TENANT_IMAGE_EXEMPT_STACKS in render.ts). See render.md#the-tenant-image-rule-group.',
+    '      - alert: TenantImageMetricAbsent',
+    '        expr: >-',
+    '          absent(branchleft_slot_image_info) or absent(ghost_platform_tenant_image_info)',
+    '        for: 30m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The tenant image gauges are missing, so slot image drift cannot be checked."',
+    '          description: >-',
+    '            Either the slot image gauge (branchleft_slot_image_info, from the app hosts) or',
+    '            the newest-image gauge (ghost_platform_tenant_image_info, from the tenant_image',
+    '            job) has no series. TenantImageBehind cannot see drift while either is absent,',
+    '            so this is the signal for that. `for: 30m` covers one failed scrape of the raw',
+    '            host, as ReleaseWatcherStale does. See render.md#the-tenant-image-rule-group.',
   ].join('\n')}\n`;
 }
 

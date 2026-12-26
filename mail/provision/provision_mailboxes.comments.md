@@ -29,7 +29,12 @@ credential authenticates into and sends as, see
 mail/RUNBOOK-mx1-provision.md#nextcloud-submission-credential
 -- and for psl@ -- the role contact published in the Public Suffix List
 entry for sites.publicpress.co.uk, which the list's maintainers email and
-expect answered within 30 days, see mail/RUNBOOK-mx1-provision.md#mailbox-provisioning).
+expect answered within 30 days, see mail/RUNBOOK-mx1-provision.md#mailbox-provisioning)
+-- and for outcomes@ on each of RETURN_PATH_DOMAINS -- the return path for delivery-outcome
+notices. The collector may send only as a domain in COLLECTOR_SENDING_DOMAINS, so the return
+path must sit on the collector's domain, and on sites.publicpress.co.uk for the sites key. It is a
+plain mailbox with no copy-forward to rob@. The sites domain is created by the sites_key switch;
+while a domain is absent the run logs one skip line and creates nothing there.
 ```
 
 ## Block 3 (source lines 56-61)
@@ -126,4 +131,15 @@ generating a new one). Persisting *after* a successful-but-unconfirmed
 create would instead risk a real mailbox with a password that never
 reached disk and no way to recover it short of a manual admin-console
 reset.
+```
+
+## Block 11 (`--return-path-only`, `--read-only`)
+
+```text
+`--return-path-only` makes outcomes@ on each RETURN_PATH_DOMAINS domain, only when it is absent,
+and prints one JSON object (address to present, created, would-create or domain-absent). It is run
+by the mail_reconcilers role's delivery report switch, after the sites_key switch. `--read-only`
+(with it alone) writes nothing: no set call and no secret line. Neither flag combines with
+--domain/--only: that is refused, exit 2, before any credential is read. A new return-path account
+gets a size quota, because a stranger can write to it; an existing one is never updated.
 ```

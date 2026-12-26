@@ -98,6 +98,23 @@
 
 # --- The directory and the unit. Both are harmless with no path: the directory is where the owner
 # places keys, and a template unit with no instance does nothing.
+- name: Look at the role's directory without following a link
+  ansible.builtin.stat:
+    path: '{{ spool_paths_dir }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: spool_paths_dir_stat
+  check_mode: false
+
+- name: Refuse the role's directory when it is anything but a real directory or missing
+  ansible.builtin.assert:
+    that:
+      - not spool_paths_dir_stat.stat.exists or (spool_paths_dir_stat.stat.isdir and not spool_paths_dir_stat.stat.islnk)
+    quiet: true
+    fail_msg: The role's directory is a link or another kind of file. The role does not replace it.
+
 - name: Make the role's directory, closed to everyone but root
   ansible.builtin.file:
     path: '{{ spool_paths_dir }}'
@@ -105,6 +122,31 @@
     owner: root
     group: root
     mode: '{{ spool_paths_dir_mode }}'
+
+# The key pair of each keyed host is made once and never replaced by the path_key module (library/):
+# a key that is already there keeps its bytes, and only its owner, mode and public half are
+# corrected. The module runs in check mode too and then reports what it would do. Its state is
+# made only when this run made the pair. Nothing of the key is shown (no_log, diff false).
+- name: Make the keypair of each keyed host on this host, once
+  path_key:
+    path: '{{ spool_paths_dir }}/{{ item }}{{ spool_paths_key_suffix }}'
+    comment: '{{ spool_paths_keyed_comment }}'
+    uid: 0
+    gid: 0
+  loop: '{{ spool_paths_keyed_hosts }}'
+  loop_control:
+    label: '{{ item }}'
+  no_log: true
+  diff: false
+  register: spool_paths_keys_made
+
+- name: Say which keys a plan would make, never their values
+  ansible.builtin.debug:
+    msg: 'a key for {{ item.item }} would be made on the first apply; no value is shown'
+  loop: '{{ spool_paths_keys_made.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when: ansible_check_mode and item.state == 'would-make'
 
 - name: Install the path unit
   ansible.builtin.copy:
@@ -186,7 +228,7 @@
     owner: root
     group: root
     mode: '0755'
-  loop: '{{ spool_paths_plan_result.paths | selectattr("jump") | list }}'
+  loop: '{{ spool_paths_plan_result.paths | selectattr("jump") | rejectattr("slug", "in", spool_paths_keyed_hosts) | list }}'
   loop_control:
     label: '{{ item.slug }}'
 
@@ -197,17 +239,19 @@
     owner: root
     group: root
     mode: '0644'
-  loop: '{{ spool_paths_plan_result.paths | selectattr("jump") | list }}'
+  loop: '{{ spool_paths_plan_result.paths | selectattr("jump") | rejectattr("slug", "in", spool_paths_keyed_hosts) | list }}'
   loop_control:
     label: '{{ item.slug }}'
   register: spool_paths_jump_written
   notify: Reload systemd manager
 
-- name: Remove the jump conditions of each path that no longer goes through a jump host
+- name: Remove the jump conditions of each path that no longer goes through a jump host, or is keyed
   ansible.builtin.file:
     path: '{{ spool_paths_unit_dir }}/{{ spool_paths_instance_prefix }}{{ item.slug }}{{ spool_paths_instance_suffix }}.d/jump.conf'
     state: absent
-  loop: '{{ spool_paths_plan_result.paths | rejectattr("jump") | list }}'
+  loop: >-
+    {{ (spool_paths_plan_result.paths | rejectattr("jump") | list)
+      + (spool_paths_plan_result.paths | selectattr("jump") | selectattr("slug", "in", spool_paths_keyed_hosts) | list) }}
   loop_control:
     label: '{{ item.slug }}'
   notify: Reload systemd manager
@@ -281,8 +325,10 @@
       {%- set ns = namespace(ready=[]) -%}
       {%- for path in spool_paths_plan_result.paths -%}
       {%- set own = (path.slug ~ spool_paths_key_suffix) in names -%}
-      {%- set hop = (not path.jump) or ((path.slug ~ spool_paths_jump_key_suffix) in names and (path.slug ~ spool_paths_jump_user_suffix) in names) -%}
-      {%- if own and hop -%}{%- set ns.ready = ns.ready + [path.slug] -%}{%- endif -%}
+      {%- set jump_files = (path.slug ~ spool_paths_jump_key_suffix) in names and (path.slug ~ spool_paths_jump_user_suffix) in names -%}
+      {%- set hop = (not path.jump) or (path.slug in spool_paths_keyed_hosts) or jump_files -%}
+      {%- set made = path.slug in (spool_paths_keys_made.results | selectattr('state', 'equalto', 'made') | map(attribute='item') | list) -%}
+      {%- if own and hop and not made -%}{%- set ns.ready = ns.ready + [path.slug] -%}{%- endif -%}
       {%- endfor -%}
       {{ ns.ready | to_json }}
     spool_paths_changed: >-

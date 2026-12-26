@@ -197,6 +197,8 @@ describe('the shard blocks read each bucket and nothing else', () => {
     expect(rest).toContain('respond 502');
     const stored = block.split('\n').filter((line) => line.includes('X-Accel-Expires'));
     expect(stored).toHaveLength(2);
+    expect(block).toContain('header X-Accel-Expires 3600');
+    expect(block).not.toContain('604800');
   });
 
   it('send no cookie or credential to the bucket and pass none of its own back', () => {
@@ -253,10 +255,16 @@ describe('the media cache in the tenant Compose file', () => {
     expect(nginx).not.toContain('proxy_ignore_headers');
   });
 
+  it('revalidates an expired copy with the shard, and never refreshes in the background', () => {
+    expect(nginx).toContain('proxy_cache_revalidate on;');
+    expect(nginx).toContain('proxy_cache_background_update off;');
+    expect(nginx).not.toContain('updating');
+  });
+
   it('collapses concurrent misses, serves stale on an upstream error and fills whole objects', () => {
     expect(nginx).toContain('proxy_cache_lock on;');
     expect(nginx).toContain(
-      'proxy_cache_use_stale error timeout updating http_500 http_502 http_503 http_504;'
+      'proxy_cache_use_stale error timeout http_500 http_502 http_503 http_504;'
     );
     expect(nginx).toContain('proxy_set_header Range "";');
     expect(nginx).toContain('proxy_force_ranges on;');
@@ -293,3 +301,86 @@ describe('the media cache in the tenant Compose file', () => {
     expect(compose).toContain('- /etc/branchleft/edge-media:/etc/caddy-media:ro');
   });
 });
+
+describe('every media answer is inert, whatever the file is', () => {
+  const lines = snippet.split('\n').map((line) => line.trim());
+  const hasLine = (wanted: string): boolean => lines.includes(wanted);
+
+  it('sends nosniff and the sandbox policy on every answer, before any refusal', () => {
+    const nosniff = 'header >X-Content-Type-Options "nosniff"';
+    const sandbox = `header >Content-Security-Policy "default-src 'none'; sandbox"`;
+    expect(hasLine(nosniff), 'nosniff header is in the route').toBe(true);
+    expect(hasLine(sandbox), 'sandbox policy is in the route').toBe(true);
+    const firstRefusal = at(snippet, 'respond @media_query 400');
+    expect(at(snippet, nosniff)).toBeLessThan(firstRefusal);
+    expect(at(snippet, sandbox)).toBeLessThan(firstRefusal);
+  });
+
+  it('marks every answer that is not an inline image as an attachment, as the last response rule', () => {
+    const attach = at(snippet, 'header >Content-Disposition "attachment"');
+    const lastRule = at(snippet, 'handle_response {\n');
+    expect(lastRule, 'the catch-all response rule exists').toBeGreaterThan(0);
+    expect(attach).toBeGreaterThan(lastRule);
+    expect(hasLine('handle_response {'), 'the catch-all has no matcher').toBe(true);
+    expect(snippet.match(/handle_response @media_inline_\d+ \{/g)).toHaveLength(
+      INLINE_IMAGE_TYPES_FOR_TEST.length
+    );
+  });
+
+  it('holds no header or response rule beyond the expected ones', () => {
+    expect(lines.filter((line) => line.startsWith('header '))).toEqual([
+      'header >X-Content-Type-Options "nosniff"',
+      `header >Content-Security-Policy "default-src 'none'; sandbox"`,
+      'header >Content-Disposition "attachment"',
+    ]);
+    const from = lines.indexOf(`reverse_proxy 127.0.0.1:${MEDIA_CACHE_PORT} {`);
+    expect(lines.slice(from, lines.indexOf('respond 404'))).toEqual([
+      `reverse_proxy 127.0.0.1:${MEDIA_CACHE_PORT} {`,
+      'header_up Host {media_shard}.media-shard.invalid',
+      'header_up -Cookie',
+      'header_up -Authorization',
+      'header_down -Server',
+      'transport http {',
+      'dial_timeout 1s',
+      'response_header_timeout 25s',
+      '}',
+      '@media_unchanged status 304',
+      'handle_response @media_unchanged {',
+      'copy_response',
+      '}',
+      ...INLINE_IMAGE_TYPES_FOR_TEST.flatMap((type, index) => [
+        `@media_inline_${index} header Content-Type ${type}`,
+        `handle_response @media_inline_${index} {`,
+        'copy_response',
+        '}',
+      ]),
+      'handle_response {',
+      'header >Content-Disposition "attachment"',
+      'copy_response',
+      '}',
+      '}',
+      '}',
+    ]);
+  });
+
+  it('serves inline only the exact raster types, one matcher per type, and never an active or markup type', () => {
+    const types = lines
+      .filter((line) => /^@media_inline_\d+ header Content-Type /.test(line))
+      .map((line) => line.split(' ').at(-1) ?? '');
+    expect(types).toEqual(INLINE_IMAGE_TYPES_FOR_TEST);
+    for (const type of types) {
+      expect(type).toMatch(/^image\/[a-z0-9.+-]+$/);
+      expect(type).not.toMatch(/svg|html|xml|pdf/);
+    }
+  });
+});
+
+const INLINE_IMAGE_TYPES_FOR_TEST = [
+  'image/jpeg',
+  'image/png',
+  'image/gif',
+  'image/webp',
+  'image/avif',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+];

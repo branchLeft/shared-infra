@@ -14,3 +14,44 @@ provisioning_controller_host_edge1_host_key: ''
 provisioning_controller_host_edget_host_key: ''
 provisioning_controller_host_app_t1_host_key: ''
 provisioning_controller_host_db_t1_host_key: ''
+
+# The customer stack the controller reads when the database switch is on (templates/config.json.j2,
+# the customerStack section). The register holds none of these, so the configuration names them. Only
+# the switch's own branch of the template writes them, and the role refuses a required one that is
+# empty or has the wrong shape (tasks/main.yml). The database host is the role's db-t1 address.
+# Size is the test site's size. The region and address are those of the media buckets
+# (hetzner/mediaBuckets.ts), and a unit test holds them equal.
+provisioning_controller_host_customer_size: standard
+provisioning_controller_host_customer_database_host: '{{ provisioning_controller_host_db_t1_address }}'
+provisioning_controller_host_customer_database_port: 3306
+provisioning_controller_host_customer_s3_region: nbg1
+provisioning_controller_host_customer_s3_endpoint: https://nbg1.your-objectstorage.com
+# The three optional values are written to the configuration only when set.
+provisioning_controller_host_customer_gateway_address: ''
+provisioning_controller_host_customer_gateway_region: ''
+provisioning_controller_host_customer_media_address: ''
+
+# The storage gateway's admin interface, both empty (off). Set together or not at all: the URL is the
+# https origin the controller reaches the admin interface at, and the certificate is the PEM text of the
+# public CA certificate that interface's certificate must chain to. Neither is a secret. Owner-set in
+# owner_vars/ops1.yml, as the bundle inputs are. The shapes are in meta/argument_specs.yml.
+provisioning_controller_host_storage_gateway_url: ''
+provisioning_controller_host_storage_gateway_ca_certificate: ''
+
+# The site rollout (ghost-platform services/provisioning-controller, rolloutConfig.ts): the controller's
+# `rollout` section. Off, and the section is not written, because a bundle that does not read it refuses
+# its whole configuration on an unknown top-level key. Switched on, the sites and the controller's uid
+# are required with it (tasks/main.yml). Host inputs, set with the switch in the same change that moves
+# the bundle digest to a release that reads the section.
+provisioning_controller_host_rollout_enabled: false
+provisioning_controller_host_rollout_sites: []
+provisioning_controller_host_rollout_controller_uid: ''
+
+# The release-records reader the controller needs with the rollout on (sshEntry.releaseRecord, read only
+# when the switch above is on). Owner-set with the rollout, in the same change. The store is the object
+# storage the release records sit in; the trusted keys file is the public keys the records are checked against.
+provisioning_controller_host_release_record_endpoint: ''
+provisioning_controller_host_release_record_bucket: ''
+provisioning_controller_host_release_record_region: ''
+provisioning_controller_host_release_record_credentials_file: ''
+provisioning_controller_host_release_record_trusted_keys_file: ''

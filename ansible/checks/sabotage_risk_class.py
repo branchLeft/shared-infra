@@ -84,6 +84,7 @@ DATA_ROLES = (
     "ring_controller_host",
     "safety_channel_key",
     "storage_gateway",
+    "tenant_mail_spool",
     "tenant_onboarding",
 )
 # Roles whose tasks run a firewall, kernel or mount tool that a container cannot exercise.

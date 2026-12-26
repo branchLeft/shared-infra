@@ -165,6 +165,7 @@
   deploy_tooling_chain:
     reconciler_path: '{{ deploy_tooling_reconciler_path }}'
     variant: standard
+    policy_db_host: '10.20.1.20'
     foreign_chain_allowlist:
       - f2b-sshd
 
@@ -215,6 +216,23 @@
     expect_label: IPv6 spool bridge input accept deleted
     chain_variant: standard
     expect_msg: 'ip6tables INPUT: the spool bridge established accept is missing'
+
+- name: Reset the chains and run the program to repair
+  ansible.builtin.include_tasks: reapply_policy.yml
+
+- name: Delete the mail range input drop from IPv4 INPUT
+  ansible.builtin.iptables:
+    chain: INPUT
+    source: 10.231.204.0/23
+    jump: DROP
+    state: absent
+
+- name: Read the chains back
+  ansible.builtin.include_tasks: expect_chain_failure.yml
+  vars:
+    expect_label: IPv4 mail range input drop deleted
+    chain_variant: standard
+    expect_msg: 'iptables INPUT: the mail range input drop is missing'
 
 - name: Reset the chains and run the program to repair
   ansible.builtin.include_tasks: reapply_policy.yml

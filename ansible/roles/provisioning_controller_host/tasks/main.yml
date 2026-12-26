@@ -134,6 +134,49 @@
     quiet: true
     fail_msg: provisioning_controller_host_owners_key_enabled must be true or false.
 
+# The rollout switch is a boolean. Switched on, the sites and the controller's uid must be set and shaped
+# as the controller reads them, so a half-set switch refuses here and names the input at fault.
+- name: Refuse a rollout switch that is not true or false
+  ansible.builtin.assert:
+    that: provisioning_controller_host_rollout_enabled is boolean
+    quiet: true
+    fail_msg: provisioning_controller_host_rollout_enabled must be true or false.
+
+- name: Refuse a rollout switched on with sites that are not site slugs
+  ansible.builtin.assert:
+    that:
+      - not (provisioning_controller_host_rollout_enabled | bool) or
+        (provisioning_controller_host_rollout_sites is sequence and provisioning_controller_host_rollout_sites is not string)
+      - not (provisioning_controller_host_rollout_enabled | bool) or
+        (provisioning_controller_host_rollout_sites | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$') |
+        list | length == provisioning_controller_host_rollout_sites | length)
+    quiet: true
+    fail_msg: provisioning_controller_host_rollout_sites must be a list of site slugs when the rollout is on.
+
+- name: Refuse a rollout switched on with a controller uid that is not a number
+  ansible.builtin.assert:
+    that: not (provisioning_controller_host_rollout_enabled | bool) or ((provisioning_controller_host_rollout_controller_uid | string) is match('^[0-9]+$'))
+    quiet: true
+    fail_msg: provisioning_controller_host_rollout_controller_uid must be the controller account's uid when the rollout is on.
+
+# The release-records reader is written with the rollout (config.json.j2) and version 0.3.0 refuses a
+# releaseRecord it cannot read, so the rollout on needs each of its five inputs in the shape 0.3.0 reads.
+- name: Refuse a rollout switched on with a release-records reader that is not set or has the wrong shape
+  ansible.builtin.assert:
+    that:
+      - not (provisioning_controller_host_rollout_enabled | bool) or
+        (provisioning_controller_host_release_record_endpoint is match('^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$'))
+      - not (provisioning_controller_host_rollout_enabled | bool) or (provisioning_controller_host_release_record_bucket is match('^[a-z0-9][a-z0-9.-]{2,62}$'))
+      - not (provisioning_controller_host_rollout_enabled | bool) or (provisioning_controller_host_release_record_region is match('^[a-z0-9-]{2,32}$'))
+      - not (provisioning_controller_host_rollout_enabled | bool) or
+        (provisioning_controller_host_release_record_credentials_file is match('^/[A-Za-z0-9._@+/-]+$'))
+      - not (provisioning_controller_host_rollout_enabled | bool) or
+        (provisioning_controller_host_release_record_trusted_keys_file is match('^/[A-Za-z0-9._@+/-]+$'))
+    quiet: true
+    fail_msg:
+      the release-records reader inputs (endpoint, bucket, region, credentials file, trusted keys file)
+      must be set in the shape the controller reads when the rollout is on.
+
 # The database switch is a boolean too. Switched on, every connection input must be set, so a half-set
 # switch refuses here, before anything changes, and names the input at fault.
 - name: Refuse a database switch that is not true or false
@@ -182,6 +225,88 @@
     fail_msg: provisioning_controller_host_database_password_file must be set while provisioning_controller_host_database_enabled is on.
   when: provisioning_controller_host_database_enabled
 
+# The customer stack the configuration names with the switch on (config.json.j2). The three required
+# text values and the size must match their shapes, so an empty one is refused by name too. The
+# optional ones are checked only when set. Values are public text; each message names its input only.
+- name: Refuse a customer stack size that is not small, standard or large
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_size is string
+      - provisioning_controller_host_customer_size is match(provisioning_controller_host_customer_size_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_size must be small, standard or large while the switch is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack host that is not a host name or address
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_database_host is string
+      - provisioning_controller_host_customer_database_host is match(provisioning_controller_host_customer_host_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_database_host must be a host name or address while the switch is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack port that is not a port number
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_database_port is integer
+      - provisioning_controller_host_customer_database_port >= 1
+      - provisioning_controller_host_customer_database_port <= 65535
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_database_port must be a port number from 1 to 65535 while the switch is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack object storage region that is not set or has the wrong shape
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_s3_region is string
+      - provisioning_controller_host_customer_s3_region is match(provisioning_controller_host_customer_region_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_s3_region must be set to a lower-case region while the switch is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack object storage address that is not set or has the wrong shape
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_s3_endpoint is string
+      - provisioning_controller_host_customer_s3_endpoint is match(provisioning_controller_host_customer_endpoint_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_s3_endpoint must be an https address with no trailing slash while the switch is on.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack gateway address that is set and has the wrong shape
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_gateway_address is string
+      - >-
+        provisioning_controller_host_customer_gateway_address | length == 0
+        or provisioning_controller_host_customer_gateway_address is match(provisioning_controller_host_customer_origin_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_gateway_address must be empty or an https address with no path.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack gateway region that is set and has the wrong shape
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_gateway_region is string
+      - >-
+        provisioning_controller_host_customer_gateway_region | length == 0
+        or provisioning_controller_host_customer_gateway_region is match(provisioning_controller_host_customer_region_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_gateway_region must be empty or a lower-case region.
+  when: provisioning_controller_host_database_enabled
+
+- name: Refuse a customer stack media address that is set and has the wrong shape
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_customer_media_address is string
+      - >-
+        provisioning_controller_host_customer_media_address | length == 0
+        or provisioning_controller_host_customer_media_address is match(provisioning_controller_host_customer_origin_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_customer_media_address must be empty or an https address with no path.
+  when: provisioning_controller_host_database_enabled
+
 # How many of the six route inputs are set. Only the count is held, never a value.
 - name: Count the route inputs that are set
   ansible.builtin.set_fact:
@@ -217,6 +342,64 @@
       provisioning_controller_host_bundle_sha256 is set while the route is not configured. The two jump
       account names are host inputs of ops1 (seed them with seed_host_inputs.py) and the four host keys
       are owner_vars. Seed or set them first. No value is shown.
+
+# --- The storage gateway's two inputs. Off when both are empty. Each refusal names the input and
+# never its value, and the certificate is public text, so none of these is hidden.
+- name: Refuse a storage gateway URL that is set and is not an https origin
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_storage_gateway_url is string
+      - >-
+        provisioning_controller_host_storage_gateway_url | length == 0
+        or provisioning_controller_host_storage_gateway_url is match(provisioning_controller_host_storage_gateway_url_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_storage_gateway_url must be empty or an https origin with no path, query, fragment or user name.
+
+- name: Refuse a storage gateway CA certificate that is set and is not one PEM certificate
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_storage_gateway_ca_certificate is string
+      - >-
+        provisioning_controller_host_storage_gateway_ca_certificate | length == 0
+        or provisioning_controller_host_storage_gateway_ca_certificate is match(provisioning_controller_host_storage_gateway_ca_pattern)
+    quiet: true
+    fail_msg: provisioning_controller_host_storage_gateway_ca_certificate must be empty or one PEM CERTIFICATE block.
+
+- name: Refuse a storage gateway CA certificate value that holds a private key
+  ansible.builtin.assert:
+    that: provisioning_controller_host_storage_gateway_ca_certificate is not search('PRIVATE KEY')
+    quiet: true
+    fail_msg: provisioning_controller_host_storage_gateway_ca_certificate must hold a certificate, never a private key.
+
+- name: Refuse the storage gateway while the pinned bundle cannot read its section
+  ansible.builtin.assert:
+    that: >-
+      provisioning_controller_host_storage_gateway_supported | bool
+      or (provisioning_controller_host_storage_gateway_url | length == 0
+      and provisioning_controller_host_storage_gateway_ca_certificate | length == 0)
+    quiet: true
+    fail_msg: >-
+      The pinned controller bundle does not read the storageGateway section and would refuse its
+      whole configuration. Pin a bundle that does, in the same change that turns
+      provisioning_controller_host_storage_gateway_supported on.
+
+- name: Refuse a storage gateway URL and CA certificate that are not set together
+  ansible.builtin.assert:
+    that: (provisioning_controller_host_storage_gateway_url | length > 0) == (provisioning_controller_host_storage_gateway_ca_certificate | length > 0)
+    quiet: true
+    fail_msg: provisioning_controller_host_storage_gateway_url and provisioning_controller_host_storage_gateway_ca_certificate are set together or not at all.
+
+# Read once the route is known: the section names the route's own sections (sshEntry and dbEntry), which
+# are written only when the route is configured, and the controller refuses a storage gateway without them.
+- name: Note whether the storage gateway section is on
+  ansible.builtin.set_fact:
+    provisioning_controller_host_storage_gateway_enabled: '{{ provisioning_controller_host_storage_gateway_url | length > 0 }}'
+
+- name: Refuse the storage gateway while the route is not configured
+  ansible.builtin.assert:
+    that: not provisioning_controller_host_storage_gateway_enabled or provisioning_controller_host_configured
+    quiet: true
+    fail_msg: The storage gateway needs the route. Set the route inputs first; the gateway section is not written without them.
 
 # --- What the role stands on. It asserts these and never makes or changes them.
 - name: Look at the parent directories
@@ -372,6 +555,62 @@
     msg: >-
       Provisioning controller ssh public half (authorized_keys line):
       {{ provisioning_controller_host_ssh_key_result.public_key | default('not yet made', true) }}
+
+# --- The storage gateway's admin key. It is made on every apply, whether or not the gateway is set:
+# the key is the controller's account's, mode 0400, in a directory the account cannot write, and it
+# is kept, so a later gateway configuration finds it. The module makes it in one process and returns
+# the public half. The refusal is a fixed code and a path, read out by the assert below.
+- name: Make the storage gateway's admin key if it is absent
+  provisioning_controller_host_gateway_key:
+    directory: '{{ provisioning_controller_host_storage_gateway_key_directory }}'
+    public_file: '{{ provisioning_controller_host_storage_gateway_public_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+  register: provisioning_controller_host_gateway_key_result
+  failed_when: false
+  no_log: true
+  diff: false
+  when:
+    - provisioning_controller_host_key_ready
+    - provisioning_controller_host_account_present
+
+- name: Stop if the storage gateway key module refused
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_gateway_key_result.msg is not defined
+    fail_msg: >-
+      {{ provisioning_controller_host_gateway_key_result.msg | default('the key module returned no result') }}
+    quiet: true
+  when:
+    - provisioning_controller_host_key_ready
+    - provisioning_controller_host_account_present
+
+# The public half is not secret: base64 of the 32 raw bytes, written from the module's result.
+- name: Write the public half of the storage gateway's admin key
+  ansible.builtin.copy:
+    content: "{{ provisioning_controller_host_gateway_key_result.public_key }}\n"
+    dest: '{{ provisioning_controller_host_storage_gateway_public_file }}'
+    owner: root
+    group: root
+    mode: '0444'
+  when: provisioning_controller_host_gateway_key_result.public_key | default('', true) | length > 0
+
+- name: Record the public half of the storage gateway's admin key
+  ansible.builtin.debug:
+    msg: >-
+      Provisioning controller storage gateway admin public half (base64 of 32 raw bytes):
+      {{ provisioning_controller_host_gateway_key_result.public_key | default('not yet made', true) }}
+
+# The CA certificate the controller checks the admin interface against: public, the account's, 0444.
+- name: Write the storage gateway's CA certificate, the account's and readable by all
+  ansible.builtin.copy:
+    content: "{{ provisioning_controller_host_storage_gateway_ca_certificate | trim }}\n"
+    dest: '{{ provisioning_controller_host_storage_gateway_ca_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0444'
+  when:
+    - provisioning_controller_host_storage_gateway_enabled | bool
+    - provisioning_controller_host_account_present
 
 # --- The bundle, only when a digest is set. get_url holds the download to the digest, so a
 # wrong one stops the role here, before anything is unpacked and before the link moves. In check
@@ -556,6 +795,24 @@
     - provisioning_controller_host_configured
     - provisioning_controller_host_account_present
 
+# The rollout pass reads the same configuration with its own credential paths (see vars/main.yml).
+- name: Write the rollout pass's configuration, closed to everyone but the account
+  ansible.builtin.template:
+    src: config.json.j2
+    dest: '{{ provisioning_controller_host_rollout_config_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0600'
+  vars:
+    provisioning_controller_host_database_password_runtime_path: '{{ provisioning_controller_host_rollout_database_password_runtime_path }}'
+    provisioning_controller_host_ssh_key_runtime_path: '{{ provisioning_controller_host_rollout_ssh_key_runtime_path }}'
+    provisioning_controller_host_ssh_config_file: '{{ provisioning_controller_host_rollout_ssh_config_file }}'
+  no_log: true
+  diff: false
+  when:
+    - provisioning_controller_host_configured
+    - provisioning_controller_host_account_present
+
 - name: Write the tenant register, owned by the account
   ansible.builtin.copy:
     src: register.json
@@ -648,6 +905,18 @@
   no_log: true
   when: provisioning_controller_host_configured
 
+- name: Write the rollout pass's ssh client file
+  ansible.builtin.template:
+    src: ssh_config.j2
+    dest: '{{ provisioning_controller_host_rollout_ssh_config_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  vars:
+    provisioning_controller_host_ssh_key_runtime_path: '{{ provisioning_controller_host_rollout_ssh_key_runtime_path }}'
+  no_log: true
+  when: provisioning_controller_host_configured
+
 - name: Pin the hosts' keys
   ansible.builtin.template:
     src: known_hosts.j2
@@ -719,6 +988,37 @@
   notify: Reload systemd manager
   when: not provisioning_controller_host_database_enabled
 
+# The rollout unit's database drop-in: the same one line as the service unit's, for the rollout unit. Its
+# credential directory is named for the rollout unit, and the rollout pass's configuration names that path.
+- name: Make the directory of the rollout unit's database drop-in
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_rollout_dropin_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: provisioning_controller_host_database_enabled
+
+- name: Install the drop-in that hands the rollout unit its database login's password file
+  ansible.builtin.copy:
+    content: |
+      [Service]
+      LoadCredential={{ provisioning_controller_host_database_credential_id }}:{{ provisioning_controller_host_database_password_file }}
+    dest: '{{ provisioning_controller_host_rollout_dropin }}'
+    owner: root
+    group: root
+    mode: '0644'
+  diff: false
+  notify: Reload systemd manager
+  when: provisioning_controller_host_database_enabled
+
+- name: Remove the rollout unit's drop-in on a host where the database switch is off
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_rollout_dropin }}'
+    state: absent
+  notify: Reload systemd manager
+  when: not provisioning_controller_host_database_enabled
+
 # The relay's path unit is copied on its own: a changed watch list is only read when the unit is
 # restarted, so a change restarts it (the handler), after the daemon has reloaded.
 - name: Install the approvals relay's path unit
@@ -758,6 +1058,25 @@
   loop_control:
     label: '{{ item.item }}'
   when: item.stat.exists
+
+# The rollout's periodic pass. It runs only with the rollout switch on and the bundle digest set (the
+# bundle holds the `--rollout` mode, and the pass is refused with the switch off). Held disabled and
+# stopped otherwise. A fresh host in check mode has no unit file yet and is skipped.
+- name: Look at the installed rollout unit
+  ansible.builtin.stat:
+    path: '{{ provisioning_controller_host_unit_dir }}/{{ provisioning_controller_host_rollout_timer_unit }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: provisioning_controller_host_rollout_timer_stat
+
+- name: Hold the rollout timer to the rollout switch and the bundle digest
+  ansible.builtin.systemd_service:
+    name: '{{ provisioning_controller_host_rollout_timer_unit }}'
+    enabled: '{{ (provisioning_controller_host_rollout_enabled | bool) and (provisioning_controller_host_bundle_sha256 | length > 0) }}'
+    state: >-
+      {{ 'started' if ((provisioning_controller_host_rollout_enabled | bool) and (provisioning_controller_host_bundle_sha256 | length > 0)) else 'stopped' }}
+  when: provisioning_controller_host_rollout_timer_stat.stat.exists
 
 # The controller reads the owners file only once the key is on. The path unit copies it only when
 # the API changes its file, so a file written before this apply would be missed: the relay's service

@@ -47,3 +47,13 @@ spool_paths_netdev_file: /etc/systemd/network/05-branchleft-spool-paths.netdev
 spool_paths_network_file: /etc/systemd/network/05-branchleft-spool-paths.network
 spool_paths_reserved_blocks:
   - 10.20.0.0/16
+
+# The hosts this role makes a key for, on this host, once: one ed25519 pair each, at
+# <slug>.key and <slug>.key.pub, root's, 0600. The same key serves both hops of a path through a
+# jump host, and the jump account is the public name below, so such a host needs no file placed
+# by hand. A host not on this list keeps the owner's own files exactly as before. A test holds the
+# name below equal to ci_jump_spool_account in ansible/roles/ci_jump/vars/main.yml.
+spool_paths_keyed_hosts:
+  - appt1
+spool_paths_shared_jump_user: spool-jump
+spool_paths_keyed_comment: ops1-spool-path

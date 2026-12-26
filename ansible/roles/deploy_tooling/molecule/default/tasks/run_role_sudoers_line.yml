@@ -8,4 +8,5 @@
   vars:
     deploy_tooling_host_class: app
     deploy_tooling_policy_variant: standard
+    deploy_tooling_policy_db_host: '10.20.1.20'
     deploy_tooling_sudoers_line: '{{ run_sudoers_line }}'

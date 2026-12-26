@@ -1,0 +1,647 @@
+# The host's one mail spool, deployed as `mail-spool-for-all-tenant-sites` under
+# /opt/branchleft/mail-spool-for-all-tenant-sites.
+#
+# Rendered by @branchleft/ghost-platform-render-core. Do not hand-edit on
+# the host: the networks and the one published port below are what keep
+# queued mail on this host, and a file that drops one still starts.
+#
+# `${SHIM_DRAIN_TOKEN_SHA256}` is the SHA-256 of the drain token, written into
+# /etc/branchleft/mail-spool-for-all-tenant-sites.env by this host's delivery. The token itself
+# is never on this host.
+name: 'mail-spool-for-all-tenant-sites'
+services:
+  mail-spool:
+    image: 'ghcr.io/branchleft/mailgun-shim:a2c3a9b391fddd535c63487c38d1df8b4dde1879@sha256:b66568f4d81ddfc902878dbc8512a402d59dce686ec536541b5c555a50e978ec'
+    restart: 'unless-stopped'
+    user: '31000:31000'
+    init: true
+    read_only: true
+    tmpfs:
+      - '/tmp:rw,noexec,nosuid,nodev,size=16m'
+    cap_drop:
+      - 'ALL'
+    security_opt:
+      - 'no-new-privileges:true'
+    pids_limit: 128
+    mem_limit: '256m'
+    memswap_limit: '256m'
+    cpus: '0.5'
+    logging:
+      driver: 'json-file'
+      options:
+        max-size: '10m'
+        max-file: '3'
+    environment:
+      PORT: 8080
+      SHIM_DRAIN_PORT: 8081
+      SHIM_DRAIN_HOST: '10.231.200.2'
+      SMTP_LISTEN_PORT: 2525
+      SHIM_DB_PATH: '/data/spool.sqlite'
+      SHIM_DRAIN_TOKEN_SHA256: '${SHIM_DRAIN_TOKEN_SHA256:?set SHIM_DRAIN_TOKEN_SHA256 in /etc/branchleft/mail-spool-for-all-tenant-sites.env}'
+    ports:
+      - '127.0.0.1:8095:8081'
+    networks:
+      branchleft-mail-spool-drain:
+        ipv4_address: '10.231.200.2'
+      branchleft-mail-30000:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30001:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30002:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30003:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30004:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30005:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30006:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30007:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30008:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30009:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30010:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30011:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30012:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30013:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30014:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30015:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30016:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30017:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30018:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30019:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30020:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30021:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30022:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30023:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30024:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30025:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30026:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30027:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30028:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30029:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30030:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30031:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30032:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30033:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30034:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30035:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30036:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30037:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30038:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30039:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30040:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30041:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30042:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30043:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30044:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30045:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30046:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30047:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30048:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30049:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30050:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30051:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30052:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30053:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30054:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30055:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30056:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30057:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30058:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30059:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30060:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30061:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30062:
+        aliases:
+          - 'mail-spool'
+      branchleft-mail-30063:
+        aliases:
+          - 'mail-spool'
+    volumes:
+      - 'branchleft-mail-spool-data:/data'
+    healthcheck:
+      test:
+        - 'CMD'
+        - 'node'
+        - '-e'
+        - 'fetch(''http://127.0.0.1:8080/healthz'').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))'
+      interval: '30s'
+      timeout: '5s'
+      retries: 3
+      start_period: '20s'
+networks:
+  branchleft-mail-spool-drain:
+    name: 'branchleft-mail-spool-drain'
+    driver: 'bridge'
+    driver_opts:
+      com.docker.network.bridge.name: 'br-mailspool'
+      com.docker.network.bridge.enable_ip_masquerade: 'false'
+    ipam:
+      config:
+        - subnet: '10.231.200.0/29'
+          gateway: '10.231.200.1'
+  branchleft-mail-30000:
+    name: 'branchleft-mail-30000'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.0/29'
+  branchleft-mail-30001:
+    name: 'branchleft-mail-30001'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.8/29'
+  branchleft-mail-30002:
+    name: 'branchleft-mail-30002'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.16/29'
+  branchleft-mail-30003:
+    name: 'branchleft-mail-30003'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.24/29'
+  branchleft-mail-30004:
+    name: 'branchleft-mail-30004'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.32/29'
+  branchleft-mail-30005:
+    name: 'branchleft-mail-30005'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.40/29'
+  branchleft-mail-30006:
+    name: 'branchleft-mail-30006'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.48/29'
+  branchleft-mail-30007:
+    name: 'branchleft-mail-30007'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.56/29'
+  branchleft-mail-30008:
+    name: 'branchleft-mail-30008'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.64/29'
+  branchleft-mail-30009:
+    name: 'branchleft-mail-30009'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.72/29'
+  branchleft-mail-30010:
+    name: 'branchleft-mail-30010'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.80/29'
+  branchleft-mail-30011:
+    name: 'branchleft-mail-30011'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.88/29'
+  branchleft-mail-30012:
+    name: 'branchleft-mail-30012'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.96/29'
+  branchleft-mail-30013:
+    name: 'branchleft-mail-30013'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.104/29'
+  branchleft-mail-30014:
+    name: 'branchleft-mail-30014'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.112/29'
+  branchleft-mail-30015:
+    name: 'branchleft-mail-30015'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.120/29'
+  branchleft-mail-30016:
+    name: 'branchleft-mail-30016'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.128/29'
+  branchleft-mail-30017:
+    name: 'branchleft-mail-30017'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.136/29'
+  branchleft-mail-30018:
+    name: 'branchleft-mail-30018'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.144/29'
+  branchleft-mail-30019:
+    name: 'branchleft-mail-30019'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.152/29'
+  branchleft-mail-30020:
+    name: 'branchleft-mail-30020'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.160/29'
+  branchleft-mail-30021:
+    name: 'branchleft-mail-30021'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.168/29'
+  branchleft-mail-30022:
+    name: 'branchleft-mail-30022'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.176/29'
+  branchleft-mail-30023:
+    name: 'branchleft-mail-30023'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.184/29'
+  branchleft-mail-30024:
+    name: 'branchleft-mail-30024'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.192/29'
+  branchleft-mail-30025:
+    name: 'branchleft-mail-30025'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.200/29'
+  branchleft-mail-30026:
+    name: 'branchleft-mail-30026'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.208/29'
+  branchleft-mail-30027:
+    name: 'branchleft-mail-30027'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.216/29'
+  branchleft-mail-30028:
+    name: 'branchleft-mail-30028'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.224/29'
+  branchleft-mail-30029:
+    name: 'branchleft-mail-30029'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.232/29'
+  branchleft-mail-30030:
+    name: 'branchleft-mail-30030'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.240/29'
+  branchleft-mail-30031:
+    name: 'branchleft-mail-30031'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.204.248/29'
+  branchleft-mail-30032:
+    name: 'branchleft-mail-30032'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.0/29'
+  branchleft-mail-30033:
+    name: 'branchleft-mail-30033'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.8/29'
+  branchleft-mail-30034:
+    name: 'branchleft-mail-30034'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.16/29'
+  branchleft-mail-30035:
+    name: 'branchleft-mail-30035'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.24/29'
+  branchleft-mail-30036:
+    name: 'branchleft-mail-30036'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.32/29'
+  branchleft-mail-30037:
+    name: 'branchleft-mail-30037'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.40/29'
+  branchleft-mail-30038:
+    name: 'branchleft-mail-30038'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.48/29'
+  branchleft-mail-30039:
+    name: 'branchleft-mail-30039'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.56/29'
+  branchleft-mail-30040:
+    name: 'branchleft-mail-30040'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.64/29'
+  branchleft-mail-30041:
+    name: 'branchleft-mail-30041'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.72/29'
+  branchleft-mail-30042:
+    name: 'branchleft-mail-30042'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.80/29'
+  branchleft-mail-30043:
+    name: 'branchleft-mail-30043'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.88/29'
+  branchleft-mail-30044:
+    name: 'branchleft-mail-30044'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.96/29'
+  branchleft-mail-30045:
+    name: 'branchleft-mail-30045'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.104/29'
+  branchleft-mail-30046:
+    name: 'branchleft-mail-30046'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.112/29'
+  branchleft-mail-30047:
+    name: 'branchleft-mail-30047'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.120/29'
+  branchleft-mail-30048:
+    name: 'branchleft-mail-30048'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.128/29'
+  branchleft-mail-30049:
+    name: 'branchleft-mail-30049'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.136/29'
+  branchleft-mail-30050:
+    name: 'branchleft-mail-30050'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.144/29'
+  branchleft-mail-30051:
+    name: 'branchleft-mail-30051'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.152/29'
+  branchleft-mail-30052:
+    name: 'branchleft-mail-30052'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.160/29'
+  branchleft-mail-30053:
+    name: 'branchleft-mail-30053'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.168/29'
+  branchleft-mail-30054:
+    name: 'branchleft-mail-30054'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.176/29'
+  branchleft-mail-30055:
+    name: 'branchleft-mail-30055'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.184/29'
+  branchleft-mail-30056:
+    name: 'branchleft-mail-30056'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.192/29'
+  branchleft-mail-30057:
+    name: 'branchleft-mail-30057'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.200/29'
+  branchleft-mail-30058:
+    name: 'branchleft-mail-30058'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.208/29'
+  branchleft-mail-30059:
+    name: 'branchleft-mail-30059'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.216/29'
+  branchleft-mail-30060:
+    name: 'branchleft-mail-30060'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.224/29'
+  branchleft-mail-30061:
+    name: 'branchleft-mail-30061'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.232/29'
+  branchleft-mail-30062:
+    name: 'branchleft-mail-30062'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.240/29'
+  branchleft-mail-30063:
+    name: 'branchleft-mail-30063'
+    internal: true
+    ipam:
+      config:
+        - subnet: '10.231.205.248/29'
+volumes:
+  branchleft-mail-spool-data:
+    external: true

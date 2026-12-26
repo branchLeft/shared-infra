@@ -35,8 +35,12 @@ The role:
 
 What it does not do, each on purpose:
 
-- It never creates, reads, hashes, writes or removes a private key, or the file that names a jump
-  account. The owner places them (The owner's files).
+- It never reads, hashes, writes or removes a private key except the one keypair it makes for a host
+  on its fixed list (`spool_paths_keyed_hosts`, `vars/main.yml`), once, and never replaces it. Its
+  directory must be a real directory or missing; a link or a file there stops the run. For
+  every other host the owner places the key and, through a jump host, the jump files (The owner's
+  files). A keyed host's jump hop uses its own key and the public account `spool-jump`, so it needs
+  no file placed.
 - It does not open a port, add a firewall rule or change any other host. The far host's side is the
   `spool_path_account` role.
 - It does not install `ssh` or change the network manager's own setup.
@@ -97,22 +101,44 @@ A row of `spool_paths_hosts` holds exactly these keys:
 
 The paths, the account name, the unit name and the interface name are constants in `vars/main.yml`
 and the unit file, not inputs: an inventory value cannot move them. With the defaults the role
-changes nothing but the empty directory and the template unit.
+makes the empty directory, the template unit and the key pair of each keyed host (`spool_paths_keyed_hosts`,
+today `appt1`), and starts nothing.
 
 ## The owner's files
 
-The role never handles these. They are in `/etc/branchleft/spool-paths`, root's, `0600`:
+The role makes only the keypair of a keyed host (`<slug>.key` and `<slug>.key.pub`, once, root's,
+`0600` and `0644`). The module `library/path_key.py` makes it with the host's own `ssh-keygen`, with
+an empty passphrase, in a working directory beside the key, and links the private half into place
+only when the pair is whole. A key that is there is never rewritten: its owner and mode are
+corrected, and a public half that is missing or holds another key is written again from the private
+half. A link, a file that is not a key, or an unknown leftover is refused by a fixed code, and a
+check run writes nothing. Every other host's files are in `/etc/branchleft/spool-paths`, placed by the owner, root's,
+`0600`, and the role never touches them:
 
-| File               | Meaning                                                                         |
-| ------------------ | ------------------------------------------------------------------------------- |
-| `<slug>.key`       | The private key for the far host. One for each host, used for nothing else      |
-| `<slug>.jump.key`  | A path through a jump host only: the key for the jump host                      |
-| `<slug>.jump.user` | A path through a jump host only: one line, `User NAME`, naming the jump account |
+| File               | Meaning                                                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------------------------- |
+| `<slug>.key`       | The private key for the far host. One for each host, used for nothing else. Made by the role for a keyed host |
+| `<slug>.jump.key`  | A path through a jump host only, for a host not keyed: the key for the jump host                              |
+| `<slug>.jump.user` | A path through a jump host only, for a host not keyed: one line, `User NAME`, naming the jump account         |
 
 The jump account's name is held out of this repository, so it comes from the owner's file and the
 configuration `Include`s it. The unit starts only when the files its path needs are present: a
 missing file leaves the unit inactive and not failed, and the next gated apply starts it once the file
 is there. Nothing on `ops1` is started, dialled or changed by landing the role.
+
+### When the making of a key is stopped
+
+The working directory is `<slug>.key.making`, beside the key. The next run finds one of these:
+
+| Stopped                                                                  | What is there                                           | What the next run does                                                           |
+| ------------------------------------------------------------------------ | ------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| After the working directory is made, before `ssh-keygen` ends            | Partial files in the working directory, no key          | Removes its two known names and the directory, and makes the pair again          |
+| After `ssh-keygen` ends, before the private half is linked               | A whole pair in the working directory, no key           | Removes it and makes a new pair                                                  |
+| After the private half is linked, before the public half is              | A whole key with a second name in the working directory | Keeps the key, writes the public half from it, and removes the working directory |
+| After the public half is linked, before the working directory is removed | The whole pair and the leftovers                        | Keeps the key and removes the leftovers                                          |
+
+A run that finds a file it does not know, in the working directory or as a second name of the key,
+refuses it by a fixed code and changes nothing more.
 
 ## What the path is
 
@@ -209,7 +235,7 @@ PYTHONPATH=files:library python -m unittest discover -b -s tests/unit -p 'test_*
   and that a link that goes silent makes the client exit within the keepalive window. Two things are
   replaced: the alias is the loopback address, because a test machine cannot bind a private one, and the
   shim port is a free one. The test needs `ssh`, `ssh-keygen` and `sshd`, and fails, never skips, when
-  one is missing.
+  one is missing. The scenario installs `openssh-client` for `ssh-keygen` before its stand-in `ssh`.
 
 The Molecule `default` scenario converges twice on a systemd container with stand-ins for `ssh` and
 `networkctl`, with two listed hosts and one descriptor and no key placed. It checks the files, owners and
@@ -222,7 +248,8 @@ pull of that exact commit on the host, and a second run that must report zero ch
 applies the role by hand, and nobody reads or carries a key. Wiring the role to `ops1` is the owner's
 merge, because the lists it edits are owner-merged paths (`ansible/checks/host_roles.yml`,
 `.github/CODEOWNERS`). The first apply after that merge installs the template unit and the empty
-directory and changes nothing else until the owner lists a host.
+directory. It also makes the key pair of each keyed host, though no host is listed yet, so that its public
+half can be read and given to the far host first. No path starts until the owner lists a host.
 
 ## How to change it safely
 

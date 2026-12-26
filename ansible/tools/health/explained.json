@@ -207,6 +207,13 @@
     {
       "host": "ops1",
       "kind": "unit",
+      "name": "branchleft-tenants-path@.service",
+      "reason": "a template unit: its instances are the rows owner_vars/ops1.yml names in tenants_paths_enabled, which is empty, so no instance is named and none is listed; each instance is started under its own name",
+      "file": "ansible/roles/tenants_paths/files/branchleft-tenants-path@.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
       "name": "uptime-collect.service",
       "reason": "the role renders this template as branchleft-status-uptime-collect.service (status_page/tasks/_uptime.yml, dest), which the timers list names",
       "file": "ansible/roles/status_page/templates/uptime-collect.service.j2"
@@ -368,27 +375,6 @@
     {
       "host": "appt1",
       "kind": "unit",
-      "name": "branchleft-docker-user-policy.service",
-      "reason": "not delivered on appt1: deploy_tooling installs the policy program and its unit only for deploy_tooling_host_class app, and appt1 is class internal (ansible/playbooks/appt1.yml)",
-      "file": "ansible/roles/deploy_tooling/files/branchleft-docker-user-policy.service"
-    },
-    {
-      "host": "appt1",
-      "kind": "unit",
-      "name": "branchleft-docker-user-watch.service",
-      "reason": "not delivered on appt1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and appt1 is class internal (ansible/playbooks/appt1.yml)",
-      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.service.j2"
-    },
-    {
-      "host": "appt1",
-      "kind": "unit",
-      "name": "branchleft-docker-user-watch.timer",
-      "reason": "not delivered on appt1: deploy_tooling writes the watch service and timer only for deploy_tooling_host_class app, and appt1 is class internal (ansible/playbooks/appt1.yml)",
-      "file": "ansible/roles/deploy_tooling/templates/branchleft-docker-user-watch.timer.j2"
-    },
-    {
-      "host": "appt1",
-      "kind": "unit",
       "name": "branchleft-nat.service",
       "reason": "off on appt1: the egress_nat role starts branchleft-nat.service only on a host that is a gateway, and appt1 is not one (its role default is off, and appt1's playbook does not turn the gateway on)",
       "file": "ansible/roles/egress_nat/tasks/main.yml"
@@ -438,6 +424,27 @@
     {
       "host": "ops1",
       "kind": "unit",
+      "name": "branchleft-demo-lifecycle.service",
+      "reason": "off on ops1 until the owner's demo-lifecycle inputs and the files it reads exist: control_plane_lifecycle_ready in control_plane/vars/main.yml is false, so the timer is stopped and disabled and nothing else starts this one-pass service",
+      "file": "ansible/roles/control_plane/files/branchleft-demo-lifecycle.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "provisioning-controller-rollout.timer",
+      "reason": "off on ops1: provisioning_controller_host_rollout_enabled defaults to false, so the timer is held off until the rollout switch is set",
+      "file": "ansible/roles/provisioning_controller_host/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "provisioning-controller-rollout.service",
+      "reason": "a oneshot the rollout timer starts; it is installed by the role and has no state of its own between runs",
+      "file": "ansible/roles/provisioning_controller_host/vars/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
       "name": "branchleft-enrol-tenant-backup.timer",
       "reason": "off on ops1: tenant_backup_enrol_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not enabled",
       "file": "ansible/roles/tenant_backup_enrol/defaults/main.yml"
@@ -452,9 +459,107 @@
     {
       "host": "ops1",
       "kind": "unit",
+      "name": "branchleft-listed-image-push.service",
+      "reason": "off on ops1: ops1_image_push_command defaults to an empty list and no owner file sets it, so the role writes the service and holds the timer off; nothing else starts this service, and its ConditionPathExists is the key the role makes",
+      "file": "ansible/roles/ops1_image_push/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-listed-image-push.timer",
+      "reason": "off on ops1: ops1_image_push_command defaults to an empty list and no owner file sets it, so the role writes the timer and holds it off until a command is set",
+      "file": "ansible/roles/ops1_image_push/defaults/main.yml"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-image-settle.service",
+      "reason": "off on demo1: demo1_image_settle_enabled defaults to false and no owner file sets it, so the role writes the service and holds the timer off; nothing else starts this service",
+      "file": "ansible/roles/demo1_image_settle/defaults/main.yml"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-image-settle.timer",
+      "reason": "off on demo1: demo1_image_settle_enabled defaults to false and no owner file sets it, so the role writes the timer and holds it off until the owner switches it on",
+      "file": "ansible/roles/demo1_image_settle/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
       "name": "enrol-tenant-backup.timer",
       "reason": "the role installs this template as branchleft-enrol-tenant-backup.timer (tenant_backup_enrol vars/main.yml), the name the list uses; this entry names the template's file",
       "file": "ansible/roles/tenant_backup_enrol/templates/enrol-tenant-backup.timer.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-demo-lifecycle.timer",
+      "reason": "off on ops1 until the owner's demo-lifecycle inputs and the files it reads exist: control_plane_lifecycle_ready in control_plane/vars/main.yml is false, so the timer is stopped and disabled",
+      "file": "ansible/roles/control_plane/files/branchleft-demo-lifecycle.timer"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "export-sweep.service",
+      "reason": "the role installs this template under the destination name branchleft-export-sweep.service, which the list names; installed only while the send verb is on",
+      "file": "ansible/roles/export_bundler/templates/export-sweep.service.j2"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "export-sweep.timer",
+      "reason": "the role installs this template under the destination name branchleft-export-sweep.timer, which the list names; installed only while the send verb is on",
+      "file": "ansible/roles/export_bundler/templates/export-sweep.timer.j2"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "export-sweep.service",
+      "reason": "the role installs this template under the destination name branchleft-export-sweep.service, which the list names; installed only while the send verb is on",
+      "file": "ansible/roles/export_bundler/templates/export-sweep.service.j2"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "export-sweep.timer",
+      "reason": "the role installs this template under the destination name branchleft-export-sweep.timer, which the list names; installed only while the send verb is on",
+      "file": "ansible/roles/export_bundler/templates/export-sweep.timer.j2"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-export-sweep.timer",
+      "reason": "off on demo1: the export_bundler role installs branchleft-export-sweep.service and .timer only while export_bundler_send_enabled is on, and it is off by default, so the units are absent and nothing runs",
+      "file": "ansible/roles/export_bundler/tasks/_sweep.yml"
+    },
+    {
+      "host": "demo1",
+      "kind": "unit",
+      "name": "branchleft-export-sweep.service",
+      "reason": "off on demo1: the export_bundler role installs branchleft-export-sweep.service and .timer only while export_bundler_send_enabled is on, and it is off by default, so the units are absent and nothing runs",
+      "file": "ansible/roles/export_bundler/tasks/_sweep.yml"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-export-sweep.timer",
+      "reason": "off on app1: the export_bundler role installs branchleft-export-sweep.service and .timer only while export_bundler_send_enabled is on, and it is off by default, so the units are absent and nothing runs",
+      "file": "ansible/roles/export_bundler/tasks/_sweep.yml"
+    },
+    {
+      "host": "app1",
+      "kind": "unit",
+      "name": "branchleft-export-sweep.service",
+      "reason": "off on app1: the export_bundler role installs branchleft-export-sweep.service and .timer only while export_bundler_send_enabled is on, and it is off by default, so the units are absent and nothing runs",
+      "file": "ansible/roles/export_bundler/tasks/_sweep.yml"
+    },
+    {
+      "host": "appt1",
+      "kind": "compose",
+      "name": "mail-spool-for-all-tenant-sites",
+      "reason": "off on appt1: ansible/owner_vars/appt1.yml sets tenant_mail_spool_enabled to false, the role's own default, so the role starts no stack and writes its files only when the switch is on",
+      "file": "ansible/roles/tenant_mail_spool/defaults/main.yml"
     }
   ]
 }

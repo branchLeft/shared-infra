@@ -156,7 +156,11 @@ APPLIED_ON_MAIN = {
         "ring_controller_host",
         "provisioning_controller_host",
         "tenant_backup_enrol",
+        "ops1_image_push",
+        "tenants_paths",
         "health_collector_host",
+        "tunnel_keys",
+        "database_login_values",
         "broker_tunnel_client",
     ],
     "app1": [
@@ -203,12 +207,16 @@ APPLIED_ON_MAIN = {
         "owner_login_keys",
         "host_tls_identity",
         "node_exporter_public",
+        "demo1_image_settle",
         "export_bundler",
     ],
 }
 # The play-vars lines a playbook on main carries after enrolled_host (HOST_PLAY_VARS).
 PINNED_PLAY_VARS = {
-    "app1": "    deploy_tooling_host_class: app\n    deploy_tooling_policy_variant: standard\n",
+    "app1": (
+        "    deploy_tooling_host_class: app\n    deploy_tooling_policy_variant: standard\n"
+        "    deploy_tooling_policy_db_host: '10.20.1.20'\n"
+    ),
     "ops1": "    deploy_tooling_host_class: internal\n",
     "db1": "    deploy_tooling_host_class: internal\n",
 }
@@ -431,23 +439,42 @@ class HostRoleLists(unittest.TestCase):
         self._assert_refused("ops1", "role mail_collector is not on ops1's list")
 
     # Safety class: spool_paths holds the ssh key to every spool, so it is on ops1's list and on no
-    # other host's, and spool_path_account, the account that key logs in as, is on demo1's list and
-    # on no other host's. The control is the list, which is the owner's merge. Green first: the
-    # real tree passes and each role is on exactly one list. Red when either is added to another
-    # host's playbook, and red when either is dropped from its own host's list.
-    def test_the_spool_path_roles_are_each_on_one_hosts_list(self) -> None:
+    # other host's, and spool_path_account, the account that key logs in as, is on demo1's and
+    # app-t1's lists and on no other host's. The control is the list, which is the owner's merge.
+    # Green first: the real tree passes and each role is on exactly its own hosts' lists. Red when
+    # either is added to another host's list, and red when either is dropped from its own list.
+    def test_the_spool_path_roles_are_each_on_their_own_hosts_lists(self) -> None:
         self.assertEqual(check(ROOT), [])
-        for role, home in (("spool_paths", "ops1"), ("spool_path_account", "demo1")):
-            holders = [host for host, names in self.listed.items() if role in names]
-            self.assertEqual(holders, [home])
-            for host in ("app1", "edge1"):
+        for role, homes in (
+            ("spool_paths", ["ops1"]),
+            ("spool_path_account", ["appt1", "demo1"]),
+            ("tenant_mail_spool", ["appt1"]),
+        ):
+            holders = self._holders_of(role)
+            self.assertEqual(holders, homes)
+            for host in ("app1", "edge1", "db1"):
+                if host in homes:
+                    continue
                 with self.subTest(role=role, host=host):
                     self._playbook(host, _entry(role))
                     self._assert_refused(host, f"role {role} is not on {host}'s list")
 
+    def _holders_of(self, role: str) -> list[str]:
+        """Every host whose list in host_roles/ names the role, appt1 included."""
+        return sorted(
+            path.stem
+            for path in (self.ansible / HOST_ROLES_DIR).glob("*.yml")
+            if f"- {role}\n" in path.read_text(encoding="utf-8")
+        )
+
     def test_a_spool_path_role_dropped_from_its_list_is_refused(self) -> None:
-        for role, home in (("spool_paths", "ops1"), ("spool_path_account", "demo1")):
-            with self.subTest(role=role):
+        for role, home in (
+            ("spool_paths", "ops1"),
+            ("spool_path_account", "demo1"),
+            ("spool_path_account", "appt1"),
+            ("tenant_mail_spool", "appt1"),
+        ):
+            with self.subTest(role=role, home=home):
                 path = self.ansible / HOST_ROLES_DIR / f"{home}.yml"
                 text = path.read_text(encoding="utf-8")
                 self.assertIn(f"- {role}\n", text, "the sabotage matched nothing")
@@ -632,7 +659,11 @@ class HostRoleLists(unittest.TestCase):
                 "ring_controller_host",
                 "provisioning_controller_host",
                 "tenant_backup_enrol",
+                "ops1_image_push",
+                "tenants_paths",
                 "health_collector_host",
+                "tunnel_keys",
+                "database_login_values",
                 "broker_tunnel_client",
             ],
         )
@@ -760,6 +791,7 @@ class HostRoleLists(unittest.TestCase):
                 "enrolled_host": "app1",
                 "deploy_tooling_host_class": "app",
                 "deploy_tooling_policy_variant": "standard",
+                "deploy_tooling_policy_db_host": "10.20.1.20",
             },
         )
         # The slots are private and the play must not carry them, nor tenant data of any kind.
@@ -800,6 +832,7 @@ class HostRoleLists(unittest.TestCase):
                 "owner_login_keys",
                 "host_tls_identity",
                 "node_exporter_public",
+                "demo1_image_settle",
                 "export_bundler",
             ],
         )

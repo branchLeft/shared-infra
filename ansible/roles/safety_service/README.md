@@ -50,11 +50,19 @@ makes a host see "allow" for want of an answer.
 them when the role starts. The role refuses a malformed value before it changes anything, and its
 message never names the value (ANS-16). None is a secret.
 
-| Variable                           | Default                                        | Meaning                                                          |
-| ---------------------------------- | ---------------------------------------------- | ---------------------------------------------------------------- |
-| `safety_service_image`             | the attested build, `...content-safety@sha256` | The image the unit runs; a tag is refused                        |
-| `safety_service_arachnid_base_url` | empty                                          | The https origin of the hash source; empty keeps the service off |
-| `safety_service_hosts`             | empty list                                     | Hosts to dial, each `{id, kind, endpoint}`; empty keeps it off   |
+| Variable                           | Default                                        | Meaning                                                                                                 |
+| ---------------------------------- | ---------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| `safety_service_image`             | the attested build, `...content-safety@sha256` | The image the unit runs; a tag is refused                                                               |
+| `safety_service_arachnid_base_url` | empty                                          | The https origin of the hash source; empty keeps the service off                                        |
+| `safety_service_hosts`             | empty list                                     | Hosts to dial, each `{id, kind, endpoint, pin, safety}` plus an optional `next_pin`; empty keeps it off |
+
+Each host entry needs a `pin` of 64 lower-case hex digits, the service's check of that host's
+certificate. An entry without one, or with one of the wrong shape, stops the role before it writes
+anything. `safety` is exactly `near` and `exact`, both booleans, and the service judges that host's
+batches under those flags. `next_pin` has the same shape and is set only while a host moves to a new
+pin. The service's configuration reader refuses `pin` and `next_pin` until the content-safety change
+that adds them is released, so that release must come before any host is listed. The list is empty by
+default, so landing this role changes nothing on a host.
 
 The image default is the digest the content-safety repository's image workflow printed for the
 build that carries the verdict channel. A bump is a change to that one line and is the owner's

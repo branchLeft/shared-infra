@@ -36,6 +36,8 @@ import {
   REPLICA_TUNNEL_METRICS_PORT,
   RELEASE_WATCHER_HOST,
   RELEASE_WATCHER_METRICS_PATH,
+  TENANT_IMAGE_EXEMPT_STACKS,
+  TENANT_IMAGE_METRICS_PATH,
   renderAlertmanagerEmailTemplate,
   renderAlertmanagerTemplate,
   renderAlertRules,
@@ -257,7 +259,7 @@ describe('the rendered Prometheus config', () => {
   }
 
   // See render.test.comments.md, block 3.
-  const JOBS_WITHOUT_EXPECTED_UP: readonly string[] = ['release_watcher'];
+  const JOBS_WITHOUT_EXPECTED_UP: readonly string[] = ['release_watcher', 'tenant_image'];
 
   it('gives every scrape job an expected_up label, so HostOrServiceDown can see it, unless the job is named in the exemption list above', () => {
     const rendered = renderPrometheusConfig(sites);
@@ -616,6 +618,16 @@ describe('the rendered alert rules', () => {
     expect(block).toContain('{{ if eq $labels.scope "family" }}');
   });
 
+  it('also fires TenantBackupAgeHigh for a tenant set up for backup that has never had one -- see alert_rules_test.yml for the promtool proof beside a healthy tenant', () => {
+    const start = rendered.indexOf('alert: TenantBackupAgeHigh');
+    const end = rendered.indexOf('- alert:', start + 1);
+    const block = rendered.slice(start, end === -1 ? undefined : end);
+    expect(block).toContain(
+      'or label_replace(backup_worker_tenant_configured unless on(tenant) backup_worker_last_success_timestamp_seconds, "scope", "never", "", "")'
+    );
+    expect(block).toContain('{{ else if eq $labels.scope "never" }}');
+  });
+
   it('alerts when the release watcher has not polled for 24 hours, or its gauge is absent, as a warning that never pages -- see alert_rules_test.yml for the promtool proof', () => {
     const start = rendered.indexOf('- alert: ReleaseWatcherStale');
     expect(start).toBeGreaterThan(-1);
@@ -629,6 +641,38 @@ describe('the rendered alert rules', () => {
     expect(block).toContain('severity: warning');
     expect(block).not.toContain('notify: on-host');
     expect(block).not.toContain('severity: critical');
+  });
+
+  it('reads the newest-image gauge from the state/tenant-image branch of the same public host, with no expected_up label', () => {
+    expect(TENANT_IMAGE_METRICS_PATH).toBe(
+      '/branchLeft/ghost-platform/state/tenant-image/tenant-image.prom'
+    );
+    const start = renderPrometheusConfig(sites).indexOf('  - job_name: tenant_image');
+    expect(start).toBeGreaterThan(-1);
+    const job = renderPrometheusConfig(sites).slice(start, start + 260);
+    expect(job).toContain(`metrics_path: ${TENANT_IMAGE_METRICS_PATH}`);
+    expect(job).toContain('scrape_interval: 2m');
+    expect(job).not.toContain('expected_up');
+  });
+
+  it('alerts on a slot behind the newest image for 48 hours, leaving out only the exempt stacks, and on any absent gauge', () => {
+    expect(TENANT_IMAGE_EXEMPT_STACKS).toEqual(['blog']);
+    const behind = rendered.slice(
+      rendered.indexOf('- alert: TenantImageBehind'),
+      rendered.indexOf('- alert: TenantImageMetricAbsent')
+    );
+    expect(behind).toContain('for: 48h');
+    expect(behind).toContain('stack!~"blog"');
+    expect(behind).toContain('unless on(digest) ghost_platform_tenant_image_info');
+    expect(behind).toContain('and on() ghost_platform_tenant_image_info');
+    expect(behind).toContain('severity: warning');
+    expect(behind).not.toContain('notify');
+    const absent = rendered.slice(rendered.indexOf('- alert: TenantImageMetricAbsent'));
+    expect(absent).toContain(
+      'absent(branchleft_slot_image_info) or absent(ghost_platform_tenant_image_info)'
+    );
+    expect(absent).toContain('for: 30m');
+    expect(absent).toContain('severity: warning');
   });
 
   // The five rules that read db1's own dump and binlog shipping. promtool
@@ -758,6 +802,29 @@ describe('the rendered alert rules', () => {
     expect(block).toContain(
       'control_plane_backup_last_success_timestamp_seconds{host="ops1", stage="shipped_offsite"} > on(instance)'
     );
+  });
+
+  it('reports a refused sealed value as one warning that never pages, named by host and value', () => {
+    const block = ruleBlock('SealedValueRefused');
+    expect(block).toContain('expr: >-');
+    expect(block).toContain('branchleft_sealed_value_refused == 1');
+    // One rule for every host: no list of servers, and the host and value come from the labels.
+    expect(block).not.toMatch(/host="/);
+    expect(block).toContain('for: 5m');
+    expect(block).toContain('severity: warning');
+    expect(block).not.toContain('notify: on-host');
+    expect(block).not.toContain('owner_action');
+    expect(block).not.toContain('absent(');
+    expect(block).toContain(
+      'summary: "{{ $labels.host }} refused the sealed value {{ $labels.name }}."'
+    );
+    // The description names the state, the older value that may still be in use, that a green
+    // delivery proves nothing, and the two steps the owner or an agent takes.
+    expect(block).toContain('{{ $labels.state }}');
+    expect(block).toContain('older value');
+    expect(block).toContain('The delivery can be green all the same');
+    expect(block).toContain('host-look check host-age-key');
+    expect(block).toContain('seal the value again to that server');
   });
 
   it('watches the tenant database host binary-log pull from ops1 as two warnings that never page', () => {

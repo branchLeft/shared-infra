@@ -1,0 +1,36 @@
+---
+# Applies the role for real and requires it to stop at the task `storage_gateway_test_refused_task`, with nothing made.
+- name: Start with no refusal noted
+  ansible.builtin.set_fact:
+    storage_gateway_test_refused_at: ''
+
+- name: Apply the role and note where it stops
+  block:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: branchleft.storage_gateway
+  rescue:
+    - name: Note the task that refused
+      ansible.builtin.set_fact:
+        storage_gateway_test_refused_at: '{{ ansible_failed_task.name }}'
+
+- name: Look for what the role would have made
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+  loop:
+    - '{{ scenario_config_dir }}'
+    - '{{ scenario_keys_dir }}'
+    - '{{ scenario_state_dir }}'
+    - '{{ scenario_unit }}'
+  register: storage_gateway_test_refused_made
+
+- name: Require the refusal, and nothing made
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_test_refused_at == storage_gateway_test_refused_task
+      - storage_gateway_test_refused_made.results | selectattr('stat.exists') | list | length == 0
+    fail_msg: >-
+      The delivery did not refuse at the task "{{ storage_gateway_test_refused_task }}" with nothing made. It stopped
+      at: {{ storage_gateway_test_refused_at | default('no task', true) }}.
+    quiet: true

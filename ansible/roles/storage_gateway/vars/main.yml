@@ -103,3 +103,45 @@ storage_gateway_origin_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])
 storage_gateway_region_pattern: '^[a-z][a-z0-9-]{1,30}\Z'
 storage_gateway_uploads_min: 1
 storage_gateway_uploads_max: 32
+# A public Ed25519 key: base64 of the raw 32 bytes, 43 characters and one padding sign. Anything
+# else is refused before any change.
+storage_gateway_admin_key_pattern: '^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=\Z'
+
+# The admin listener. Fixed by the role: its port and the one source admitted to it (ops1, the
+# estate's operations host, HOST_IPS.ops1 in hetzner-host/addressPlan.ts, held by a test). The keys
+# file and its digest sit in the keys directory the container already mounts read-only, so no
+# mount is added. The gateway reads the file and refuses one that is not root's or is writable by
+# group or others, and it refuses a file whose SHA-256 differs from the digest beside it.
+# Whether the pinned image reads the setting that says there is no erasure caller. An image that
+# does not read it still demands both keys and fails to start, the tenant port with it. It turns
+# true in the change that pins an image built with the setting.
+storage_gateway_image_reads_erasure_absent: false
+storage_gateway_admin_port: 8444
+storage_gateway_admin_source: 10.20.1.50
+storage_gateway_admin_keys_file: /etc/branchleft/storage-gateway-keys/admin-callers.json
+storage_gateway_admin_digest_file: /etc/branchleft/storage-gateway-keys/admin-callers.json.sha256
+
+# The role's own certificate authority and the server pair it signs (tasks/_tls.yml). The authority
+# lives in its own root-only directory: the account cannot read its key. Clients pin its public
+# certificate. Days are fixed here, not in defaults: they are the renewal policy.
+storage_gateway_tls_ca_dir: /etc/branchleft/storage-gateway-ca
+storage_gateway_tls_ca_key_file: /etc/branchleft/storage-gateway-ca/ca.key
+storage_gateway_tls_ca_cert_file: /etc/branchleft/storage-gateway-ca/ca.crt
+storage_gateway_tls_ca_common_name: storage-gateway-ca
+# The SHA-256 of the public certificate the gateway was last started with.
+storage_gateway_tls_served_stamp: /etc/branchleft/storage-gateway-ca/served.sha256
+storage_gateway_tls_ca_validity_days: 3650
+# The library the certificate modules run on, under the host's own interpreter.
+storage_gateway_tls_library_package: python3-cryptography
+# The authority's certificate is issued again from the same key this long before it ends.
+storage_gateway_tls_ca_renew_days: 365
+storage_gateway_tls_server_validity_days: 825
+# The server certificate is renewed by the role, from the same key and authority.
+storage_gateway_tls_server_renew_days: 90
+
+# The admin listener is served only when the inputs say so: the controller's key, and either the
+# erasure job's or a statement that it has no caller. A value of the role, not a fact a task sets,
+# so that the offline render can draw the templates that read it.
+storage_gateway_admin_on: >-
+  {{ storage_gateway_admin_controller_public_key | length > 0
+  and (storage_gateway_admin_erasure_public_key | length > 0 or storage_gateway_admin_erasure_caller_absent | bool) }}

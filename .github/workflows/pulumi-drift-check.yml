@@ -32,6 +32,10 @@ name: Pulumi drift check
 # The release-records and promotion-ledger stacks are not checked: each plan job writes values into
 # the stack's configuration, can initialise the stack, and holds the bucket administrator's key.
 # That is more than a read-only check should hold or repeat.
+#
+# The media stack's job is the one drift job that runs `pulumi config set`: the plan job's
+# configuration, written to the runner's stack file only. It never runs `pulumi stack init`:
+# with no production stack in its state it fails, because the media plan job creates it.
 
 on:
   schedule:
@@ -72,6 +76,9 @@ jobs:
       tenants: ${{ steps.guard.outputs.tenants }}
       tenants_run: ${{ steps.guard.outputs.tenants_run }}
       tenants_reason: ${{ steps.guard.outputs.tenants_reason }}
+      media: ${{ steps.guard.outputs.media }}
+      media_run: ${{ steps.guard.outputs.media_run }}
+      media_reason: ${{ steps.guard.outputs.media_reason }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -85,7 +92,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
         run: |
           python3 -I scripts/pulumi_drift_verdict.py guard --repo "$REPOSITORY" \
-            --stack mail --stack network --stack estate --stack dns --stack tenants \
+            --stack mail --stack network --stack estate --stack dns --stack tenants --stack media \
             --github-output "$GITHUB_OUTPUT"
 
   mail:
@@ -961,6 +968,213 @@ jobs:
           python3 -I ../../scripts/pulumi_drift_verdict.py check --stack tenants --preview preview.json --filtered preview-no-refresh.json \
             --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
+  # The media stack. A copy of hetzner-media-plan in ci.yml, up to its preview, with two
+  # differences that keep it read-only. It never runs `pulumi stack init`: a stack the state
+  # does not hold fails this job with a message, because the plan job is the one that creates
+  # it. And it reads the salt from the existing state, as the plan does, and no more.
+  # `pulumi config set` runs here only as the plan job runs it: it writes the stack's file on
+  # the runner and nothing in the state or the cloud (scripts/test_pulumi_drift_check_workflow.py
+  # allows it in this job alone).
+  media:
+    name: Drift (hetzner media, pulumi preview --refresh)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [guard]
+    # See mail. The guard also reads the media apply's job.
+    if: github.ref == 'refs/heads/main' && github.event.repository.fork == false && needs.guard.outputs.media == 'proceed'
+
+    # The environment of hetzner-media-plan in ci.yml. Never `production`, the apply's.
+    environment: media-plan
+
+    # A group of its own. See mail. The media apply's group is pulumi-hetzner-media-deploy.
+    concurrency:
+      group: pulumi-drift-media
+      cancel-in-progress: false
+
+    outputs:
+      verdict: ${{ steps.verdict.outputs.verdict }}
+      counts: ${{ steps.verdict.outputs.counts }}
+      reason: ${{ steps.verdict.outputs.reason }}
+      detail: ${{ steps.verdict.outputs.detail }}
+
+    permissions:
+      contents: read
+      packages: read
+
+    defaults:
+      run:
+        working-directory: hetzner/media
+
+    env:
+      AWS_REGION: hel1
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: hetzner/.nvmrc
+          cache: pnpm
+          cache-dependency-path: hetzner/pnpm-lock.yaml
+          registry-url: https://npm.pkg.github.com
+
+      # The media project shares hetzner/'s node_modules by design, as in its plan job.
+      - name: Install dependencies
+        working-directory: hetzner
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Pulumi CLI
+        uses: pulumi/actions@0ce33695f880624d4f27bd6db25e680c7df4d551 # v7.2.0
+        with:
+          pulumi-version: '3.278.0'
+
+      - name: Verify the deploy secrets are present
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          MEDIA_BUCKET_ADMIN_KEY: ${{ vars.MEDIA_BUCKET_ADMIN_KEY }}
+          MEDIA_GATEWAY_KEY: ${{ vars.MEDIA_GATEWAY_KEY }}
+          MEDIA_READER_KEY: ${{ vars.MEDIA_READER_KEY }}
+          MEDIA_ERASURE_KEY: ${{ vars.MEDIA_ERASURE_KEY }}
+        run: |
+          fail=0
+          [ -n "$PULUMI_CONFIG_PASSPHRASE" ] || { echo "::error::PULUMI_PASSPHRASE_HETZNER_MEDIA is empty or unset" ; fail=1; }
+          [ -n "$AWS_ACCESS_KEY_ID" ] || { echo "::error::HETZNER_S3_ACCESS_KEY_ID is empty or unset" ; fail=1; }
+          [ -n "$AWS_SECRET_ACCESS_KEY" ] || { echo "::error::HETZNER_S3_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
+          [ -n "$MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY" ] || { echo "::error::MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY is empty or unset" ; fail=1; }
+          [ -n "$MEDIA_BUCKET_ADMIN_KEY" ] || { echo "::error::MEDIA_BUCKET_ADMIN_KEY is empty or unset" ; fail=1; }
+          [ -n "$MEDIA_GATEWAY_KEY" ] || { echo "::error::MEDIA_GATEWAY_KEY is empty or unset" ; fail=1; }
+          [ -n "$MEDIA_READER_KEY" ] || { echo "::error::MEDIA_READER_KEY is empty or unset" ; fail=1; }
+          [ -n "$MEDIA_ERASURE_KEY" ] || { echo "::error::MEDIA_ERASURE_KEY is empty or unset" ; fail=1; }
+          exit "$fail"
+
+      # Read-only: the salt comes from the stack's existing state. A state with no production
+      # stack is a failure here, not a stack init: the media plan job creates the stack.
+      - name: Restore the stack's encryption salt
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          stacks=$(pulumi stack ls --json)
+          if ! printf '%s' "$stacks" | jq -e 'map(select(.name | test("(^|/)production$"))) | length > 0' > /dev/null; then
+            echo "::error::the media stack's state holds no production stack, so there is nothing to check; the media plan job creates it, and this check never does" ; exit 1
+          fi
+          salt=$(pulumi stack export --stack production | jq -r '.deployment.secrets_providers.state.salt // empty')
+          case "$salt" in
+            v1:*) ;;
+            *) echo "::error::the media stack's state holds no encryption salt starting with 'v1:'" ; exit 1;;
+          esac
+          echo "::add-mask::${salt}"
+          printf '\nencryptionsalt: %s\n' "$salt" >> Pulumi.production.yaml
+
+      # The configuration the program reads, set as the plan job sets it. The file is on the
+      # runner only: `pulumi config set` writes no state and no cloud resource.
+      - name: Set the stack's configuration
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+          MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY: ${{ secrets.MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY }}
+          MEDIA_BUCKET_ADMIN_KEY: ${{ vars.MEDIA_BUCKET_ADMIN_KEY }}
+          MEDIA_GATEWAY_KEY: ${{ vars.MEDIA_GATEWAY_KEY }}
+          MEDIA_READER_KEY: ${{ vars.MEDIA_READER_KEY }}
+          MEDIA_ERASURE_KEY: ${{ vars.MEDIA_ERASURE_KEY }}
+        run: |
+          set -euo pipefail
+          printf '%s' "${MEDIA_BUCKET_ADMIN_KEY#*:}" | pulumi config set --stack production --secret mediaBuckets:accessKey
+          printf '%s' "$MEDIA_BUCKET_ADMIN_SECRET_ACCESS_KEY" | pulumi config set --stack production --secret mediaBuckets:secretKey
+          printf '%s' "$MEDIA_BUCKET_ADMIN_KEY" | pulumi config set --stack production mediaBuckets:adminKey
+          printf '%s' "$MEDIA_GATEWAY_KEY" | pulumi config set --stack production mediaBuckets:gatewayKey
+          printf '%s' "$MEDIA_READER_KEY" | pulumi config set --stack production mediaBuckets:readerKey
+          printf '%s' "$MEDIA_ERASURE_KEY" | pulumi config set --stack production mediaBuckets:erasureKey
+
+      # See mail.
+      - name: Fingerprint the state before the previews
+        id: before
+        continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      - name: Preview the plan against the running resources
+        id: preview
+        continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+        run: pulumi preview --stack production --refresh --json > preview.json
+
+      # See mail.
+      - name: Save the update plan for the no-change check
+        continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+        run: |
+          pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null \
+            || pulumi preview --stack production --save-plan preview-plan.json > /dev/null
+
+      - name: Fingerprint the state after the previews
+        id: after
+        if: always()
+        continue-on-error: true
+        env:
+          PULUMI_CONFIG_PASSPHRASE: ${{ secrets.PULUMI_PASSPHRASE_HETZNER_MEDIA }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
+        run: |
+          set -euo pipefail
+          sha=$(pulumi stack export --stack production | jq -S -c 'del(.deployment.manifest)' | sha256sum | cut -d ' ' -f 1)
+          echo "sha=${sha}" >> "$GITHUB_OUTPUT"
+
+      # See tenants: the refresh steps are taken out before plan-has-changes reads the preview.
+      - name: Take the refresh steps out of the preview
+        if: always()
+        continue-on-error: true
+        run: python3 -I ../../scripts/pulumi_drift_verdict.py filter --preview preview.json --out preview-no-refresh.json
+
+      - name: Decide whether the plan changes anything
+        id: noop
+        if: always()
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
+        with:
+          preview-json: preview-no-refresh.json
+          plan-file: preview-plan.json
+          working-directory: hetzner/media
+
+      - name: Judge the stack
+        id: verdict
+        if: always()
+        env:
+          PREVIEW_OUTCOME: ${{ steps.preview.outcome }}
+          HAS_CHANGES: ${{ steps.noop.outputs.has_changes }}
+          PLAN_SUMMARY: ${{ steps.noop.outputs.summary_file }}
+          STATE_BEFORE: ${{ steps.before.outputs.sha }}
+          STATE_AFTER: ${{ steps.after.outputs.sha }}
+        run: |
+          python3 -I ../../scripts/pulumi_drift_verdict.py check --stack media --preview preview.json --filtered preview-no-refresh.json \
+            --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
+
   # One table over every stack, and the run's red signal. It runs whatever the other jobs
   # did. A stack the guard deferred is SKIPPED and does not make the run red; a stack whose
   # guard could not read the API, or whose job was skipped, cancelled or failed before it gave
@@ -968,7 +1182,7 @@ jobs:
   # permission, and files no issue.
   overview:
     name: Drift overview
-    needs: [guard, mail, network, estate, dns, tenants]
+    needs: [guard, mail, network, estate, dns, tenants, media]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -1015,6 +1229,14 @@ jobs:
       TENANTS_RESULT: ${{ needs.tenants.result }}
       TENANTS_REASON: ${{ needs.tenants.outputs.reason }}
       TENANTS_DETAIL: ${{ needs.tenants.outputs.detail }}
+      MEDIA_GUARD: ${{ needs.guard.outputs.media }}
+      MEDIA_DEFERRED: ${{ needs.guard.outputs.media_run }}
+      MEDIA_GUARD_REASON: ${{ needs.guard.outputs.media_reason }}
+      MEDIA_VERDICT: ${{ needs.media.outputs.verdict }}
+      MEDIA_COUNTS: ${{ needs.media.outputs.counts }}
+      MEDIA_RESULT: ${{ needs.media.result }}
+      MEDIA_REASON: ${{ needs.media.outputs.reason }}
+      MEDIA_DETAIL: ${{ needs.media.outputs.detail }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1024,5 +1246,5 @@ jobs:
       - name: Write the table, red unless every stack is clean
         run: |
           python3 -I scripts/pulumi_drift_verdict.py overview \
-            --stack mail --stack network --stack estate --stack dns --stack tenants \
+            --stack mail --stack network --stack estate --stack dns --stack tenants --stack media \
             --github-summary "$GITHUB_STEP_SUMMARY"
