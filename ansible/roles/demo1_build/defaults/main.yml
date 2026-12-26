@@ -9,6 +9,11 @@
 # /var/lib/branchleft-broker/drain-flags.
 demo1_build_source_sha: 306ad7539fc9470f2978db02ff2b857c0043ecdd
 
+# The trial form's address, passed to every render as --trial-form: where a stranger's
+# /start redirects. It is the front door's public address (control_plane README, "The
+# front door"; ghost-platform portal/apps/src/frontdoor serves the demo request form there).
+demo1_build_trial_form_url: 'https://start.publicpress.co.uk/'
+
 # Every program the role carries, one path and one sha256 each, relative to the
 # repository root. This is the import closure of the programs the role runs
 # (render_*, the wrapper's constants) plus the two programs systemd runs and the

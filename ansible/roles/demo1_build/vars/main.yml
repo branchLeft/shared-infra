@@ -122,12 +122,14 @@ demo1_build_superseded_candidate_pattern: '^site-[0-9]+\.caddy$'
 # from this file when it runs. The role passes the path and never the token.
 demo1_build_dns_directive: "{{ 'dns hetzner {file.' ~ demo1_build_dns_token_file ~ '}' }}"
 
-# The renderer's flags for the occupied slots: one --site SLOT=EDGE_JSON each.
+# The renderer's flags for the occupied slots: one --site SLOT=EDGE_JSON each, then the
+# trial form's address, which the renderer refuses to render without.
 demo1_build_site_render_flags: |-
   {%- set out = [] -%}
   {%- for slot in demo1_build_site_occupied -%}
   {%- set _ = out.extend(['--site', slot ~ '=' ~ (demo1_build_site_edge_input | replace('{slot}', slot))]) -%}
   {%- endfor -%}
+  {%- set _ = out.extend(['--trial-form', demo1_build_trial_form_url]) -%}
   {{ out }}
 
 # The stated skips of the production candidate. Each starts with the same words, so a
