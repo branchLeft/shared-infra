@@ -908,6 +908,8 @@ class LocalAnswerOnTests(unittest.TestCase):
             self.assertEqual(args["group"], "{{ safety_service_account }}")
             self.assertEqual(args["mode"], "0400")
             self.assertIn("safety_service_account_present", str(copy["when"]))
+            self.assertIn("safety_service_local_answer_enabled", str(copy["when"]))
+            self.assertIn("host_age_identity_sealed_ok", str(copy["when"]))
 
     def test_the_channel_key_role_runs_on_micros1_after_the_service_for_its_account(self) -> None:
         # The unit requires the signing key; micros1's playbook must make it, owned by the account.
