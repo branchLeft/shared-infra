@@ -1286,12 +1286,36 @@ class OwnerTests(EntryTestCase):
             "name that is an option": {"name": "--help"},
             "title starting with a dash": {"site_title": "-o"},
             "title that is a long option": {"site_title": "--container=x"},
+            "title with a line separator": {"site_title": "A\u2028B"},
+            "title with a direction override": {"site_title": "A\u202eB"},
+            "title with half a pair": {"site_title": "A\ud800B"},
+            "tagline not text": {"tagline": None},
+            "empty tagline": {"tagline": ""},
+            "tagline too long": {"tagline": "t" * 201},
+            "tagline with a line break": {"tagline": "A\nB"},
+            "tagline with a C1 control": {"tagline": "A\u0085B"},
+            "tagline that is a long option": {"tagline": "--container=x"},
+            "name in another script": {"name": "Zo\u00eb"},
+            "a key it does not know": {"email": "x"},
         }
         for name, change in cases.items():
             with self.subTest(name=name):
                 code, _out, err = self.owner(**change)
                 self.assertEqual(code, entry.EXIT_REFUSED, err)
         self.assertFalse(any(c.argv[0] in ("/fake/docker", "/fake/node") for c in self.host.calls))
+
+    def test_the_customers_words_reach_the_script_as_typed(self) -> None:
+        title = "\U0001f4f0" * 120
+        tagline = "It\u2019s \u201c100%\u201d <\u00f1> & $HOME \\ " + "x" * 170
+        code, _out, err = self.owner(site_title=title, tagline=tagline)
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        node = [c for c in self.host.calls if c.argv[0] == "/fake/node"][0]
+        self.assertEqual(node.argv[-4:], ["--site-title", title, "--tagline", tagline])
+
+    def test_a_child_program_gets_words_in_any_script_unchanged(self) -> None:
+        words = "Caf\u00e9 \u5730\u65b9 \U0001f4f0"
+        outcome = entry.run_command(["/bin/echo", words], None)
+        self.assertEqual(outcome.stdout, words + "\n")
 
     def test_no_running_container_or_two_of_them_is_refused(self) -> None:
         for found in ("", CONTAINER_ID + "\n" + "b" * 64, "not-an-id"):

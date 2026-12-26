@@ -67,9 +67,18 @@ CLAIM_LINE_PATTERN: Final = re.compile(r"\A([a-z][a-z0-9-]*)=([0-9]{1,6})\Z")
 PUBLIC_KEY_PATTERN: Final = re.compile(r"\Assh-ed25519 [A-Za-z0-9+/]{68}( [ -~]{0,100})?\Z")
 CONTAINER_ID_PATTERN: Final = re.compile(r"\A[0-9a-f]{64}\Z")
 PRINTABLE_PATTERN: Final = re.compile(r"\A[ -~]+\Z")
-# Owner name and title go to the platform's script as argv: a value that starts with a dash would
-# be read there as an option, so it is refused here.
+# Owner name, site title and tagline go to the platform's script as argv: a value that starts with
+# a dash would be read there as an option, so it is refused here.
 OWNER_TEXT_PATTERN: Final = re.compile(r"\A(?!-)[ -~]+\Z")
+# The site's title and tagline are the customer's own words: one line, in any script. Refused: a
+# control character, a line or paragraph separator, a character that changes the direction of the
+# text around it, and half of a surrogate pair, which no argv can carry. The sign-up form's rule
+# is the same or stricter, so a value it took is never refused here.
+SITE_WORDS_PATTERN: Final = re.compile(
+    r"\A(?!-)[^\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069\ud800-\udfff]+\Z"
+)
+SITE_TITLE_LIMIT: Final = 120
+TAGLINE_LIMIT: Final = 200
 SITE_URL_PATTERN: Final = re.compile(r"\Ahttps://[a-z0-9]([a-z0-9.-]{0,250}[a-z0-9])?\Z")
 # The one image `status` and `prefetch` take on stdin: the tenant image, by digest and never by tag.
 # The line is at most this long with its newline; a longer one is refused unread.
@@ -628,10 +637,12 @@ def read_object(host: Host) -> dict[str, object]:
     return payload
 
 
-def read_payload(host: Host, keys: frozenset[str]) -> dict[str, object]:
-    """Read one JSON object from stdin whose keys are exactly `keys`."""
+def read_payload(
+    host: Host, keys: frozenset[str], optional: frozenset[str] = frozenset()
+) -> dict[str, object]:
+    """Read one JSON object from stdin: every key of `keys`, and no other but `optional` ones."""
     payload = read_object(host)
-    if set(payload) != set(keys):
+    if set(payload) - optional != set(keys):
         refuse("payload-keys")
     return payload
 
@@ -1601,14 +1612,26 @@ def running_colour(host: Host, slug: str, colour: str) -> str:
 def step_owner(host: Host, slug: str) -> list[str]:
     """Make the Ghost owner before the site is reachable, through the platform's own script."""
     require_enabled(host, slug)
-    payload = read_payload(host, frozenset({"colour", "name", "site_url", "site_title"}))
+    payload = read_payload(
+        host,
+        frozenset({"colour", "name", "site_url", "site_title"}),
+        optional=frozenset({"tagline"}),
+    )
     colour = payload["colour"]
     if colour not in ("a", "b"):
         refuse("field-colour")
     name = text_field(payload, "name", OWNER_TEXT_PATTERN)
-    title = text_field(payload, "site_title", OWNER_TEXT_PATTERN)
+    title = text_field(payload, "site_title", SITE_WORDS_PATTERN)
+    # Absent when the customer gave none: the script then opens the site with an empty tagline.
+    tagline = (
+        text_field(payload, "tagline", SITE_WORDS_PATTERN) if "tagline" in payload else None
+    )
     site_url = text_field(payload, "site_url", SITE_URL_PATTERN)
-    if len(name) > 64 or len(title) > 120:
+    if (
+        len(name) > 64
+        or len(title) > SITE_TITLE_LIMIT
+        or len(tagline or "") > TAGLINE_LIMIT
+    ):
         refuse("field-length")
     container = running_colour(host, slug, colour)
     outcome = host.runner(
@@ -1625,6 +1648,7 @@ def step_owner(host: Host, slug: str) -> list[str]:
             site_url,
             "--site-title",
             title,
+            *(["--tagline", tagline] if tagline is not None else []),
         ],
         None,
     )
