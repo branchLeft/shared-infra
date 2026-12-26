@@ -4,7 +4,7 @@
 # pinned. host_baseline and egress_nat stay off.
 - host_inputs
 - broker_deploy
-# verdict_hop makes the machine's hop group and volume (workspace#5941), before any demo slot.
+# verdict_hop makes the machine's hop group and volume, before any demo slot.
 - verdict_hop
 - demo1_build
 - demo1_egress_spool

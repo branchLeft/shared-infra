@@ -237,12 +237,12 @@ class Agreements(unittest.TestCase):
     def test_the_verdict_hop_gid_is_the_machines_hop_group_gid(self) -> None:
         # The renderer refuses a production verdict source without BROKER_VERDICT_HOP_GID
         # (ghost-platform services/broker, config.ts#verdictHopGidFromEnv). The value is the
-        # hop group's gid, one fact with one home in tenant_onboarding/vars/main.yml.
+        # hop group's gid, one fact with one home in verdict_hop/vars/main.yml.
         template = (ROLE / "templates" / "broker.env.j2").read_text(encoding="utf-8")
         values = re.findall(r"^BROKER_VERDICT_HOP_GID=([0-9]+)$", template, re.MULTILINE)
         self.assertEqual(len(values), 1)
-        hop = (ROLE.parent / "tenant_onboarding" / "vars" / "main.yml").read_text(encoding="utf-8")
-        gids = re.findall(r"^tenant_onboarding_hop_gid: ([0-9]+)$", hop, re.MULTILINE)
+        hop = (ROLE.parent / "verdict_hop" / "vars" / "main.yml").read_text(encoding="utf-8")
+        gids = re.findall(r"^verdict_hop_gid: ([0-9]+)$", hop, re.MULTILINE)
         self.assertEqual(values, gids)
         self.assertTrue(1 <= int(values[0]) <= 2_147_483_647)
 
