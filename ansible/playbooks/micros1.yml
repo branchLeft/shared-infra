@@ -22,9 +22,6 @@
   vars:
     enrolled_host: micros1
     deploy_tooling_host_class: internal
-    # The role's default, read here because a role's own defaults are not visible to a role's `when`.
-    # Set it in owner_vars/micros1.yml to turn the local answer on.
-    safety_service_local_answer_enabled: false
   vars_files:
     - '{{ playbook_dir }}/includes/pull_trigger_common.yml'
     - '{{ playbook_dir }}/../trust/micros1.yml'
@@ -51,10 +48,7 @@
     - role: ../roles/deploy_verifier # noqa: role-name[path]
     - role: ../roles/deploy_tooling # noqa: role-name[path]
     - role: ../roles/node_exporter # noqa: role-name[path]
-    # The service runs on micros1 only while its local answer is on. Its Docker and directory checks
-    # are the service's own, so with the switch off a host is not refused by them.
     - role: ../roles/safety_service # noqa: role-name[path]
-      when: safety_service_local_answer_enabled | bool
     # The unit requires the signing key, so micros1 makes it. Its owner and group default to the
     # account safety_service publishes while the local answer's switch is on, not set here (R2).
     - role: ../roles/safety_channel_key # noqa: role-name[path]
