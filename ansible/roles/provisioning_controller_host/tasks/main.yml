@@ -161,7 +161,6 @@
     quiet: true
     fail_msg: provisioning_controller_host_offline_attestation_enabled needs provisioning_controller_host_rollout_enabled on; the offline attestation store is written only with the rollout.
 
-
 # The release-records reader is written with the rollout (config.json.j2) and version 0.3.0 refuses a
 # releaseRecord it cannot read, so the rollout on needs each of its five inputs in the shape 0.3.0 reads.
 - name: Refuse a rollout switched on with a release-records reader that is not set or has the wrong shape
