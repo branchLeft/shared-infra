@@ -24,7 +24,7 @@ demo1_build_release_files:
   - path: demo-host/provision/branchleft_slot.py
     sha256: f27e44902c842be96f76ba91c3d88cdd8eca9d830b6e92c97988c9cec1f63f1d
   - path: demo-host/provision/demo_go_live.py
-    sha256: b350298ea56b4b160d80d3596a9b367716db082fa593380228a5882c188da73b
+    sha256: ce45af5e549cdde546e288a5ade34c562d3c704e2a86ac59a857420471dbd797
   - path: demo-host/provision/demo_sidecar.py
     sha256: 997e2583c0cce416f31a0bd33458ad8075fc747c40e2162dd063cc3f5b526db3
   - path: demo-host/provision/demo_uid_claims.py
@@ -36,7 +36,7 @@ demo1_build_release_files:
   - path: demo-host/provision/render_colour_units.py
     sha256: 82eb053c4be896e9116d5d8dff62394eea6948d84e9ca3683ab867d793d2d58e
   - path: demo-host/provision/render_demo_edge.py
-    sha256: 8b42f5de63114d201844539c449b1466d0b504422724821351a2e6c712d619b0
+    sha256: cdb92d1f078c6b5ac82ee3700a911767edb8361583d262a82c1a735ca31a1099
   - path: demo-host/provision/render_demo_site.py
     sha256: 7390eaba80e7d32252ca058cc5fd9fb876e5f6b1bfdce99ba4f46dff6558ace9
   - path: demo-host/provision/render_router_unit.py
