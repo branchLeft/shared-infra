@@ -258,7 +258,9 @@
 
 # A listed sealed hash-source value is copied, as the service's account, into the credential directory,
 # where the service can read it and nothing else can. Only the values the owner listed are copied: with
-# none listed nothing is copied. The value never goes through a variable or a log (no_log).
+# none listed nothing is copied. A value is copied only while the local answer is on, and only when the
+# host could open it (host_age_identity_sealed_ok, as mail_collector_inputs requires): a value the host
+# cannot open would stop the apply here. The value never goes through a variable or a log (no_log).
 # Two tasks with literal paths, one per value, so the scan can resolve each destination.
 - name: Copy the listed sealed hash-source username into the credential directory
   ansible.builtin.copy:
@@ -273,7 +275,9 @@
   when:
     - not ansible_check_mode
     - safety_service_account_present
+    - safety_service_local_answer_enabled | bool
     - "'arachnid-username' in (host_age_identity_sealed | default([]) | map(attribute='name') | list)"
+    - "'arachnid-username' in (host_age_identity_sealed_ok | default([]))"
 
 - name: Copy the listed sealed hash-source password into the credential directory
   ansible.builtin.copy:
@@ -288,7 +292,9 @@
   when:
     - not ansible_check_mode
     - safety_service_account_present
+    - safety_service_local_answer_enabled | bool
     - "'arachnid-password' in (host_age_identity_sealed | default([]) | map(attribute='name') | list)"
+    - "'arachnid-password' in (host_age_identity_sealed_ok | default([]))"
 
 # The hash-source gauge's folder, owned by the service's account so the service can write its gauge.
 # node_exporter reads it and does not own it. Made only while the local answer is on.
