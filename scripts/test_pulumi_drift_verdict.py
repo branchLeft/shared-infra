@@ -663,15 +663,14 @@ class RecordedRunTests(unittest.TestCase):
         )
         self.assertEqual((result.verdict, result.reason), (verdict.CLEAN, verdict.REASON_NO_STEP_CHANGES))
 
-    def test_estate_with_only_its_outputs_to_say_is_drift_because_others_read_them(self) -> None:
-        # The preview cannot say which output: the new state holds no outputs. Drift by stack.
+    def test_estate_with_no_saved_plan_to_name_its_outputs_is_drift(self) -> None:
+        # The preview cannot say which output: the new state holds no outputs. Without the saved plan the
+        # changed outputs cannot be named, so the stack stays red.
         text = recorded({"read": 1, "refresh": 11}, root=ESTATE_URN)
         result = verdict.decide(
             "success", text, "true", BEFORE, AFTER, verdict.without_refresh(text), "estate", "output-changed",
         )
-        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_OUTPUTS_CONSUMED))
-        self.assertIn("only stack outputs would change; the preview does not say which", result.reason)
-        self.assertIn("the rule is by stack", result.reason)
+        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_PLAN_MISSING))
         self.assertEqual(result.detail, "plan-has-changes: output-changed")
 
     def test_network_no_op_is_clean_even_though_others_read_its_outputs(self) -> None:
@@ -694,7 +693,7 @@ class RecordedRunTests(unittest.TestCase):
 
     def test_a_real_no_op_preview_with_plan_has_changes_true_is_drift_for_a_stack_others_read(self) -> None:
         result = verdict.decide("success", REAL_NO_OP_REFRESHED, "true", BEFORE, AFTER, verdict.without_refresh(REAL_NO_OP_REFRESHED), "estate", "output-changed")
-        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_OUTPUTS_CONSUMED))
+        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_PLAN_MISSING))
 
     def test_a_real_no_op_preview_is_never_drift_for_a_root_output_it_does_not_hold(self) -> None:
         # A new state that holds no outputs must not make every old output read as changed.
@@ -789,7 +788,7 @@ class RecordedCaseTests(unittest.TestCase):
 
     def test_output_only_is_drift_for_a_stack_others_read(self) -> None:
         result = self.judge("output_only", "success", "true", stack="network", note="output-changed")
-        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_OUTPUTS_CONSUMED))
+        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_PLAN_MISSING))
 
     def test_throws_is_unreadable_with_the_first_line_of_its_error(self) -> None:
         result = self.judge("throws", "failure", "true")
@@ -852,18 +851,193 @@ class DetailTests(unittest.TestCase):
             self.assertEqual(verdict.plan_note(""), "")
 
 
-class ConsumedStackTests(unittest.TestCase):
-    def test_each_consumed_stack_is_read_by_a_stack_reference_in_the_sources(self) -> None:
+# A StackReference assigned to a name, and a read of one of its outputs by name. Every such read is matched;
+# a call that does not match (a name that is not a string literal, a reader of an unknown reference) is a problem.
+STACK_REF_DECL = re.compile(r"(\w+)\s*=\s*new pulumi\.StackReference\(\s*['\"]organization/([\w-]+)/production['\"]")
+STACK_REF_ANY = re.compile(r"new pulumi\.StackReference\(")
+OUTPUT_READ = re.compile(r"(\w+)\s*\.\s*(?:requireOutput|getOutput)\(\s*['\"]([^'\"]+)['\"]")
+OUTPUT_CALL = re.compile(r"\.\s*(?:requireOutput|getOutput)\(")
+
+
+def readers_in(text: str) -> tuple[set[tuple[str, str]], list[str]]:
+    """The (stack project, output name) pairs that `text` reads through a StackReference, and the problems:
+    a reference or a read this cannot parse."""
+    refs = {var: project for var, project in STACK_REF_DECL.findall(text)}
+    pairs: set[tuple[str, str]] = set()
+    problems: list[str] = []
+    if len(STACK_REF_ANY.findall(text)) != len(refs):
+        problems.append("a StackReference that is not a plain `const` of an organization stack")
+    reads = OUTPUT_READ.findall(text)
+    if len(OUTPUT_CALL.findall(text)) != len(reads):
+        problems.append("a requireOutput/getOutput call whose output name is not a string literal")
+    for var, name in reads:
+        if var not in refs:
+            problems.append(f"a read of {name} through {var}, which is not a StackReference")
+        else:
+            pairs.add((refs[var], name))
+    return pairs, problems
+
+
+def production_sources() -> dict[str, str]:
+    """The program sources of hetzner/ and mail/ (not their tests, fixtures or scanners), by path."""
+    root = Path(__file__).resolve().parent.parent
+    found: dict[str, str] = {}
+    for folder in ("hetzner", "mail"):
+        for path in sorted((root / folder).rglob("*.ts")):
+            if "node_modules" in path.parts or path.name.endswith((".test.ts", ".fixtures.ts", ".scan.ts")):
+                continue
+            found[str(path.relative_to(root))] = path.read_text(encoding="utf-8")
+    return found
+
+
+class ConsumedOutputTests(unittest.TestCase):
+    def test_the_sources_are_found(self) -> None:
+        sources = production_sources()
+        self.assertIn("hetzner/estate.ts", sources)
+        self.assertIn("mail/firewall.ts", sources)
+
+    def test_every_reader_in_the_sources_is_parsed(self) -> None:
+        for path, text in production_sources().items():
+            with self.subTest(file=path):
+                _pairs, problems = readers_in(text)
+                self.assertEqual(problems, [])
+
+    def here_reads(self) -> set[tuple[str, str]]:
+        pairs: set[tuple[str, str]] = set()
+        for text in production_sources().values():
+            found, _problems = readers_in(text)
+            pairs |= found
+        return pairs
+
+    def test_every_output_read_here_is_in_the_set_kept_for_this_repository(self) -> None:
+        # Every stack whose program is in this repository, not only those already in the set: a first reader of
+        # a new stack must add it. A read of another repository's stack (mail/firewall.ts reads app1PublicIpv4
+        # from ghost-platform's hosts stack) is out of reach: no drift check here sees that stack's outputs.
         root = Path(__file__).resolve().parent.parent
-        sources = [
-            path.read_text(encoding="utf-8")
-            for folder in ("hetzner", "mail")
-            for path in (root / folder).glob("*.ts")
-        ]
-        for name in sorted(verdict.CONSUMED_OUTPUT_STACKS):
-            with self.subTest(stack=name):
-                needle = f"organization/branchleft-hetzner-{name}/production"
-                self.assertTrue(any(needle in text for text in sources))
+        files = [path for folder in ("hetzner", "mail") for path in (root / folder).rglob("Pulumi.yaml") if "node_modules" not in path.parts]
+        ours = {found for path in files for found in re.findall(r"^name: (\S+)", path.read_text(encoding="utf-8"), re.MULTILINE)}
+        self.assertIn("branchleft-hetzner-estate", ours)
+        self.assertIn("branchleft-mail", ours)
+        for project, name in sorted(self.here_reads()):
+            if project not in ours:
+                continue
+            with self.subTest(project=project, name=name):
+                stack = project.removeprefix("branchleft-").removeprefix("hetzner-")
+                self.assertIn(name, verdict.CONSUMED_HERE.get(stack, frozenset()))
+
+    def test_the_set_kept_for_this_repository_names_nothing_unread_here(self) -> None:
+        pairs = self.here_reads()
+        for stack, names in sorted(verdict.CONSUMED_HERE.items()):
+            with self.subTest(stack=stack):
+                read = {name for project, name in pairs if project == f"branchleft-hetzner-{stack}"}
+                self.assertFalse(names - read, f"in the set but read by nobody here: {sorted(names - read)}")
+
+    def test_every_name_in_either_set_is_exported_by_its_stack_program(self) -> None:
+        # The network stack's program is hetzner/index.ts (hetzner/Pulumi.yaml has no `main:`); the estate's
+        # is hetzner/estate.ts (hetzner/estate/Pulumi.yaml, `main: ../estate.ts`).
+        root = Path(__file__).resolve().parent.parent
+        programs = {"network": "hetzner/index.ts", "estate": "hetzner/estate.ts"}
+        for stack, names in sorted(verdict.CONSUMED_OUTPUTS.items()):
+            exported = set(re.findall(r"^export const (\w+)", (root / programs[stack]).read_text(encoding="utf-8"), re.MULTILINE))
+            with self.subTest(stack=stack):
+                self.assertFalse(names - exported, f"not exported by {programs[stack]}: {sorted(names - exported)}")
+
+    def test_a_reader_the_parser_cannot_read_is_a_problem(self) -> None:
+        _pairs, problems = readers_in("const x = new pulumi.StackReference('organization/p/production');\n"
+                                      "const y = x.requireOutput(name);\n")
+        self.assertTrue(problems)
+        _pairs, problems = readers_in("const y = other.requireOutput('edge1PublicIpv4');\n")
+        self.assertTrue(problems)
+
+
+def saved_plan(root: str, adds: tuple[str, ...] = (), updates: tuple[str, ...] = (), deletes: tuple[str, ...] = ()) -> dict[str, object]:
+    """A saved update plan whose root stack lists these outputs as changed, with values that must never be printed."""
+    diff = {
+        "adds": {name: {"value": "SECRET-VALUE-A"} for name in adds},
+        "updates": {name: {"old": "SECRET-VALUE-B", "new": "SECRET-VALUE-C"} for name in updates},
+        "deletes": list(deletes),
+    }
+    return {"resourcePlans": {root: {"goal": {"outputDiff": diff}}}}
+
+
+class PlanOutputsTests(unittest.TestCase):
+    def read(self, document: object | None = None, raw: str | None = None) -> verdict.PlanOutputs:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "preview-plan.json"
+            if raw is not None:
+                path.write_text(raw, encoding="utf-8")
+            elif document is not None:
+                path.write_text(json.dumps(document), encoding="utf-8")
+            return verdict.plan_outputs(path)
+
+    def judge(self, plan: verdict.PlanOutputs, stack: str = "estate") -> verdict.Verdict:
+        root = NETWORK_URN if stack == "network" else ESTATE_URN
+        text = recorded({"read": 1, "refresh": 11}, root=root)
+        return verdict.decide(
+            "success", text, "true", BEFORE, AFTER, verdict.without_refresh(text), stack, "output-changed", plan=plan,
+        )
+
+    def test_edge1_and_ops1_changed_is_clean_and_both_names_are_printed(self) -> None:
+        result = self.judge(self.read(saved_plan(ESTATE_URN, updates=("edge1", "ops1"))))
+        self.assertEqual((result.verdict, result.reason), (verdict.CLEAN, verdict.REASON_NO_STEP_CHANGES))
+        self.assertIn("changed outputs: edge1, ops1", result.detail)
+        self.assertIn("no other stack reads them", result.detail)
+
+    def test_edge1PublicIpv4_changed_is_drift_and_names_it(self) -> None:
+        result = self.judge(self.read(saved_plan(ESTATE_URN, updates=("edge1PublicIpv4",))))
+        self.assertEqual(result.verdict, verdict.DRIFT)
+        self.assertTrue(result.reason.startswith(verdict.REASON_CONSUMED_CHANGED), result.reason)
+        self.assertTrue(result.reason.endswith("edge1PublicIpv4"), result.reason)
+
+    def test_both_changed_is_drift_and_the_reason_names_only_the_read_one(self) -> None:
+        result = self.judge(self.read(saved_plan(ESTATE_URN, updates=("edge1", "edge1PublicIpv4"))))
+        self.assertEqual(result.verdict, verdict.DRIFT)
+        self.assertTrue(result.reason.endswith("edge1PublicIpv4"), result.reason)
+
+    def test_a_consumed_output_removed_is_drift(self) -> None:
+        result = self.judge(self.read(saved_plan(ESTATE_URN, deletes=("edge1PublicIpv4",))))
+        self.assertEqual(result.verdict, verdict.DRIFT)
+        self.assertIn("edge1PublicIpv4", result.reason)
+
+    def test_estateLocation_changed_is_drift_and_named(self) -> None:
+        # Read by ghost-platform's infra stack, not by this repository: it is in the joined map all the same.
+        result = self.judge(self.read(saved_plan(ESTATE_URN, updates=("estateLocation",))))
+        self.assertEqual(result.verdict, verdict.DRIFT)
+        self.assertTrue(result.reason.endswith("estateLocation"), result.reason)
+
+    def test_network_consumed_output_added_is_drift_and_other_network_outputs_are_clean(self) -> None:
+        self.assertEqual(self.judge(self.read(saved_plan(NETWORK_URN, adds=("networkId",))), "network").verdict, verdict.DRIFT)
+        self.assertEqual(self.judge(self.read(saved_plan(NETWORK_URN, updates=("other",))), "network").verdict, verdict.CLEAN)
+
+    def test_no_saved_plan_is_drift(self) -> None:
+        self.assertEqual(self.judge(self.read()).reason, verdict.REASON_PLAN_MISSING)
+        self.assertEqual(self.judge(verdict.PlanOutputs()).reason, verdict.REASON_PLAN_MISSING)
+
+    def test_a_broken_plan_is_drift(self) -> None:
+        self.assertEqual(self.judge(self.read(raw="{not json")).reason, verdict.REASON_PLAN_MISSING)
+
+    def test_a_plan_of_a_shape_not_known_is_drift(self) -> None:
+        self.assertEqual(self.judge(self.read({"nope": 1})).reason, verdict.REASON_PLAN_SHAPE)
+        bad_diff = {"resourcePlans": {ESTATE_URN: {"goal": {"outputDiff": []}}}}
+        self.assertEqual(self.judge(self.read(bad_diff)).reason, verdict.REASON_PLAN_SHAPE)
+        odd_delete = {"resourcePlans": {ESTATE_URN: {"goal": {"outputDiff": {"deletes": [1]}}}}}
+        self.assertEqual(self.judge(self.read(odd_delete)).reason, verdict.REASON_PLAN_SHAPE)
+        entry = {"goal": {"outputDiff": {"adds": {"unread": "x"}}}}
+        two_roots = {"resourcePlans": {ESTATE_URN: entry, f"{ESTATE_URN}-second": entry}}
+        self.assertEqual(self.judge(self.read(two_roots)).reason, verdict.REASON_PLAN_SHAPE)
+
+    def test_a_plan_listing_no_changed_output_is_drift(self) -> None:
+        result = self.judge(self.read(saved_plan(ESTATE_URN)))
+        self.assertEqual((result.verdict, result.reason), (verdict.DRIFT, verdict.REASON_PLAN_NO_OUTPUTS))
+
+    def test_no_value_from_the_plan_is_printed(self) -> None:
+        for result in (
+            self.judge(self.read(saved_plan(ESTATE_URN, updates=("edge1", "ops1")))),
+            self.judge(self.read(saved_plan(ESTATE_URN, adds=("edge1PublicIpv4",)))),
+        ):
+            with self.subTest(verdict=result.verdict):
+                printed = result.reason + result.detail
+                self.assertNotIn("SECRET-VALUE", printed)
 
 
 class OverviewReasonTests(unittest.TestCase):
@@ -875,11 +1049,11 @@ class OverviewReasonTests(unittest.TestCase):
         self.assertEqual(row[0], verdict.DRIFT)
         self.assertIn("(properties: example-property)", row[2])
 
-    def test_a_consumed_stack_row_says_the_rule_is_by_stack(self) -> None:
+    def test_a_drift_row_for_an_unnamed_plan_says_why(self) -> None:
         row = verdict.overview_row(
-            verdict.PROCEED, "", verdict.DRIFT, "none", "success", "", "", verdict.REASON_OUTPUTS_CONSUMED, "",
+            verdict.PROCEED, "", verdict.DRIFT, "none", "success", "", "", verdict.REASON_PLAN_MISSING, "",
         )
-        self.assertIn("the rule is by stack", row[2])
+        self.assertIn("missing or unreadable", row[2])
 
     def test_a_detail_cannot_break_the_row(self) -> None:
         row = verdict.overview_row(verdict.PROCEED, "", verdict.DRIFT, "update=1", "success", "", "", "r", "a | b")

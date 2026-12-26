@@ -47,11 +47,20 @@ The steps are the answer, not `plan-has-changes`. The engine lists what each res
   (https://github.com/pulumi/pulumi/blob/v3.278.0/pkg/resource/deploy/step.go). The `Why` cell names each one: its operation, its type and name, and the
   NAMES of the inputs that differ, for example `update ... (properties: rules)`. Never a value. A
   real replace is three steps and one count: it is named by its `replace` step.
-  Also DRIFT, by stack: a stack that another stack reads through a StackReference
-  (`CONSUMED_OUTPUT_STACKS`, `network` and `estate`) whose `plan-has-changes` says `true` with no
-  changing step, because only its outputs would change, and the preview does not say which. The
-  rule is by stack, not by output: reading outputs by name needs the saved plan, which this check
-  does not read.
+  Also decided by output, for `network` and `estate`: a stack that other stacks read through a
+  StackReference (`CONSUMED_OUTPUTS`, the union of `CONSUMED_HERE`, read by this repository's sources,
+  and `CONSUMED_BY_GHOST_PLATFORM`, read by ghost-platform's infra stacks; the tests pin the first to
+  the sources and every name to its stack's program) whose `plan-has-changes` says `true` with no changing step, so
+  only its outputs would change. The saved plan (`--plan`) names the root's changed outputs, by
+  key only, and the stack is DRIFT if one of them is an output a reader reads (the `Why` cell names
+  it). Otherwise it is CLEAN, and the `Why` cell still lists the changed output names and says no
+  other stack reads them. A plan that is missing or unreadable, has a shape this check does not
+  know, or lists no changed output, is DRIFT: the reason says which.
+  NOT SEEN BY ANY CHECK HERE: the readers in ghost-platform. This repository's CI cannot read
+  ghost-platform's sources, so `CONSUMED_BY_GHOST_PLATFORM` is typed by hand from its main branch
+  (read 23 Dec 2026: `infra/demo-host/index.ts` reads `edge1PublicIpv4`; `infra/hosts/index.ts` reads
+  `estateLocation` from estate and `networkId` from network). A new reader there must be added to
+  that set by hand, in the same change that adds the reader, or its output changes will not be drift.
 - `UNREADABLE`: the preview failed or is not a preview, it reports an `error` diagnostic, a fingerprint
   is missing, the state changed while the check ran, the preview has refresh steps and its copy
   without them is missing or still has one, a step is of a kind this check does not know, the
