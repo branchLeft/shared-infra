@@ -495,10 +495,11 @@
     - name: Case candidate_staged_root_0600_when_token_present, assert one Caddyfile and the fragment, and no per-slot file
       ansible.builtin.assert:
         that:
-          - demo1_build_verify_candidate_list.files | map(attribute='path') | map('basename') | sort == ['Caddyfile', 'edge-upstreams.caddy']
+          - demo1_build_verify_candidate_list.files | map(attribute='path') | map('basename') | sort
+            == ['Caddyfile', 'edge-upstreams.caddy', 'front-door.Caddyfile']
           - demo1_build_verify_candidate_list.files | map(attribute='path') | map('basename') | select('match', '^site-') | list | length == 0
         quiet: true
-        fail_msg: The candidate directory does not hold exactly the Caddyfile and the edge fragment, or it holds a per-slot site file.
+        fail_msg: The candidate directory does not hold exactly the Caddyfile, the front door and the edge fragment, or it holds a per-slot site file.
 
     - name: Case candidate_staged_root_0600_when_token_present, look at the Caddyfile
       ansible.builtin.stat:
@@ -640,3 +641,69 @@
     # programs came from the role's own files, not from the network.
     - name: Assert that GitHub and its registry were unreachable
       ansible.builtin.include_tasks: '{{ playbook_dir }}/../default/tasks/blocked_outbound.yml'
+
+    # The front door (the front door): staged from the slot list alone. The converge lists
+    # slot 0 and not slot 1, which has an edge input, so only slot 0 may be routed.
+    - name: Look at the front door candidate
+      ansible.builtin.stat:
+        path: '{{ verify_candidate_dir }}/front-door.Caddyfile'
+        follow: false
+        get_checksum: false
+      register: demo1_build_verify_front_door_stat
+
+    - name: Assert the front door candidate is root:root mode 0600
+      ansible.builtin.assert:
+        that:
+          - demo1_build_verify_front_door_stat.stat.isreg
+          - demo1_build_verify_front_door_stat.stat.pw_name == 'root'
+          - demo1_build_verify_front_door_stat.stat.mode == '0600'
+        quiet: true
+        fail_msg: The front door candidate is not a regular file of root mode 0600.
+
+    - name: Read the front door candidate, hidden from the log
+      ansible.builtin.slurp:
+        src: '{{ verify_candidate_dir }}/front-door.Caddyfile'
+      register: demo1_build_verify_front_door
+      no_log: true
+
+    - name: Assert the front door routes the listed slot alone
+      ansible.builtin.assert:
+        that:
+          - "'@frontSlot0 ' in (demo1_build_verify_front_door.content | b64decode)"
+          - "'@frontSlot1 ' not in (demo1_build_verify_front_door.content | b64decode)"
+        quiet: true
+        fail_msg: The front door does not route exactly the slots of demo1_build_edge_slots.
+      no_log: true
+
+    # The front door's image pin: the one line the slot wrapper and the edge unit read.
+    - name: Read the front door's image pin
+      ansible.builtin.slurp:
+        src: /etc/branchleft/demo-edge.image.env
+      register: demo1_build_verify_edge_pin
+
+    - name: Assert the pin is the one line for the pinned Caddy digest, root:root 0644
+      ansible.builtin.assert:
+        that:
+          - >-
+            (demo1_build_verify_edge_pin.content | b64decode)
+            == 'DEMO_EDGE_IMAGE=branchleft/demo-edge@sha256:' ~ '0123456789abcdef' * 4 ~ "\n"
+        quiet: true
+        fail_msg: The front door's image pin is not the one line for the pinned Caddy digest.
+      no_log: true
+
+    - name: Look at the front door's image pin
+      ansible.builtin.stat:
+        path: /etc/branchleft/demo-edge.image.env
+        follow: false
+        get_checksum: false
+      register: demo1_build_verify_edge_pin_stat
+
+    - name: Assert the pin is root:root mode 0644, as the gate's pin is
+      ansible.builtin.assert:
+        that:
+          - demo1_build_verify_edge_pin_stat.stat.isreg
+          - demo1_build_verify_edge_pin_stat.stat.pw_name == 'root'
+          - demo1_build_verify_edge_pin_stat.stat.gr_name == 'root'
+          - demo1_build_verify_edge_pin_stat.stat.mode == '0644'
+        quiet: true
+        fail_msg: The front door's image pin is not a regular file of root:root mode 0644.
