@@ -51,7 +51,13 @@
       "secretsFile": {{ provisioning_controller_host_secrets_file | to_json }},
       "stackFile": {{ provisioning_controller_host_stack_file | to_json }}{% if provisioning_controller_host_owners_key_enabled %},
       "ownersFile": {{ provisioning_controller_host_owners_file | to_json }}{% endif %}
-    }{% if provisioning_controller_host_rollout_enabled | bool %},
+    }{% if provisioning_controller_host_offline_attestation_enabled | bool %},
+    "offlineAttestation": {
+      "endpoint": {{ provisioning_controller_host_release_record_endpoint | to_json }},
+      "bucket": {{ provisioning_controller_host_release_record_bucket | to_json }},
+      "region": {{ provisioning_controller_host_release_record_region | to_json }},
+      "credentialsFile": {{ provisioning_controller_host_release_records_reader_file | to_json }}
+    }{% endif %}{% if provisioning_controller_host_rollout_enabled | bool %},
     "releaseRecord": {
       "store": {
         "endpoint": {{ provisioning_controller_host_release_record_endpoint | to_json }},
