@@ -24,6 +24,8 @@ import {
   renderPageReceiverBlock,
   renderPageRoute,
   renderPageTimingLines,
+  renderUnresolvedPageReceiverBlock,
+  UNRESOLVED_PAGE_RECEIVER_NAME,
   type PageRegisterEntry,
 } from './pageRegister';
 import { renderAlertmanagerTemplate, renderAlertRules } from './render';
@@ -137,7 +139,7 @@ describe('the secret-scanning-alert entry', () => {
   const withoutSecretEntry = PAGE_REGISTER.filter((entry) => entry.id !== SECRET_ENTRY_ID);
   const secretEntries = PAGE_REGISTER.filter((entry) => entry.id === SECRET_ENTRY_ID);
   const alertmanagerRouteMatcher =
-    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|ScannerFreezeIncomplete)$"';
+    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead)$"';
 
   it('is delivered by a workflow, with no Alertmanager alertname, live and not tenant-scoped', () => {
     const entry = PAGE_REGISTER.find((candidate) => candidate.id === SECRET_ENTRY_ID);
@@ -585,6 +587,23 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
       'severity = "page"',
     ]);
     expect(ownedNodes).toHaveLength(1);
+  });
+
+  it('routes ScannerFreezeIncomplete to a receiver that never sends a resolved notice', () => {
+    // A resolved notice would read "Alert resolved" while the copy is still served.
+    const unresolved = routeTimings(rendered).filter(
+      (node) => node.receiver === UNRESOLVED_PAGE_RECEIVER_NAME
+    );
+    expect(unresolved.map((node) => node.matchers.join(' '))).toEqual([
+      'severity = "page" alertname =~ "^(ScannerFreezeIncomplete)$"',
+    ]);
+    expect(renderUnresolvedPageReceiverBlock()).toContain('send_resolved: false');
+    expect(renderUnresolvedPageReceiverBlock()).not.toContain('send_resolved: true');
+    expect(renderPageReceiverBlock()).toContain('send_resolved: true');
+    expect(renderPageRoute(PAGE_REGISTER)).not.toContain('ScannerFreezeIncomplete');
+    expect(receiversReached(rendered, { alertname: 'ScannerFreezeIncomplete', severity: 'page' })).toEqual(
+      [UNRESOLVED_PAGE_RECEIVER_NAME]
+    );
   });
 
   it("notifies about a new or resolved alert within about a minute, not the root route's hour", () => {

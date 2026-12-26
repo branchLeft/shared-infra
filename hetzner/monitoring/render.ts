@@ -11,6 +11,8 @@ import {
   renderPageReceiverBlock,
   renderPageRoute,
   renderPageTimingLines,
+  renderUnresolvedPageReceiverBlock,
+  renderUnresolvedPageRoute,
   type PageRegisterEntry,
 } from './pageRegister';
 import {
@@ -2019,6 +2021,7 @@ export function renderAlertmanagerTemplate(
 ): string {
   const routedRegister = edgeBanOwnerEnabled ? register : holdEdgeBanOwnerStale(register);
   const pageRoute = renderPageRoute(routedRegister);
+  const unresolvedPageRoute = renderUnresolvedPageRoute(routedRegister);
   const ownedEdgeBanRoute = renderOwnedEdgeBanRoute(routedRegister);
   const discardRoute = edgeBanOwnerEnabled ? '' : renderEdgeBanOwnerStaleDiscardRoute(register);
   return `${[
@@ -2098,6 +2101,7 @@ export function renderAlertmanagerTemplate(
     ...(discardRoute ? [discardRoute] : []),
     ...(ownedEdgeBanRoute ? [ownedEdgeBanRoute] : []),
     ...(pageRoute ? [pageRoute] : []),
+    ...(unresolvedPageRoute ? [unresolvedPageRoute] : []),
     '',
     // An alert whose cause is already firing adds nothing but another
     // message. The first two key on `instance`, which both rules inherit
@@ -2125,6 +2129,8 @@ export function renderAlertmanagerTemplate(
     '',
     'receivers:',
     renderPageReceiverBlock(),
+    '',
+    renderUnresolvedPageReceiverBlock(),
     '',
     '  - name: email',
     '    email_configs:',
