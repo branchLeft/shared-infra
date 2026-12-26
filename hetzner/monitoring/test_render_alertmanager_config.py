@@ -625,7 +625,7 @@ class HeartbeatRouteTests(unittest.TestCase):
         env = dict(
             FULL_ENV,
             HEALTHCHECKS_PING_URL=HEARTBEAT_FIXTURE_URL,
-            MAILHOST_PING_URL="https://example.invalid/ping/fixture-mailhost",
+            MAILHOST_PING_URL="https://example.invalid/ping/fixture-mailhost/fail",
         )
         rendered = render(self.template, env)
         self.assertIn(
@@ -929,6 +929,102 @@ class OwnedEdgeBanRouteTests(unittest.TestCase):
     def test_walker_is_not_vacuous_a_page_for_an_unknown_alert_reaches_email_only(self) -> None:
         labels = {"alertname": "SomeUnregisteredPagingAlert", "severity": "page"}
         self.assertEqual(_receivers(self.template, labels), {"email"})
+
+
+class MailHostHeartbeatRouteTests(unittest.TestCase):
+    """The mail check's success pings: an always-firing alert that reaches only
+    the heartbeat receiver, which posts only to the derived success address."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.template = TEMPLATE_PATH.read_text(encoding="utf-8")
+        cls.routes = _child_routes(cls.template)
+        cls.heartbeat = [b for b in cls.routes if 'alertname = "MailHostHeartbeat"' in b]
+
+    def test_mailhost_heartbeat_is_routed_to_its_own_receiver_only(self) -> None:
+        self.assertEqual(len(self.heartbeat), 1)
+        self.assertIn("      receiver: mailhost-heartbeat\n", self.heartbeat[0])
+        for block in self.routes:
+            if block is not self.heartbeat[0]:
+                self.assertNotIn("receiver: mailhost-heartbeat", block)
+
+    def test_mailhost_heartbeat_receiver_posts_derived_success_url_only(self) -> None:
+        receiver = _receiver_block(self.template, "mailhost-heartbeat")
+        self.assertIn("      - url: '__MAILHOST_PING_OK_URL__'\n", receiver)
+        self.assertNotIn("/fail", receiver)
+        self.assertIn("        send_resolved: false\n", receiver)
+
+
+MAILHOST_TEMPLATE = (
+    "route:\n"
+    "  routes:\n"
+    "    - matchers:\n"
+    '        - alertname = "MailHostHeartbeat"\n'
+    "      receiver: mailhost-heartbeat\n"
+    "      group_wait: 0s\n"
+    "receivers:\n"
+    "  - name: email\n"
+    "    email_configs: []\n"
+    "  - name: mailhost-heartbeat\n"
+    "    webhook_configs:\n"
+    "      - url: '__MAILHOST_PING_OK_URL__'\n"
+    "        send_resolved: false\n"
+    "\n"
+    "  - name: mailhost-deadman\n"
+    "    webhook_configs:\n"
+    "      - url: '__MAILHOST_PING_URL__'\n"
+    "        send_resolved: false\n"
+    "\n"
+    "  - name: discard\n"
+)
+
+
+class MailHostHeartbeatUrlTests(unittest.TestCase):
+    """The success address of the mail check is the one MAILHOST_PING_URL names,
+    minus its /fail suffix: no second secret, no second host input."""
+
+    OK_PLACEHOLDER = "__MAILHOST_PING_OK_URL__"
+
+    def test_success_url_is_the_fail_url_without_its_suffix(self) -> None:
+        template = "ok: '" + self.OK_PLACEHOLDER + "'\n"
+        self.assertEqual(
+            render(template, FULL_ENV), "ok: 'https://hc-ping.com/deadbeef'\n"
+        )
+
+    def test_success_url_is_never_the_fail_address(self) -> None:
+        template = "ok: '" + self.OK_PLACEHOLDER + "'\n"
+        self.assertNotIn("/fail", render(template, FULL_ENV))
+
+    def test_a_mailhost_url_without_the_fail_suffix_turns_the_heartbeat_off(self) -> None:
+        env = dict(FULL_ENV, MAILHOST_PING_URL="https://hc-ping.com/deadbeef")
+        self.assertEqual(
+            render_alertmanager_config.mailhost_heartbeat_problem(env["MAILHOST_PING_URL"]),
+            "MAILHOST_PING_URL does not end in /fail",
+        )
+        rendered = render(MAILHOST_TEMPLATE, env)
+        self.assertNotIn(self.OK_PLACEHOLDER, rendered)
+        self.assertNotIn("mailhost-heartbeat", rendered)
+
+    def test_heartbeat_off_routes_mailhost_heartbeat_to_discard(self) -> None:
+        env = dict(FULL_ENV, MAILHOST_PING_URL="https://hc-ping.com/deadbeef")
+        rendered = render(MAILHOST_TEMPLATE, env)
+        self.assertIn('        - alertname = "MailHostHeartbeat"\n      receiver: discard\n', rendered)
+        self.assertIn("  - name: discard\n", rendered)
+
+    def test_heartbeat_on_keeps_the_route_and_receiver(self) -> None:
+        rendered = render(MAILHOST_TEMPLATE, FULL_ENV)
+        self.assertIn("      receiver: mailhost-heartbeat\n", rendered)
+        self.assertIn("  - name: mailhost-heartbeat\n", rendered)
+        self.assertIn("      - url: 'https://hc-ping.com/deadbeef'\n", rendered)
+
+    def test_heartbeat_off_warning_names_the_rule_and_never_the_url(self) -> None:
+        url = "https://hc-ping.com/deadbeef-secret-looking"
+        env = dict(FULL_ENV, MAILHOST_PING_URL=url)
+        problem = render_alertmanager_config.mailhost_heartbeat_problem(env["MAILHOST_PING_URL"])
+        self.assertIsNotNone(problem)
+        self.assertIn("/fail", problem or "")
+        self.assertNotIn("deadbeef", problem or "")
+        self.assertNotIn(url, problem or "")
 
 
 if __name__ == "__main__":

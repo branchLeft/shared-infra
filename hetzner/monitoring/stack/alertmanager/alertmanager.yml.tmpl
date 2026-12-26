@@ -25,6 +25,12 @@ route:
       group_interval: 1m
       repeat_interval: 1m
     - matchers:
+        - alertname = "MailHostHeartbeat"
+      receiver: mailhost-heartbeat
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 1m
+    - matchers:
         - severity = "critical"
       receiver: ntfy-page
       group_wait: 10s
@@ -119,6 +125,11 @@ receivers:
   - name: heartbeat
     webhook_configs:
       - url: '__HEALTHCHECKS_PING_URL__'
+        send_resolved: false
+
+  - name: mailhost-heartbeat
+    webhook_configs:
+      - url: '__MAILHOST_PING_OK_URL__'
         send_resolved: false
 
   - name: mailhost-deadman
