@@ -28,8 +28,6 @@
 - name: Read the sibling verdict_hop role vars by path
   ansible.builtin.include_vars:
     file: '{{ role_path }}/../verdict_hop/vars/main.yml'
-  ansible.builtin.include_vars:
-    file: '{{ role_path }}/../verdict_hop/vars/main.yml'
 
 # import_tasks by path: include_role searches the playbook roles dirs, which a host run does not set.
 - name: Make the hop group, the hop volume and each held slot's directory
