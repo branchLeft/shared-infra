@@ -388,6 +388,54 @@
             mode: '0600'
           changed_when: false
 
+        # Invitations: nobody unless the owner sets `listed` and the list comes from a file. With no list
+        # file of the host's own, the list is the sealed owner address alone, written root-only into the
+        # scratch directory for the image user. A missing or malformed sealed value writes nothing.
+        - name: Remove the front-door account list an earlier run left
+          ansible.builtin.file:
+            path: '{{ control_plane_identity_work_dir }}/frontdoor-accounts.txt'
+            state: absent
+          when: control_plane_identity_account_list_file | length == 0
+
+        - name: Write the front-door account list from the sealed owner address
+          ansible.builtin.copy:
+            content: "{{ control_plane_lifecycle_sealed_owner_email }}\n"
+            dest: '{{ control_plane_identity_work_dir }}/frontdoor-accounts.txt'
+            owner: '{{ control_plane_identity_image_user.split(":")[0] }}'
+            group: '{{ control_plane_identity_image_user.split(":")[1] }}'
+            mode: '0600'
+          when:
+            - control_plane_identity_accounts == 'listed'
+            - control_plane_identity_account_list_file | length == 0
+            - control_plane_lifecycle_sealed_owner_email | length > 0
+            - control_plane_lifecycle_sealed_owner_email is match(control_plane_lifecycle_owner_email_pattern)
+          no_log: true
+          diff: false
+
+        - name: Name the front-door account list the reconciler reads
+          ansible.builtin.set_fact:
+            control_plane_identity_frontdoor_list_path: >-
+              {{ control_plane_identity_account_list_file
+                 if control_plane_identity_account_list_file | length > 0
+                 else (control_plane_identity_work_dir ~ '/frontdoor-accounts.txt'
+                       if (control_plane_identity_accounts == 'listed'
+                           and control_plane_lifecycle_sealed_owner_email | length > 0
+                           and control_plane_lifecycle_sealed_owner_email is match(control_plane_lifecycle_owner_email_pattern))
+                 else '') }}
+          no_log: true
+          diff: false
+
+        # Refused, not defaulted, when the two disagree, so a typo never invites an open list.
+        - name: Check the front-door account setting has a list it can read
+          ansible.builtin.assert:
+            that:
+              - control_plane_identity_accounts in ['', 'listed']
+              - control_plane_identity_accounts != 'listed' or control_plane_identity_frontdoor_list_path | length > 0
+            fail_msg: >-
+              control_plane_identity_accounts must be empty or 'listed', and 'listed' needs a list: a list
+              file of the host's own, or a sealed owner address that is one plain address. Nothing was run.
+          no_log: true
+
         # The token is a mounted file the reconciler reads itself: the argument names the path and the
         # environment names the path in the container, never the value. no_log hides the whole result
         # (the reconciler's text may quote a request), the rc is judged below, and only status lines
@@ -405,7 +453,11 @@
                   '-v', control_plane_identity_pat_file ~ ':/state/reconciler.pat:ro',
                   '-v', control_plane_identity_work_dir ~ ':/work',
                   '-e', 'ZITADEL_URL=http://' ~ control_plane_identity_hostnames.identity ~ ':' ~ control_plane_identity_port,
-                  '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat']
+                  '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat',
+                  '-e', 'FRONTDOOR_ACCOUNTS=' ~ control_plane_identity_accounts]
+                 + (['-v', control_plane_identity_frontdoor_list_path ~ ':/state/frontdoor-accounts.txt:ro',
+                     '-e', 'FRONTDOOR_ACCOUNT_LIST_FILE=/state/frontdoor-accounts.txt']
+                    if control_plane_identity_frontdoor_list_path | length > 0 else [])
                  + [control_plane_effective_image, 'node', 'dist/cli.js', '/work/config.json', '/work/outputs.json'] }}
           register: control_plane_identity_run
           environment:

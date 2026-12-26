@@ -12,6 +12,9 @@
     control_plane_verify_outputs: /etc/branchleft/control-plane/identity-outputs.json
     control_plane_verify_work: /var/lib/branchleft/control-plane/identity-work
     control_plane_verify_mode_file: /var/tmp/fake-docker/mode
+    # The sealed owner address the listed case seals: an example address, never a real one.
+    control_plane_verify_owner: owner@example.test
+    control_plane_verify_sealed_file: /etc/branchleft/sealed/demo-lifecycle-owner-email
     control_plane_verify_hostnames:
       console: console.example.invalid
       portal: portal.example.invalid
@@ -91,7 +94,10 @@
           - item.work_mount.mode == '0700'
           - item.work_mount.uid == 1000
           - control_plane_verify_token not in (item.argv | join(' '))
-          - item.env_names | sort == ['ZITADEL_TOKEN_FILE', 'ZITADEL_URL']
+          # The default run has no list: the account setting is empty, so the value is passed empty and
+          # no list file or list variable is passed. The reconciler's three variables are the call's names.
+          - "'FRONTDOOR_ACCOUNTS=' in item.argv"
+          - item.env_names | sort == ['FRONTDOOR_ACCOUNTS', 'ZITADEL_TOKEN_FILE', 'ZITADEL_URL']
           - item.config | ansible.builtin.from_json == control_plane_verify_expected_config
         quiet: true
         fail_msg: A call gave the reconciler its token or its configuration in the wrong way.
@@ -736,6 +742,65 @@
           - not control_plane_verify_salvage_stat.stat.exists
         quiet: true
         fail_msg: A scratch directory left by a killed run stopped the apply or was not removed.
+
+    # ----- The front-door account list: 'listed' passes the sealed owner address, mounted read-only -----
+    # The owner's address is sealed in a root-only file, as the play seals it; here it is an example
+    # address. With the setting on 'listed' the role writes that one address into its scratch
+    # directory, mounts the file read-only and names it in the environment. The sealed file is removed
+    # straight after this case, so no later apply reads it.
+    - name: Make the directory the sealed owner address is kept in
+      ansible.builtin.file:
+        path: /etc/branchleft/sealed
+        state: directory
+        mode: '0755'
+
+    - name: Seal the example owner address
+      ansible.builtin.copy:
+        content: "{{ control_plane_verify_owner }}\n"
+        dest: '{{ control_plane_verify_sealed_file }}'
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+
+    - name: Read the calls before the listed apply
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Count the reconciler's runs before the listed apply
+      ansible.builtin.set_fact:
+        control_plane_verify_runs_before: '{{ control_plane_case_runs | length }}'
+
+    - name: Apply the role with the front-door account list on
+      ansible.builtin.include_tasks: tasks/run_role.yml
+      vars:
+        control_plane_identity_accounts: listed
+
+    - name: Read the calls after the listed apply
+      ansible.builtin.include_tasks: tasks/read_state.yml
+
+    - name: Remove the sealed owner address the listed case made
+      ansible.builtin.file:
+        path: '{{ control_plane_verify_sealed_file }}'
+        state: absent
+
+    - name: Assert the listed apply ran once, passed the setting and the address, and mounted the list read-only
+      ansible.builtin.assert:
+        that:
+          - not control_plane_case_failed
+          - control_plane_case_problem == ''
+          - control_plane_case_runs | length == (control_plane_verify_runs_before | int) + 1
+          - "'FRONTDOOR_ACCOUNTS=listed' in control_plane_case_runs[-1].argv"
+          - "'FRONTDOOR_ACCOUNT_LIST_FILE=/state/frontdoor-accounts.txt' in control_plane_case_runs[-1].argv"
+          - "(control_plane_verify_work ~ '/frontdoor-accounts.txt:/state/frontdoor-accounts.txt:ro') in control_plane_case_runs[-1].argv"
+          # Sorted as Jinja sorts, case ignored: `_LIST_FILE` comes before `S`.
+          - control_plane_case_runs[-1].env_names | sort == ['FRONTDOOR_ACCOUNT_LIST_FILE', 'FRONTDOOR_ACCOUNTS', 'ZITADEL_TOKEN_FILE', 'ZITADEL_URL']
+          - control_plane_case_runs[-1].frontdoor_read_only
+          - control_plane_case_runs[-1].frontdoor_mount.exists
+          - control_plane_case_runs[-1].frontdoor_mount.mode == '0600'
+          - control_plane_case_runs[-1].frontdoor_mount.uid == 1000
+          - control_plane_case_runs[-1].frontdoor_accounts == [control_plane_verify_owner]
+        quiet: true
+        fail_msg: The listed apply did not pass the list, or the list was not mounted read-only with the sealed address.
 
     # ----- The log -----
     # Last, so the log holds every apply above. The positive check first: the log holds the
