@@ -1,0 +1,4 @@
+# This host's age identity (host_age_identity role): made once on db1, root-only, its public half published
+# for host-look's host-age-key check. Nothing is listed in host_age_identity_sealed yet, so this turns on the
+# key pair and no value. Same switch as owner_vars/edge1.yml and owner_vars/ops1.yml.
+host_age_identity_enabled: true
