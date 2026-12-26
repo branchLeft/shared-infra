@@ -661,6 +661,32 @@ class TaskTests(unittest.TestCase):
             if module_of(task) in WRITING_MODULES:
                 self.assertNotIn("safety_service_parents", str(task))
 
+    def test_a_first_plan_skips_only_the_docker_and_parent_asserts_it_cannot_meet(self) -> None:
+        # The playbook is held to the R2 shape, so this role must cope with a fresh host itself, as
+        # storage_gateway does. A check-mode plan on a host the role was never applied to finds the
+        # docker client or a parent directory missing, because the roles before this one make nothing
+        # in check mode. Only that plan skips the assert on what is missing; every other run asserts.
+        fact = args_of(
+            named("Note whether this is the plan of a host the role was never applied to")
+        )
+        unit_before = {"stat": {"exists": False}}
+        self.assertEqual(
+            render(
+                str(fact["safety_service_first_plan"]),
+                {"ansible_check_mode": True, "safety_service_unit_before": unit_before},
+            ),
+            "True",
+        )
+        docker = str(named("Require docker to be")["when"])
+        parent = str(named("Require each parent")["when"])
+        for plan, present, runs in ((False, False, "True"), (True, False, "False"), (True, True, "True")):
+            with self.subTest(first_plan=plan, present=present):
+                stats = {"results": [{"stat": {"exists": present}}]}
+                docker_vars = {"safety_service_first_plan": plan, "safety_service_stats": stats}
+                self.assertEqual(render("{{ " + docker + " }}", docker_vars), runs)
+                parent_vars = {"safety_service_first_plan": plan, "item": {"stat": {"exists": present}}}
+                self.assertEqual(render("{{ " + parent + " }}", parent_vars), runs)
+
     def test_the_unit_is_installed_as_a_static_file(self) -> None:
         install = named("Install the service unit")
         self.assertEqual(module_of(install), "copy")

@@ -136,6 +136,21 @@
          and (safety_service_hosts | length > 0 or safety_service_local_answer_enabled | bool) }}
 
 # --- What the role stands on. It asserts these and never makes or changes them.
+# A check-mode plan on a host the role was never applied to finds docker and the parents missing,
+# since the roles before this one make nothing in check mode. Only that plan skips the assert on
+# what is missing (storage_gateway's pattern); every other run asserts all of them.
+- name: Look for the service unit, which a host this role has been applied to holds
+  ansible.builtin.stat:
+    path: '{{ safety_service_unit_dir }}/{{ safety_service_unit }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: safety_service_unit_before
+
+- name: Note whether this is the plan of a host the role was never applied to
+  ansible.builtin.set_fact:
+    safety_service_first_plan: '{{ ansible_check_mode and not safety_service_unit_before.stat.exists }}'
+
 - name: Look at docker and the parent directories
   ansible.builtin.stat:
     path: '{{ item }}'
@@ -158,6 +173,7 @@
       - not safety_service_stats.results[0].stat.woth
     quiet: true
     fail_msg: The docker client is missing, is not a regular file, is not root's or can be changed by others. The role does not install it.
+  when: not (safety_service_first_plan | bool) or safety_service_stats.results[0].stat.exists
 
 - name: Require each parent to be a root-owned directory that only root can change
   ansible.builtin.assert:
@@ -170,6 +186,7 @@
     quiet: true
     fail_msg: A parent directory of the role is missing, is a link, is not root's or can be changed by others. The role does not make or change it.
   loop: '{{ safety_service_stats.results[1:] }}'
+  when: not (safety_service_first_plan | bool) or item.stat.exists
   loop_control:
     label: '{{ item.item }}'
 
