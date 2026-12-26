@@ -33,6 +33,12 @@ NTFY_PLACEHOLDERS: dict[str, str] = {
 }
 NTFY_DISABLED_VALUE = "ntfy-not-configured"
 
+# The mail check's success address is MAILHOST_PING_URL without its /fail suffix:
+# Healthchecks.io serves both from one check, so no second secret is needed. The
+# heartbeat receiver posts there; the deadman receiver posts the /fail address.
+MAILHOST_OK_PLACEHOLDER = "__MAILHOST_PING_OK_URL__"
+MAILHOST_FAIL_SUFFIX = "/fail"
+
 # The mail host's publish-only token is optional, unlike the four above: an absent
 # or unusable one leaves the pager and every other grant as they were and only
 # removes the mail host's token line, so the host can publish nothing. See
@@ -61,6 +67,17 @@ PROMETHEUS_PASSWORD_VAR = "STALWART_PROMETHEUS_SECRET"
 PROMETHEUS_PASSWORD_PATH = ("prometheus", "mx1-metrics-password")
 
 
+def mailhost_ok_url(fail_url: str) -> str:
+    """The success address for a MAILHOST_PING_URL. Refuses any other shape, so a
+    mistyped variable cannot turn the heartbeat into pings to the wrong place."""
+    if not fail_url.endswith(MAILHOST_FAIL_SUFFIX):
+        raise ValueError(
+            "MAILHOST_PING_URL must end in /fail (the check's failure address) -- "
+            "set it in /etc/branchleft/monitoring.env"
+        )
+    return fail_url[: -len(MAILHOST_FAIL_SUFFIX)]
+
+
 def render(template: str, env: dict[str, str]) -> str:
     """Pure substitution -- no I/O, so this is what the unit tests exercise."""
     missing = [var for var in PLACEHOLDERS.values() if not env.get(var)]
@@ -79,6 +96,7 @@ def render(template: str, env: dict[str, str]) -> str:
     rendered = template
     for placeholder, var in PLACEHOLDERS.items():
         rendered = rendered.replace(placeholder, env[var])
+    rendered = rendered.replace(MAILHOST_OK_PLACEHOLDER, mailhost_ok_url(env["MAILHOST_PING_URL"]))
     for placeholder, value in ntfy_values.items():
         rendered = rendered.replace(placeholder, value)
     if not problems and env.get(NTFY_MX1_VAR) and not mx1_token_problems(env):

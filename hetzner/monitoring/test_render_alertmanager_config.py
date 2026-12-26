@@ -625,7 +625,7 @@ class HeartbeatRouteTests(unittest.TestCase):
         env = dict(
             FULL_ENV,
             HEALTHCHECKS_PING_URL=HEARTBEAT_FIXTURE_URL,
-            MAILHOST_PING_URL="https://example.invalid/ping/fixture-mailhost",
+            MAILHOST_PING_URL="https://example.invalid/ping/fixture-mailhost/fail",
         )
         rendered = render(self.template, env)
         self.assertIn(
@@ -929,6 +929,52 @@ class OwnedEdgeBanRouteTests(unittest.TestCase):
     def test_walker_is_not_vacuous_a_page_for_an_unknown_alert_reaches_email_only(self) -> None:
         labels = {"alertname": "SomeUnregisteredPagingAlert", "severity": "page"}
         self.assertEqual(_receivers(self.template, labels), {"email"})
+
+
+class MailHostHeartbeatRouteTests(unittest.TestCase):
+    """The mail check's success pings: an always-firing alert that reaches only
+    the heartbeat receiver, which posts only to the derived success address."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.template = TEMPLATE_PATH.read_text(encoding="utf-8")
+        cls.routes = _child_routes(cls.template)
+        cls.heartbeat = [b for b in cls.routes if 'alertname = "MailHostHeartbeat"' in b]
+
+    def test_mailhost_heartbeat_is_routed_to_its_own_receiver_only(self) -> None:
+        self.assertEqual(len(self.heartbeat), 1)
+        self.assertIn("      receiver: mailhost-heartbeat\n", self.heartbeat[0])
+        for block in self.routes:
+            if block is not self.heartbeat[0]:
+                self.assertNotIn("receiver: mailhost-heartbeat", block)
+
+    def test_mailhost_heartbeat_receiver_posts_derived_success_url_only(self) -> None:
+        receiver = _receiver_block(self.template, "mailhost-heartbeat")
+        self.assertIn("      - url: '__MAILHOST_PING_OK_URL__'\n", receiver)
+        self.assertNotIn("/fail", receiver)
+        self.assertIn("        send_resolved: false\n", receiver)
+
+
+class MailHostHeartbeatUrlTests(unittest.TestCase):
+    """The success address of the mail check is the one MAILHOST_PING_URL names,
+    minus its /fail suffix: no second secret, no second host input."""
+
+    OK_PLACEHOLDER = "__MAILHOST_PING_OK_URL__"
+
+    def test_success_url_is_the_fail_url_without_its_suffix(self) -> None:
+        template = "ok: '" + self.OK_PLACEHOLDER + "'\n"
+        self.assertEqual(
+            render(template, FULL_ENV), "ok: 'https://hc-ping.com/deadbeef'\n"
+        )
+
+    def test_success_url_is_never_the_fail_address(self) -> None:
+        template = "ok: '" + self.OK_PLACEHOLDER + "'\n"
+        self.assertNotIn("/fail", render(template, FULL_ENV))
+
+    def test_refuses_a_mailhost_url_without_the_fail_suffix(self) -> None:
+        env = dict(FULL_ENV, MAILHOST_PING_URL="https://hc-ping.com/deadbeef")
+        with self.assertRaises(ValueError):
+            render(TEMPLATE, env)
 
 
 if __name__ == "__main__":

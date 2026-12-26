@@ -1176,6 +1176,22 @@ groups:
             in the Alertmanager template, so this alert reaches a receiver
             that does not depend on the path it is reporting as broken.
 
+      - alert: MailHostHeartbeat
+        expr: probe_success{job="blackbox_mail"} == 1 unless on() increase(alertmanager_notifications_failed_total{integration="email"}[30m]) > 0
+        labels:
+          severity: none
+        annotations:
+          summary: "Heartbeat: mx1 passes its mail probe and no email notification has failed in 30 minutes."
+          description: >-
+            Always firing while mx1 passes its mail probe and no email
+            notification has failed in the last 30 minutes. Routed to the
+            mailhost-heartbeat receiver, which pings the mail check success
+            address on every notification cycle. A failed probe or a failed
+            delivery makes the expression empty, so the pings stop at once
+            and the check goes red; the /fail ping from mailhost-deadman
+            still goes out as before. Silence here means mx1 is failing,
+            delivery is failing, or the stack has stopped dispatching.
+
       - alert: NtfyPagerDisabled
         expr: branchleft_pager_route_configured == 0
         for: 30m
