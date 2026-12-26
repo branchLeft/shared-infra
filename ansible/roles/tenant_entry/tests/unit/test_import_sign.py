@@ -131,7 +131,7 @@ class SigningTests(EntryTestCase):
 
     def test_an_expired_import_key_is_swept_and_not_signed(self) -> None:
         # The sweep runs before the key is read: an expired key is removed, so nothing is signed.
-        sidecar = Path(entry.sidecar_path(self.host, SLUG, PROMOTION, ATTEMPT))
+        sidecar = Path(self.host.paths.import_dir) / f"{SLUG}.{PROMOTION}.{ATTEMPT}.json"
         record = json.loads(sidecar.read_text(encoding="utf-8"))
         record["expires"] = 1
         sidecar.write_text(json.dumps(record) + "\n", encoding="utf-8")
