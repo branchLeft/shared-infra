@@ -1,0 +1,23 @@
+---
+argument_specs:
+  main:
+    short_description: Install the Nextcloud backup program and hold its nightly timer to a variable
+    description: >-
+      Downloads the Nextcloud backup program at a pinned ghost-platform commit, held to its
+      sha256, installs it with the service and the timer, and keeps the timer off unless
+      nextcloud_backup_timer_enabled is true. The program takes and proves the on-host copy
+      only: it never seals, never copies off the host, never creates a secret or a bucket.
+    author: branchLeft
+    options:
+      nextcloud_backup_timer_enabled:
+        type: bool
+        default: false
+        description: >-
+          True enables and starts the nightly timer. False leaves a timer as it is on the host
+          unless nextcloud_backup_timer_may_disable is true. True is a production apply.
+      nextcloud_backup_timer_may_disable:
+        type: bool
+        default: false
+        description: >-
+          True, together with nextcloud_backup_timer_enabled false, stops and disables the timer.
+          With false a timer that is on is left alone.

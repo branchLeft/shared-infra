@@ -140,6 +140,10 @@ UNITS: Final[tuple[str, ...]] = (
     "enrol-tenant-backup.path",
     "enrol-tenant-backup.service",
     "enrol-tenant-backup.timer",
+    # ops1: the Nextcloud backup program's oneshot service and its nightly timer (nextcloud_backup,
+    # the timer off by default, so it reads inactive there by design).
+    "branchleft-nextcloud-backup.service",
+    "branchleft-nextcloud-backup.timer",
     # ops1: the demo lifecycle worker (control_plane, off until the owner sets its three inputs).
     "branchleft-demo-lifecycle.service",
     "branchleft-demo-lifecycle.timer",
