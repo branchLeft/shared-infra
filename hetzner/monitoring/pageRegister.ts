@@ -226,7 +226,9 @@ export function pageAlertNames(register: readonly PageRegisterEntry[]): string[]
 
 /** See pageRegister.comments.md, block 10. */
 export function renderPageRoute(register: readonly PageRegisterEntry[]): string {
-  const names = pageAlertNames(register).filter((name) => !UNRESOLVED_PAGE_ALERT_NAMES.includes(name));
+  const names = pageAlertNames(register).filter(
+    (name) => !UNRESOLVED_PAGE_ALERT_NAMES.includes(name)
+  );
   if (names.length === 0) return '';
   return [
     '    - matchers:',
@@ -323,7 +325,9 @@ function renderNtfyPageReceiver(name: string, sendResolved: boolean): string {
 
 /** The route for the unresolved pages: the same matchers and timing as the page route, and its own receiver. */
 export function renderUnresolvedPageRoute(register: readonly PageRegisterEntry[]): string {
-  const names = pageAlertNames(register).filter((name) => UNRESOLVED_PAGE_ALERT_NAMES.includes(name));
+  const names = pageAlertNames(register).filter(
+    (name) => UNRESOLVED_PAGE_ALERT_NAMES.includes(name)
+  );
   if (names.length === 0) return '';
   return [
     '    - matchers:',

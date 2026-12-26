@@ -602,9 +602,9 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
     expect(renderUnresolvedPageReceiverBlock()).not.toContain('send_resolved: true');
     expect(renderPageReceiverBlock()).toContain('send_resolved: true');
     expect(renderPageRoute(PAGE_REGISTER)).not.toContain('ScannerFreezeIncomplete');
-    expect(receiversReached(rendered, { alertname: 'ScannerFreezeIncomplete', severity: 'page' })).toEqual(
-      [UNRESOLVED_PAGE_RECEIVER_NAME]
-    );
+    expect(
+      receiversReached(rendered, { alertname: 'ScannerFreezeIncomplete', severity: 'page' })
+    ).toEqual([UNRESOLVED_PAGE_RECEIVER_NAME]);
   });
 
   it("notifies about a new or resolved alert within about a minute, not the root route's hour", () => {
