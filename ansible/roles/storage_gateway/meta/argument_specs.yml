@@ -9,8 +9,9 @@ argument_specs:
       host network with only the keys directory and the state directory mounted (the
       spool is inside the state directory), and installs the health and outside-reachability probe with its timer. Holds the gateway enabled
       and started only when its five secret files are on the host. No
-      input is a secret: the master secret, the upstream key and the TLS key are files the owner
-      places in a fixed directory under fixed names.
+      input is a secret: the master secret and the upstream key are opened by host_age_identity from
+      sealed values (all three or none), and the role makes the TLS key and certificate (a pair placed
+      by hand is left alone), in a fixed directory under fixed names.
     author: branchLeft
     options:
       storage_gateway_image:
@@ -31,6 +32,13 @@ argument_specs:
         description: >-
           The region name every tenant's credential scope must carry, lowercase letters, digits
           and hyphens, starting with a letter.
+      storage_gateway_master_secret_replace:
+        type: bool
+        default: false
+        description: >-
+          Replace the master secret with the one host_age_identity opened, when they differ. Off by
+          default: a different one then stops the run before any file changes. A replacement changes
+          every site's storage key, so uploads fail until each site has its new key.
       storage_gateway_max_concurrent_uploads:
         type: int
         default: 8

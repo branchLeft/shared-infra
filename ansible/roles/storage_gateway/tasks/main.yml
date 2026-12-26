@@ -2,8 +2,10 @@
 # The role installs the storage gateway on its private host as a container unit. It makes the
 # account the gateway runs as, its directories (the spool among them, on the local disk), the
 # tenant port's input rule, the two environment files of public values, the unit, and the probe
-# with its timer. It never writes the master secret, the upstream key or the TLS key: they are
-# files the owner places, and the role holds the unit off until all five are on the host.
+# with its timer. It writes the master secret and the upstream key only from the three values that
+# host_age_identity opened on this host, all three or none (_sealed_values.yml). The TLS key and
+# certificate are the role's own (_tls.yml); a pair placed by hand is left alone. The role holds the
+# unit off until all five files are on the host.
 #
 # It touches only its own paths (vars/main.yml). Which host may apply it is the owner's list
 # (checks/host_roles/, R9); an in-role host test would be no control, because under the pull
@@ -63,6 +65,13 @@
       - storage_gateway_max_concurrent_uploads <= storage_gateway_uploads_max
     quiet: true
     fail_msg: storage_gateway_max_concurrent_uploads must be a whole number from 1 to 32.
+
+- name: Refuse a replace switch that is not true or false
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_master_secret_replace is boolean
+    quiet: true
+    fail_msg: storage_gateway_master_secret_replace must be true or false, without quotes.
 
 # --- The admin listener's inputs. Off unless the controller's key is given with exactly one of the
 # erasure job's key or the caller-absent switch. Every check is on the inputs alone and runs before
@@ -286,13 +295,23 @@
     - '{{ storage_gateway_anchor_dir }}'
   when: storage_gateway_account_present
 
+# --- The gateway's three values opened on this host, installed before the status of the five files is
+# read. Only when the account exists and the run is not check mode: check mode writes nothing.
+- name: Install the gateway's values that host_age_identity opened on this host, all three or none
+  ansible.builtin.include_tasks: _sealed_values.yml
+  when:
+    - storage_gateway_account_present | bool
+    - not ansible_check_mode
+
 # --- The role's own certificate authority and server pair. Made only when the account exists, so a
 # fresh host in check mode skips them; they are then made before the five files are looked at.
 - name: Make the role's own TLS pair, from its certificate authority
   ansible.builtin.include_tasks: _tls.yml
   when: storage_gateway_account_present
 
-# --- The five files the owner places. The role reads their status and never their content: a
+# --- The five files. The master secret, the upstream key id and the upstream secret are the three
+# installed from the opened values; the TLS pair is the role's own. The role reads their status and
+# never their content: a
 # missing file keeps the gateway off, and a file that is there but wrongly owned, moded or linked
 # stops the run, because a file the gateway would refuse is a unit that can never start.
 - name: Look at the five files the owner places

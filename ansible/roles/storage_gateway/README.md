@@ -6,8 +6,8 @@ systemd unit that runs the gateway's digest-pinned container image, and a probe 
 reports the gateway's health and whether it can be reached from outside the private network. The
 gateway sits between each tenant's Ghost and the object storage service: it checks a tenant's
 request signature, then re-signs the request with the one real storage key and forwards it. That
-key, the master secret that derives every tenant's own secret, and the TLS key are held on this host
-and nowhere else.
+key, the master secret that derives every tenant's own secret, and the TLS key are readable on this
+host only. "How the secrets reach the gateway" says where their copies are.
 
 This README is written for a maintainer who is new to the repository. It follows the order the
 standard sets for a role README (ANS-14).
@@ -28,9 +28,10 @@ The role:
    own disk. The host has no extra volume (the owner's decision), so there is no mount to make.
 6. Makes the TLS pair, from a small certificate authority that it also makes on this host, when
    the pair is absent (see "The TLS pair and its authority"). A pair placed by hand is left alone.
-7. Reads the status of the five files in the keys directory, never their content. The owner places
-   the master secret and the upstream key; the role made the TLS pair in step 6. A missing file
-   keeps the gateway off. A file that is there and is a link, or is not the account's,
+7. Reads the status of the five files in the keys directory, never their content. The master secret
+   and the upstream key are there from the values host_age_identity opened (see "How the secrets reach
+   the gateway"); the role made the TLS pair in step 6. A missing file keeps the gateway off. A file
+   that is there and is a link, or is not the account's,
    or (for the four secrets) is readable by group or others, stops the run, because the gateway
    refuses such a file and a unit that can never start is worse than a run that says so.
 8. Installs the tenant port's input rule and its boot unit, before the gateway unit.
@@ -41,9 +42,10 @@ The role:
     otherwise. It holds the probe's timer enabled and started always.
 
 The role does not make the server or the firewall (Pulumi, `hetzner/tenants.ts`, behind
-its enable flag, and a spend that is the owner's), does not place the master secret or the storage key
-(the owner does, and no role handles a value), does not pull the image ahead of the first start (Docker pulls it by digest when the unit first runs). It
-serves the gateway's admin interface only when its callers' keys are given (see "The admin listener").
+its enable flag, and a spend that is the owner's), does not seal or open a value itself (the owner seals
+them and host_age_identity opens them), and does not pull the image ahead of the first start (Docker
+pulls it by digest when the unit first runs). It serves the gateway's admin interface only when its
+callers' keys are given (see "The admin listener").
 
 ## Private network only, and TLS
 
@@ -72,8 +74,8 @@ them. The container's environment never carries the plaintext-behind-a-proxy swi
 ## Interface
 
 Every input has a default and none is a secret or a path. The five files are at fixed names under
-`/etc/branchleft/storage-gateway-keys` (`vars/main.yml`): the owner places `master-secret`,
-`upstream-key-id` and `upstream-secret`; the role makes `tls.key` and `tls.crt`.
+`/etc/branchleft/storage-gateway-keys` (`vars/main.yml`): the role copies `master-secret`,
+`upstream-key-id` and `upstream-secret` there from the opened values, and makes `tls.key` and `tls.crt`.
 
 | Input                                    | Default                               | Meaning                                                                     |
 | ---------------------------------------- | ------------------------------------- | --------------------------------------------------------------------------- |
@@ -157,15 +159,34 @@ The unit does not start (a condition, not a failure) when its environment files 
 
 ## How the secrets reach the gateway
 
-The master secret and the real upstream key (an id and a secret, in two files) are made and placed
-by the owner, into the keys directory, each owned by the `storage-gateway` account with mode `0400`
-or `0600`. The TLS key is made by the role (see "The TLS pair and its authority"). The gateway reads
-each file itself and refuses one that group or others can read. The role reads each file's status
-only (`stat` with no checksum), so no value or digest of one reaches a variable, a log or a diff.
-Nothing here is in git.
+The master secret and the real upstream key (an id and a secret, in two files) reach the keys directory
+as sealed values. The TLS key is made by the role (see "The TLS pair and its authority").
 
-The server's Hetzner backups stay off, so the real key and the master secret exist on this host's
-disk and in the owner's password manager and nowhere else.
+- The three values (the master secret, and the upstream key's id and secret) are sealed on the owner's
+  machine to the host's own public key, and committed in sealed form. Only this server's private key opens them.
+  host_age_identity opens them into `/etc/branchleft/sealed/`, and this role copies them into the keys
+  directory, each owned by the `storage-gateway` account with mode `0400`, all three or none: the copy
+  happens only when all three were opened and judged ok in the same run. A partial set changes no file,
+  and a line names the refused values. A new upstream key id or secret replaces the old one. A master
+  secret that differs from the one in place stops the run before any file changes, unless
+  `storage_gateway_master_secret_replace` is true, because a replacement changes every site's storage
+  key. Before the first file changes the gateway's unit is
+  stopped and disabled, and the old files are removed before the first new one is placed. A run that
+  breaks off therefore leaves the gateway off, also after a restart of the server, and never on old and
+  new values mixed. The role starts it again when all five files are there.
+
+The gateway reads each file itself and refuses one that group or others can read. The role never puts
+a value in a variable or a message. It compares the opened values with the ones in place by checksum. Those tasks have `no_log` and
+no diff, so neither a value nor its checksum reaches a log or a diff.
+
+What is in git: the sealed files are committed in the repository in sealed form, and they are public for
+good. Only this server's private key opens them. If that key ever leaked, the storage key and the master
+secret would both have to be replaced at their source, and with the master secret every site's own key;
+replacing the master secret also means replacing the store of issued keys, which this role never touches.
+
+The server's Hetzner backups stay off, so no copy of its disk exists. In readable form the storage key
+and the master secret are on this host's disk and in the owner's password manager only. On the host they
+are there twice, in `/etc/branchleft/sealed/` (root only) and in the keys directory.
 
 ## The TLS pair and its authority
 
@@ -265,6 +286,12 @@ files, that the gateway, the rule unit and the probe's timer are on, what the un
 `docker` with, the filter table, the real connections, and the probe's three cases. The container
 carries `NET_ADMIN` for the rule and the loopback addresses, and no more.
 
+The `sealed` Molecule scenario (`--scenario sealed`) runs the chain micros1 runs: host_age_identity makes the
+identity, the test seals three made-up values to its public half with the real `age` program, and both roles
+run. It checks the owners and modes, that the gateway's account can read each value and an ordinary account cannot, that a second run changes
+nothing, that a partial set changes nothing and is named in the log, that a different master secret stops the
+run without the switch and is replaced with it (the gateway restarted), and that no made-up value reaches the log.
+
 The `first_plan` scenario proves the plan an approver reads before the first delivery. Its container
 is the host as its first boot and the owner's bootstrap leave it, with no Docker. It runs the whole
 of `playbooks/micros1.yml` there with the command the host's trigger uses. It runs the playbook a
@@ -277,16 +304,14 @@ first. Then it applies this role for real, and requires the refusal.
 
 ## How it is delivered, and what is not done yet
 
-The server does not exist, and creating it is a spend that is the owner's: its Pulumi declaration is
-behind a flag that is off. The role is delivered, like every host role, by the gated workflow only
+The server is micros1, declared in Pulumi (`hetzner/tenants.ts`). The role is delivered, like every host role, by the gated workflow only
 (ANS-17): a plan in check mode, the `ansible-hosts` approval, a pull of that exact commit on the
 host, and a second run that must report zero changes. Nothing here applies the role by hand, and
 nobody reads or carries a key.
 
 The role is listed in `ansible/checks/host_roles/micros1.yml`, which is what the host's playbook will
-be held to when it is enrolled. Not done yet: the host's playbook, inventory entry and trust file,
-its row in `.claude/delivery-paths.json` (owner-merged), the monitoring scrape route, and the
-owner's placement of the master secret and the upstream key.
+be held to when it is enrolled. Not done yet: the monitoring scrape route, and the owner's sealing of
+the three values to this host's key.
 
 ## How to change it safely
 

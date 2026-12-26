@@ -1,0 +1,17 @@
+---
+# A run that had nothing to change: the three values keep their inode, mtime, mode and checksum, and the
+# gateway's unit is running since the same moment. The caller passes the two snapshots as storage_gateway_before and storage_gateway_after.
+- name: Require the gateway values and unit to be exactly as the earlier run left them
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_after.results | map(attribute='stat.inode') | list == storage_gateway_before.results | map(attribute='stat.inode') | list
+      - storage_gateway_after.results | map(attribute='stat.mtime') | list == storage_gateway_before.results | map(attribute='stat.mtime') | list
+      - storage_gateway_after.results | map(attribute='stat.checksum') | list == storage_gateway_before.results | map(attribute='stat.checksum') | list
+      - storage_gateway_after.results | map(attribute='stat.mode') | list == storage_gateway_before.results | map(attribute='stat.mode') | list
+      # The start time does not change when a unit is stopped, so its state is asked for too.
+      - storage_gateway_after_unit.status.ActiveState == 'active'
+      - storage_gateway_after_unit.status.ActiveEnterTimestampMonotonic == storage_gateway_before_unit.status.ActiveEnterTimestampMonotonic
+    quiet: true
+    fail_msg: A run changed a gateway value, or restarted the gateway, when it had nothing to change.
+  no_log: true
+  diff: false

@@ -34,3 +34,8 @@ storage_gateway_admin_erasure_public_key: ''
 # True when the erasure job is not a caller: the keys file then holds the controller's key alone,
 # and the gateway is told so by its own setting (only an image built with that setting reads it).
 storage_gateway_admin_erasure_caller_absent: false
+
+# Replacing the master secret changes every site's storage key, so every upload fails until each site
+# has its new key. Off: a different master secret opened on the host then stops the run before any file
+# changes. It is set in the host's owner_vars file, for one deliberate replacement only.
+storage_gateway_master_secret_replace: false
