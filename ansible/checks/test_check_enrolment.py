@@ -2670,10 +2670,13 @@ class Sabotage(unittest.TestCase):
 
     # R2, post_tasks: ops1 carries exactly one post task, the include of the file that ends the run
     # red on the identity problem. Each sabotage below is red on its own finding.
-    ENDING_INCLUDE_LINE = "      ansible.builtin.include_tasks: includes/fail_on_identity_problem.yml\n"
+    ENDING_INCLUDE_LINE = (
+        "      ansible.builtin.include_tasks: includes/fail_on_identity_problem.yml\n"
+    )
     ENDING_BLOCK = (
         "  post_tasks:\n"
-        "    - name: End the run red when the identity step did not complete\n" + ENDING_INCLUDE_LINE
+        "    - name: End the run red when the identity step did not complete\n"
+        + ENDING_INCLUDE_LINE
     )
     ENDING_FINDING = "R2 ops1.yml: post_tasks must be exactly"
     ENDING_FILE_FINDING = "R2 playbooks/includes/fail_on_identity_problem.yml"
@@ -2694,7 +2697,9 @@ class Sabotage(unittest.TestCase):
             ],
         )
         tasks = yaml.safe_load(
-            (ROOT / "ansible" / "playbooks" / "includes" / "fail_on_identity_problem.yml").read_text()
+            (
+                ROOT / "ansible" / "playbooks" / "includes" / "fail_on_identity_problem.yml"
+            ).read_text()
         )
         self.assertEqual(
             tasks,
@@ -2731,7 +2736,8 @@ class Sabotage(unittest.TestCase):
         self._edit(
             "playbooks/ops1.yml",
             self.ENDING_INCLUDE_LINE,
-            self.ENDING_INCLUDE_LINE + "    - name: Extra\n      ansible.builtin.debug:\n        msg: hi\n",
+            self.ENDING_INCLUDE_LINE
+            + "    - name: Extra\n      ansible.builtin.debug:\n        msg: hi\n",
         )
         self._assert_one(self.ENDING_FINDING)
 
