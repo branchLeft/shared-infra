@@ -1,6 +1,6 @@
 ---
 # micros1: the private storage gateway host, under the gated pull. Its logical name and its
-# server's name are both micros1 (HOST_NAME allows [a-z][a-z0-9]*). Twelve roles, in the order of
+# server's name are both micros1 (HOST_NAME allows [a-z][a-z0-9]*). Fifteen roles, in the order of
 # checks/host_roles/micros1.yml: the Ansible toolchain the host runs this playbook with, the
 # trigger that runs it, the host baseline (Docker and the registry key the image is pulled with),
 # the read-only look, the owner's login key (owner_login_keys, additive), the NAT switch left unset (this host is no gateway; its way out is edge-t's
@@ -22,6 +22,9 @@
   vars:
     enrolled_host: micros1
     deploy_tooling_host_class: internal
+    # The signed content-safety build micros1 runs, pinned here so the role default (the image ops1 runs) stays as it is.
+    safety_service_image: ghcr.io/branchleft/content-safety@sha256:c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066
+    safety_service_local_answer_image: ghcr.io/branchleft/content-safety@sha256:c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066
   vars_files:
     - '{{ playbook_dir }}/includes/pull_trigger_common.yml'
     - '{{ playbook_dir }}/../trust/micros1.yml'
@@ -48,4 +51,10 @@
     - role: ../roles/deploy_verifier # noqa: role-name[path]
     - role: ../roles/deploy_tooling # noqa: role-name[path]
     - role: ../roles/node_exporter # noqa: role-name[path]
+    - role: ../roles/safety_service # noqa: role-name[path]
+    # The unit requires the signing key, so micros1 makes it, owned by the service's account.
+    - role: ../roles/safety_channel_key # noqa: role-name[path]
+      vars:
+        safety_channel_key_owner: content-safety
+        safety_channel_key_group: content-safety
     - role: ../roles/storage_gateway # noqa: role-name[path]

@@ -783,7 +783,7 @@ class PinTests(unittest.TestCase):
     def test_the_module_task_is_hidden_and_the_role_has_no_route_to_the_key(self) -> None:
         text = (ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")
         tasks = cast(list[dict[str, object]], YAML(typ="safe").load(text))
-        module_task = tasks[0]
+        module_task = next(task for task in tasks if "safety_channel_key" in task)
         self.assertIn("safety_channel_key", module_task)
         self.assertIs(module_task["no_log"], True)
         self.assertIs(module_task["diff"], False)
@@ -805,3 +805,37 @@ class PinTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CheckModeTaskTests(unittest.TestCase):
+    """In check mode the key tasks wait for the owner account; without it the module refuses."""
+
+    def test_the_owner_account_is_looked_up_and_noted(self) -> None:
+        tasks = _tasks()
+        getent = cast("dict[str, object]", tasks["Look for the channel key's owner account"])
+        self.assertEqual(
+            cast("dict[str, object]", getent["ansible.builtin.getent"])["database"], "passwd"
+        )
+        noted = cast("dict[str, object]", tasks["Note whether the owner account exists"])
+        self.assertIn("safety_channel_key_owner_present", str(noted["ansible.builtin.set_fact"]))
+
+    def test_the_key_tasks_run_outside_check_mode_or_once_the_owner_exists(self) -> None:
+        tasks = _tasks()
+        for name in (
+            "Make the channel signing key if it is absent",
+            "Stop if the module refused",
+            "Record the public half of the channel signing key",
+        ):
+            task = cast("dict[str, object]", tasks[name])
+            self.assertEqual(
+                task["when"],
+                "not ansible_check_mode or safety_channel_key_owner_present",
+            )
+
+
+def _tasks() -> dict[str, object]:
+    path = Path(__file__).resolve().parents[2] / "tasks" / "main.yml"
+    loaded = cast(
+        "list[dict[str, object]]", YAML(typ="safe").load(path.read_text(encoding="utf-8"))
+    )
+    return {str(task["name"]): task for task in loaded}

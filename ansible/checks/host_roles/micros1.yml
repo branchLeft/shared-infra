@@ -22,4 +22,7 @@
 - deploy_verifier
 - deploy_tooling
 - node_exporter
+- host_age_identity
+- safety_service
+- safety_channel_key
 - storage_gateway
