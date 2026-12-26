@@ -211,6 +211,16 @@
     system: true
   when: safety_service_local_answer_enabled | bool
 
+# The service reads the signing key at start, in local mode too, and accepts only a key its own account
+# owns. While the local answer is on, this role names that account as the key's owner for the key role
+# that follows in the play (a host fact, so no owner_vars value is needed). With the switch off nothing
+# is set, so the key keeps the owner it has, as before.
+- name: Name the service account as the signing key's owner while the local answer is on
+  ansible.builtin.set_fact:
+    safety_channel_key_owner: '{{ safety_service_account }}'
+    safety_channel_key_group: '{{ safety_service_account }}'
+  when: safety_service_local_answer_enabled | bool
+
 # Read-only, so a fresh host in check mode, where the group does not exist yet, is not refused.
 - name: Look for the local answer's group
   ansible.builtin.getent:

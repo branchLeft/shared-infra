@@ -113,11 +113,11 @@ client at the registry read key the owner places there; a host without it pulls 
 
 The signing key is made on the host by `safety_channel_key`, as root's file. The service runs as
 the `content-safety` account and cannot read a root-owned key, so before the service is turned on
-the owner sets `safety_channel_key_owner` and `safety_channel_key_group` to `content-safety` in a
-later change, and the key role adopts the existing key to that owner without touching its bytes.
-That change waits for the first apply of this role, because the key role refuses an account the
-host does not yet have, and that includes the plan. This role goes before the key role in the
-playbook so the account exists when the later change reaches it. The hash-source credential is a
+while the local answer switch is on, this role names `content-safety` as the key's owner and group
+for the key role that follows (a host fact set in `tasks/main.yml`), and the key role adopts the
+existing key to that owner without touching its bytes. With the switch off nothing is set. The key
+role refuses an account the host does not yet have, so this role goes before the key role in the
+playbook, and the account exists when it reaches the key. The hash-source credential is a
 username and a password (HTTP Basic), held in two files the owner places in `/etc/branchleft/arachnid`:
 `username` and `password`, each owned by the account, mode `0400`, one line with no other content.
 The service reads them by the paths in its configuration (`arachnid.usernameFile` and

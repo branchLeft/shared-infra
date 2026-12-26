@@ -49,7 +49,7 @@
     - role: ../roles/deploy_tooling # noqa: role-name[path]
     - role: ../roles/node_exporter # noqa: role-name[path]
     - role: ../roles/safety_service # noqa: role-name[path]
-    # The unit requires the signing key, so micros1 makes it. Its owner and group, and the local
-    # answer's switch and image, are the owner's values in owner_vars/micros1.yml, not set here (R2).
+    # The unit requires the signing key, so micros1 makes it. Its owner and group are named by the
+    # safety_service role while the local answer's switch is on, not set here (R2).
     - role: ../roles/safety_channel_key # noqa: role-name[path]
     - role: ../roles/storage_gateway # noqa: role-name[path]
