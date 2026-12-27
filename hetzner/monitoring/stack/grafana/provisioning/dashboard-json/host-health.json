@@ -83,7 +83,7 @@
       "id": 2,
       "type": "stat",
       "title": "Alerts firing",
-      "description": "Alerts firing now, not counting the Watchdog heartbeat that fires by design.",
+      "description": "Alerts firing now, not counting the Watchdog or mail heartbeats that fire by design.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -123,7 +123,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count(ALERTS{alertstate=\"firing\", alertname!=\"Watchdog\"}) or vector(0)",
+          "expr": "count(ALERTS{alertstate=\"firing\", alertname!=\"Watchdog\", alertname!=\"MailHostHeartbeat\"}) or vector(0)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -167,7 +167,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "ALERTS{alertstate=\"firing\", alertname!=\"Watchdog\"}",
+          "expr": "ALERTS{alertstate=\"firing\", alertname!=\"Watchdog\", alertname!=\"MailHostHeartbeat\"}",
           "legendFormat": "",
           "instant": true,
           "range": false,
