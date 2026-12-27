@@ -8,8 +8,14 @@
 #   K3 secrets or access: sealed values, owner-supplied variables, signer and trust roots, keys, and roles
 #      or files that grant or widen what a person, program or agent can reach (firewall, jump host,
 #      break-glass, database grants, token minting, signer requirements)
-#   K4 a GitHub workflow, composite action or script: they run with the repository's secrets and define the
-#      required checks (the directory lines cover every file under them)
+#   K4 a secret-bearing GitHub workflow, composite action or script, one line per file. Secret-bearing
+#      means any of: it references a secret other than GITHUB_TOKEN or passes a secrets block; a job
+#      names an environment; a permissions block grants write (id-token included) or is write-all; it
+#      triggers on pull_request_target or workflow_run; it calls a workflow or action that is itself
+#      secret-bearing; or it runs the standards gates or another check that refuses a change to the
+#      owner's paths. A script is listed when such a file runs it. Every other workflow, action and
+#      script is ordinary CI and has no owner. test_codeowners.py holds a new secret-bearing file here
+#      (standards.yml and docs-lint.yml are owned by the shared lines at the end)
 #   K5 standards enforcement: checks, guards, hooks, gates and their configuration whose job is to refuse
 #      a change (including a release check that fails a pipeline)
 #   K6 prose the public or a customer reads, or that the owner must approve as their words
@@ -20,9 +26,28 @@
 
 **/CLAUDE.md                                                 @branchLeft/branchleft-admin
 /.claude/                                                    @branchLeft/branchleft-admin
-/.github/actions/                                            @branchLeft/branchleft-admin
-/.github/scripts/                                            @branchLeft/branchleft-admin
-/.github/workflows/                                          @branchLeft/branchleft-admin
+/.github/scripts/copy-secrets-requirements.txt               @branchLeft/branchleft-admin
+/.github/scripts/copy_secrets_to_environments.py             @branchLeft/branchleft-admin
+/.github/scripts/release_failure_page.py                     @branchLeft/branchleft-admin
+/.github/scripts/secret_alert_pager.py                       @branchLeft/branchleft-admin
+/.github/workflows/ansible-drift-check.yml                   @branchLeft/branchleft-admin
+/.github/workflows/ansible-step.yml                          @branchLeft/branchleft-admin
+/.github/workflows/ansible.yml                               @branchLeft/branchleft-admin
+/.github/workflows/broker-carry.yml                          @branchLeft/branchleft-admin
+/.github/workflows/ci.yml                                    @branchLeft/branchleft-admin
+/.github/workflows/copy-secrets-to-environments.yml          @branchLeft/branchleft-admin
+/.github/workflows/crowdsec-hub-pin-check.yml                @branchLeft/branchleft-admin
+/.github/workflows/hetzner-host-release.yml                  @branchLeft/branchleft-admin
+/.github/workflows/host-look.yml                             @branchLeft/branchleft-admin
+/.github/workflows/ovh-copy2-probe.yml                       @branchLeft/branchleft-admin
+/.github/workflows/publish-edge-caddy.yml                    @branchLeft/branchleft-admin
+/.github/workflows/publish-hetzner-host.yml                  @branchLeft/branchleft-admin
+/.github/workflows/pulumi-drift-check.yml                    @branchLeft/branchleft-admin
+/.github/workflows/release-failure-page.yml                  @branchLeft/branchleft-admin
+/.github/workflows/release.yml                               @branchLeft/branchleft-admin
+/.github/workflows/secret-alert-pager.yml                    @branchLeft/branchleft-admin
+/.github/workflows/tenants-preview.yml                       @branchLeft/branchleft-admin
+/.github/workflows/tenants-state-rewrap.yml                  @branchLeft/branchleft-admin
 /.image-scan-exemptions.json                                 @branchLeft/branchleft-admin
 /LICENSE                                                     @branchLeft/branchleft-admin
 /README.md                                                   @branchLeft/branchleft-admin
@@ -37,7 +62,6 @@
 /ansible/roles/backup_worker/templates/backup-worker.env.j2  @branchLeft/branchleft-admin
 /ansible/roles/breakglass_mint_host/                         @branchLeft/branchleft-admin
 /ansible/roles/ci_jump/                                      @branchLeft/branchleft-admin
-/ansible/roles/ci_step_login/molecule/                       @branchLeft/branchleft-admin
 /ansible/roles/ci_step_login/tasks/                          @branchLeft/branchleft-admin
 /ansible/roles/ci_step_login/templates/                      @branchLeft/branchleft-admin
 /ansible/roles/ci_step_login/vars/                           @branchLeft/branchleft-admin
@@ -56,6 +80,7 @@
 /ansible/roles/host_baseline/tasks/_docker.yml               @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/tasks/_ssh.yml                  @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/tasks/_ssh_retire.yml           @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/tasks/_updates_fail2ban.yml     @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/tasks/main.yml                  @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/templates/docker.list.j2        @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/templates/jail.local.j2         @branchLeft/branchleft-admin
@@ -77,10 +102,9 @@
 /scripts/pulumi_drift_verdict.py                             @branchLeft/branchleft-admin
 branchleft-verify-image*                                     @branchLeft/branchleft-admin
 
-# Released, with no owner: the Markdown in the owned directories (runbooks, READMEs and the workflows'
-# document), which is prose for engineers and merges on the reviewer App's approval. Non-Markdown files
-# under /mail/ are the owner's (kind K3).
-/.github/**/*.md
+# Released, with no owner: the Markdown in the owned directories (runbooks and READMEs), which is prose for
+# engineers and merges on the reviewer App's approval. Non-Markdown files under /mail/ are the owner's
+# (kind K3).
 /ansible/checks/**/*.md
 /ansible/roles/breakglass_mint_host/**/*.md
 /ansible/roles/ci_jump/**/*.md
@@ -96,7 +120,8 @@ branchleft-verify-image*                                     @branchLeft/branchl
 /mail/**/*.md
 
 # Released files inside owned directories: the release bookkeeping scripts, the unit tests of helper and
-# bookkeeping code, the molecule scenarios and tests of two roles, and the ordinary unit tests under /mail/.
+# bookkeeping code, the molecule scenarios and tests of the owned roles, and the ordinary unit tests under
+# /mail/. None of those role legs is itself the check that refuses a change.
 # Every other test under ansible/checks/ stays owned: a test that pins, baselines, or refuses a change is
 # a guard (kind K5). The lines are explicit so that a new test in the directory is owned until it is listed.
 /ansible/checks/daily_red_issue.py
@@ -106,10 +131,24 @@ branchleft-verify-image*                                     @branchLeft/branchl
 /ansible/checks/test_delivery_select.py
 /ansible/checks/test_release_record.py
 /ansible/checks/test_shard_results.py
+/ansible/roles/breakglass_mint_host/molecule/
+/ansible/roles/breakglass_mint_host/tests/
+/ansible/roles/ci_jump/molecule/
+/ansible/roles/ci_jump/tests/
+/ansible/roles/control_plane_db/molecule/
+/ansible/roles/control_plane_db/tests/
+/ansible/roles/db1_grants/molecule/
+/ansible/roles/db1_grants/tests/
 /ansible/roles/deploy_tooling/molecule/
 /ansible/roles/deploy_tooling/tests/
+/ansible/roles/edge_firewall/molecule/
+/ansible/roles/edge_firewall/tests/
+/ansible/roles/egress_nat/molecule/
+/ansible/roles/egress_nat/tests/
 /ansible/roles/pull_trigger/molecule/
 /ansible/roles/pull_trigger/tests/
+/ansible/roles/tunnel_account/molecule/
+/ansible/roles/tunnel_account/tests/
 /mail/mta-sts/test_mta_sts.py
 /mail/provision/test_configure_stalwart.py
 /mail/provision/test_dnsbl_alert_forwarding.py
