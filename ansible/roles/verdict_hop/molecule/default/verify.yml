@@ -1,0 +1,37 @@
+# Asserts what the role leaves on the machine: the hop group at its fixed gid, the hop volume,
+# and a setgid directory per slot inside the volume.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Read the hop group
+      ansible.builtin.getent:
+        database: group
+        key: branchleft-verdict-hop
+
+    - name: Assert the hop group has its fixed gid
+      ansible.builtin.assert:
+        that:
+          - getent_group['branchleft-verdict-hop'][1] == '31200'
+
+    - name: Read the hop volume's mountpoint
+      ansible.builtin.command:
+        argv: [docker, volume, inspect, verdict-hop, --format, '{{ "{{json .Mountpoint}}" }}']
+      register: verify_mount
+      changed_when: false
+
+    - name: Stat each slot directory
+      ansible.builtin.stat:
+        path: '{{ (verify_mount.stdout | from_json) }}/slot-{{ item }}'
+      loop: [30001, 30002]
+      register: verify_slots
+
+    - name: Assert each slot directory is setgid and owned by the hop group
+      ansible.builtin.assert:
+        that:
+          - item.stat.isdir
+          - item.stat.mode == '2770'
+          - item.stat.gr_name == 'branchleft-verdict-hop'
+      loop: '{{ verify_slots.results }}'
+      loop_control:
+        label: '{{ item.item }}'
