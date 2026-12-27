@@ -65,12 +65,15 @@ control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:9919ea27821ba41f
 # the apply makes the two provisioning credentials on the host when their files are absent. Absent or false keeps the API off.
 control_plane_provisioning_enabled: true
 #
+# The site image a new demo starts from, by digest: one the demo host already holds, which it does not
+# pull. Taking this line out stops the demo lifecycle worker.
+demo_lifecycle_image_digest: 'sha256:8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d'
+#
 # The demo lifecycle worker's broker address: the address the trial worker reaches the demo broker on,
 # through the broker_tunnel_client forward. It is the gateway of the trial broker network, the one
 # address the tunnel also listens on for containers. Only that network reaches it: the rule the
 # broker_tunnel_client role loads drops it from every other interface. Public text, not a secret.
 demo_lifecycle_broker_url: 'http://172.31.250.1:18090'
-demo_lifecycle_image_digest: 'sha256:8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d'
 #
 # The control-plane backup's nightly timer on ops1 (control_plane_backup role, README): on, so the 02:40 UTC run
 # dumps portal and zitadel, proves the copy in a throwaway restore, seals it and ships the ciphertext to
