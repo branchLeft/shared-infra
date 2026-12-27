@@ -134,7 +134,7 @@ def is_transient(error: BaseException) -> bool:
 def fetch_bytes_with_retry(
     url: str,
     *,
-    opener: Callable[[str, float], BinaryIO] = urllib.request.urlopen,
+    opener: Callable[..., BinaryIO] = urllib.request.urlopen,
     sleep: Callable[[float], None] = time.sleep,
     delays: tuple[float, ...] = RETRY_DELAYS,
 ) -> bytes:
@@ -145,7 +145,7 @@ def fetch_bytes_with_retry(
     attempt = 0
     while True:
         try:
-            with opener(url, FETCH_TIMEOUT_SECONDS) as response:  # noqa: S310 - fixed https host
+            with opener(url, timeout=FETCH_TIMEOUT_SECONDS) as response:  # noqa: S310 - fixed https host
                 return response.read()
         except (OSError, urllib.error.URLError) as error:
             if not is_transient(error) or attempt >= len(delays):

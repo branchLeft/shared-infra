@@ -111,14 +111,22 @@ def http_error(code: int) -> urllib.error.HTTPError:
 
 
 class ScriptedOpener:
-    """Replays a list: exceptions are raised, anything else is returned as a response body."""
+    """Replays a list: exceptions are raised, anything else is returned as a response body.
+
+    Like urllib.request.urlopen, the timeout is keyword-only here: a positional second
+    argument would be taken as the request body (urlopen's `data`), which is a POST.
+    """
 
     def __init__(self, script: list[object]) -> None:
         self.script = list(script)
         self.calls = 0
+        self.timeouts: list[float] = []
 
-    def __call__(self, url: str, timeout: float) -> io.BytesIO:
+    def __call__(self, url: str, *, timeout: float, data: bytes | None = None) -> io.BytesIO:
         self.calls += 1
+        self.timeouts.append(timeout)
+        if data is not None:
+            raise AssertionError("fetch must be a GET: no request body")
         item = self.script.pop(0)
         if isinstance(item, BaseException):
             raise item
@@ -163,6 +171,12 @@ class FetchRetryTest(unittest.TestCase):
         self.assertEqual(error.code, 503)
         self.assertEqual(opener.calls, len(RETRY_DELAYS) + 1)
         self.assertEqual(sleeps, list(RETRY_DELAYS))
+
+    def test_fetch_passes_timeout_as_keyword_not_request_body(self) -> None:
+        data, error, opener, _sleeps = self.run_fetch([b"ok"])
+        self.assertEqual(data, b"ok")
+        self.assertIsNone(error)
+        self.assertEqual(opener.timeouts, [60])
 
     def test_404_fails_at_once_without_retry(self) -> None:
         data, error, opener, sleeps = self.run_fetch([http_error(404), b"never read"])
