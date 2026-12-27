@@ -1809,9 +1809,12 @@ class FrontDoorInputTests(unittest.TestCase):
         self.assertFalse(held())
 
     def test_the_front_door_stays_held_while_its_switch_is_off_even_with_both_inputs(self) -> None:
-        # 1857: with the switch off, both inputs present is not enough to start the front door on ops1.
+        # With the switch off, both inputs present is not enough to start the front door.
         self.assertTrue(self._held(switch_on=False))
         self.assertTrue(self._held(credential={"exists": True, "gid": 1000, "mode": "0640"}, switch_on=False))
+
+    def test_the_front_door_switch_defaults_to_off(self) -> None:
+        self.assertIs(_vars()["control_plane_frontdoor_switch_on"], False)
 
     def test_an_unsafe_credential_does_not_hold_the_front_door_alone(self) -> None:
         # It is refused, which stops the apply before it writes; it is not a missing input.

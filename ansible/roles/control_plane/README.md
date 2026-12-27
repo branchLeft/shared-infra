@@ -501,10 +501,10 @@ secret files and nothing else: the identity outputs file and the prospect login'
   delivery, which also sets the file to `root:1000 0640` so the container's user reads it through the group
   (that role's README, "The front door's credential"). `pg_hba.conf` admits the login to the `portal` database
   only. This role makes neither.
-- **Held by its switch (1857).** `control_plane_frontdoor_switch_on` is `false` by default. While it is off the front
+- **Held by its switch.** `control_plane_frontdoor_switch_on` is `false` by default. While it is off the front
   door is held whatever its inputs say: the role writes `FRONTDOOR_SCALE=0`, runs no container, and prints
-  `control_plane[frontdoor-held]` naming the switch. Turning it on is the owner's step, and it is the only way the
-  front door starts; the input checks below then apply.
+  `control_plane[frontdoor-held]` saying the switch is off. It stays held after the failed start, and comes back by
+  a reviewed change once the cause is fixed; the input checks below then apply.
 - **Held alone while an input is missing.** The front door cannot start without its credential and the identity
   outputs file, and a service that cannot start fails the whole stack's start. So while the credential file is
   absent, or the outputs file is absent or names no prospect application and organisation (the owner's identity
