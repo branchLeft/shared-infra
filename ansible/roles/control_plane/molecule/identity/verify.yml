@@ -794,6 +794,17 @@
         mode: '0640'
       diff: false
 
+    # The switch now ships listed, so the listed case also wrote the example address into the worker's
+    # trial mail list. The dry run would otherwise find that list changed, so it goes back to empty too.
+    - name: Empty the worker's trial mail list the listed case wrote
+      ansible.builtin.copy:
+        content: ''
+        dest: /etc/branchleft/demo-lifecycle/arrival-accounts
+        owner: demo-lifecycle
+        group: root
+        mode: '0400'
+      diff: false
+
     - name: Assert the listed apply ran once, passed the setting and the address, and mounted the list read-only
       ansible.builtin.assert:
         that:

@@ -583,8 +583,8 @@ its host side in place; it does not build or pull its image.
   mounts the database address copy, the signing key, the estate file, the mail login copy and the
   trial mail list (read only), and the sink and its own state directory (writable). It is started with `--pull never`
   and `--no-healthcheck` (the image's baked health check probes a port this process does not serve).
-- **The trial mail switch** (`control_plane_lifecycle_arrival_accounts` in `vars/main.yml`, off by
-  default). `''` means nobody; `listed` means the one address the owner seals, and only that. `everyone`
+- **The trial mail switch** (`control_plane_lifecycle_arrival_accounts` in `vars/main.yml`, set to
+  `listed` for release 7b). `''` means nobody; `listed` means the one address the owner seals, and only that. `everyone`
   is refused by name, before anything is written: opening trials to the public is the owner's decision.
   With `listed`, the environment file names the program's three settings, and the list file
   (`/etc/branchleft/demo-lifecycle/arrival-accounts`, `demo-lifecycle:root 0400`, always present) holds the

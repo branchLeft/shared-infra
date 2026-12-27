@@ -602,11 +602,11 @@ control_plane_lifecycle_env_text: |
 control_plane_lifecycle_service_name: branchleft-demo-lifecycle.service
 control_plane_lifecycle_timer_name: branchleft-demo-lifecycle.timer
 
-# ----- The trial mail switch (off by default) -----
+# ----- The trial mail switch (listed for release 7b) -----
 # Whose trial mail may go to a real prospect address. Constants, not inputs: a change is a reviewed
 # commit. Allowed: '' (nobody) or 'listed' (the one address on the list below). 'everyone' is refused
 # by name in tasks/main.yml: opening trials to the public is the owner's decision.
-control_plane_lifecycle_arrival_accounts: ''
+control_plane_lifecycle_arrival_accounts: 'listed'
 # The page the trial mail points at: the portal's own address, until the portal has a page for the
 # trial; the value then changes here. It must pass the program's rule (trialPageUrlOf in the platform's
 # portal/apps/src/lifecycle/config.ts): https, no user name or password, no query, no fragment.
