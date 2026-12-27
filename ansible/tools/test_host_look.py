@@ -2337,6 +2337,9 @@ class WorkflowTests(unittest.TestCase):
             self.assertRegex(uses, r"@[0-9a-f]{40}\Z")
 
 
+GATEWAY = dict(look.BROKER_LISTEN_ADDRESSES)["gateway"]
+
+
 class TrialBrokerListenTests(unittest.TestCase):
     """The trial-broker-listen check: yes or no for the broker port on each expected address, and
     never an address. A wildcard listener on the port accepts on every address, so it counts."""
@@ -2350,7 +2353,8 @@ class TrialBrokerListenTests(unittest.TestCase):
 
     def fields(self, lines: str, code: int = 0) -> dict[str, str]:
         runner = self.runner(lines, code)
-        return dict(allowed_lines("trial-broker-listen", look.run_check("trial-broker-listen", runner)))
+        checked = look.run_check("trial-broker-listen", runner)
+        return dict(allowed_lines("trial-broker-listen", checked))
 
     def test_the_one_command_is_the_listing_and_the_table_is_valid(self) -> None:
         self.assertEqual(
@@ -2360,10 +2364,7 @@ class TrialBrokerListenTests(unittest.TestCase):
         look.validate_table()
 
     def test_both_expected_addresses_listening_on_the_port_are_yes(self) -> None:
-        lines = (
-            "LISTEN 0 128 172.31.250.1:18090 0.0.0.0:*\n"
-            "LISTEN 0 128 127.0.0.1:18090 0.0.0.0:*\n"
-        )
+        lines = f"LISTEN 0 128 {GATEWAY}:18090 0.0.0.0:*\nLISTEN 0 128 127.0.0.1:18090 0.0.0.0:*\n"
         got = self.fields(lines)
         self.assertEqual(got["broker_listen_gateway"], "yes")
         self.assertEqual(got["broker_listen_loopback"], "yes")
@@ -2376,9 +2377,9 @@ class TrialBrokerListenTests(unittest.TestCase):
 
     def test_another_port_or_another_address_is_not_the_listener(self) -> None:
         lines = (
-            "LISTEN 0 128 172.31.250.1:18091 0.0.0.0:*\n"
+            f"LISTEN 0 128 {GATEWAY}:18091 0.0.0.0:*\n"
             "LISTEN 0 128 127.0.0.2:18090 0.0.0.0:*\n"
-            "LISTEN 0 128 172.31.250.10:18090 0.0.0.0:*\n"
+            f"LISTEN 0 128 {GATEWAY}0:18090 0.0.0.0:*\n"
             "LISTEN 0 128 [::1]:18090 [::]:*\n"
         )
         got = self.fields(lines)
@@ -2397,12 +2398,9 @@ class TrialBrokerListenTests(unittest.TestCase):
         self.assertEqual(got, {"broker_listen_exit": "1"})
 
     def test_nothing_printed_names_an_address_or_a_port(self) -> None:
-        lines = (
-            "LISTEN 0 128 172.31.250.1:18090 0.0.0.0:*\n"
-            "LISTEN 0 128 127.0.0.1:18090 0.0.0.0:*\n"
-        )
+        lines = f"LISTEN 0 128 {GATEWAY}:18090 0.0.0.0:*\nLISTEN 0 128 127.0.0.1:18090 0.0.0.0:*\n"
         text = look.run_check("trial-broker-listen", self.runner(lines))
-        for needle in ("172.31", "127.0", "18090", "250.1"):
+        for needle in ("172.31", "127.0", "18090", GATEWAY):
             self.assertNotIn(needle, text)
 
 
