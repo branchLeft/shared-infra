@@ -1468,6 +1468,17 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            copy it could not remove. Open adapters/scanning-storage/src/policy.md',
     '            in branchLeft/ghost-platform first, then act on the tenant named in',
     '            this page. Act now: the copy stays served until it is removed.',
+    '      - alert: ScannerHeldStuck',
+    '        expr: sum by (instance, tenant) (scanning_storage_held_stuck) > 0',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "{{ $labels.tenant }} has an upload held unserved whose retries have stopped."',
+    '          description: >-',
+    '            A held upload stopped retrying after repeated failed writes, so it',
+    '            stays unserved until an operator acts. Nothing retries it on its',
+    '            own. Look for the stuck log line from the picture check on the',
+    '            host named in the instance label.',
     '',
     // The storage gateway host's own probe, written as a node_exporter textfile
     // (ansible/roles/storage_gateway). Every rule is scoped to expected_up="true" on the
