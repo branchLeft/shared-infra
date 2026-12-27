@@ -521,7 +521,8 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(module_of(task), "file")
         args = args_of(task)
         self.assertEqual(args["state"], "directory")
-        # Root's directory, readable by the account's group only: the account enters it to read the key.
+        # Root's directory, readable by the account's group only: the account enters it to read
+        # the key.
         self.assertEqual(args["owner"], "root")
         self.assertEqual(args["group"], "{{ ring_controller_host_account }}")
         self.assertEqual(
