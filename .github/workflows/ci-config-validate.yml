@@ -98,11 +98,19 @@ jobs:
       # An unformatted file fails too: `caddy fmt` would rewrite it, and a
       # rendered file its own formatter disagrees with makes every later diff
       # ambiguous about whether the config or the layout moved.
+      # Caddy parses the tenant media snippet only when a site imports it, and
+      # the rendered file imports its sites through a glob that is empty in CI.
+      # This copy adds one site that imports the snippet, so a broken directive
+      # inside it fails the check (hetzner/edge-t/media_snippet_probe.py).
+      - name: Write a probe that imports the tenant media snippet
+        if: steps.skip.outputs.run != 'false'
+        run: python3 hetzner/edge-t/media_snippet_probe.py hetzner/edge-t/stack/caddy/Caddyfile hetzner/edge-t/media-probe.Caddyfile
+
       - name: Load every rendered configuration through Caddy
         if: steps.skip.outputs.run != 'false'
         run: |
           status=0
-          for config in hetzner/edge/stack/caddy/Caddyfile hetzner/edge-t/stack/caddy/Caddyfile hetzner/edge/validation/Caddyfile.*; do
+          for config in hetzner/edge/stack/caddy/Caddyfile hetzner/edge-t/stack/caddy/Caddyfile hetzner/edge-t/media-probe.Caddyfile hetzner/edge/validation/Caddyfile.*; do
             output=$(docker run --rm \
               --env CROWDSEC_BOUNCER_KEY=validation-only \
               --env ACME_EMAIL=validation@example.invalid \
