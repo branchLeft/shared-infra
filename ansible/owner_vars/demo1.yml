@@ -9,3 +9,9 @@ host_tls_identity_peer_cert: ''
 # Public data. It is the delivery look ops1-broker-tunnel-ssh-public, followed by the comment
 # ops1-broker-tunnel. Empty installs no account.
 demo1_build_tunnel_ops1_public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHTbRSiHnq59o6/ngMw/WNZ/S0Bc71IMdtPtdcADHD1C'
+#
+# The mail spool's path account on demo1 (spool_path_account): the public half of ops1's spool key, and
+# the address ops1 dials from. Public data, never a key. Both are empty until the owner sets them (the
+# public half is in the release log, from the ops1 look); the role refuses one set without the other.
+spool_path_account_public_key: ''
+spool_path_account_from_address: ''

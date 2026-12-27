@@ -1399,15 +1399,27 @@ class Sabotage(unittest.TestCase):
         self.assertEqual(check(self.root), [])
         self.assertEqual(
             OWNER_VARS_KEYS["demo1"],
-            frozenset((HOST_TLS_KEY, "demo1_build_tunnel_ops1_public_key")),
+            frozenset(
+                (
+                    HOST_TLS_KEY,
+                    "demo1_build_tunnel_ops1_public_key",
+                    "spool_path_account_public_key",
+                    "spool_path_account_from_address",
+                )
+            ),
         )
 
     def test_r10_demo1_owner_vars_lacks_the_peer_certificate(self) -> None:
         self._edit("owner_vars/demo1.yml", "host_tls_identity_peer_cert: ''\n", "")
         self._assert_one(
             "R10 owner_vars/demo1.yml: must hold exactly "
-            "['demo1_build_tunnel_ops1_public_key', 'host_tls_identity_peer_cert']"
+            "['demo1_build_tunnel_ops1_public_key', 'host_tls_identity_peer_cert', "
+            "'spool_path_account_from_address', 'spool_path_account_public_key']"
         )
+
+    def test_r10_demo1_owner_vars_lacks_the_spool_account_key(self) -> None:
+        self._edit("owner_vars/demo1.yml", "spool_path_account_public_key: ''\n", "")
+        self._assert_one("R10 owner_vars/demo1.yml: must hold exactly")
 
     def test_r10_demo1_owner_vars_peer_certificate_is_not_text(self) -> None:
         self._edit(
