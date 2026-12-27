@@ -151,5 +151,5 @@
     - role: ../roles/health_collector_host # noqa: role-name[path]
     - role: ../roles/tunnel_keys # noqa: role-name[path]
     - role: ../roles/database_login_values # noqa: role-name[path]
-    - role: ../roles/tenants_paths # noqa: role-name[path]
     - role: ../roles/broker_tunnel_client # noqa: role-name[path]
+    - role: ../roles/tenants_paths # noqa: role-name[path]

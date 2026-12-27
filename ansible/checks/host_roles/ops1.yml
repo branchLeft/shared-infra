@@ -29,5 +29,5 @@
 - health_collector_host
 - tunnel_keys
 - database_login_values
-- tenants_paths
 - broker_tunnel_client
+- tenants_paths

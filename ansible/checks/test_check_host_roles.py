@@ -100,7 +100,8 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 # the backup worker, the restore drill's environment and the controller's role, whose files it
 # reads),
 # health_collector_host (inert until its host list is written), then
-# broker_tunnel_client last of all (inert until demo1's values are set), and demo1's broker_deploy
+# broker_tunnel_client (inert until demo1's values are set; on ops1 it sits right after
+# database_login_values, and tenants_paths comes last, after tunnel_keys), and demo1's broker_deploy
 # (first: demo1_build reads what it leaves behind), two build roles and
 # spool_path_account. ops1 and db1 also apply
 # deploy_tooling (class internal) straight after deploy_verifier, before the deploy wrapper roles.
@@ -160,8 +161,8 @@ APPLIED_ON_MAIN = {
         "health_collector_host",
         "tunnel_keys",
         "database_login_values",
-        "tenants_paths",
         "broker_tunnel_client",
+        "tenants_paths",
     ],
     "app1": [
         "host_inputs",
@@ -663,11 +664,11 @@ class HostRoleLists(unittest.TestCase):
                 "health_collector_host",
                 "tunnel_keys",
                 "database_login_values",
-                "tenants_paths",
                 "broker_tunnel_client",
+                "tenants_paths",
             ],
         )
-        self.assertEqual(names[-1], "broker_tunnel_client")
+        self.assertEqual(names[-1], "tenants_paths")
         # The paths role refuses a row that is on and has no key file, so the roles that make the
         # keys come first: on a new host the other order would stop the run.
         for maker in ("tunnel_keys", "provisioning_controller_host"):
