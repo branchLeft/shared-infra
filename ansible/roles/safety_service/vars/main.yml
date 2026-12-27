@@ -27,6 +27,15 @@ safety_service_lookups_file: /var/lib/branchleft/safety-service/lookups.jsonl
 safety_service_lookups_max_bytes: 10485760
 safety_service_lookups_max_files: 3
 
+# The hash-source gauge: one textfile, in a directory of its own that node_exporter reads (it is in
+# the node_exporter unit's --collector.textfile.directory list). The service writes it; the mount
+# is that directory alone, so the container can write this one file and no other.
+safety_service_gauge_dir: /var/lib/branchleft/safety-exporter
+safety_service_gauge_file: /var/lib/branchleft/safety-exporter/safety_hash_source.prom
+# The marker says the gauge is expected: the role writes it beside the gauge only while the switch
+# and the service are both on. The alert needs it, so a leftover gauge with no marker stays silent.
+safety_service_expected_file: /var/lib/branchleft/safety-exporter/safety_hash_source_expected.prom
+
 # Paths the role names and never writes. The directory is made, and its key written, by the
 # safety_channel_key role, which refuses any file in it that is not the key: so the hash-source
 # credential cannot live there. Held equal to that role's constants by
@@ -54,8 +63,6 @@ safety_service_answer_dir: /run/safety-answer
 safety_service_answer_socket: /run/safety-answer/answer.sock
 safety_service_answer_mount_unit: 'run-safety\x2danswer.mount'
 safety_service_answer_mount_dest: '/etc/systemd/system/run-safety\x2danswer.mount'
-safety_service_gauge_dir: /var/lib/branchleft/safety-exporter
-safety_service_gauge_file: /var/lib/branchleft/safety-exporter/safety_hash_source.prom
 # The local unit: the same service, plus the answer folder, the gauge folder and the limits of its
 # own (its memory, its processes, its log). Installed in place of the unit above only while the switch
 # is on, so the unit the service has on ops1 is unchanged.

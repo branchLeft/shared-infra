@@ -1,0 +1,16 @@
+---
+argument_specs:
+  main:
+    short_description: Copy the mail collector's Sweego readings to a node_exporter textfile, off by default
+    description: >-
+      Installs a typed reader, a service and a five-minute timer. With mail_collector_metrics_enabled
+      false the timer is held stopped and disabled and no textfile is written. With it true, the reader
+      copies only the four Sweego names from the collector's loopback /metrics, or writes a failed
+      gauge. No value is a secret.
+    author: branchLeft
+    options:
+      mail_collector_metrics_enabled:
+        type: bool
+        required: false
+        default: false
+        description: Turns the five-minute reader on. Off until the owner's switch says on.
