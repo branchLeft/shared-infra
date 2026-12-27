@@ -78,11 +78,37 @@
   register: demo1_edge_loaded_stat
   check_mode: false
 
-- name: Note whether the edge must restart, because what it loaded is not the live Caddyfile
+# The image pin the unit reads at start, and the copy of it the edge last started with. A new digest in
+# the pin changes neither the unit text nor the Caddyfile, so without this comparison the old image keeps running.
+- name: Look for the image pin the edge runs now, by its checksum
+  ansible.builtin.stat:
+    path: '{{ demo1_edge_pin_file }}'
+    follow: false
+    get_checksum: true
+    checksum_algorithm: sha256
+    get_mime: false
+    get_attributes: false
+  register: demo1_edge_pin_stat
+  check_mode: false
+
+- name: Look for the copy of the image pin the edge last started with, by its checksum
+  ansible.builtin.stat:
+    path: '{{ demo1_edge_loaded_pin }}'
+    follow: false
+    get_checksum: true
+    checksum_algorithm: sha256
+    get_mime: false
+    get_attributes: false
+  register: demo1_edge_loaded_pin_stat
+  check_mode: false
+
+- name: Note whether the edge must restart, because what it loaded or runs is not what is now placed
   ansible.builtin.set_fact:
     demo1_edge_needs_restart: >-
       {{ not (demo1_edge_loaded_stat.stat.exists | default(false))
-         or (demo1_edge_loaded_stat.stat.checksum | default('')) != (demo1_edge_live_stat.stat.checksum | default('')) }}
+         or (demo1_edge_loaded_stat.stat.checksum | default('')) != (demo1_edge_live_stat.stat.checksum | default(''))
+         or not (demo1_edge_loaded_pin_stat.stat.exists | default(false))
+         or (demo1_edge_loaded_pin_stat.stat.checksum | default('')) != (demo1_edge_pin_stat.stat.checksum | default('')) }}
 
 - name: Say that the edge is NOT started while no live Caddyfile is placed
   ansible.builtin.debug:
@@ -111,6 +137,18 @@
   ansible.builtin.copy:
     src: '{{ demo1_edge_live_caddyfile }}'
     dest: '{{ demo1_edge_loaded_caddyfile }}'
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0644'
+  when:
+    - demo1_edge_open | bool or demo1_edge_private | bool
+    - demo1_edge_live_stat.stat.isreg | default(false)
+
+- name: Record the image pin the edge now runs
+  ansible.builtin.copy:
+    src: '{{ demo1_edge_pin_file }}'
+    dest: '{{ demo1_edge_loaded_pin }}'
     remote_src: true
     owner: root
     group: root

@@ -1597,7 +1597,10 @@ Two additions, neither of which starts or opens anything.
 **Carried programs (pins in one place).** The release programs are read from ghost-platform main at one commit,
 `bf805632` (`git show bf805632:demo-host/provision/<name>`), each held to its sha256 in `defaults/main.yml`
 (`demo1_build_release_files`). `demo1_build_source_sha` names `bf805632`. The vendored copies under `files/` are main's
-copies at that commit; this change does not alter any of them, and the front-door tests pin their hashes.
+copies at that commit, except two named exceptions that this branch changes until ghost-platform main has the same change:
+`demo_go_live.py` (the live Caddyfile is written mode 0644, and the renderer's `redir` line is accepted) and
+`render_demo_edge.py` (`write_generated_file` takes a mode argument). Their pins are this branch's copies. The front-door
+tests pin their hashes.
 
 **Image name (the Caddy image the front door is judged by).** `demo1_build_caddy_image` names the image
 `branchleft/demo-edge@sha256:…`, the full reference the role looks up. An image loaded on the host before this change

@@ -205,6 +205,22 @@ class RestartTests(unittest.TestCase):
     def test_the_loaded_copy_lives_in_the_state_directory(self) -> None:
         constants = load(ROLE / "vars" / "main.yml")
         self.assertEqual(constants["demo1_edge_loaded_caddyfile"], "{{ demo1_edge_state_dir }}/loaded.Caddyfile")
+        self.assertEqual(constants["demo1_edge_loaded_pin"], "{{ demo1_edge_state_dir }}/loaded.image.env")
+
+    def test_a_new_digest_in_the_pin_restarts_the_edge(self) -> None:
+        # Sabotage check: removing the pin comparison from the restart rule turns this red.
+        text = text_of("_install.yml")
+        self.assertIn("demo1_edge_pin_stat.stat.checksum", text)
+        self.assertIn("demo1_edge_loaded_pin_stat.stat.checksum", text)
+        rule = next(t for t in self.install if t.get("name", "").startswith("Note whether the edge must restart"))
+        self.assertIn("demo1_edge_loaded_pin_stat", rule["ansible.builtin.set_fact"]["demo1_edge_needs_restart"])
+
+    def test_the_pin_the_edge_runs_is_recorded_after_it_starts(self) -> None:
+        enable = next(i for i, t in enumerate(self.install) if "ansible.builtin.systemd_service" in t)
+        copies = [i for i, t in enumerate(self.install) if "ansible.builtin.copy" in t and t["ansible.builtin.copy"].get("dest") == "{{ demo1_edge_loaded_pin }}"]
+        self.assertEqual(len(copies), 1)
+        self.assertGreater(copies[0], enable)
+        self.assertEqual(self.install[copies[0]]["ansible.builtin.copy"]["src"], "{{ demo1_edge_pin_file }}")
 
 
 if __name__ == "__main__":

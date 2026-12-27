@@ -16,7 +16,11 @@ demo1_build_trial_form_url: 'https://start.publicpress.co.uk/'
 
 # PINS (the front door). Every program below is read from ghost-platform main, at one commit,
 # bf805632, with git from that commit (git show bf805632:demo-host/provision/<name>). The release directory is
-# named for that commit (demo1_build_source_sha). The copies are main's; each is held to its sha256 here.
+# named for that commit (demo1_build_source_sha). The copies are main's; each is held to its sha256 here,
+# except two named exceptions, which differ from bf805632 and are pinned to this branch's own copy until
+# ghost-platform main has the same change and they are re-pinned to a ghost-platform commit:
+#   demo_go_live.py: the live Caddyfile is written mode 0644 (LIVE_CADDYFILE_MODE), and the renderer's `redir` line is accepted.
+#   render_demo_edge.py: write_generated_file takes a mode argument, so the live Caddyfile is 0644.
 # Every program the role carries, one path and one sha256 each, relative to the
 # repository root. This is the import closure of the programs the role runs
 # (render_*, the wrapper's constants) plus the two programs systemd runs and the
@@ -26,7 +30,7 @@ demo1_build_release_files:
   - path: demo-host/provision/branchleft_slot.py
     sha256: 54ac06b4cbddc936c7113402d826ba708a7c92b52493aff5062d69be6f2ddf22
   - path: demo-host/provision/demo_go_live.py
-    sha256: ce45af5e549cdde546e288a5ade34c562d3c704e2a86ac59a857420471dbd797
+    sha256: 3ef39eb41b3692455f09458879383bd2ca3f3d121dbd6dac4e13ac3344da0d48
   - path: demo-host/provision/demo_sidecar.py
     sha256: 997e2583c0cce416f31a0bd33458ad8075fc747c40e2162dd063cc3f5b526db3
   - path: demo-host/provision/demo_uid_claims.py

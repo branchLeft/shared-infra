@@ -179,7 +179,7 @@ _NO_ROUTE = re.compile(
 # door). A directive named elsewhere is refused by name.
 RENDERED_DIRECTIVES = frozenset({
     "abort", "admin", "copy_headers", "dns", "forward_auth", "handle", "handle_errors",
-    "header", "import", "max_size", "method", "path", "path_regexp", "request_body",
+    "header", "import", "max_size", "method", "path", "path_regexp", "redir", "request_body",
     "request_header", "respond", "reverse_proxy", "route", "tls", "uri",
 })
 ENV_PLACEHOLDER = "{$"
