@@ -528,7 +528,9 @@
         that:
           - lines | select('match', '^[^\s#}({]') | list == ['*.site-fixture.invalid {']
           # The one https:// allowed is the start redirect to the trial form, and only that line.
-          - lines | select('match', '^\s*redir ') | map('trim') | list == ['redir https://start.publicpress.co.uk/ 302']
+          # One per occupied slot: the scenario occupies two.
+          - lines | select('match', '^\s*redir ') | map('trim') | list
+            == ['redir https://start.publicpress.co.uk/ 302', 'redir https://start.publicpress.co.uk/ 302']
           - text | regex_replace('redir https://start[.]publicpress[.]co[.]uk/ 302', '') is not search('https://')
           - lines | select('search', 'site-fixture[.]invalid') | map('trim') | list
             == ['*.site-fixture.invalid {', '@slot0 host demo-0.site-fixture.invalid', '@slot1 host demo-1.site-fixture.invalid']
