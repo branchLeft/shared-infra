@@ -153,7 +153,8 @@
   ansible.builtin.copy:
     # The arrival text renders to nothing while the switch is off, and Ansible then gives None, not '': the
     # default keeps the file byte for byte what it was before the switch existed.
-    content: '{{ control_plane_lifecycle_env_text }}{{ control_plane_lifecycle_arrival_env_text | default("", true) }}{{ control_plane_lifecycle_bindings_env_text | default("", true) }}'
+    content: '{{ control_plane_lifecycle_env_text }}{{ control_plane_lifecycle_arrival_env_text
+      | default("", true) }}{{ control_plane_lifecycle_bindings_env_text | default("", true) }}'
     dest: '{{ control_plane_lifecycle_env_file }}'
     owner: root
     group: root
