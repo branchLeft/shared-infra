@@ -17,14 +17,14 @@
     - name: Read the hop volume's mountpoint
       ansible.builtin.command:
         argv: [docker, volume, inspect, verdict-hop, --format, '{{ "{{json .Mountpoint}}" }}']
-      register: verify_mount
+      register: verdict_hop_verify_mount
       changed_when: false
 
     - name: Stat each slot directory
       ansible.builtin.stat:
-        path: '{{ (verify_mount.stdout | from_json) }}/slot-{{ item }}'
+        path: '{{ (verdict_hop_verify_mount.stdout | from_json) }}/slot-{{ item }}'
       loop: [30001, 30002]
-      register: verify_slots
+      register: verdict_hop_verify_slots
 
     - name: Assert each slot directory is setgid and owned by the hop group
       ansible.builtin.assert:
@@ -32,6 +32,6 @@
           - item.stat.isdir
           - item.stat.mode == '2770'
           - item.stat.gr_name == 'branchleft-verdict-hop'
-      loop: '{{ verify_slots.results }}'
+      loop: '{{ verdict_hop_verify_slots.results }}'
       loop_control:
         label: '{{ item.item }}'
