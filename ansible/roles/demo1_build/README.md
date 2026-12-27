@@ -318,7 +318,7 @@ no secret: the one file that holds a secret is named by a path input and never r
 - `demo1_build_caddy_image`: the Caddy image that judges the candidate, by default the
   demo edge's published image at its digest. Pinned by its digest: `<name>@sha256:` and 64
   hex digits, with no tag and no image ID (the role refuses anything else). The default's
-  name, `demo-edge`, is only the host's own label: the owner tags the carried image with it,
+  name, `branchleft/demo-edge`, is the name the role looks up: the owner tags the carried image with it,
   and the role names no registry, because demo1 reaches none (a test holds the tasks,
   defaults and vars of every role demo1 applies free of `ghcr.io`). The digest is the
   published image's. It is the demo edge's image (Caddy with the
@@ -540,7 +540,7 @@ there is one home for them. The owner steps are:
    workstation may be arm64; demo1 is amd64).
 2. Read the digest of what arrived and compare it with the digest in
    `demo1_build_caddy_image`. They must be equal, or the carry stops.
-3. Tag the image with the name part of the pin (`demo-edge`), whatever registry name it was
+3. Tag the image with the name part of the pin (`branchleft/demo-edge`), whatever registry name it was
    pulled under.
 4. `docker save` the tag, with no platform flag, into `docker load` on demo1.
 5. On demo1, `docker image inspect <name>@sha256:<digest>` must list one image whose

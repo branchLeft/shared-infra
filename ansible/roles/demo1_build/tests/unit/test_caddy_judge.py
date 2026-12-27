@@ -472,6 +472,8 @@ def render_front_door_good() -> str:
             "0,1",
             "--policy",
             str(FRONT_DOOR_POLICY),
+            "--trial-form",
+            TRIAL_FORM,
             "--dns-directive",
             DNS,
         ],
