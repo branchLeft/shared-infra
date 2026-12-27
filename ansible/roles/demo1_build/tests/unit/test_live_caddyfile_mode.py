@@ -1,9 +1,9 @@
 """The live Caddyfile that go-live places must be readable by the edge's Caddy (uid 65532).
 
-go-live writes it through write_generated_file, which renames a mkstemp file into place: that file is
-mode 0600, root-owned. The edge runs Caddy as uid 65532 with a bind mount of this file, so a 0600 live
-file means permission denied and the edge never serves. These tests run the real go_live writer, so a
-change that drops the explicit mode is red here before any host is touched.
+go-live writes it through write_generated_file, which renames a mkstemp file into place: that file
+is mode 0600, root-owned. The edge runs Caddy as uid 65532 with a bind mount of this file, so a 0600
+live file means permission denied and the edge never serves. These tests run the real go_live
+writer, so a change that drops the explicit mode is red here before any host is touched.
 """
 
 from __future__ import annotations

@@ -17,6 +17,8 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from types import ModuleType
+from typing import ClassVar
 
 import jinja2
 import yaml
@@ -240,8 +242,11 @@ class FrontDoorThroughGoLive(unittest.TestCase):
     """The renderer's own front door, through the vendored go-live, for no slot, one slot and two.
 
     The renderer writes `redir https://start.publicpress.co.uk/ 302` for /start; go-live must read
-    that line, or the own-trial switch refuses every candidate. A slot the switch does not name stays refused.
+    that line, or the own-trial switch refuses every candidate. A slot the switch does not name is
+    refused.
     """
+
+    go_live: ClassVar[ModuleType]
 
     @classmethod
     def setUpClass(cls) -> None:

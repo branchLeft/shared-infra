@@ -57,6 +57,32 @@
         group: root
         mode: '0755'
 
+    # The edge unit Requires=docker.service. The container has no docker daemon, so a stand-in unit that
+    # does nothing and stays active stands where the host's docker unit is. Production has the real one.
+    - name: Place a stand-in docker.service unit that stays active
+      ansible.builtin.copy:
+        content: |
+          [Unit]
+          Description=Stand-in docker.service for the role harness
+
+          [Service]
+          Type=oneshot
+          RemainAfterExit=yes
+          ExecStart=/bin/true
+        dest: /etc/systemd/system/docker.service
+        owner: root
+        group: root
+        mode: '0644'
+
+    - name: Reload systemd so the stand-in docker.service is known
+      ansible.builtin.systemd_service:
+        daemon_reload: true
+
+    - name: Start the stand-in docker.service
+      ansible.builtin.systemd_service:
+        name: docker.service
+        state: started
+
     - name: Make the image group the token is readable by
       ansible.builtin.group:
         name: edgeimg
