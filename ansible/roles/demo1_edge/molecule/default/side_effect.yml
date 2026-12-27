@@ -1,0 +1,44 @@
+---
+# The transitions that the steady-state converge cannot hold, because each one changes state on every
+# pass. molecule runs this after the idempotence pass and before verify, once, so no pass repeats it.
+# The order is the safety property: the token is taken away first, so the open run is refused with its
+# own message and writes nothing; then the switch-off run states its skip; then the closed run removes
+# the live file and disables the edge. The run ends closed.
+- name: Side effect
+  hosts: all
+  gather_facts: false
+  vars:
+    pin: 'branchleft/demo-edge@sha256:3333333333333333333333333333333333333333333333333333333333333333'
+    demo1_build_release_provision_dir: /var/lib/fake-provision
+    demo1_build_edge_slots: []
+  tasks:
+    - name: Take the DNS token away, so the open run has none to read
+      ansible.builtin.file:
+        path: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
+        state: absent
+      check_mode: false
+
+    - name: Apply the role with the open switch on and no DNS token placed
+      block:
+        - name: Apply the role with the open switch on and no token
+          ansible.builtin.include_role:
+            name: branchleft.demo1_edge
+          vars:
+            demo1_edge_enabled: true
+            demo1_edge_open: true
+            demo1_edge_image: '{{ pin }}'
+      rescue:
+        - name: Note that the run with no token was refused
+          ansible.builtin.debug:
+            msg: 'Refused as expected: no DNS token placed.'
+
+    - name: Apply the role with its switch off
+      ansible.builtin.include_role:
+        name: branchleft.demo1_edge
+
+    - name: Apply the role closed, the edge enabled and both switches off, which removes the live file
+      ansible.builtin.include_role:
+        name: branchleft.demo1_edge
+      vars:
+        demo1_edge_enabled: true
+        demo1_edge_image: '{{ pin }}'

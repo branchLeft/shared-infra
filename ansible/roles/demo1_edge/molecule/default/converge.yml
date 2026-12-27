@@ -3,8 +3,8 @@
 # The scaffolding places the token, candidate, image and go-live stand-in; the one role run then
 # holds the private switch with no slots: go-live runs with --own-trial-only none, installs the live
 # file and the edge is enabled and started. A second pass starts from that same state and finds
-# every task already true. The closed and refused transitions are not toggled here, because a
-# toggle changes state on every pass and could never be idempotent.
+# every task already true. The closed and refused transitions are in side_effect.yml: each changes
+# state on every pass, so they run once, after the idempotence pass, and the run ends closed.
 - name: Converge
   hosts: all
   gather_facts: false
