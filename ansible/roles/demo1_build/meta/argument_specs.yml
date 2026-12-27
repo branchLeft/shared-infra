@@ -60,7 +60,7 @@ argument_specs:
           - path: demo-host/provision/render_colour_units.py
             sha256: 226aa5feb78880d10fa61a44d8e52d86b13a6bb7359f1fe64273f148d2a07355
           - path: demo-host/provision/render_demo_edge.py
-            sha256: 8b42f5de63114d201844539c449b1466d0b504422724821351a2e6c712d619b0
+            sha256: cdb92d1f078c6b5ac82ee3700a911767edb8361583d262a82c1a735ca31a1099
           - path: demo-host/provision/render_demo_site.py
             sha256: 2f5bbb8af6d19b1458b6c54233967d72dc01902fa4b9dce3a948e1645dd201a7
           - path: demo-host/provision/render_router_unit.py

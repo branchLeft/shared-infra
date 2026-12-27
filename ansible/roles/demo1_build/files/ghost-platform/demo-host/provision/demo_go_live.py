@@ -25,6 +25,9 @@ from render_slot_sudoers import SLOT_NAMES
 
 STATUS_TIMEOUT_SECONDS = 5
 
+# The live Caddyfile's mode: 0644, as the role's candidate copy is (_open.yml), so uid 65532 can read it.
+LIVE_CADDYFILE_MODE = 0o644
+
 # The broker's per-slot answer to "does this slot's rendered configuration name
 # the production verdict source" (services/broker/src/verdictSourceReport.ts).
 # Only a JSON `true` passes.
@@ -306,7 +309,9 @@ def go_live(
         content = handle.read()
     if own_trial is not None:
         check_routes(content, own_trial)
-    write_generated_file(install_path, content)
+    # Caddy runs as uid 65532 and reads this file through a bind mount, so it must be
+    # world-readable. It holds no secret: the DNS token is read at run time, never written here.
+    write_generated_file(install_path, content, mode=LIVE_CADDYFILE_MODE)
 
 
 def own_trial_slots(values: list[str] | None) -> tuple[str, ...] | None:
