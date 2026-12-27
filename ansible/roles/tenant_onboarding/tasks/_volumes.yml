@@ -88,6 +88,6 @@
 # The shared role's own vars and defaults load with it; the claimed UID is passed as its input.
 - name: Make the claimed slot's hop directory
   ansible.builtin.include_role:
-    name: ../roles/verdict_hop  # noqa: role-name[path]
+    name: ../roles/verdict_hop # noqa: role-name[path]
   vars:
     verdict_hop_uids: '{{ tenant_onboarding_hop_uids }}'
