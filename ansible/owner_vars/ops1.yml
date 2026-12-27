@@ -58,8 +58,8 @@ pull_trigger_steps:
   - id: provision
     tag: control_plane_db_provision
     word: PROVISION-OPS1
-control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:189e97b9162f35abe3659dfa449dd887d848b1b43bc27bc947ace22cbf39b4a6'
-control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:189e97b9162f35abe3659dfa449dd887d848b1b43bc27bc947ace22cbf39b4a6'
+control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:9919ea27821ba41f0a3e3e057ad9ec9d40ebf1679ae154af8b58bda2085a513c'
+control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:9919ea27821ba41f0a3e3e057ad9ec9d40ebf1679ae154af8b58bda2085a513c'
 #
 # The provisioning API's switch (ws#4526). true runs the API on the pinned image above (PROVISIONING_SCALE=1);
 # the apply makes the two provisioning credentials on the host when their files are absent. Absent or false keeps the API off.
