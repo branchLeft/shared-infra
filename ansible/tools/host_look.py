@@ -1444,8 +1444,8 @@ PORTAL_DOCUMENTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
 )
 
 # The controller role's grants on the approval tables (`portal-controller-grants`). The expected set
-# is what ghost-platform commit 7ae09ce9 grants, the commit the ops1 portal image is built from
-# (`control_plane_app_image` in owner_vars/ops1.yml, digest d7520069). Its migrations 0031 and 0032
+# is what ghost-platform commit 0e317f82 grants, the commit the ops1 portal image is built from
+# (`control_plane_app_image` in owner_vars/ops1.yml, digest 189e97b9). Its migrations 0031 and 0032
 # and its manifest (`portal/data/provision/manifest.ts`, the `controllerRole` grants) agree on:
 # SELECT on `approval` (table), INSERT and SELECT on `controller_fact` (columns), and SELECT on ten
 # named columns of `move_approval` (0032 replaces 0031's eight). The query lists each (table,
@@ -1453,7 +1453,7 @@ PORTAL_DOCUMENTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
 # columns and of those outside the ten. Every word printed is a fixed identifier from these tuples.
 # `PORTAL_IMAGE_DIGEST` is the digest the test holds beside this list (`test_host_look.py`).
 CONTROLLER_ROLE_NAME: Final = "portal_controller"
-PORTAL_IMAGE_DIGEST: Final = "d7520069b07e8d7b955c5b7c60df853972c7feb1d9e6c751ab46c92f0b36036e"
+PORTAL_IMAGE_DIGEST: Final = "189e97b9162f35abe3659dfa449dd887d848b1b43bc27bc947ace22cbf39b4a6"
 GRANT_TABLES: Final[tuple[str, ...]] = ("approval", "controller_fact", "move_approval")
 GRANT_PRIVILEGES: Final[tuple[str, ...]] = (
     "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER",
