@@ -127,7 +127,7 @@ route inputs are unset. With the inputs empty, the rendered configuration is byt
 | `/etc/branchleft/provisioning-controller/secrets.json`             | root, group `provisioning-controller` | `0640` | Template and owner address; only with the address set |
 | `/var/lib/branchleft/provisioning-controller`, `inputs`, `escrow`  | `provisioning-controller`             | `0700` | State, the controller's inputs, escrow                |
 | `/opt/branchleft/provisioning-controller`, `releases`              | root                                  | `0755` | Base and releases directories                         |
-| `/var/lib/branchleft/provisioning-controller-exporter`             | `provisioning-controller`             | `0755` | The stopped-run sample, read by node_exporter        |
+| `/var/lib/branchleft/provisioning-controller-exporter`             | `provisioning-controller`             | `0755` | The stopped-run sample, read by node_exporter         |
 | `.../provisioning-controller-pass`, `-steps`                       | root                                  | `0755` | The two programs this role ships                      |
 | `.../releases/<sha256>`, `.../current`                             | root                                  | link   | Only when a digest is set                             |
 | `/etc/systemd/system/provisioning-controller.{service,path,timer}` | root                                  | `0644` | The three units                                       |

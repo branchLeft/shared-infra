@@ -257,6 +257,9 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
   mail_collector_held_off:
     'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
+  // The provisioning controller's stopped-run sample: one textfile gauge the pass writes on ops1 on every run.
+  provisioning_controller_run_stopped:
+    'the provisioning_controller_host role, its pass program (files/provisioning_controller_pass.py), a textfile gauge on ops1, rewritten on every pass',
   // See metricCrosscheck.comments.md, block 11.
   branchleft_storage_gateway_up:
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
