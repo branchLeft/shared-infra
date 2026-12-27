@@ -133,6 +133,12 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
     "demo-gate": (
         "A ghost-platform demo-host stack, vendored: branchLeft/ghost-platform owns it."
     ),
+    "demo-edge": (
+        "The demo host's edge stack, `branchleft-compose@demo-edge`, named by the slot wrapper "
+        "vendored from branchLeft/ghost-platform's demo-host/provision. That repository owns it; "
+        "no Compose file for it is committed here, so nothing here sees whether it declares a "
+        "health signal."
+    ),
     "demo-sidecar": (
         "Not an instance of the template: `/etc/branchleft/demo-sidecar.image.env` "
         "is the image pin the drain sidecar of branchLeft/ghost-platform's "
