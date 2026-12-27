@@ -318,10 +318,9 @@
   ansible.builtin.meta: flush_handlers
 
 - name: Read the exit status of the last ring controller run
-  ansible.builtin.command:
-    argv: [systemctl, show, -p, ExecMainStatus, --value, '{{ ring_controller_host_service_unit }}']
+  ansible.builtin.systemd_service:
+    name: '{{ ring_controller_host_service_unit }}'
   register: ring_controller_host_exit_status
-  changed_when: false
   check_mode: false
   no_log: true
   diff: false
@@ -337,7 +336,7 @@
   when:
     - ring_controller_host_ledger_writer_key | default('', true) | length > 0
     - not ansible_check_mode
-    - ring_controller_host_exit_status.stdout | default('') != '78'
+    - ring_controller_host_exit_status.status.ExecMainStatus | default('') | string != '78'
 
 # The file is the role's own, and the owner unsetting the input means no key. A file left behind would
 # keep the controller publishing with a key the owner has withdrawn.
