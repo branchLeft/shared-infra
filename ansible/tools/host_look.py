@@ -3349,9 +3349,26 @@ DEPLOY_REFUSAL_WORDS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("record_failed", re.compile(r"record-failed:")),
 )
 DEPLOY_REFUSAL_CLASSES: Final[tuple[str, ...]] = tuple(word for word, _ in DEPLOY_REFUSAL_WORDS)
-# The stack a refusal names: a valid stack name (the wrapper's own rule), else `other`.
-DEPLOY_STACK: Final = re.compile(r"[a-z][a-z0-9-]{0,31}")
-_DEPLOY_STACK_FIELD: Final = re.compile(r"[a-z][a-z0-9-]{0,31}|other")
+# The stack a refusal names is printed only when it is a platform stack in this closed list; any
+# other name (on app hosts it is a tenant's slug, which must never reach the public log) is `other`.
+PLATFORM_STACKS: Final[frozenset[str]] = frozenset(
+    {
+        "control-plane",
+        "db",
+        "dbt1",
+        "edge",
+        "mail-spool",
+        "mail-spool-for-all-tenant-sites",
+        "monitoring",
+        "nextcloud1",
+        "publicpress-website",
+        "sweego-receiver",
+        "website",
+    }
+)
+_DEPLOY_STACK_FIELD: Final = re.compile(
+    "|".join(re.escape(name) for name in sorted(PLATFORM_STACKS)) + "|other"
+)
 # One journal message of the wrapper: the host, the tag, the stack as Python's repr writes it, then
 # `refused:`. A line that is not this shape is not a refusal and is not counted as one.
 _DEPLOY_REFUSED: Final = re.compile(
@@ -6498,7 +6515,7 @@ def fmt_journal_deploy(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"journal_deploy_refusal_{index}_at", moment.strftime("%Y-%m-%dT%H:%M:%SZ"))
         out.put(
             f"journal_deploy_refusal_{index}_stack",
-            name if DEPLOY_STACK.fullmatch(name) else OTHER,
+            name if name in PLATFORM_STACKS else OTHER,
         )
         out.put(f"journal_deploy_refusal_{index}_class", deploy_refusal_word(match["error"]))
 
