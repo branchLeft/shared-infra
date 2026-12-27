@@ -1,6 +1,6 @@
 ---
 # Reads the host and the scenario's log back. 1: the switch-off run and the refused run wrote nothing.
-# 2: the passing run wrote the unit with the pinned image and the fixed flags, and no pull.
+# 2: the passing run wrote the unit to start the image its pin file names, with the fixed flags, and no pull.
 # 3: the candidate was checked with no network in a scratch copy that is gone, and the live Caddyfile
 #    was never written by the role.
 - name: Verify
@@ -43,7 +43,8 @@
     - name: Assert the unit runs the pinned image with the fixed flags and never pulls
       ansible.builtin.assert:
         that:
-          - (demo1_edge_unit_raw.content | b64decode) is search(pin ~ ' caddy run')
+          - "'${DEMO_EDGE_IMAGE} caddy run' in (demo1_edge_unit_raw.content | b64decode)"
+          - "'EnvironmentFile=/etc/branchleft/demo-edge.image.env' in (demo1_edge_unit_raw.content | b64decode)"
           - "'--pull never' in (demo1_edge_unit_raw.content | b64decode)"
           - "'--cap-add NET_BIND_SERVICE' in (demo1_edge_unit_raw.content | b64decode)"
           - "'--privileged' not in (demo1_edge_unit_raw.content | b64decode)"

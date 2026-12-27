@@ -1,0 +1,26 @@
+---
+# Internal to the role. The front door's image pin, /etc/branchleft/demo-edge.image.env, written on
+# the gate's pattern (the gate role's pin file): one line, DEMO_EDGE_IMAGE=<name>@<digest>, root:root
+# 0644, nothing else. The slot wrapper names a loaded image branchleft/demo-edge when its id is this
+# digest, and the front door's unit reads the line as its EnvironmentFile and starts that image. The
+# digest is the one demo1_build_caddy_image is pinned to, so the file holds no secret.
+#
+# Written from the Caddy image's digest, with no image needed on the host: the pin is what the
+# owner's push is matched against. With no Caddy image set the pin is not written, and that is said
+# in a line; nothing here fails for it.
+- name: Say that the front door's pin is NOT written while no Caddy image is pinned
+  ansible.builtin.debug:
+    msg: >-
+      Demo edge pin NOT written: no Caddy image (demo1_build_caddy_image) is pinned by digest, so there is
+      no digest to pin. This is a stated skip, not a pass.
+  when: not (demo1_build_caddy_image is match(demo1_build_caddy_image_pattern))
+
+- name: Write the front door's image pin
+  ansible.builtin.copy:
+    content: "{{ demo1_build_edge_image_line }}\n"
+    dest: '{{ demo1_build_edge_pin_path }}'
+    owner: root
+    group: root
+    mode: '0644'
+    follow: false
+  when: demo1_build_caddy_image is match(demo1_build_caddy_image_pattern)
