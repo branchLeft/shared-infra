@@ -314,6 +314,7 @@ export function renderPrometheusConfig(
     '',
     'rule_files:',
     '  - /etc/prometheus/alerts.yml',
+    '  - /etc/prometheus/rules.d/*.yml',
     '',
     '# The demo wildcard TLS probe: rendered on the host from monitoring.env, see',
     '# stack/render_alertmanager_config.py. An empty list until its base is set.',

@@ -70,6 +70,41 @@
   diff: false
   when: not ansible_check_mode or monitoring_stack_env_stat.stat.exists
 
+# The mail heartbeat address is optional and is a value the owner sealed to this host
+# (host_age_identity_sealed, name mail-heartbeat-address; the host_age_identity README, "Sealed
+# values"). The role reads that file only when it is there. A missing file leaves the heartbeat off and
+# monitoring.env exactly as it was, so the stack does not restart. The value is never printed.
+- name: Look for the sealed mail heartbeat address
+  ansible.builtin.stat:
+    path: /etc/branchleft/sealed/mail-heartbeat-address
+  register: monitoring_stack_heartbeat_sealed
+  check_mode: false
+  changed_when: false
+  no_log: true
+  diff: false
+
+- name: Read the sealed mail heartbeat address
+  ansible.builtin.slurp:
+    src: /etc/branchleft/sealed/mail-heartbeat-address
+  register: monitoring_stack_heartbeat_raw
+  check_mode: false
+  no_log: true
+  diff: false
+  when: monitoring_stack_heartbeat_sealed.stat.exists
+
+- name: Write the mail heartbeat address into the monitoring secrets file, when the sealed value is there
+  ansible.builtin.lineinfile:
+    path: '{{ monitoring_stack_env_file }}'
+    regexp: '^MAIL_HEARTBEAT_ADDRESS='
+    line: 'MAIL_HEARTBEAT_ADDRESS={{ monitoring_stack_heartbeat_raw.content | b64decode | trim }}'
+    create: false
+  no_log: true
+  diff: false
+  when:
+    - monitoring_stack_heartbeat_sealed.stat.exists
+    - (monitoring_stack_heartbeat_raw.content | b64decode | trim) | length > 0
+    - not ansible_check_mode or monitoring_stack_env_stat.stat.exists
+
 # One read of the pager's secrets file, which ntfy_pager writes and this role only
 # reads. The module returns the names of the keys that lack a value and one flag,
 # never a line, so no value reaches a variable or a log. A file that is not there
