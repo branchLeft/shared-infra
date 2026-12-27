@@ -380,5 +380,45 @@ class CommandLineTests(Case):
             program.main(["--program", "/exec"])
 
 
+class TextfileTests(Case):
+    """The textfile the pass writes for the rule that names the customer and the step.
+
+    A stopped run writes one sample with its tenant and step, the rule joins it on instance and
+    name. A clean pass or a waiting run writes an empty file, so the sample clears.
+    """
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.textfile = self.root / "provisioning_controller_run_stopped.prom"
+        self.settings = program.Settings(
+            "/exec", "/config.json", str(self.approvals), str(self.state), str(self.textfile)
+        )
+
+    def test_a_stopped_run_writes_its_tenant_and_step(self) -> None:
+        self.ledger("appr-1")
+        self.history(line("appr-1", "attempt-failed", key="t1/create-database", at=at(0)))
+        self.codes["appr-1"] = 1
+        self.appends["appr-1"] = line("appr-1", "step-failed", key="t1/create-database", at=at(1))
+        self.assertEqual(self.run_pass(), program.EXIT_STOPPED)
+        self.assertEqual(
+            self.textfile.read_text(encoding="utf-8"),
+            'provisioning_controller_run_stopped{name="provisioning-controller.service",'
+            'tenant="t1",step="create-database"} 1\n',
+        )
+
+    def test_a_clean_pass_writes_an_empty_file(self) -> None:
+        self.ledger("appr-1")
+        self.assertEqual(self.run_pass(), program.EXIT_OK)
+        self.assertEqual(self.textfile.read_text(encoding="utf-8"), "")
+
+    def test_a_waiting_run_writes_an_empty_file(self) -> None:
+        self.ledger("appr-1")
+        self.history(line("appr-1", "attempt-failed", key="t1/first-backup", at=at(0)))
+        self.codes["appr-1"] = 1
+        self.appends["appr-1"] = line("appr-1", "attempt-failed", key="t1/first-backup", at=at(1))
+        self.assertEqual(self.run_pass(), program.EXIT_OK)
+        self.assertEqual(self.textfile.read_text(encoding="utf-8"), "")
+
+
 if __name__ == "__main__":
     unittest.main()

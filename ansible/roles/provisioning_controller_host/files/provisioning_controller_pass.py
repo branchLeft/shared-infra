@@ -69,6 +69,8 @@ class Settings:
     config: str
     approvals: str
     state: str
+    # The node_exporter textfile the pass writes for the stopped run, or None to write none.
+    textfile: str | None = None
 
 
 def _read_regular(path: str, *, must_not_be_shared: bool) -> bytes | None:
@@ -215,6 +217,44 @@ def _printable_key(record: dict[str, object] | None) -> str | None:
     return None
 
 
+def _stopped_label(key: str | None) -> tuple[str, str]:
+    """Return the (tenant, step) a stopped run's textfile sample carries, empty when unprintable."""
+    if key is None:
+        return "", ""
+    tenant, _, step = key.partition("/")
+    return tenant, step
+
+
+def render_textfile(stopped: tuple[str, str] | None) -> str:
+    """Return the textfile for a pass: one sample for its stopped run, or nothing when none stopped.
+
+    The sample names the controller's unit, so the rule joins it to that unit's failed state. Only
+    the first stopped run is written: the rule joins one sample per instance.
+    """
+    if stopped is None:
+        return ""
+    tenant, step = stopped
+    return (
+        'provisioning_controller_run_stopped{name="provisioning-controller.service",'
+        f'tenant="{tenant}",step="{step}"}} 1\n'
+    )
+
+
+def write_textfile(path: str, text: str) -> None:
+    """Replace the textfile with `text` atomically, mode 0644 so node_exporter reads it.
+
+    The temporary file ends in `.tmp`, which node_exporter does not read. A path that is a link
+    or not a regular file is refused by the open or the rename failing, and the pass says so.
+    """
+    temporary = f"{path}.tmp"
+    descriptor = os.open(
+        temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644
+    )
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.replace(temporary, path)
+
+
 def _verdict(
     records: list[dict[str, object]], approval_id: str, before: int, now: datetime
 ) -> tuple[bool, dict[str, object] | None]:
@@ -278,10 +318,12 @@ def run_pass(
     finished = hosts_finished() if hosts_finished is not None else set()
     env = {"PATH": FIXED_PATH}
     status = EXIT_OK
+    stopped: tuple[str, str] | None = None
     for approval_id in todo:
         if approval_id in finished:
             print(f"pass: approval {approval_id} not run (its hosts report it finished)")
             status = max(status, EXIT_STOPPED)
+            stopped = stopped or ("", "")
             continue
         before = sum(1 for r in records if r.get("approvalId") == approval_id)
         argv = [settings.program, "--config", settings.config, "--approval-id", approval_id]
@@ -294,6 +336,7 @@ def run_pass(
         except subprocess.TimeoutExpired as error:
             print(f"pass: approval {approval_id} stopped ({type(error).__name__})")
             status = max(status, EXIT_STOPPED)
+            stopped = stopped or ("", "")
             continue
         if code == 0:
             print(f"pass: approval {approval_id} executor exit 0")
@@ -311,6 +354,12 @@ def run_pass(
         print(f"pass: approval {approval_id} executor exit {code}{suffix}")
         if not waiting:
             status = max(status, EXIT_STOPPED)
+            stopped = stopped or _stopped_label(key)
+    if settings.textfile is not None:
+        try:
+            write_textfile(settings.textfile, render_textfile(stopped))
+        except OSError as error:
+            print(f"pass: textfile not written ({type(error).__name__})")
     return status
 
 
@@ -319,12 +368,15 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     for name in ("program", "config", "approvals", "state"):
         parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--textfile", default=None)
     args = parser.parse_args(argv)
-    for value in (args.program, args.config, args.approvals, args.state):
-        if not os.path.isabs(value):
+    for value in (args.program, args.config, args.approvals, args.state, args.textfile):
+        if value is not None and not os.path.isabs(value):
             print("pass: every path must be absolute")
             return EXIT_REFUSED
-    return run_pass(Settings(args.program, args.config, args.approvals, args.state))
+    return run_pass(
+        Settings(args.program, args.config, args.approvals, args.state, args.textfile)
+    )
 
 
 if __name__ == "__main__":

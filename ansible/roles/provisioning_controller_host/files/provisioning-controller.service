@@ -24,7 +24,7 @@ User=provisioning-controller
 Group=provisioning-controller
 LoadCredential=ssh-key:/etc/branchleft/provisioning-controller/ssh/id_ed25519
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
-ExecStart=/usr/bin/flock --exclusive /var/lib/branchleft/provisioning-controller/run-state.lock /opt/branchleft/provisioning-controller/provisioning-controller-pass --program /opt/branchleft/provisioning-controller/current/bin/provisioning-controller --config /etc/branchleft/provisioning-controller/config.json --approvals /var/lib/branchleft/provisioning-controller/approvals.json --state /var/lib/branchleft/provisioning-controller/run-state.jsonl
+ExecStart=/usr/bin/flock --exclusive /var/lib/branchleft/provisioning-controller/run-state.lock /opt/branchleft/provisioning-controller/provisioning-controller-pass --program /opt/branchleft/provisioning-controller/current/bin/provisioning-controller --config /etc/branchleft/provisioning-controller/config.json --approvals /var/lib/branchleft/provisioning-controller/approvals.json --state /var/lib/branchleft/provisioning-controller/run-state.jsonl --textfile /var/lib/branchleft/provisioning-controller-exporter/provisioning_controller_run_stopped.prom
 TimeoutStartSec=1800
 UMask=0077
 NoNewPrivileges=yes
@@ -37,6 +37,8 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ReadWritePaths=/var/lib/branchleft/provisioning-controller
+# The node_exporter textfile directory the pass writes its stopped-run sample to; the role makes it.
+ReadWritePaths=/var/lib/branchleft/provisioning-controller-exporter
 # The backup enrolment's requests directory: root's program (tenant_backup_enrol) made it, with this
 # account as its owner, outside this state directory. The leading dash lets the unit start on a host
 # where that role is off and the directory does not exist. Only `requests/` is writable; the results
