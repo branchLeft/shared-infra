@@ -20,10 +20,8 @@ import yaml  # type: ignore[import-untyped]
 
 ROOT = Path(__file__).resolve().parents[5]
 ROLE = ROOT / "ansible" / "roles" / "monitoring_stack"
-AGE = (
-    ROOT / "ansible" / "roles" / "host_age_identity" / "files" / "sealed" / "edge1"
-    / "mail-heartbeat-address.age"
-)
+SEALED_DIR = ROOT / "ansible" / "roles" / "host_age_identity" / "files" / "sealed" / "edge1"
+AGE = SEALED_DIR / "mail-heartbeat-address.age"
 SEALED_PATH = "/etc/branchleft/sealed/mail-heartbeat-address"
 
 
@@ -65,6 +63,17 @@ class MailHeartbeatSealed(unittest.TestCase):
         for key in ("no_log",):
             self.assertIs(True, write[key])
         self.assertIs(False, write["diff"])
+
+    def test_a_missing_or_empty_sealed_value_takes_the_line_out_of_the_secrets_file(self) -> None:
+        tasks = yaml.safe_load((ROLE / "tasks" / "main.yml").read_text(encoding="utf-8"))
+        by_name = {t.get("name", ""): t for t in tasks if isinstance(t, dict)}
+        drop = by_name["Drop the mail heartbeat address when the sealed value is gone"]
+        self.assertEqual("absent", drop["ansible.builtin.lineinfile"]["state"])
+        self.assertEqual("^MAIL_HEARTBEAT_ADDRESS=", drop["ansible.builtin.lineinfile"]["regexp"])
+        self.assertIs(True, drop["no_log"])
+        when = drop["when"]
+        self.assertTrue(any("stat.exists" in c and "not" in c for c in when))
+        self.assertTrue(any("length == 0" in c for c in when))
 
     def test_the_retired_host_input_is_gone(self) -> None:
         text = (ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")
