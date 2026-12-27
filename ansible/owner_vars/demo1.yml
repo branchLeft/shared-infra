@@ -11,7 +11,9 @@ host_tls_identity_peer_cert: ''
 demo1_build_tunnel_ops1_public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHTbRSiHnq59o6/ngMw/WNZ/S0Bc71IMdtPtdcADHD1C'
 #
 # The mail spool's path account on demo1 (spool_path_account): the public half of ops1's spool key, and
-# the address ops1 dials from. Public data, never a key. Both are empty until the owner sets them (the
-# public half is in the release log, from the ops1 look); the role refuses one set without the other.
-spool_path_account_public_key: ''
-spool_path_account_from_address: ''
+# the address ops1 dials from. Public data, never a key. The public half is the delivery look
+# demo1-spool-key-pub (issue 1673, release run 52108178158). The address is edge1's public IPv4, the
+# address ops1 egresses as through edge1's NAT (hetzner/RUNBOOK-edge.md, output edge1PublicIpv4). The
+# role refuses one set without the other.
+spool_path_account_public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP00I/peS3z2FVAgz20haweY7bRxD/nkhnS2cncxOKWq'
+spool_path_account_from_address: '46.225.95.167'

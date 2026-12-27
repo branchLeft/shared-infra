@@ -203,8 +203,8 @@ SPOOL_TEXT_KEYS = frozenset(
     )
 )
 SPOOL_APPT1_KEYS = frozenset((SPOOL_SWITCH_KEY,)) | SPOOL_TEXT_KEYS
-# demo1 trusts ops1's spool key through its spool_path_account role: the public half of ops1's key and
-# the address ops1 dials from. Both are text, empty until the owner sets them, and both or neither (the
+# demo1 trusts ops1's spool key through its spool_path_account role: the public half of
+# ops1's key and the address ops1 dials from. Both are text, and both or neither (the
 # role refuses one alone). Only the type is read here.
 SPOOL_DEMO1_KEYS = frozenset(("spool_path_account_public_key", "spool_path_account_from_address"))
 SPOOL_PATHS_HOSTS_KEY = "spool_paths_hosts"

@@ -1418,7 +1418,12 @@ class Sabotage(unittest.TestCase):
         )
 
     def test_r10_demo1_owner_vars_lacks_the_spool_account_key(self) -> None:
-        self._edit("owner_vars/demo1.yml", "spool_path_account_public_key: ''\n", "")
+        self._edit(
+            "owner_vars/demo1.yml",
+            "spool_path_account_public_key: 'ssh-ed25519 "
+            "AAAAC3NzaC1lZDI1NTE5AAAAIP00I/peS3z2FVAgz20haweY7bRxD/nkhnS2cncxOKWq'\n",
+            "",
+        )
         self._assert_one("R10 owner_vars/demo1.yml: must hold exactly")
 
     def test_r10_demo1_owner_vars_peer_certificate_is_not_text(self) -> None:
