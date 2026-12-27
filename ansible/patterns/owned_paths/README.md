@@ -253,6 +253,10 @@ an edit of format 1.
 - `slot_image_textfile`: links `roles/slot_image_textfile/library/owned_paths.py` and this directory's unit
   test. It records the program and the two units it places, in `/usr/local/sbin` and
   `/etc/systemd/system`, each root limited to names that start with `branchleft-slot-image-textfile`.
+- `erasure_late_textfile`: links `roles/erasure_late_textfile/library/owned_paths.py`. It records the reader and its
+  two units, in `/usr/local/sbin` and `/etc/systemd/system` (each root limited to names starting with
+  `branchleft-erasure-late-textfile`), and the switch file in the node_exporter textfile directory (limited to names
+  starting with `branchleft_erasure_late_switch`); a switch off removes them.
 - `ci_jump`: links `roles/ci_jump/library/owned_paths.py` and this directory's unit test. It records
   the key file and the sshd drop-in of each jump account whose flag is on, in `/etc/ssh/authorized_keys.d`
   and `/etc/ssh/sshd_config.d`, each root limited to the names the role gives its files, so that a

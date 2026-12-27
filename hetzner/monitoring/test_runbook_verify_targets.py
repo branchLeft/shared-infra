@@ -62,6 +62,7 @@ class RunbookVerifyTargetsTests(unittest.TestCase):
                     "blackbox_object_storage",
                     "stalwart",
                     "release_watcher",
+                    "release_held",
                     "tenant_image",
                 ]
             ),

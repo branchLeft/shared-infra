@@ -17,3 +17,6 @@ safety_service_local_answer_enabled: false
 safety_service_local_answer_image: ghcr.io/branchleft/content-safety@sha256:c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066
 # The estate the local answer judges for: demo or tenant. The policy reads it, never a question.
 safety_service_local_answer_kind: tenant
+# Off until the pinned image reads the hashSourceGauge key. An image that does not know the key
+# refuses to start, so the key is written only when the owner sets this with a newer image.
+safety_service_hash_source_gauge: false

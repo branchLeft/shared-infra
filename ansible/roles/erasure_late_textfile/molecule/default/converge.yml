@@ -1,0 +1,118 @@
+---
+# The first converge on an instance takes the role through off (the default), on, and off again, and asserts
+# each state. Then every converge applies the role switched on, which is the state verify.yml reads.
+#
+# A check-mode converge places nothing, so there is nothing to assert about the states then, and a later
+# converge on an instance that has the role's record applies the last state alone and reports no change.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    converge_record: /var/lib/branchleft/owned_paths/erasure_late_textfile.json
+    converge_gauge: /var/lib/branchleft/backup-worker-exporter/branchleft_erasure_waiting.prom
+    converge_strangers:
+      - /etc/systemd/system/other-tool-stranger.service
+      - /usr/local/sbin/other-tool-stranger
+    converge_paths:
+      - /usr/local/sbin/branchleft-erasure-late-textfile
+      - /var/lib/branchleft/backup-worker-exporter/branchleft_erasure_late_switch.prom
+      - /etc/systemd/system/branchleft-erasure-late-textfile.service
+      - /etc/systemd/system/branchleft-erasure-late-textfile.timer
+  tasks:
+    - name: Read whether the instance has run the role already
+      ansible.builtin.stat:
+        path: '{{ converge_record }}'
+        get_checksum: false
+      register: erasure_late_textfile_converge_record
+
+    - name: Prove off, on and off again, once, on an instance that has no record
+      when: not erasure_late_textfile_converge_record.stat.exists and not ansible_check_mode
+      block:
+        - name: Apply the role with its default (off)
+          ansible.builtin.include_role:
+            # Molecule links the role under its namespace and name, from meta/main.yml.
+            name: branchleft.erasure_late_textfile
+
+        - name: Read the paths after the default
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop: '{{ converge_paths + converge_strangers }}'
+          register: erasure_late_textfile_converge_off
+
+        - name: Assert the default places nothing and leaves the strangers alone
+          ansible.builtin.assert:
+            that:
+              - erasure_late_textfile_converge_off.results | map(attribute='stat.exists') | list == [false, false, false, false, true, true]
+            quiet: true
+            fail_msg: With the default, the role placed a file or removed a stranger.
+
+        - name: Apply the role switched on
+          ansible.builtin.include_role:
+            name: branchleft.erasure_late_textfile
+          vars:
+            erasure_late_textfile_enabled: true
+
+        - name: Leave a number, as a good read would
+          ansible.builtin.copy:
+            dest: '{{ converge_gauge }}'
+            content: "branchleft_erasure_waiting 150\n"
+            owner: root
+            group: root
+            mode: '0644'
+
+        - name: Read the paths after the switch on
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop: '{{ converge_paths + converge_strangers }}'
+          register: erasure_late_textfile_converge_on
+
+        - name: Assert the switch on places the program, the service and the timer
+          ansible.builtin.assert:
+            that:
+              - erasure_late_textfile_converge_on.results | map(attribute='stat.exists') | min
+            quiet: true
+            fail_msg: Switched on, the role did not place the program, the service and the timer.
+
+        - name: Apply the role switched off again
+          ansible.builtin.include_role:
+            name: branchleft.erasure_late_textfile
+          vars:
+            erasure_late_textfile_enabled: false
+
+        - name: Read the paths and the number after the switch off
+          ansible.builtin.stat:
+            path: '{{ item }}'
+            get_checksum: false
+          loop: '{{ converge_paths + [converge_gauge] + converge_strangers }}'
+          register: erasure_late_textfile_converge_back_off
+
+        - name: Ask systemd about the timer that was removed
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - show
+              - --property=LoadState
+              - --property=ActiveState
+              - branchleft-erasure-late-textfile.timer
+          register: erasure_late_textfile_converge_timer
+          changed_when: false
+
+        - name: Assert the switch off removed what the role placed and the last number, and nothing else
+          ansible.builtin.assert:
+            that:
+              - erasure_late_textfile_converge_back_off.results | map(attribute='stat.exists') | list == [false, false, false, false, false, true, true]
+              - erasure_late_textfile_converge_timer.stdout_lines | sort == ['ActiveState=inactive', 'LoadState=not-found']
+            quiet: true
+            fail_msg: Switched off, a file of the role or the last number was still there, or a stranger was removed.
+
+- name: Converge every instance with the role switched on
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the role switched on
+      ansible.builtin.include_role:
+        name: branchleft.erasure_late_textfile
+      vars:
+        erasure_late_textfile_enabled: true

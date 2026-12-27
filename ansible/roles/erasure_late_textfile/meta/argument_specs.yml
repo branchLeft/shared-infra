@@ -1,0 +1,19 @@
+---
+argument_specs:
+  main:
+    short_description: Write the erasure waiting count as node_exporter textfile gauges, on a five-minute timer
+    description: >-
+      Off by default. When enabled, installs a typed reader, a service and a five-minute timer, and a switch
+      file that turns on the erasure-late alert rules. The reader runs the console's own read inside its
+      container and replaces one branchleft_erasure_waiting.prom in the node_exporter textfile directory. A
+      failed read leaves the file as it was and exits 1, so the stale alert fires; it never writes zero. No
+      value written is a secret. The role records the paths it places, and a release that stops placing one,
+      or a switch off, removes it together with the numbers.
+    author: branchLeft
+    options:
+      erasure_late_textfile_enabled:
+        type: bool
+        default: false
+        description: >-
+          Place the reader, its units, the timer and the switch file. Off removes what an earlier run placed,
+          and the numbers.
