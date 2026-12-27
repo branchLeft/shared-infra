@@ -103,6 +103,7 @@ control_plane_frontdoor_outputs_file: /etc/branchleft/control-plane/identity-out
 control_plane_frontdoor_outputs_pattern: '(?s)\A(?=.*"prospectOrgId"\s*:\s*"[^"]+")(?=.*"prospect"\s*:\s*"[^"]+")'
 # The front door's switch. Off: the front door is held whatever its inputs say, so it runs no container and the
 # stack starts without it. On: the held rule above applies. Held after the failed start; a reviewed change turns it back on.
+# compose.yml pins the front door to a literal zero scale as well, so this switch alone starts nothing.
 control_plane_frontdoor_switch_on: false
 # The one secret file only the front door mounts. While the front door is held, the secret-file refusal does
 # not count it. identity-outputs is not listed: portal and console mount it too, so it stays a refusal.
