@@ -17,10 +17,16 @@ ROLE = Path(__file__).resolve().parents[2]
 PROGRAM = ROLE / "files" / "branchleft_dbt1_listener_rule.py"
 
 SOURCE = "10.20.1.201"
+SELF = "10.20.1.200"
+THIRD = "10.20.1.99"
 PORT = "3306"
 CHAIN = "BRANCHLEFT-DBT1-IN"
 ACCEPT = f"-A {CHAIN} -s {SOURCE}/32 -p tcp -m tcp --dport {PORT} -j ACCEPT"
+SELF_ACCEPT = f"-A {CHAIN} -s {SELF}/32 -i lo -p tcp -m tcp --dport {PORT} -j ACCEPT"
 DROP = f"-A {CHAIN} -p tcp -m tcp --dport {PORT} -j DROP"
+# The chain as the program wrote it before the host's own address was admitted.
+OLD_CHAIN = [ACCEPT, DROP]
+RIGHT = [ACCEPT, SELF_ACCEPT, DROP]
 JUMP = "-A INPUT -j BRANCHLEFT-DBT1-IN"
 F2B = "-A INPUT -p tcp -m multiport --dports 22 -j f2b-sshd"
 SSH = "-A INPUT -p tcp -m tcp --dport 22 -j ACCEPT"
@@ -30,11 +36,25 @@ class Run(FakeTable):
     """One run of the program against the fakes."""
 
     def run(
-        self, *extra: str, source: str = SOURCE, port: str = PORT, **env: str
+        self,
+        *extra: str,
+        source: str = SOURCE,
+        self_address: str | None = SELF,
+        port: str = PORT,
+        **env: str,
     ) -> subprocess.CompletedProcess[str]:
         """Run the program with the fakes first on PATH; env names are the fakes' switches."""
         return subprocess.run(  # noqa: S603 -- a fixed argument list, the interpreter running the tests
-            [sys.executable, str(PROGRAM), "--allow-source", source, "--port", port, *extra],
+            [
+                sys.executable,
+                str(PROGRAM),
+                "--allow-source",
+                source,
+                *([] if self_address is None else ["--self-address", self_address]),
+                "--port",
+                port,
+                *extra,
+            ],
             capture_output=True,
             text=True,
             check=False,
@@ -52,7 +72,7 @@ class Apply(unittest.TestCase):
         done = run.run()
         self.assertEqual(done.returncode, 0, done.stderr)
         table = run.table()
-        self.assertEqual(table["chain"], [ACCEPT, DROP])
+        self.assertEqual(table["chain"], RIGHT)
         self.assertEqual(table["input"], [JUMP, F2B, SSH])
 
     def test_the_chain_is_loaded_in_one_restore_that_names_no_other_chain(self) -> None:
@@ -62,7 +82,7 @@ class Apply(unittest.TestCase):
         restores = [c for c in run.calls() if c["tool"] == "iptables-restore"]
         self.assertEqual(len(restores), 1)
         text = str(restores[0]["stdin"])
-        self.assertEqual(text, program.restore_text(SOURCE, PORT))
+        self.assertEqual(text, program.restore_text(SOURCE, SELF, PORT))
         lines = text.splitlines()
         self.assertEqual(lines[0], "*filter")
         # standards-allow-next-line DB-1 COMMIT ends an iptables-restore transaction and is not SQL
@@ -78,16 +98,18 @@ class Apply(unittest.TestCase):
         for rule in run.table()["chain"] or []:
             self.assertIn(f"--dport {PORT} ", rule + " ")
             self.assertNotIn("--dport 22", rule)
-        self.assertEqual(len(run.table()["chain"] or []), 2)
+        self.assertEqual(len(run.table()["chain"] or []), 3)
 
-    def test_every_other_source_is_dropped_by_the_last_rule_and_one_source_is_accepted(
+    def test_the_application_host_then_this_host_are_accepted_and_every_other_source_is_dropped(
         self,
     ) -> None:
         run = Run(self)
         self.assertEqual(run.run().returncode, 0)
-        accept, drop = run.table()["chain"] or ["", ""]
-        self.assertTrue(accept.endswith("-j ACCEPT"))
-        self.assertIn(f"-s {SOURCE}/32", accept)
+        app, own, drop = run.table()["chain"] or ["", "", ""]
+        self.assertTrue(app.endswith("-j ACCEPT"))
+        self.assertIn(f"-s {SOURCE}/32", app)
+        self.assertTrue(own.endswith("-j ACCEPT"))
+        self.assertIn(f"-s {SELF}/32 -i lo", own)
         self.assertTrue(drop.endswith("-j DROP"))
         self.assertNotIn("-s ", drop)
 
@@ -108,29 +130,29 @@ class Apply(unittest.TestCase):
         self.assertEqual(run.run().returncode, 0)
         self.assertEqual((run.table()["input"] or [])[1:], [F2B, SSH])
 
-    def test_a_chain_that_admits_another_source_is_corrected_to_the_one(self) -> None:
+    def test_a_chain_that_admits_another_source_is_corrected_to_the_two(self) -> None:
         run = Run(self)
-        stray = f"-A {CHAIN} -s 10.20.1.99/32 -p tcp -m tcp --dport {PORT} -j ACCEPT"
+        stray = f"-A {CHAIN} -s {THIRD}/32 -p tcp -m tcp --dport {PORT} -j ACCEPT"
         run.put(input_rules=[JUMP], chain=[stray, DROP])
         self.assertEqual(run.run().returncode, 0)
-        self.assertEqual(run.table()["chain"], [ACCEPT, DROP])
+        self.assertEqual(run.table()["chain"], RIGHT)
 
     def test_a_chain_with_an_extra_accept_for_everyone_is_corrected(self) -> None:
         run = Run(self)
         everyone = f"-A {CHAIN} -p tcp -m tcp --dport {PORT} -j ACCEPT"
         run.put(input_rules=[JUMP], chain=[ACCEPT, everyone, DROP])
         self.assertEqual(run.run().returncode, 0)
-        self.assertEqual(run.table()["chain"], [ACCEPT, DROP])
+        self.assertEqual(run.table()["chain"], RIGHT)
 
-    def test_the_drop_above_the_accept_is_put_right(self) -> None:
+    def test_the_drop_above_the_accepts_is_put_right(self) -> None:
         run = Run(self)
-        run.put(input_rules=[JUMP], chain=[DROP, ACCEPT])
+        run.put(input_rules=[JUMP], chain=[DROP, ACCEPT, SELF_ACCEPT])
         self.assertEqual(run.run().returncode, 0)
-        self.assertEqual(run.table()["chain"], [ACCEPT, DROP])
+        self.assertEqual(run.table()["chain"], RIGHT)
 
     def test_a_present_chain_with_no_jump_gets_only_the_jump_inserted(self) -> None:
         run = Run(self)
-        run.put(input_rules=[F2B], chain=[ACCEPT, DROP])
+        run.put(input_rules=[F2B], chain=RIGHT)
         self.assertEqual(run.run().returncode, 0)
         self.assertEqual(run.table()["input"], [JUMP, F2B])
         self.assertEqual([c["tool"] for c in run.writes()], ["iptables"])
@@ -138,16 +160,106 @@ class Apply(unittest.TestCase):
     def test_a_jump_below_fail2bans_jumps_is_accepted_where_it_is(self) -> None:
         run = Run(self)
         second = "-A INPUT -p tcp -m multiport --dports 2222 -j f2b-sshd-alt"
-        run.put(input_rules=[F2B, second, JUMP], chain=[ACCEPT, DROP])
+        run.put(input_rules=[F2B, second, JUMP], chain=RIGHT)
         done = run.run()
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(run.writes(), [])
 
     def test_the_restore_is_not_repeated_when_the_chain_is_already_right(self) -> None:
         run = Run(self)
-        run.put(input_rules=[JUMP], chain=[ACCEPT, DROP])
+        run.put(input_rules=[JUMP], chain=RIGHT)
         self.assertEqual(run.run().returncode, 0)
         self.assertEqual(run.writes(), [])
+
+    def test_an_old_two_rule_chain_is_rewritten_to_three_rules_in_one_restore(self) -> None:
+        # The chain of a host whose rule was loaded before the host's own address was admitted.
+        run = Run(self)
+        run.put(input_rules=[JUMP, F2B, SSH], chain=OLD_CHAIN)
+        done = run.run()
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(run.table()["chain"], RIGHT)
+        self.assertEqual(run.table()["input"], [JUMP, F2B, SSH])
+        # One transaction does it: no insert, no second restore, and the chain is emptied and
+        # refilled inside it, so the port is never open to others or closed to the application.
+        self.assertEqual([c["tool"] for c in run.writes()], ["iptables-restore"])
+        lines = str(run.writes()[0]["stdin"]).splitlines()
+        self.assertEqual(
+            lines[2:6],
+            [
+                f"-F {CHAIN}",
+                f"-A {CHAIN} -s {SOURCE} -p tcp --dport {PORT} -j ACCEPT",
+                f"-A {CHAIN} -s {SELF} -i lo -p tcp --dport {PORT} -j ACCEPT",
+                f"-A {CHAIN} -p tcp --dport {PORT} -j DROP",
+            ],
+        )
+
+    def test_an_old_two_rule_chain_is_seen_as_different_by_check(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=OLD_CHAIN)
+        done = run.run("--check")
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertIn(f"+ -A {CHAIN} -s {SELF}/32 -i lo", done.stdout)
+        self.assertEqual(run.writes(), [])
+
+    def test_a_third_source_is_not_admitted_after_the_upgrade(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=OLD_CHAIN)
+        self.assertEqual(run.run().returncode, 0)
+        accepted = [
+            rule.split(" -s ")[1].split("/")[0]
+            for rule in run.table()["chain"] or []
+            if rule.endswith("-j ACCEPT")
+        ]
+        self.assertEqual(accepted, [SOURCE, SELF])
+        self.assertNotIn(THIRD, " ".join(run.table()["chain"] or []))
+        self.assertTrue((run.table()["chain"] or [""])[-1].endswith("-j DROP"))
+
+    def test_a_third_source_added_to_the_right_chain_is_a_difference_and_is_removed(self) -> None:
+        run = Run(self)
+        stray = f"-A {CHAIN} -s {THIRD}/32 -p tcp -m tcp --dport {PORT} -j ACCEPT"
+        run.put(input_rules=[JUMP], chain=[ACCEPT, SELF_ACCEPT, stray, DROP])
+        done = run.run("--check")
+        self.assertEqual(done.returncode, 3)
+        # The program prints a rule in its normal form, which has no -m tcp.
+        self.assertIn(f"- -A {CHAIN} -s {THIRD}/32 -p tcp --dport {PORT} -j ACCEPT", done.stdout)
+        self.assertEqual(run.run().returncode, 0)
+        self.assertEqual(run.table()["chain"], RIGHT)
+
+
+class TheUnitBeforeThisOne(unittest.TestCase):
+    """The program under the arguments of a unit written before the host's own address was admitted.
+
+    A host that restarts between the new program and the new unit runs exactly this. Docker
+    requires the unit, so a refusal here would leave the host with no database.
+    """
+
+    def test_a_fresh_table_gets_the_application_hosts_accept_and_the_drop(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[F2B, SSH], chain=None)
+        done = run.run(self_address=None)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(run.table(), {"input": [JUMP, F2B, SSH], "chain": OLD_CHAIN})
+
+    def test_the_old_chain_is_as_wanted_and_is_not_written_again(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=OLD_CHAIN)
+        self.assertEqual(run.run("--check", self_address=None).returncode, 0)
+        self.assertEqual(run.run(self_address=None).returncode, 0)
+        self.assertEqual(run.writes(), [])
+
+    def test_a_plan_of_a_revert_reports_the_accept_it_would_remove(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=RIGHT)
+        done = run.run("--check", self_address=None)
+        self.assertEqual(done.returncode, 3, done.stderr)
+        self.assertIn(f"- -A {CHAIN} -s {SELF}/32 -i lo", done.stdout)
+        self.assertEqual(run.writes(), [])
+
+    def test_a_revert_takes_the_hosts_own_accept_out(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=RIGHT)
+        self.assertEqual(run.run(self_address=None).returncode, 0)
+        self.assertEqual(run.table()["chain"], OLD_CHAIN)
 
 
 class Check(unittest.TestCase):
@@ -160,36 +272,43 @@ class Check(unittest.TestCase):
         done = run.run("--check")
         self.assertEqual(done.returncode, 3, done.stderr)
         self.assertIn(f"+ chain {CHAIN}", done.stdout)
-        self.assertIn(f"+ {' '.join(program.wanted_rules(SOURCE, PORT)[0])}", done.stdout)
-        self.assertIn(f"+ {' '.join(program.wanted_rules(SOURCE, PORT)[1])}", done.stdout)
+        for rule in program.wanted_rules(SOURCE, SELF, PORT):
+            self.assertIn(f"+ {' '.join(rule)}", done.stdout)
         self.assertIn(f"+ {JUMP}", done.stdout)
         self.assertEqual(run.writes(), [])
         self.assertEqual(run.table(), {"input": [], "chain": None})
 
     def test_a_table_that_is_right_exits_zero(self) -> None:
         run = Run(self)
-        run.put(input_rules=[JUMP], chain=[ACCEPT, DROP])
+        run.put(input_rules=[JUMP], chain=RIGHT)
         done = run.run("--check")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(run.writes(), [])
 
     def test_another_admitted_source_is_a_difference_naming_both_rules(self) -> None:
         run = Run(self)
-        stray = f"-A {CHAIN} -s 10.20.1.99/32 -p tcp -m tcp --dport {PORT} -j ACCEPT"
+        stray = f"-A {CHAIN} -s {THIRD}/32 -p tcp -m tcp --dport {PORT} -j ACCEPT"
         run.put(input_rules=[JUMP], chain=[stray, DROP])
         done = run.run("--check")
         self.assertEqual(done.returncode, 3)
-        self.assertIn("- -A BRANCHLEFT-DBT1-IN -s 10.20.1.99/32", done.stdout)
-        self.assertIn(f"+ {' '.join(program.wanted_rules(SOURCE, PORT)[0])}", done.stdout)
+        self.assertIn(f"- -A BRANCHLEFT-DBT1-IN -s {THIRD}/32", done.stdout)
+        self.assertIn(f"+ {' '.join(program.wanted_rules(SOURCE, SELF, PORT)[0])}", done.stdout)
 
     def test_a_different_port_is_a_difference(self) -> None:
         run = Run(self)
-        run.put(input_rules=[JUMP], chain=[ACCEPT, DROP])
+        run.put(input_rules=[JUMP], chain=RIGHT)
         self.assertEqual(run.run("--check", port="3307").returncode, 3)
 
     def test_the_wrong_order_is_a_difference(self) -> None:
         run = Run(self)
-        run.put(input_rules=[JUMP], chain=[DROP, ACCEPT])
+        run.put(input_rules=[JUMP], chain=[DROP, ACCEPT, SELF_ACCEPT])
+        done = run.run("--check")
+        self.assertEqual(done.returncode, 3)
+        self.assertIn("not in order", done.stdout)
+
+    def test_the_host_and_the_application_host_in_the_other_order_is_a_difference(self) -> None:
+        run = Run(self)
+        run.put(input_rules=[JUMP], chain=[SELF_ACCEPT, ACCEPT, DROP])
         done = run.run("--check")
         self.assertEqual(done.returncode, 3)
         self.assertIn("not in order", done.stdout)
@@ -207,12 +326,12 @@ class Refusals(unittest.TestCase):
     def test_a_jump_under_another_rule_is_refused_not_moved(self) -> None:
         for mode in ((), ("--check",)):
             run = Run(self)
-            run.put(input_rules=[SSH, JUMP], chain=[ACCEPT, DROP])
+            run.put(input_rules=[SSH, JUMP], chain=RIGHT)
             self.refused(run, run.run(*mode), "is rule 2 of INPUT")
 
     def test_a_second_copy_of_the_jump_is_refused(self) -> None:
         run = Run(self)
-        run.put(input_rules=[JUMP, JUMP], chain=[ACCEPT, DROP])
+        run.put(input_rules=[JUMP, JUMP], chain=RIGHT)
         self.refused(run, run.run(), "2 times")
 
     def test_a_filter_table_that_cannot_be_read_is_refused(self) -> None:
@@ -270,7 +389,7 @@ class Retries(unittest.TestCase):
         done = run.run("--retry-delay", "1", FAKE_RESTORE_FAIL_FIRST="2")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(restores(run), 3)
-        self.assertEqual(run.table(), {"input": [JUMP, F2B], "chain": [ACCEPT, DROP]})
+        self.assertEqual(run.table(), {"input": [JUMP, F2B], "chain": RIGHT})
         self.assertIn("attempt 1 of 5 failed", done.stderr)
         self.assertIn("trying again in 1s", done.stderr)
         self.assertIn("trying again in 2s", done.stderr)
@@ -279,7 +398,7 @@ class Retries(unittest.TestCase):
         run = Run(self)
         done = run.run("--retry-delay", "0", FAKE_LIST_FAIL_FIRST="1")
         self.assertEqual(done.returncode, 0, done.stderr)
-        self.assertEqual(run.table()["chain"], [ACCEPT, DROP])
+        self.assertEqual(run.table()["chain"], RIGHT)
 
     def test_a_restore_that_never_works_is_tried_five_times_and_then_stops_with_its_status(
         self,
@@ -305,7 +424,7 @@ class Retries(unittest.TestCase):
 
     def test_a_refusal_is_never_retried(self) -> None:
         run = Run(self)
-        run.put(input_rules=[SSH, JUMP], chain=[ACCEPT, DROP])
+        run.put(input_rules=[SSH, JUMP], chain=RIGHT)
         done = run.run("--retry-delay", "0")
         self.assertEqual(done.returncode, 1)
         self.assertEqual(listings(run), 1)
@@ -345,6 +464,14 @@ class Arguments(unittest.TestCase):
             with self.subTest(value):
                 self.bad(source=value)
 
+    def test_a_self_address_that_does_not_name_one_peer_is_refused(self) -> None:
+        for value in ("0.0.0.0", "127.0.0.1", "224.0.0.1", "10.20.1.200/24", "10.20.1", "me", ""):  # noqa: S104
+            with self.subTest(value):
+                self.bad(self_address=value)
+
+    def test_the_host_itself_cannot_be_the_application_host(self) -> None:
+        self.bad(source=SELF, self_address=SELF)
+
     def test_a_port_outside_the_unprivileged_range_is_refused(self) -> None:
         for value in ("22", "1023", "65536", "0", "-1", "33x", "", "3306 ", "０３３０６"):
             with self.subTest(value):
@@ -379,21 +506,26 @@ class Forms(unittest.TestCase):
         printed = program.normal(ACCEPT)
         self.assertEqual(plain, printed)
 
-    def test_the_two_rules_are_accept_one_source_then_drop_the_rest(self) -> None:
-        accept, drop = program.wanted_rules(SOURCE, PORT)
-        self.assertEqual(accept[-2:], ("-j", "ACCEPT"))
-        self.assertIn(f"{SOURCE}/32", accept)
+    def test_the_three_rules_are_the_application_host_then_this_host_then_drop(self) -> None:
+        app, own, drop = program.wanted_rules(SOURCE, SELF, PORT)
+        self.assertEqual(app[-2:], ("-j", "ACCEPT"))
+        self.assertIn(f"{SOURCE}/32", app)
+        self.assertNotIn("-i", app)
+        self.assertEqual(own[-2:], ("-j", "ACCEPT"))
+        self.assertIn(f"{SELF}/32", own)
+        self.assertEqual(own[own.index("-i") + 1], "lo")
         self.assertEqual(drop[-2:], ("-j", "DROP"))
         self.assertNotIn("-s", drop)
 
     def test_the_restore_text_holds_the_chain_and_nothing_else(self) -> None:
         self.assertEqual(
-            program.restore_text(SOURCE, PORT).splitlines(),
+            program.restore_text(SOURCE, SELF, PORT).splitlines(),
             [
                 "*filter",
                 f":{CHAIN} - [0:0]",
                 f"-F {CHAIN}",
                 f"-A {CHAIN} -s {SOURCE} -p tcp --dport {PORT} -j ACCEPT",
+                f"-A {CHAIN} -s {SELF} -i lo -p tcp --dport {PORT} -j ACCEPT",
                 f"-A {CHAIN} -p tcp --dport {PORT} -j DROP",
                 # standards-allow-next-line DB-1 COMMIT ends an iptables-restore transaction, no SQL
                 "COMMIT",

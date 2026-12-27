@@ -98,8 +98,9 @@ account, 0640; holds the jump account's name, written with its output and diff h
 
 On a far host, once a row has a public key: the path account (no login shell), `/etc/ssh/branchleft-tenants-path/authorized_keys`
 (root, 0644, one line per row) and `/etc/ssh/sshd_config.d/50-branchleft-tenants-path.conf`. The previous files are kept in
-memory; if sshd refuses the new configuration or its read-back differs from what was written, they are put back and the run
-fails with `TENANTS_PATHS_SSHD_REFUSED`.
+memory. While a reload of sshd is owed, `/run/branchleft-tenants-path-reload-owed` is there, so a run cut short
+before the reload is finished by the next one. If sshd refuses the new configuration or its read-back differs
+from what was written, the previous files are put back and the run fails with `TENANTS_PATHS_SSHD_REFUSED`.
 
 ## Threat model
 
@@ -138,6 +139,9 @@ fails with `TENANTS_PATHS_SSHD_REFUSED`.
 - `tests/unit/test_tenants_paths_rules.py` runs each assert task of the role on the inputs a run gives it (through
   `tests/unit/tenants_paths_expressions.py`, which renders the role's own expressions with jinja2), and checks the
   order the removals run in.
+- `tests/unit/test_tenants_paths_access.py` holds the table to a short list of what each row's key
+  opens. A row, address, port or key that is not in it turns the test red with the words
+  "new access: the owner's merge".
 - `molecule/default` applies both halves in one container, carries the port through both logins, and tries what
   the key must not do. `molecule/teardown` removes the path again and shows the same key turned away.
 
@@ -149,5 +153,7 @@ Nothing in this role is applied by hand.
 ## Changing it safely
 
 - A new target is a row. A new far host name is a row too; the far half follows the table.
+- A row with a key is access. It goes into the short list of `test_tenants_paths_access.py` in the
+  same change, and the owner merges that change.
 - The unit's sha256 is `shasum -a 256 files/branchleft-tenants-path@.service`; it is pinned in `vars/main.yml`.
 - Never loosen the key line, the drop-in or the unit's hardening to make a check pass.

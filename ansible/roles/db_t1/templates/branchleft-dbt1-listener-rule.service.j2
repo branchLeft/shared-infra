@@ -23,8 +23,8 @@ Type=oneshot
 RemainAfterExit=yes
 # Bounds the program's own retries (five attempts, each under the xtables lock wait).
 TimeoutStartSec=300
-ExecStart={{ db_t1_rule_program_dest }} --allow-source {{ db_t1_client_address }} --port {{ db_t1_port }}
-ExecReload={{ db_t1_rule_program_dest }} --allow-source {{ db_t1_client_address }} --port {{ db_t1_port }}
+ExecStart={{ db_t1_rule_program_dest }} --allow-source {{ db_t1_client_address }} --self-address {{ db_t1_private_address }} --port {{ db_t1_port }}
+ExecReload={{ db_t1_rule_program_dest }} --allow-source {{ db_t1_client_address }} --self-address {{ db_t1_private_address }} --port {{ db_t1_port }}
 
 [Install]
 WantedBy=multi-user.target

@@ -52,6 +52,12 @@ ci_jump_keys:
       - '10.20.1.201'
       - '10.20.1.200'
       - '10.20.1.202'
+  # ops1's own key for the customers' database server (the tenants_paths role's tenants-db row, made by
+  # the tunnel_keys role): db-t1 and no other host. db-t1's own key line then limits it to the database
+  # port (10.20.1.200:3306), with no login and no command.
+  - key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGCJUjnkV/bjV0StsiV0+pyxHn5cPrnZSwX/gtdWrmPU'
+    destinations:
+      - '10.20.1.200'
 # The edge_entry role (roles/edge_entry): the account and forced-command key line the provisioning
 # controller publishes and withdraws a tenant's hostname through. false holds the role back: its
 # tasks are skipped. true turns it on: the role refuses by name, changing nothing, while the entry

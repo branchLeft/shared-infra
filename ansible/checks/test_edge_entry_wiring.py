@@ -50,6 +50,13 @@ def _playbook_roles() -> list[str]:
     return [str(entry["role"]).rsplit("/", 1)[-1] for entry in entries]
 
 
+def _controllers(jump: list[dict[str, object]]) -> list[dict[str, object]]:
+    """The controller's entries: those with destinations of their own that reach app-t1. The other
+    limited entry is ops1's key for the database server, which reaches db-t1 alone."""
+    limited = [entry for entry in jump if "destinations" in entry]
+    return [entry for entry in limited if "10.20.1.201" in _sequence(entry["destinations"])]
+
+
 class EdgeEntryWiring(unittest.TestCase):
     def test_the_role_defaults_the_switch_off(self) -> None:
         defaults = _mapping(_load(ROLE / "defaults" / "main.yml"))
@@ -82,7 +89,7 @@ class EdgeEntryWiring(unittest.TestCase):
         # lines are held equal here; changing one means changing both.
         doc = _owner_vars()
         jump = [_mapping(entry) for entry in _sequence(doc["ci_jump_keys"])]
-        controller = [entry for entry in jump if "destinations" in entry]
+        controller = _controllers(jump)
         self.assertEqual(len(controller), 1)
         self.assertEqual(doc[KEY], controller[0]["key"])
 
@@ -99,7 +106,7 @@ class EdgeEntryWiring(unittest.TestCase):
         # hosts behind it, so it never needs edge-t itself for this key.
         doc = _owner_vars()
         jump = [_mapping(entry) for entry in _sequence(doc["ci_jump_keys"])]
-        controller = [entry for entry in jump if "destinations" in entry]
+        controller = _controllers(jump)
         self.assertNotIn(doc["ci_jump_own_address"], _sequence(controller[0]["destinations"]))
 
 
