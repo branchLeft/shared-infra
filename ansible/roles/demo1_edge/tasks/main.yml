@@ -1,11 +1,62 @@
 ---
-# Off unless the switch is on. With it off the role says so and every other task is skipped, so
-# demo1 is left exactly as it is.
+# Judged on every run, before any switch decides a write, so a plan that sets both switches, or a
+# private slot list that is not two slots or fewer from 0 to 6, fails with a plain sentence whether or
+# not the edge is enabled. These checks write nothing.
+
+- name: Refuse both the open switch and the private switch
+  ansible.builtin.assert:
+    that:
+      - not ((demo1_edge_open | bool) and (demo1_edge_private | bool))
+    quiet: true
+    fail_msg: >-
+      demo1_edge_open and demo1_edge_private cannot both be true: open serves the demo to visitors, private
+      serves only the named slots. Nothing was written to this host.
+
+- name: Refuse a private switch whose slot list is missing, not a list, not two slots or fewer, or not slot numbers 0 to 6
+  ansible.builtin.assert:
+    that:
+      - demo1_build_edge_slots is defined
+      - demo1_build_edge_slots is sequence
+      - demo1_build_edge_slots is not string
+      - demo1_build_edge_slots is not mapping
+      - (demo1_build_edge_slots | length) <= demo1_edge_private_max_slots
+      - (demo1_build_edge_slots | map('string') | select('match', demo1_edge_slot_pattern) | list | length) == (demo1_build_edge_slots | length)
+      - (demo1_build_edge_slots | map('string') | unique | list | length) == (demo1_build_edge_slots | length)
+    quiet: true
+    fail_msg: >-
+      With demo1_edge_private true, demo1_build_edge_slots must be a list of at most two different slot numbers
+      from 0 to 6 (for example ['1', '2'], or [] for none). Nothing was written to this host.
+  when: demo1_edge_private | bool
+
+# Off unless the switch is on. With it off the role says so, and every other task is skipped. A running
+# edge from an earlier run is stopped and disabled here, so a revert of the enabling change, or a run with
+# the switch off, leaves no edge running and nothing a reboot would start.
+- name: Look for the edge's unit file, when its switch is off
+  ansible.builtin.stat:
+    path: '{{ demo1_edge_unit_dest }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_edge_unit_stat
+  check_mode: false
+  when: not (demo1_edge_enabled | bool)
+
+- name: Stop the edge and disable it while its switch is off
+  ansible.builtin.systemd_service:
+    name: '{{ demo1_edge_unit_name }}'
+    state: stopped
+    enabled: false
+  when:
+    - not (demo1_edge_enabled | bool)
+    - demo1_edge_unit_stat.stat.exists | default(false)
+    - not ansible_check_mode
+
 - name: Say that the demo edge is NOT installed while its switch is off
   ansible.builtin.debug:
     msg: >-
-      Demo edge NOT installed: demo1_edge_enabled is false. Nothing was written to this host.
-      This is a stated skip, not a pass.
+      Demo edge NOT installed: demo1_edge_enabled is false. Any running edge was stopped and disabled.
+      Nothing else was written to this host. This is a stated skip, not a pass.
   when: not (demo1_edge_enabled | bool)
 
 - name: Install the demo edge

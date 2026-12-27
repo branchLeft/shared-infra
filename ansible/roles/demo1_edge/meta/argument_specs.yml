@@ -6,13 +6,21 @@ argument_specs:
       - With demo1_edge_enabled false (the default) the role writes nothing and says so.
       - With it true, the role checks the pinned image, the DNS token file and the candidate Caddyfile,
         then checks the candidate with caddy validate in the pinned image, before it writes the unit.
-      - The live Caddyfile is never written here. demo_go_live.py places it, and only then does the unit start.
+      - The live Caddyfile is written only by demo_go_live.py, and only then does the unit start.
+      - With both switches false (and the edge enabled) the live Caddyfile is removed and the edge is stopped and disabled.
     author: branchLeft
     options:
       demo1_edge_enabled:
         type: bool
         default: false
         description: The owner's switch. False changes nothing on demo1.
+      demo1_edge_private:
+        type: bool
+        default: false
+        description: >-
+          The private switch. True runs the go-live program with its own-trial door for the slots of
+          demo1_build_edge_slots only (an empty list: none). Refused together with the open switch, or
+          with more than two slots. False changes nothing about the slots.
       demo1_edge_image:
         type: str
         default: ''
