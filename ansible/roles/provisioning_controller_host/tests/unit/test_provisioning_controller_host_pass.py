@@ -406,6 +406,17 @@ class TextfileTests(Case):
             'tenant="t1",step="create-database"} 1\n',
         )
 
+    def test_the_textfile_is_readable_by_node_exporter_under_the_units_umask(self) -> None:
+        """The unit sets UMask=0077. The sample must stay 0644, or node_exporter cannot read it."""
+        previous = os.umask(0o077)
+        self.addCleanup(os.umask, previous)
+        self.ledger("appr-1")
+        self.history(line("appr-1", "attempt-failed", key="t1/create-database", at=at(0)))
+        self.codes["appr-1"] = 1
+        self.appends["appr-1"] = line("appr-1", "step-failed", key="t1/create-database", at=at(1))
+        self.run_pass()
+        self.assertEqual(stat.S_IMODE(self.textfile.stat().st_mode), 0o644)
+
     def test_a_clean_pass_writes_an_empty_file(self) -> None:
         self.ledger("appr-1")
         self.assertEqual(self.run_pass(), program.EXIT_OK)

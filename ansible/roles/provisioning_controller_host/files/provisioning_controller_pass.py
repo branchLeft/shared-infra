@@ -249,6 +249,9 @@ def write_textfile(path: str, text: str) -> None:
     temporary = f"{path}.tmp"
     descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        # The unit's UMask=0077 would strip the group and other bits the open asked for, and
+        # node_exporter reads the file as its own account, so the mode is set explicitly.
+        os.fchmod(handle.fileno(), 0o644)
         handle.write(text)
     os.replace(temporary, path)
 
