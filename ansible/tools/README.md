@@ -563,8 +563,10 @@ edge1 and edge-t show it accepted by the jump account (printed as `other`, as it
 refused or failed deploy to the journal under the tag `branchleft-deploy` as `'<stack>': refused:
 <error>`. The check is `journalctl -t branchleft-deploy -n 20 --since=-14d`: the newest 20 entries in
 the last 14 days. It prints the usual journal counts, then `journal_deploy_refusals` and, for each
-refusal in those entries, `journal_deploy_refusal_<n>_at` (UTC), `_stack` (the stack when it is a
-valid stack name, else `other`) and `_class`, one closed word for the message. The message is never
+refusal in those entries, `journal_deploy_refusal_<n>_at` (UTC), `_stack` and `_class`, one closed word
+for the message. `_stack` is printed only when it is one of the platform stacks in `PLATFORM_STACKS`
+(`host_look.py`), else `other`: on app hosts the stack is a tenant's slug, which never reaches the
+public log. The journald tag may carry a pid (`branchleft-deploy[1234]:`). The message is never
 printed. `DEPLOY_REFUSAL_WORDS` in `host_look.py` holds one pattern per distinct message the wrapper
 can raise, and `other` is any text no pattern matches. Two raises with the same text share a word
 (`login_needed`), and a raise that only adds a prefix to another's message carries that message's

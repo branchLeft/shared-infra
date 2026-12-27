@@ -9160,6 +9160,41 @@ class DeployRefusalTests(unittest.TestCase):
         got = self.fields(_journal_deploy_line("'ops1': refused: something new") + "\n")
         self.assertEqual(got["journal_deploy_refusal_1_class"], "other")
 
+    def test_a_refusal_with_the_journald_pid_after_the_tag_is_counted(self) -> None:
+        # journald writes the tag with the pid: `branchleft-deploy[1234]:`, not the bare tag.
+        line = (
+            "2026-12-17T12:05:00+0000 ops1 branchleft-deploy[1234]: "
+            "'control-plane': refused: no compose file at /opt/x"
+        )
+        got = self.fields(line + "\n")
+        self.assertEqual(got["journal_deploy_refusals"], "1")
+        self.assertEqual(got["journal_deploy_refusal_1_stack"], "control-plane")
+        self.assertEqual(got["journal_deploy_refusal_1_class"], "no_compose_file")
+
+    def test_an_app_host_tenant_slug_in_the_journald_pid_shape_is_other_and_never_printed(
+        self,
+    ) -> None:
+        # On app hosts the wrapper's stack is the tenant's slug, so a made-up one stands in here.
+        slug = "example-tenant-gazette"
+        hex_slug = "a" * 32
+        lines = (
+            _journal_deploy_line(f"'{slug}': refused: no compose file at /opt/x").replace(
+                "branchleft-deploy:", "branchleft-deploy[4242]:"
+            )
+            + "\n"
+            + _journal_deploy_line(f"'{hex_slug}': refused: no compose file at /opt/x").replace(
+                "branchleft-deploy:", "branchleft-deploy[4243]:"
+            )
+            + "\n"
+        )
+        got = self.fields(lines)
+        self.assertEqual(got["journal_deploy_refusals"], "2")
+        self.assertEqual(got["journal_deploy_refusal_1_stack"], "other")
+        self.assertEqual(got["journal_deploy_refusal_2_stack"], "other")
+        rendered = "\n".join(f"{k}: {v}" for k, v in got.items())
+        self.assertNotIn(slug, rendered)
+        self.assertNotIn(hex_slug, rendered)
+
     def test_only_refusals_are_counted_a_rollback_line_is_not_one(self) -> None:
         got = self.fields(
             _journal_deploy_line("'ops1': automatic rollback from a to b -- restart failed")
