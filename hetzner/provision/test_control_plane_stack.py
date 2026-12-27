@@ -489,12 +489,16 @@ class ControlPlaneStackTests(unittest.TestCase):
         for name in ("portal", "console", "provisioning"):
             with self.subTest(service=name):
                 self.assertNotIn("prospect-database-url", "\n".join(blocks[name]))
+                self.assertNotIn("frontdoor-accounts", "\n".join(blocks[name]))
         services = yaml.safe_load(compose_text())["services"]
-        self.assertEqual(services["frontdoor"]["secrets"], ["identity-outputs", "prospect-database-url"])
-        self.assertNotIn("volumes", services["frontdoor"])
         self.assertEqual(
-            services["frontdoor"]["environment"]["FRONTDOOR_DATABASE_URL_FILE"], "/run/secrets/prospect-database-url"
+            services["frontdoor"]["secrets"], ["identity-outputs", "prospect-database-url", "frontdoor-accounts"]
         )
+        self.assertNotIn("volumes", services["frontdoor"])
+        environment = services["frontdoor"]["environment"]
+        self.assertEqual(environment["FRONTDOOR_DATABASE_URL_FILE"], "/run/secrets/prospect-database-url")
+        self.assertEqual(environment["FRONTDOOR_ACCOUNTS"], "listed")
+        self.assertEqual(environment["FRONTDOOR_ACCOUNT_LIST_FILE"], "/run/secrets/frontdoor-accounts")
 
     def test_the_front_door_is_not_rendered_until_switch_on(self):
         """Removed until switch-on (owner ruling): zero replicas, not read from
