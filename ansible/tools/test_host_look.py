@@ -9160,6 +9160,17 @@ class DeployRefusalTests(unittest.TestCase):
         got = self.fields(_journal_deploy_line("'ops1': refused: something new") + "\n")
         self.assertEqual(got["journal_deploy_refusal_1_class"], "other")
 
+    def test_a_refusal_with_the_journald_pid_after_the_tag_is_counted(self) -> None:
+        # journald writes the tag with the pid: `branchleft-deploy[1234]:`, not the bare tag.
+        line = (
+            "2026-12-17T12:05:00+0000 ops1 branchleft-deploy[1234]: "
+            "'ops1': refused: no compose file at /opt/x"
+        )
+        got = self.fields(line + "\n")
+        self.assertEqual(got["journal_deploy_refusals"], "1")
+        self.assertEqual(got["journal_deploy_refusal_1_stack"], "ops1")
+        self.assertEqual(got["journal_deploy_refusal_1_class"], "no_compose_file")
+
     def test_only_refusals_are_counted_a_rollback_line_is_not_one(self) -> None:
         got = self.fields(
             _journal_deploy_line("'ops1': automatic rollback from a to b -- restart failed")

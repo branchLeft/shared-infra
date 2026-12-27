@@ -3355,7 +3355,7 @@ _DEPLOY_STACK_FIELD: Final = re.compile(r"[a-z][a-z0-9-]{0,31}|other")
 # One journal message of the wrapper: the host, the tag, the stack as Python's repr writes it, then
 # `refused:`. A line that is not this shape is not a refusal and is not counted as one.
 _DEPLOY_REFUSED: Final = re.compile(
-    r"\S+ branchleft-deploy: (?P<stack>'[^']*'|\"[^\"]*\"): refused: (?P<error>.*)\Z"
+    r"\S+ branchleft-deploy(?:\[\d+\])?: (?P<stack>'[^']*'|\"[^\"]*\"): refused: (?P<error>.*)\Z"
 )
 
 
