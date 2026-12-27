@@ -106,6 +106,18 @@ control_plane_frontdoor_outputs_pattern: '(?s)\A(?=.*"prospectOrgId"\s*:\s*"[^"]
 control_plane_frontdoor_only_secret_files:
   - '{{ control_plane_frontdoor_credential_file }}'
 
+# The front door's account list (compose.yml's `frontdoor` service reads it with FRONTDOOR_ACCOUNTS=listed):
+# the sealed owner address alone, and only while the identity switch is listed. It is always written, empty
+# when the switch is off or the sealed address is not one plain address, so the mount never meets a missing
+# file. Owned by root and readable by the image user's group, as the outputs file is.
+control_plane_frontdoor_accounts_file: /etc/branchleft/control-plane/frontdoor-accounts
+control_plane_frontdoor_accounts_text: |
+  {% if control_plane_identity_accounts == 'listed'
+        and (control_plane_lifecycle_sealed_owner_email | default('', true) | string) is match(control_plane_lifecycle_owner_email_pattern) -%}
+  {{ control_plane_lifecycle_sealed_owner_email }}
+  {% endif -%}
+control_plane_frontdoor_container: control-plane-frontdoor-1
+
 # ----- The provisioning API, off until the owner enables it -----
 # The owner credential and the estate tenant key: the role makes each one on the host when it is absent (tasks/main.yml), and
 # sets their owner, group and mode on every run. The files are
