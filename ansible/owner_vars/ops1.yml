@@ -70,6 +70,7 @@ control_plane_provisioning_enabled: true
 # address the tunnel also listens on for containers. Only that network reaches it: the rule the
 # broker_tunnel_client role loads drops it from every other interface. Public text, not a secret.
 demo_lifecycle_broker_url: 'http://172.31.250.1:18090'
+demo_lifecycle_image_digest: 'sha256:8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d'
 #
 # The control-plane backup's nightly timer on ops1 (control_plane_backup role, README): on, so the 02:40 UTC run
 # dumps portal and zitadel, proves the copy in a throwaway restore, seals it and ships the ciphertext to
