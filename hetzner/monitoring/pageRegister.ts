@@ -269,8 +269,7 @@ export function pageAlertNames(register: readonly PageRegisterEntry[]): string[]
 /** See pageRegister.comments.md, block 10. */
 export function renderPageRoute(register: readonly PageRegisterEntry[]): string {
   const names = pageAlertNames(register).filter(
-    (name) =>
-      !UNRESOLVED_PAGE_ALERT_NAMES.includes(name) && name !== 'GhostReleaseHeldNew'
+    (name) => !UNRESOLVED_PAGE_ALERT_NAMES.includes(name) && name !== 'GhostReleaseHeldNew'
   );
   if (names.length === 0) return '';
   return [
