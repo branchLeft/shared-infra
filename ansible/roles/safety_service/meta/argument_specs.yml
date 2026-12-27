@@ -65,3 +65,23 @@ argument_specs:
               exact:
                 type: bool
                 required: true
+      safety_service_local_answer_enabled:
+        type: bool
+        default: false
+        description: >-
+          Whether the service answers the storage gateway over a local socket, in place of dialling
+          hosts. Off keeps the unit, the configuration and the environment as they were. On needs
+          the hash source's origin set, no host listed, and the local answer's image.
+      safety_service_local_answer_image:
+        type: str
+        default: ghcr.io/branchleft/content-safety@sha256:c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066
+        description: >-
+          The image the local answer runs, as ghcr.io/branchleft/content-safety@sha256: and 64
+          lowercase hex digits. Used only while the local answer is on.
+      safety_service_local_answer_kind:
+        type: str
+        default: tenant
+        choices:
+          - demo
+          - tenant
+        description: The estate the local answer judges for, which decides what an exact match asks of it.

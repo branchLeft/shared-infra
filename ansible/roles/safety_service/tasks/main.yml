@@ -39,6 +39,31 @@
 
 # The pin is the service's check of the host's certificate, so an entry without one is refused by
 # name before anything is written. The message names the entry by its number, never the value.
+# The local answer: on, the service answers the storage gateway and dials the hash
+# source only, so it needs the origin, its own image, and no host listed (a listed host would be dialled).
+- name: Refuse the local answer's switch, image and estate unless they have the right shape
+  ansible.builtin.assert:
+    that:
+      - safety_service_local_answer_enabled is boolean
+      - safety_service_local_answer_image is string
+      - safety_service_local_answer_image is match(safety_service_image_pattern)
+      - safety_service_local_answer_kind in ['demo', 'tenant']
+    quiet: true
+    fail_msg: >-
+      safety_service_local_answer_enabled must be a boolean, safety_service_local_answer_image must be
+      ghcr.io/branchleft/content-safety@sha256 and 64 lowercase hex digits, and safety_service_local_answer_kind
+      demo or tenant.
+
+- name: Refuse the local answer without the hash source's origin, or with a host listed
+  ansible.builtin.assert:
+    that:
+      - not (safety_service_local_answer_enabled | bool) or safety_service_arachnid_base_url | length > 0
+      - not (safety_service_local_answer_enabled | bool) or safety_service_hosts | length == 0
+    quiet: true
+    fail_msg: >-
+      The local answer needs safety_service_arachnid_base_url set and no safety_service_hosts entry: the
+      service dials the hash source only while it answers the gateway.
+
 - name: Refuse a host with no pin, or a pin that is not 64 lower-case hex digits
   ansible.builtin.assert:
     that:
@@ -106,9 +131,26 @@
 # off, so a half-set pair is inert and not a service that cannot start.
 - name: Note whether the service is meant to run
   ansible.builtin.set_fact:
-    safety_service_run: '{{ safety_service_arachnid_base_url | length > 0 and safety_service_hosts | length > 0 }}'
+    safety_service_run: >-
+      {{ safety_service_arachnid_base_url | length > 0
+         and (safety_service_hosts | length > 0 or safety_service_local_answer_enabled | bool) }}
 
 # --- What the role stands on. It asserts these and never makes or changes them.
+# A check-mode plan on a host the role was never applied to finds docker and the parents missing,
+# since the roles before this one make nothing in check mode. Only that plan skips the assert on
+# what is missing (storage_gateway's pattern); every other run asserts all of them.
+- name: Look for the service unit, which a host this role has been applied to holds
+  ansible.builtin.stat:
+    path: '{{ safety_service_unit_dir }}/{{ safety_service_unit }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: safety_service_unit_before
+
+- name: Note whether this is the plan of a host the role was never applied to
+  ansible.builtin.set_fact:
+    safety_service_first_plan: '{{ ansible_check_mode and not safety_service_unit_before.stat.exists }}'
+
 - name: Look at docker and the parent directories
   ansible.builtin.stat:
     path: '{{ item }}'
@@ -131,6 +173,7 @@
       - not safety_service_stats.results[0].stat.woth
     quiet: true
     fail_msg: The docker client is missing, is not a regular file, is not root's or can be changed by others. The role does not install it.
+  when: not (safety_service_first_plan | bool) or safety_service_stats.results[0].stat.exists
 
 - name: Require each parent to be a root-owned directory that only root can change
   ansible.builtin.assert:
@@ -143,6 +186,7 @@
     quiet: true
     fail_msg: A parent directory of the role is missing, is a link, is not root's or can be changed by others. The role does not make or change it.
   loop: '{{ safety_service_stats.results[1:] }}'
+  when: not (safety_service_first_plan | bool) or item.stat.exists
   loop_control:
     label: '{{ item.item }}'
 
@@ -176,6 +220,36 @@
     safety_service_uid: "{{ getent_passwd[safety_service_account][1] if getent_passwd[safety_service_account] is not none else '' }}"
     safety_service_gid: "{{ getent_passwd[safety_service_account][2] if getent_passwd[safety_service_account] is not none else '' }}"
 
+# --- The local answer's group. The service joins it to set the socket's group, and the storage gateway
+# joins it to enter the folder. Made only while the local answer is on, so with it off no group is made.
+- name: Make the local answer's group
+  ansible.builtin.group:
+    name: '{{ safety_service_answer_group }}'
+    system: true
+  when: safety_service_local_answer_enabled | bool
+
+# The service reads the signing key at start, in local mode too, and accepts only a key its own account
+# owns. While the local answer is on, this role publishes that account as a host fact, which the key
+# role that follows in the play takes as its default owner and group (no owner_vars value is needed).
+# With the switch off nothing is set, so those defaults stay root.
+- name: Name the service account as the signing key's owner while the local answer is on
+  ansible.builtin.set_fact:
+    safety_service_key_account: '{{ safety_service_account }}'
+  when: safety_service_local_answer_enabled | bool
+
+# Read-only, so a fresh host in check mode, where the group does not exist yet, is not refused.
+- name: Look for the local answer's group
+  ansible.builtin.getent:
+    database: group
+    key: '{{ safety_service_answer_group }}'
+    fail_key: false
+  when: safety_service_local_answer_enabled | bool
+
+- name: Note the local answer's group number
+  ansible.builtin.set_fact:
+    safety_service_answer_gid: "{{ getent_group[safety_service_answer_group][1] if getent_group[safety_service_answer_group] is not none else '' }}"
+  when: safety_service_local_answer_enabled | bool
+
 # --- Directories. The configuration directory is root's and world-readable: it holds public text.
 # The state directory is the account's alone.
 - name: Make the configuration directory
@@ -208,6 +282,60 @@
     follow: false
   when: safety_service_account_present
 
+# A listed sealed hash-source value is copied, as the service's account, into the credential directory,
+# where the service can read it and nothing else can. Only the values the owner listed are copied: with
+# none listed nothing is copied. A value is copied only while the local answer is on, and only when the
+# host could open it (host_age_identity_sealed_ok, as mail_collector_inputs requires): a value the host
+# cannot open would stop the apply here. The value never goes through a variable or a log (no_log).
+# Two tasks with literal paths, one per value, so the scan can resolve each destination.
+- name: Copy the listed sealed hash-source username into the credential directory
+  ansible.builtin.copy:
+    src: /etc/branchleft/sealed/arachnid-username
+    dest: /etc/branchleft/arachnid/username
+    remote_src: true
+    owner: '{{ safety_service_account }}'
+    group: '{{ safety_service_account }}'
+    mode: '0400'
+  no_log: true
+  notify: Restart the content-safety service
+  when:
+    - not ansible_check_mode
+    - safety_service_account_present
+    - safety_service_local_answer_enabled | bool
+    - "'arachnid-username' in (host_age_identity_sealed | default([]) | map(attribute='name') | list)"
+    - "'arachnid-username' in (host_age_identity_sealed_ok | default([]))"
+
+- name: Copy the listed sealed hash-source password into the credential directory
+  ansible.builtin.copy:
+    src: /etc/branchleft/sealed/arachnid-password
+    dest: /etc/branchleft/arachnid/password
+    remote_src: true
+    owner: '{{ safety_service_account }}'
+    group: '{{ safety_service_account }}'
+    mode: '0400'
+  no_log: true
+  notify: Restart the content-safety service
+  when:
+    - not ansible_check_mode
+    - safety_service_account_present
+    - safety_service_local_answer_enabled | bool
+    - "'arachnid-password' in (host_age_identity_sealed | default([]) | map(attribute='name') | list)"
+    - "'arachnid-password' in (host_age_identity_sealed_ok | default([]))"
+
+# The hash-source gauge's folder, owned by the service's account so the service can write its gauge.
+# node_exporter reads it and does not own it. Made only while the local answer is on.
+- name: Make the gauge folder the service writes, owned by the service account
+  ansible.builtin.file:
+    path: '{{ safety_service_gauge_dir }}'
+    state: directory
+    owner: '{{ safety_service_account }}'
+    group: '{{ safety_service_account }}'
+    mode: '0755'
+    follow: false
+  when:
+    - safety_service_local_answer_enabled | bool
+    - safety_service_account_present
+
 # --- The configuration and the environment. Public values only, written whole.
 - name: Write the configuration when the service is meant to run
   ansible.builtin.template:
@@ -216,7 +344,9 @@
     owner: root
     group: root
     mode: '0644'
-  when: safety_service_run | bool
+  when:
+    - safety_service_run | bool
+    - not (safety_service_local_answer_enabled | bool) or safety_service_answer_gid | length > 0
   notify: Restart the content-safety service
 
 - name: Remove the configuration when the service is not meant to run
@@ -236,6 +366,7 @@
   notify: Restart the content-safety service
 
 # --- The unit, a static file.
+# Two tasks, one per switch position: each source is a literal name the scan can resolve.
 - name: Install the service unit
   ansible.builtin.copy:
     src: '{{ safety_service_unit }}'
@@ -243,9 +374,37 @@
     owner: root
     group: root
     mode: '0644'
+  when: not (safety_service_local_answer_enabled | bool)
   notify:
     - Reload systemd manager
     - Restart the content-safety service
+
+- name: Install the local answer's service unit
+  ansible.builtin.copy:
+    src: content-safety-local.service
+    dest: '{{ safety_service_unit_dir }}/{{ safety_service_unit }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: safety_service_local_answer_enabled | bool
+  notify:
+    - Reload systemd manager
+    - Restart the content-safety service
+
+# The local answer's folder, a mount unit of its own. Made while the switch is on; with it off the
+# mount is stopped and its file removed, if an earlier run made them, and nothing else changes.
+- name: Install the local answer's folder mount while its switch is on
+  ansible.builtin.template:
+    src: safety-answer.mount.j2
+    dest: '{{ safety_service_answer_mount_dest }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when:
+    - safety_service_local_answer_enabled | bool
+    - safety_service_account_present
+    - safety_service_answer_gid | length > 0
+  notify: Reload systemd manager
 
 # Without this the handler runs at the end of the play, and the task below would meet a unit
 # systemd has not read.
@@ -272,3 +431,28 @@
   when:
     - safety_service_unit_stat.stat.exists
     - safety_service_account_present
+
+- name: Look at the local answer's folder mount
+  ansible.builtin.stat:
+    path: '{{ safety_service_answer_mount_dest }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: safety_service_answer_mount_stat
+
+- name: Hold the local answer's folder mount to its switch
+  ansible.builtin.systemd_service:
+    name: '{{ safety_service_answer_mount_unit }}'
+    state: "{{ 'started' if (safety_service_local_answer_enabled | bool) else 'stopped' }}"
+  when:
+    - not ansible_check_mode
+    - safety_service_local_answer_enabled | bool or safety_service_answer_mount_stat.stat.exists
+
+- name: Remove the local answer's folder mount when its switch is off
+  ansible.builtin.file:
+    path: '{{ safety_service_answer_mount_dest }}'
+    state: absent
+  when:
+    - not (safety_service_local_answer_enabled | bool)
+    - not ansible_check_mode
+  notify: Reload systemd manager
