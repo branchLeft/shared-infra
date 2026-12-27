@@ -11,11 +11,15 @@ import base64
 import hashlib
 import json
 import re
+import socket
 import sys
+import time
+import urllib.error
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 RAW_BASE = "https://raw.githubusercontent.com/branchLeft/ghost-platform"
 ADD_LINE = re.compile(
@@ -24,6 +28,10 @@ ADD_LINE = re.compile(
 )
 COMMIT_LINE = re.compile(r"^ARG WIDGET_SOURCE_COMMIT=([0-9a-f]{40})$", re.MULTILINE)
 DEFAULT_DOCKERFILE = Path(__file__).resolve().parent / "Dockerfile"
+# Waits between attempts on transient failures: 4 attempts in total. Nothing is ever skipped:
+# when every attempt fails the fetch raises and the check fails.
+RETRY_DELAYS: tuple[float, ...] = (1.0, 2.0, 4.0)
+FETCH_TIMEOUT_SECONDS = 60
 
 
 @dataclass(frozen=True)
@@ -113,16 +121,45 @@ def check(dockerfile_text: str, pins_text: str, fetch_bytes: Callable[[str, str]
     return problems
 
 
+def is_transient(error: BaseException) -> bool:
+    """True for failures worth retrying: 5xx responses, timeouts and connection errors.
+
+    A 4xx response (such as 404 or 403) is not transient and is never retried.
+    """
+    if isinstance(error, urllib.error.HTTPError):
+        return error.code >= 500
+    return isinstance(error, (urllib.error.URLError, TimeoutError, ConnectionError, socket.timeout))
+
+
+def fetch_bytes_with_retry(
+    url: str,
+    *,
+    opener: Callable[[str, float], BinaryIO] = urllib.request.urlopen,
+    sleep: Callable[[float], None] = time.sleep,
+    delays: tuple[float, ...] = RETRY_DELAYS,
+) -> bytes:
+    """GET url, retrying only transient failures with the given backoff delays.
+
+    The last error is re-raised once every attempt has failed.
+    """
+    attempt = 0
+    while True:
+        try:
+            with opener(url, FETCH_TIMEOUT_SECONDS) as response:  # noqa: S310 - fixed https host
+                return response.read()
+        except (OSError, urllib.error.URLError) as error:
+            if not is_transient(error) or attempt >= len(delays):
+                raise
+            sleep(delays[attempt])
+            attempt += 1
+
+
 def fetch_from_github(commit: str, name: str) -> bytes:
-    url = f"{RAW_BASE}/{commit}/widgets/dist/{name}"
-    with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 - fixed https host
-        return response.read()
+    return fetch_bytes_with_retry(f"{RAW_BASE}/{commit}/widgets/dist/{name}")
 
 
 def fetch_pins_from_github(commit: str) -> str:
-    url = f"{RAW_BASE}/{commit}/widgets/pins.json"
-    with urllib.request.urlopen(url, timeout=60) as response:  # noqa: S310 - fixed https host
-        return response.read().decode("utf-8")
+    return fetch_bytes_with_retry(f"{RAW_BASE}/{commit}/widgets/pins.json").decode("utf-8")
 
 
 def main(argv: list[str] | None = None) -> int:
