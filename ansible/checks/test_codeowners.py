@@ -331,6 +331,7 @@ def hold_reasons(text: str) -> list[str]:
     if (
         re.search(r"(?<![\w-])secrets\.(?!GITHUB_TOKEN\b)[A-Za-z_]", text)
         or re.search(r"(?<![\w-])secrets\[", text)
+        or re.search(r"\(\s*secrets\s*[),]", text)
         or re.search(r"^\s+secrets:\s*inherit", text, re.M)
         or re.search(r"^ {4}secrets:\s*(\{.*)?$", text, re.M)
     ):
@@ -341,7 +342,7 @@ def hold_reasons(text: str) -> list[str]:
         r"permissions:\s*(write-all|\{[^}]*\bwrite\b)", text
     ):
         out.append("write permission")
-    if re.search(r"^\s+(pull_request_target|workflow_run)\s*:", text, re.M) or re.search(
+    if re.search(r"^\s+(-\s+)?(pull_request_target|workflow_run)\s*(:|$)", text, re.M) or re.search(
         r"^on:.*\b(pull_request_target|workflow_run)\b", text, re.M
     ):
         out.append("privileged trigger")
@@ -405,6 +406,8 @@ class CodeownersTests(unittest.TestCase):
             "a secret": ("env:\n  T: ${{ secrets.TOKEN }}\n", "secrets"),
             "inherited secrets": ("jobs:\n  a:\n    secrets: inherit\n", "secrets"),
             "a secrets block": ("jobs:\n  a:\n    secrets:\n      t: x\n", "secrets"),
+            "every secret at once": ("env:\n  T: ${{ toJSON(secrets) }}\n", "secrets"),
+            "a listed trigger": ("on:\n  - pull_request_target\n", "privileged trigger"),
             "an environment": ("jobs:\n  a:\n    environment: prod\n", "environment"),
             "a write": ("permissions:\n  contents: write\n", "write permission"),
             "an id token": ("permissions:\n  id-token: write\n", "write permission"),
