@@ -36,8 +36,8 @@
 name: control-plane
 
 # The edge's private address as ops1 sees it (hetzner-host/addressPlan.ts's HOST_IPS.edge1), the
-# one host that proxies to the three applications. They read it as their trusted proxy list
-# (PORTAL_, CONSOLE_ and FRONTDOOR_TRUSTED_PROXIES), so the client address they log and
+# one host that proxies to the two applications. They read it as their trusted proxy list
+# (PORTAL_TRUSTED_PROXIES, CONSOLE_TRUSTED_PROXIES), so the client address they log and
 # rate-limit on is the one the edge saw. Written once, taken by alias, and named in each
 # service's `environment:` because the env file only fills ${VAR} references. A test pins it.
 x-edge-private-address: &edge_private_address 10.20.1.10
@@ -100,7 +100,7 @@ services:
     cpus: 2
 
   zitadel:
-    image: ghcr.io/zitadel/zitadel:v4.19.4@sha256:90a3045b80a2b5b395e1e770302076906af3a5911225af7c464b4f3bd00d0a1b
+    image: ghcr.io/zitadel/zitadel:v4.23.2@sha256:4faf6b9c782592d2292f608baa730b9f93d24bba0104d0eb77475e7f6be95323
     restart: unless-stopped
     # `external`: the edge terminates TLS for id.publicpress.co.uk and proxies
     # plain HTTP to the private listener below. start-from-setup is idempotent:
@@ -278,7 +278,7 @@ services:
       # bucket and the first image. The console reads the file once, at start. Compose recreates a service only
       # when its configuration changes, so the file's checksum is written here: a changed file changes it.
       CONSOLE_PLACEMENT_FILE: /run/placement/estate.json
-      CONSOLE_PLACEMENT_SHA256: f50d3bfdc4e7e876475f84632c49f636f5fbb83bb384e4172d1d844da2911831
+      CONSOLE_PLACEMENT_SHA256: f68aa24b152349886728fa496bdfba8b5375f01a9ca987acd9e25b03db5536db
       NODE_OPTIONS: --max-old-space-size=192
     volumes:
       - /etc/branchleft/control-plane/provisioning/owner:/run/provisioning/owner:ro
@@ -320,9 +320,7 @@ services:
   # holds the prospect login's connection file alone (a login that may INSERT a request and read back a few
   # columns of the demo-request tables, and reach nothing else) and none of the owner's or the tenants'. The
   # control_plane_db role's delivery makes that file and sets it readable to the image's user; this service
-  # cannot start without it. While either input is not there, the control_plane role writes FRONTDOOR_SCALE=0 into
-  # .env and this service runs no container, so the rest of the stack starts without it and the role names what
-  # is missing; once both are there it writes FRONTDOOR_SCALE=1.
+  # cannot start without it. It is removed until switch-on, so it is pinned to zero replicas below.
   # The front door's /healthz is the one path that answers a signed-out caller with success, and the external probes
   # (sites.ts probePath) read it. The probe below asks for the form page and accepts any answer that is not a
   # server error (a signed-out request is 401 by design), so an image built before /healthz existed still
@@ -332,7 +330,9 @@ services:
   frontdoor:
     image: ${IMAGE}
     profiles: [apps]
-    scale: ${FRONTDOOR_SCALE:-0}
+    # Removed until switch-on: pinned to zero replicas, with no variable an env file could set. Owner ruling:
+    # "Remove until switch-on".
+    scale: 0
     restart: unless-stopped
     command: ['node', 'dist/frontdoor/main.js']
     depends_on:
@@ -348,11 +348,13 @@ services:
       FRONTDOOR_PUBLIC_ORIGIN: https://start.publicpress.co.uk
       FRONTDOOR_OUTPUTS_FILE: /run/secrets/identity-outputs
       FRONTDOOR_DATABASE_URL_FILE: /run/secrets/prospect-database-url
-      FRONTDOOR_TRUSTED_PROXIES: *edge_private_address
+      FRONTDOOR_ACCOUNTS: listed
+      FRONTDOOR_ACCOUNT_LIST_FILE: /run/secrets/frontdoor-accounts
       NODE_OPTIONS: --max-old-space-size=128
     secrets:
       - identity-outputs
       - prospect-database-url
+      - frontdoor-accounts
     healthcheck:
       test:
         [
@@ -463,6 +465,8 @@ secrets:
     file: /etc/branchleft/control-plane/console-database-url
   prospect-database-url:
     file: /etc/branchleft/control-plane/prospect-database-url
+  frontdoor-accounts:
+    file: /etc/branchleft/control-plane/frontdoor-accounts
 
 volumes:
   db-data:
