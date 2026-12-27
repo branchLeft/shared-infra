@@ -70,6 +70,11 @@ class Image:
         return self.repository.removeprefix("ghcr.io/")
 
     @property
+    def local_tag(self) -> str:
+        """One tag per digest, as the slot wrapper names its images: a later load cannot take it."""
+        return f"{self.local_name}:sha256-{self.digest.removeprefix('sha256:')}"
+
+    @property
     def local_reference(self) -> str:
         return f"{self.local_name}@{self.digest}"
 
@@ -178,8 +183,9 @@ def settle(image: Image, runner: Runner) -> str:
     if not _holds_id(runner(["docker", "image", "inspect", image.digest]).stdout, image.digest):
         raise RefusedError("not_loaded")
     # Both names are given before either is checked: the listed name (the host's label) and
-    # the registry path without its host, which is what the slot wrapper and the edge run.
-    for name in (image.name, image.local_name):
+    # the registry path without its host, under this digest's own tag, which is what the slot
+    # wrapper and the edge run.
+    for name in (image.name, image.local_tag):
         if runner(["docker", "tag", image.digest, name]).returncode != 0:
             raise RefusedError("tag_failed")
     for ref in references:
