@@ -51,8 +51,11 @@ OPS1_ALLOWED_LINES = frozenset(
     }
 )
 # The host look's list and ops1's health list name the rule's unit, whose name holds the network's.
+HOST_LOOK = REPO / "ansible" / "tools" / "host_look.py"
+# The host look's trial-broker-listen check spells the gateway once, as its expected address.
+HOST_LOOK_GATEWAY_LINE = '("gateway", "172.31.250.1"),'
 UNIT_LISTS = (
-    REPO / "ansible" / "tools" / "host_look.py",
+    HOST_LOOK,
     REPO / "ansible" / "tools" / "health" / "ops1.json",
 )
 RULE_UNIT_LINE = '"branchleft-trial-broker-rule.service",'
@@ -127,12 +130,15 @@ def allowed_mention(path: Path, line: str, token: str) -> bool:
     - the broker_tunnel_client role's own files (it makes the network, its bridge, subnet and gateway);
     - the trial worker's unit, for the network's name only (it joins the network);
     - ops1's two values, which are the gateway's address and nothing else;
-    - the rule unit's name, alone on its line, in the host look's list and ops1's health list.
+    - the rule unit's name, alone on its line, in the host look's list and ops1's health list;
+    - the host look's gateway entry for its trial-broker-listen check, alone on its line in host_look.py.
     """
     if ROLE.resolve() in path.parents:
         return True
     if path == (REPO / "ansible" / "roles" / "control_plane" / "files" / "branchleft-demo-lifecycle.service"):
         return token == NETWORK
+    if path == HOST_LOOK.resolve() and token == "172.31.250.":
+        return line.strip() == HOST_LOOK_GATEWAY_LINE
     if path in {listing.resolve() for listing in UNIT_LISTS}:
         return token == NETWORK and line.strip() == RULE_UNIT_LINE
     if path == OPS1_VARS.resolve():
@@ -180,6 +186,12 @@ class NothingElseNamesTheNetworkTests(unittest.TestCase):
             self.assertEqual(mentions(path, f"    {RULE_UNIT_LINE}\n"), [])
             self.assertNotEqual(mentions(path, f"    \"{NETWORK}\",\n"), [])
             self.assertNotEqual(mentions(path, f"    {RULE_UNIT_LINE}  # x\n"), [])
+
+    def test_host_look_may_spell_the_gateway_on_its_one_check_line_and_nowhere_else(self) -> None:
+        self.assertEqual(mentions(HOST_LOOK.resolve(), f"    {HOST_LOOK_GATEWAY_LINE}\n"), [])
+        changed = '    ("gateway", "172.31.250.2"),\n'
+        self.assertNotEqual(mentions(HOST_LOOK.resolve(), changed), [])
+        self.assertNotEqual(mentions(HOST_LOOK.resolve(), f"x = {HOST_LOOK_GATEWAY_LINE}\n"), [])
 
     def test_the_scan_reaches_the_control_plane_and_nextcloud_stacks_and_programs(self) -> None:
         scanned = set(scanned_files())
