@@ -141,12 +141,24 @@ SAMPLES: tuple[Sample, ...] = (
     Sample(
         "ansible/roles/ci_step_login/molecule/default/verify.yml", "released: a test leg", False
     ),
-    Sample("ansible/roles/backup_restore/templates/state-copy.env.j2", "trust: state-copy keys", True),
-    Sample("ansible/roles/backup_restore/templates/restore-drill.env.j2", "trust: the drill's key", True),
+    Sample(
+        "ansible/roles/backup_restore/templates/state-copy.env.j2", "trust: state-copy keys", True
+    ),
+    Sample(
+        "ansible/roles/backup_restore/templates/restore-drill.env.j2",
+        "trust: the drill's key",
+        True,
+    ),
     Sample("ansible/roles/host_baseline/files/20auto-upgrades", "lockout: security updates", True),
-    Sample(".github/scripts/test_copy_secrets_to_environments.py", "checks: the secret map's pin", True),
+    Sample(
+        ".github/scripts/test_copy_secrets_to_environments.py", "checks: the secret map's pin", True
+    ),
     Sample("hetzner/dns/test_zonecheck.py", "checks: a zone refusal", True),
-    Sample("ansible/roles/deploy_tooling/tests/unit/test_app1_policy_unchanged.py", "checks: the firewall pin", True),
+    Sample(
+        "ansible/roles/deploy_tooling/tests/unit/test_app1_policy_unchanged.py",
+        "checks: the firewall pin",
+        True,
+    ),
     # Human-facing documents and the owner's words.
     Sample("README.md", "doc: the readme", True),
     Sample("LICENSE", "doc: the licence", True),
