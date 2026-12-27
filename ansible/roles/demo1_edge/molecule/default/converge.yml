@@ -1,7 +1,10 @@
 ---
-# The role's runs, in order: switch off; closed with no token (closing needs none); open with no token
-# (refused, nothing written); the token, candidate and image arrive; private with no slots (go-live runs
-# with --own-trial-only none and installs the live file); closed again (the live file is removed).
+# One steady state, so a second pass changes nothing (molecule's idempotence step runs this again).
+# The scaffolding places the token, candidate, image and go-live stand-in; the one role run then
+# holds the private switch with no slots: go-live runs with --own-trial-only none, installs the live
+# file and the edge is enabled and started. A second pass starts from that same state and finds
+# every task already true. The closed and refused transitions are not toggled here, because a
+# toggle changes state on every pass and could never be idempotent.
 - name: Converge
   hosts: all
   gather_facts: false
@@ -10,31 +13,6 @@
     demo1_build_release_provision_dir: /var/lib/fake-provision
     demo1_build_edge_slots: []
   tasks:
-    - name: Apply the role with its switch off
-      ansible.builtin.include_role:
-        name: branchleft.demo1_edge
-
-    - name: Apply the role with the edge enabled and both switches off, with no DNS token placed
-      ansible.builtin.include_role:
-        name: branchleft.demo1_edge
-      vars:
-        demo1_edge_enabled: true
-        demo1_edge_image: '{{ pin }}'
-
-    - name: Apply the role with the open switch on and no DNS token placed
-      block:
-        - name: Apply the role with the open switch on and no token
-          ansible.builtin.include_role:
-            name: branchleft.demo1_edge
-          vars:
-            demo1_edge_enabled: true
-            demo1_edge_open: true
-            demo1_edge_image: '{{ pin }}'
-      rescue:
-        - name: Note that the run with no token was refused
-          ansible.builtin.debug:
-            msg: 'Refused as expected: no DNS token placed.'
-
     # Test scaffolding, as demo1_build's plan scenario does it: these are real writes even in the
     # check-fresh run, because the role's own token, image and candidate checks read the real host in
     # check mode and would otherwise refuse the one run that must complete. Each write is idempotent.
@@ -116,11 +94,4 @@
       vars:
         demo1_edge_enabled: true
         demo1_edge_private: true
-        demo1_edge_image: '{{ pin }}'
-
-    - name: Apply the role closed again, which removes the live file and stops the edge
-      ansible.builtin.include_role:
-        name: branchleft.demo1_edge
-      vars:
-        demo1_edge_enabled: true
         demo1_edge_image: '{{ pin }}'
