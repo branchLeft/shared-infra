@@ -235,6 +235,13 @@
     {
       "host": "ops1",
       "kind": "unit",
+      "name": "content-safety-gauge.service",
+      "reason": "not installed on ops1: the role installs this gauge-only unit, under the name content-safety.service, only while safety_service_hash_source_gauge is true and the local answer is off; the default is false and owner_vars/ops1.yml does not set it",
+      "file": "ansible/roles/safety_service/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
       "name": "content-safety-local.service",
       "reason": "not installed on ops1: the role installs it only while safety_service_local_answer_enabled is true; the default is false and owner_vars/ops1.yml does not set it",
       "file": "ansible/roles/safety_service/tasks/main.yml"
