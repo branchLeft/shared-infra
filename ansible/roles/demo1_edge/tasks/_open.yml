@@ -1,0 +1,228 @@
+---
+# Internal to the role: reached with demo1_edge_open or demo1_edge_private true. Every refusal here comes
+# before any write, except the go-live program's own write, which it makes only after its checks pass.
+# A go-live refusal stops the apply with the program's own sentence and leaves the live file as it was.
+
+# Read only the file's owner, group, mode and size; the token itself is never opened here.
+- name: Look at the DNS token file, without reading it
+  ansible.builtin.stat:
+    path: '{{ demo1_edge_token_file }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_edge_token_stat
+  check_mode: false
+
+- name: Refuse a DNS token that is not placed, is not a plain root-only file, or is empty
+  ansible.builtin.assert:
+    that:
+      - demo1_edge_token_stat.stat.exists | default(false)
+      - demo1_edge_token_stat.stat.isreg | default(false)
+      - not (demo1_edge_token_stat.stat.islnk | default(true))
+      - demo1_edge_token_stat.stat.uid == 0
+      - demo1_edge_token_stat.stat.gid in demo1_edge_token_gids
+      - demo1_edge_token_stat.stat.mode in demo1_edge_token_modes
+      - demo1_edge_token_stat.stat.size | default(0) > 0
+    quiet: true
+    fail_msg: >-
+      The DNS token is not placed at {{ demo1_edge_token_file }} as a plain, root-owned, non-empty file
+      with mode 0640 at most. It arrives with the gated apply's push delivery (demo1-dns-token).
+      Nothing was written to this host.
+
+- name: Look at the candidate Caddyfile
+  ansible.builtin.stat:
+    path: '{{ demo1_edge_candidate }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_edge_candidate_stat
+  check_mode: false
+
+- name: Refuse a missing candidate Caddyfile
+  ansible.builtin.assert:
+    that:
+      - demo1_edge_candidate_stat.stat.exists | default(false)
+      - demo1_edge_candidate_stat.stat.isreg | default(false)
+      - not (demo1_edge_candidate_stat.stat.islnk | default(true))
+    quiet: true
+    fail_msg: >-
+      No candidate Caddyfile at {{ demo1_edge_candidate }}. demo1_build stages it once the token, the
+      image and an owner edge input are present. Nothing was written to this host.
+
+- name: Read whether the pinned image is loaded, by its repository digest
+  ansible.builtin.command:
+    argv:
+      - '{{ demo1_edge_docker }}'
+      - image
+      - inspect
+      - --format
+      - '{{ "{{json .RepoDigests}}" }}'
+      - '{{ demo1_edge_image }}'
+  register: demo1_edge_image_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+
+- name: Refuse an image that is not loaded on this host under the pinned digest
+  ansible.builtin.assert:
+    that:
+      - demo1_edge_image_inspect.rc == 0
+      - demo1_edge_image in demo1_edge_image_inspect.stdout
+    quiet: true
+    fail_msg: >-
+      The pinned image {{ demo1_edge_image }} is not loaded on this host under its digest. The role
+      never pulls: the release carries the pinned image to the host. Nothing was written to this host.
+
+- name: Read the front door's pin file, which the unit starts its image from
+  ansible.builtin.slurp:
+    src: '{{ demo1_edge_pin_file }}'
+  register: demo1_edge_pin_raw
+  no_log: true
+  check_mode: false
+
+- name: Refuse a pin file that does not name the image this role judged
+  ansible.builtin.assert:
+    that:
+      - (demo1_edge_pin_raw.content | b64decode | trim) == 'DEMO_EDGE_IMAGE=' ~ demo1_edge_image
+    quiet: true
+    fail_msg: >-
+      {{ demo1_edge_pin_file }} does not hold DEMO_EDGE_IMAGE={{ demo1_edge_image }}, the image judged here,
+      so the unit would start a different one. Nothing was written to this host.
+
+- name: Refuse the switch without the release's provision directory
+  ansible.builtin.assert:
+    that:
+      - demo1_build_release_provision_dir is defined
+      - demo1_build_release_provision_dir | length > 0
+    quiet: true
+    fail_msg: >-
+      The edge switch is on, but demo1_build did not export its provision directory. Nothing was written.
+
+- name: Make the directories Caddy and the live config live in
+  ansible.builtin.file:
+    path: '{{ item.path }}'
+    state: directory
+    owner: '{{ item.owner }}'
+    group: '{{ item.owner }}'
+    mode: '0755'
+  loop:
+    - { path: '{{ demo1_edge_config_dir }}', owner: root }
+    - { path: '{{ demo1_edge_state_dir }}', owner: root }
+    - { path: '{{ demo1_edge_data_dir }}', owner: '{{ demo1_edge_uid }}' }
+    - { path: '{{ demo1_edge_config_mount_dir }}', owner: '{{ demo1_edge_uid }}' }
+  loop_control:
+    label: '{{ item.path }}'
+
+# The candidate is checked where only root can reach it: a copy in a root-only scratch
+# directory, adapted and validated by the pinned image with no network. The token is not mounted,
+# because validate does not read it. Caddy's message is withheld, as it may echo the config.
+- name: Check the candidate Caddyfile with the pinned image, then remove the scratch copy
+  block:
+    # The scratch copy is made and removed on every run, so these three report no change: nothing of
+    # it is left on the host.
+    - name: Make the scratch directory, root's only
+      ansible.builtin.file:
+        path: '{{ demo1_edge_check_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Copy the candidate into the scratch directory
+      ansible.builtin.copy:
+        src: '{{ demo1_edge_candidate }}'
+        dest: '{{ demo1_edge_check_dir }}/Caddyfile'
+        remote_src: true
+        owner: root
+        group: root
+        mode: '0644'
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Validate the candidate in the pinned image, with no network
+      ansible.builtin.command:
+        argv:
+          - '{{ demo1_edge_docker }}'
+          - run
+          - --rm
+          - --pull
+          - never
+          - --network
+          - none
+          - --user
+          - '{{ demo1_edge_uid }}:{{ demo1_edge_gid }}'
+          - --cap-drop
+          - ALL
+          - --mount
+          - 'type=bind,src={{ demo1_edge_check_dir }}/Caddyfile,dst=/etc/caddy/Caddyfile,readonly'
+          - '{{ demo1_edge_image }}'
+          - caddy
+          - validate
+          - --config
+          - /etc/caddy/Caddyfile
+          - --adapter
+          - caddyfile
+      register: demo1_edge_validate
+      changed_when: false
+      failed_when: false
+      no_log: true
+      when: not ansible_check_mode
+
+    - name: Refuse a candidate that the pinned image does not validate
+      ansible.builtin.fail:
+        msg: >-
+          The candidate Caddyfile was refused by caddy validate in the pinned image. Its message is withheld.
+          The live edge was not touched.
+      when:
+        - not ansible_check_mode
+        - demo1_edge_validate.rc != 0
+  always:
+    - name: Remove the scratch directory
+      ansible.builtin.file:
+        path: '{{ demo1_edge_check_dir }}'
+        state: absent
+      changed_when: false
+      when: not ansible_check_mode
+
+- name: Hold the private switch's own-trial arguments, the slot list or none
+  ansible.builtin.set_fact:
+    demo1_edge_own_trial_args: >-
+      {{ ['--own-trial-only']
+         + ((demo1_build_edge_slots | map('string') | list) if (demo1_build_edge_slots | length) > 0 else ['none']) }}
+  when: demo1_edge_private | bool
+
+- name: Hold the go-live program's arguments
+  ansible.builtin.set_fact:
+    demo1_edge_go_live_argv: >-
+      {{ ['/usr/bin/python3', '-E', '-s', '-B',
+          demo1_build_release_provision_dir ~ '/demo_go_live.py',
+          '--broker-url', demo1_edge_broker_url,
+          '--caddyfile', demo1_edge_candidate,
+          '--install', demo1_edge_live_caddyfile]
+         + (demo1_edge_own_trial_args if (demo1_edge_private | bool) else []) }}
+
+# Reached after the candidate check. The pinned go-live program places the live Caddyfile, and it refuses
+# (exit non-zero, nothing written) while a test stand-in is loaded, or while the own-trial checks fail.
+# Not reported as changed: the program runs on every apply so its checks always run, and a change to the
+# live Caddyfile is carried by the restart and the loaded-copy record in _install.yml, which are themselves
+# idempotent. Reporting changed here made every second apply non-idempotent.
+- name: Run the pinned go-live program
+  ansible.builtin.command:
+    argv: '{{ demo1_edge_go_live_argv }}'
+  register: demo1_edge_go_live
+  changed_when: false
+  failed_when: false
+  when: not ansible_check_mode
+
+- name: Stop the apply with go-live's own sentence when it refused, leaving the live file as it was
+  ansible.builtin.fail:
+    msg: >-
+      {{ (demo1_edge_go_live.stderr | default('') | trim) or 'demo_go_live.py refused without a message.' }}
+      The live Caddyfile was not changed.
+  when:
+    - not ansible_check_mode
+    - demo1_edge_go_live.rc != 0
