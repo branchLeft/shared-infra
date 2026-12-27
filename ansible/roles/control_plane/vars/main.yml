@@ -101,6 +101,9 @@ control_plane_frontdoor_credential_gid: 1000
 control_plane_frontdoor_credential_mode: '0640'
 control_plane_frontdoor_outputs_file: /etc/branchleft/control-plane/identity-outputs.json
 control_plane_frontdoor_outputs_pattern: '(?s)\A(?=.*"prospectOrgId"\s*:\s*"[^"]+")(?=.*"prospect"\s*:\s*"[^"]+")'
+# The owner's switch for the front door (1857). Off: the front door is held whatever its inputs say, so it runs no
+# container and the stack starts without it, as before its inputs were checked. On: the held rule above applies.
+control_plane_frontdoor_switch_on: false
 # The one secret file only the front door mounts. While the front door is held, the secret-file refusal does
 # not count it. identity-outputs is not listed: portal and console mount it too, so it stays a refusal.
 control_plane_frontdoor_only_secret_files:

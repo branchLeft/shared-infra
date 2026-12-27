@@ -287,14 +287,16 @@
       {{ missing }}
   no_log: true
 
-- name: Hold the front door alone while one of its inputs is missing
+# 1857: the front door is held while its switch is off, whatever its inputs say. Both inputs present was not enough
+# to start it on ops1 (the apply that followed failed at the stack start), so the switch is the owner's to turn on.
+- name: Hold the front door alone while its switch is off or one of its inputs is missing
   ansible.builtin.set_fact:
-    control_plane_frontdoor_held: '{{ control_plane_frontdoor_unconfigured | default([]) | length > 0 }}'
+    control_plane_frontdoor_held: '{{ (not (control_plane_frontdoor_switch_on | ansible.builtin.bool)) or (control_plane_frontdoor_unconfigured | default([]) | length > 0) }}'
 
 - name: Say in one line what holds the front door, which no value appears in
   ansible.builtin.debug:
     msg: >-
-      control_plane[frontdoor-held]: the front door is not started, until {{ control_plane_frontdoor_unconfigured | join('; ') }}.
+      control_plane[frontdoor-held]: the front door is not started, until {{ (control_plane_frontdoor_unconfigured | default([]) | join('; ')) or 'its switch is turned on' }}.
       Every other service of the stack is applied as usual.
   when: control_plane_frontdoor_held | ansible.builtin.bool
 
