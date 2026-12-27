@@ -79,6 +79,17 @@
       {{ demo1_build_render_demo_site_src }} {{ demo1_build_render_demo_site_local.stat.size }} bytes
       sha256 {{ demo1_build_render_demo_site_local.stat.checksum }}
 
+# The front door's fixed policy: its own copy, held to its sha256 by _vendored.yml before anything is
+# written, and placed beside the renderer it is read by.
+- name: Copy the front door's fixed policy into the release
+  ansible.builtin.copy:
+    src: '{{ demo1_build_front_door_policy_src }}'
+    dest: '{{ demo1_build_front_door_policy }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: demo1_build_release_dir_stat.stat.exists
+
 - name: Copy each other vendored program into the release
   ansible.builtin.copy:
     src: '{{ demo1_build_vendored_root }}/{{ item.path }}'
