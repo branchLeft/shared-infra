@@ -204,7 +204,7 @@
           - "'ConditionPathExists=' ~ scenario_current ~ '/bin/provisioning-controller' in provisioning_controller_host_v_unit_text"
           - "'User=' ~ scenario_account in provisioning_controller_host_v_unit_text"
           - "('LoadCredential=ssh-key:' ~ scenario_key) in provisioning_controller_host_v_unit_text"
-          - "('ExecStart=' ~ scenario_pass_program ~ ' ') in provisioning_controller_host_v_unit_text"
+          - "(scenario_pass_program ~ ' --program ') in provisioning_controller_host_v_unit_text"
         quiet: true
 
     # --- The public half is the one the apply printed, as one authorized_keys line.

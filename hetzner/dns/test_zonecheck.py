@@ -68,12 +68,27 @@ def relative(owner: str, zone: str) -> str:
 class FakeServer:
     """One authoritative server's view: records by (relative name, type)."""
 
-    def __init__(self, records, ns, aa=True, rcode_override=None):
+    def __init__(self, records, ns, aa=True, rcode_override=None, wildcard=False):
         self.records = {k: (ttl, list(v)) for k, (ttl, v) in records.items()}
         self.records[("@", "NS")] = (86400, ns)
         self.records[("@", "SOA")] = (86400, [f"{ns[0]} hostmaster.example.test. 2017060113 28800 7200 604800 600"])
         self.aa = aa
         self.rcode_override = rcode_override
+        # Answers a name below `sites` from `*.sites`, the way RFC 4592 does: only when no name at or
+        # below it, and none between it and `sites`, exists. Written here from the RFC, not from zonecheck.
+        self.wildcard = wildcard
+
+    def _wildcard_covers(self, rel: str) -> bool:
+        if not self.wildcard or not any(owner == "*.sites" for owner, _ in self.records):
+            return False
+        if not rel.endswith(".sites"):
+            return False
+        parts = rel.split(".")
+        for index in range(len(parts) - 1):
+            node = ".".join(parts[index:])
+            if any(owner == node or owner.endswith("." + node) for owner, _ in self.records):
+                return False
+        return True
 
     def answer(self, name: str, rtype: str) -> str:
         rel = relative(name, ZONE)
@@ -81,7 +96,9 @@ class FakeServer:
             owner == rel or (rel != "@" and owner.endswith("." + rel)) or rel == "@"
             for owner, _ in self.records
         )
-        rcode = self.rcode_override or ("NOERROR" if exists else "NXDOMAIN")
+        covered = not exists and self._wildcard_covers(rel)
+        lookup = "*.sites" if covered else rel
+        rcode = self.rcode_override or ("NOERROR" if exists or covered else "NXDOMAIN")
         flags = "qr aa" if self.aa else "qr"
         lines = [
             f";; ->>HEADER<<- opcode: QUERY, status: {rcode}, id: 1",
@@ -93,7 +110,7 @@ class FakeServer:
         if (rel, "CNAME") in self.records and rtype != "CNAME":
             ttl, values = self.records[(rel, "CNAME")]
             lines += [f"{name}\t{ttl}\tIN\tCNAME\t{v}" for v in values]
-        ttl, values = self.records.get((rel, rtype), (0, []))
+        ttl, values = self.records.get((lookup, rtype), (0, []))
         lines += [f"{name}\t{ttl}\tIN\t{printed}\t{v}" for v in values]
         return "\n".join(lines) + "\n"
 
@@ -798,7 +815,24 @@ class CheckedInPublicPressTest(unittest.TestCase):
         # IONOS never held it and the capture shows it absent there.
         zone = zonecheck.load_zone(self.ZONE_FILE)
         self.assertEqual(zone.rrsets[("start", "A")], (3600, frozenset({"46.225.95.167"})))
-        self.assertEqual(zone.hetzner_only(), {("start", "A")})
+        self.assertEqual(
+            zone.hetzner_only(),
+            {
+                ("start", "A"),
+                ("*.sites", "A"),
+                ("*.sites", "TXT"),
+                ("sites", "MX"),
+                ("sites", "TXT"),
+                ("edge1", "A"),
+            },
+        )
+
+    def test_wildcard_sites_record_is_declared_for_hetzner_only(self):
+        # Customer sites resolve through the wildcard once the nameservers move (the owner's
+        # step). The registrar never held it, so the capture shows it absent there.
+        zone = zonecheck.load_zone(self.ZONE_FILE)
+        self.assertEqual(zone.rrsets[("*.sites", "A")], (3600, frozenset({"94.130.108.53"})))
+        self.assertIn(("*.sites", "A"), zone.hetzner_only())
 
     def test_mail_records_are_declared(self):
         rrsets = zonecheck.load_zone(self.ZONE_FILE).rrsets
@@ -981,6 +1015,140 @@ class CheckedInZoneTest(unittest.TestCase):
     def test_probes_include_a_name_that_must_not_exist(self):
         absent = [n for n in self.zone.probe_names if self.zone.expected_rcode(n) == "NXDOMAIN"]
         self.assertIn("zz-no-such-name-4f1c", absent)
+
+
+class WildcardTest(unittest.TestCase):
+    """A `*.sites` wildcard declared for Hetzner only, with the names it covers and the names it does not.
+
+    alice.sites has no record: covered, so it answers from the wildcard. bob.sites has a TXT
+    record below it: the name exists, so the wildcard does not cover it. The registrar serves
+    no wildcard, so its side expects NXDOMAIN wherever the Hetzner side has the wildcard's answer.
+    """
+
+    WILDCARD = ("*.sites", "A")
+    WILDCARD_VALUE = (3600, ["192.0.2.70"])
+
+    def setUp(self):
+        self.tmp = pathlib.Path(tempfile.mkdtemp())
+        self.records = {
+            **BASE_RECORDS,
+            ("sites", "A"): (3600, ["192.0.2.60"]),
+            self.WILDCARD: self.WILDCARD_VALUE,
+            ("_dmarc.bob.sites", "TXT"): (3600, ['"v=DMARC1; p=none"']),
+        }
+        self.registrar_records = {k: v for k, v in self.records.items() if k != self.WILDCARD}
+        probes = [*PROBES, "sites", "*.sites", "alice.sites", "bob.sites", "_acme-challenge.sites"]
+        self.zone_file = write_zone(self.tmp, self.records, probes)
+        data = json.loads(self.zone_file.read_text())
+        data["hetzner_only"] = [{"name": "*.sites", "type": "A"}]
+        self.zone_file.write_text(json.dumps(data))
+        self.zone = zonecheck.load_zone(self.zone_file)
+
+    def servers(self, hetzner_wildcard=True, registrar_records=None, registrar_wildcard=False):
+        registrar = self.registrar_records if registrar_records is None else registrar_records
+        return {
+            "ns1.registrar.example": FakeServer(registrar, IONOS_NS, wildcard=registrar_wildcard),
+            "ns2.registrar.example": FakeServer(registrar, IONOS_NS, wildcard=registrar_wildcard),
+            "hydrogen.ns.hetzner.com": FakeServer(self.records, HETZNER_NS, wildcard=hetzner_wildcard),
+        }
+
+    def test_an_uncovered_name_expects_the_wildcard_values_and_empty_for_other_types(self):
+        self.assertEqual(self.zone.expected_rcode("alice.sites"), "NOERROR")
+        self.assertEqual(self.zone.expected_rrset("alice.sites", "A"), (3600, frozenset({"192.0.2.70"})))
+        self.assertEqual(self.zone.expected_rrset("alice.sites", "TXT"), (None, frozenset()))
+
+    def test_a_name_with_a_record_below_it_is_not_covered(self):
+        self.assertEqual(self.zone.expected_rcode("bob.sites"), "NOERROR")
+        self.assertEqual(self.zone.expected_rrset("bob.sites", "A"), (None, frozenset()))
+
+    def test_the_registrar_view_still_expects_nxdomain_where_the_wildcard_is_hidden(self):
+        registrar = self.zone.registrar_view()
+        self.assertEqual(registrar.expected_rcode("alice.sites"), "NXDOMAIN")
+        self.assertEqual(registrar.expected_rrset("alice.sites", "A"), (None, frozenset()))
+
+    def test_a_hetzner_server_answering_from_the_wildcard_gives_no_difference(self):
+        report = zonecheck.compare(self.zone, LEFT, RIGHT, runner(self.servers()))
+        self.assertEqual(report.diffs, [])
+        self.assertEqual(report.control_failures, [])
+
+    def test_a_hetzner_server_without_the_wildcard_is_a_difference(self):
+        report = zonecheck.compare(self.zone, LEFT, RIGHT, runner(self.servers(hetzner_wildcard=False)))
+        found = {(d.name, d.rtype) for d in report.diffs}
+        self.assertIn(("alice.sites", "rcode"), found)
+        self.assertIn(("alice.sites", "A"), found)
+
+    def test_a_registrar_serving_the_wildcard_is_a_difference(self):
+        registrar_with_wildcard = dict(self.records)
+        report = zonecheck.compare(
+            self.zone,
+            LEFT,
+            RIGHT,
+            runner(self.servers(registrar_records=registrar_with_wildcard, registrar_wildcard=True)),
+        )
+        found = {(d.server, d.name, d.rtype) for d in report.diffs}
+        self.assertIn(("ns1.registrar.example", "alice.sites", "rcode"), found)
+
+    def test_the_registrar_capture_passes_the_transcript_check_with_no_wildcard(self):
+        transcript = self.tmp / "dig.txt"
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = zonecheck.main(
+                ["capture", "--zone-file", str(self.zone_file), "--server", LEFT[0],
+                 "--out", str(self.tmp / "captured.json"), "--transcript", str(transcript)],
+                runner(self.servers()),
+            )
+        self.assertEqual(code, 0, err.getvalue())
+        self.assertEqual(zonecheck.check_capture(transcript.read_text(), self.zone), [])
+
+
+class SitesNameTrapTest(unittest.TestCase):
+    """A record at or below a customer's `<slug>.sites` name stops `*.sites` answering for that name (RFC 4592).
+
+    So the zone holds no record there at all: customers on our own address need none, and the mail
+    policy is not published per customer. Only `sites` and the
+    wildcard `*.sites` may carry records under the sites name.
+    """
+
+    def _zone(self, records):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        return zonecheck.load_zone(write_zone(tmp, records, []))
+
+    def test_the_checked_in_zone_has_no_customer_name_trap(self):
+        zone = zonecheck.load_zone(CheckedInPublicPressTest.ZONE_FILE)
+        self.assertEqual(zonecheck.sites_name_traps(zone), [])
+
+    def test_a_txt_below_a_customer_name_is_a_trap(self):
+        zone = self._zone({("sites", "A"): (3600, ["192.0.2.60"]), ("_dmarc.alice.sites", "TXT"): (3600, ['"v=DMARC1; p=none"'])})
+        self.assertEqual(zonecheck.sites_name_traps(zone), ["_dmarc.alice.sites"])
+
+    def test_an_address_at_a_customer_name_is_a_trap_too(self):
+        zone = self._zone({("alice.sites", "A"): (3600, ["192.0.2.70"])})
+        self.assertEqual(zonecheck.sites_name_traps(zone), ["alice.sites"])
+
+    def test_the_wildcard_and_the_sites_name_itself_are_not_traps(self):
+        zone = self._zone({
+            ("sites", "A"): (3600, ["192.0.2.60"]),
+            ("sites", "MX"): (3600, ["10 mx1.example."]),
+            ("*.sites", "A"): (3600, ["192.0.2.70"]),
+            ("*.sites", "TXT"): (3600, ['"v=DMARC1; p=none"']),
+        })
+        self.assertEqual(zonecheck.sites_name_traps(zone), [])
+
+    def test_the_entry_point_refuses_a_zone_file_with_a_trap(self):
+        tmp = pathlib.Path(tempfile.mkdtemp())
+        zone_file = write_zone(tmp, {
+            ("sites", "A"): (3600, ["192.0.2.60"]),
+            ("_dmarc.alice.sites", "TXT"): (3600, ['"v=DMARC1; p=none"']),
+        }, [])
+        transcript = tmp / "dig.txt"
+        transcript.write_text("")
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            code = zonecheck.main(
+                ["check-capture", "--zone-file", str(zone_file), "--transcript", str(transcript)]
+            )
+        self.assertEqual(code, 1)
+        self.assertIn("_dmarc.alice.sites", err.getvalue())
 
 
 if __name__ == "__main__":

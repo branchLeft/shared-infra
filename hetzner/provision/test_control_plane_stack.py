@@ -26,6 +26,9 @@ SITES = REPOSITORY / "sites.ts"
 PG_HBA = HETZNER / "control-plane" / "stack" / "postgres" / "pg_hba.conf"
 INIT_OVERLAY = HETZNER / "control-plane" / "stack" / "compose.init.yml"
 PLACEMENT = COMPOSE.parent / "placement" / "estate.json"
+# The one image a new site may start on before our own test site runs it. Remove this once the
+# register holds the same image; until then any third image is refused.
+NEW_SITES_FIRST_RUN_IMAGE = "sha256:afbb44891f4168eb67ff4bb2c22b5a15a4100a266cb4f815461f26fa8cb5d224"
 UNIT = HETZNER / "provision" / "branchleft-compose@.service"
 FIXTURE = HETZNER / "provision" / "fixtures" / "stack-keys-quoted-env-file.yml"
 
@@ -487,12 +490,16 @@ class ControlPlaneStackTests(unittest.TestCase):
         for name in ("portal", "console", "provisioning"):
             with self.subTest(service=name):
                 self.assertNotIn("prospect-database-url", "\n".join(blocks[name]))
+                self.assertNotIn("frontdoor-accounts", "\n".join(blocks[name]))
         services = yaml.safe_load(compose_text())["services"]
-        self.assertEqual(services["frontdoor"]["secrets"], ["identity-outputs", "prospect-database-url"])
-        self.assertNotIn("volumes", services["frontdoor"])
         self.assertEqual(
-            services["frontdoor"]["environment"]["FRONTDOOR_DATABASE_URL_FILE"], "/run/secrets/prospect-database-url"
+            services["frontdoor"]["secrets"], ["identity-outputs", "prospect-database-url", "frontdoor-accounts"]
         )
+        self.assertNotIn("volumes", services["frontdoor"])
+        environment = services["frontdoor"]["environment"]
+        self.assertEqual(environment["FRONTDOOR_DATABASE_URL_FILE"], "/run/secrets/prospect-database-url")
+        self.assertEqual(environment["FRONTDOOR_ACCOUNTS"], "listed")
+        self.assertEqual(environment["FRONTDOOR_ACCOUNT_LIST_FILE"], "/run/secrets/frontdoor-accounts")
 
     def test_the_front_door_is_off_unless_the_role_turns_it_on(self):
         """The control_plane role writes FRONTDOOR_SCALE=1 only when both of the front door's inputs
@@ -557,7 +564,8 @@ class ControlPlaneStackTests(unittest.TestCase):
     def test_the_console_reads_placement_settings_it_accepts(self):
         """The console stops at start on a file it refuses, so the file is held to its rules here.
 
-        A new site starts on the image our own test site runs, and its media goes to a bucket that is declared.
+        A new site starts on the image our own test site runs, or on the one image named for a first run,
+        and its media goes to a bucket that is declared.
         """
         settings = json.loads(PLACEMENT.read_text(encoding="utf-8"))
         self.assertEqual(set(settings), {"hosts", "perHostLimit", "mediaBucket", "imageDigest", "mediaMode"})
@@ -571,7 +579,13 @@ class ControlPlaneStackTests(unittest.TestCase):
         self.assertIn(settings["mediaBucket"], re.findall(r"'([^']+)'", declared.group(1)))
         register = REPOSITORY / "ansible/roles/provisioning_controller_host/files/register.json"
         entries = json.loads(register.read_text(encoding="utf-8"))["entries"]
-        self.assertEqual([entry["imageDigest"] for entry in entries], [settings["imageDigest"]])
+        self.assertEqual(len(entries), 1)
+        self.assertIn(settings["imageDigest"], {entries[0]["imageDigest"], NEW_SITES_FIRST_RUN_IMAGE})
+        self.assertNotEqual(
+            entries[0]["imageDigest"],
+            NEW_SITES_FIRST_RUN_IMAGE,
+            "our own test site runs this image now: remove NEW_SITES_FIRST_RUN_IMAGE",
+        )
         self.assertRegex(settings["imageDigest"], r"\Asha256:[0-9a-f]{64}\Z")
 
     def test_a_changed_placement_file_recreates_the_console(self):

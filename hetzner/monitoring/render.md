@@ -298,6 +298,13 @@ be seen at all. The mark holds while it is strictly newer than the last
 restore that proved a newer copy on the host does not, and a failure that comes
 after a ship (the prune that follows it) is not hidden by that ship.
 
+`SealedValueRefused` reads `branchleft_sealed_value_refused`, the textfile gauge the `host_age_identity`
+role writes on each host that holds sealed values: one series per listed value, 1 when the host refused
+to open it and 0 when it opened it. The expression names no server. The `host` and `name` labels name the
+server and the value. It holds for 5m and is a warning that never pages: the refusal alone stops nothing, and an
+older value may still be in use. The gauge is written only into the exporter's folder when that folder
+exists, so a host without it shows nothing.
+
 `ControlPlaneBackupNoRecentSuccess` covers a timer that has never run. The role writes
 `control_plane_backup_enabled` (1 while the timer is asked on, 0 while off) at every apply,
 into the exporter's directory and its own file. The rule holds only while that switch has been
@@ -383,6 +390,18 @@ then. A run that is only waiting (a first backup) exits 0, so only a stopped run
 unit. The relay has its own rule because no timer starts it: it runs again only when the
 approvals or owners file changes, or after a reboot.
 
+## The mail collector's value rules
+
+`MailCollectorOnOlderValue` and `MailCollectorHeldOff` are warnings in the `mail-delivery`
+group. They read two unlabelled gauges, `mail_collector_left_running_on_older_value` and
+`mail_collector_held_off`, which the `mail_collector` Ansible role writes as a textfile on ops1
+on every apply. Each fires when its gauge is `1` for 10 minutes. The first means the collector
+still runs on an older password or alarm address because the new one was refused; the second
+means it is held off because one was missing or refused. The old value stays in use until the
+new one is sealed again and delivered, so the first alert says so in its description. Both
+clear after a delivery that accepts both values. `alert_rules_test.yml` holds a promtool case
+for each rule and one showing that neither raises the other.
+
 ## The `scanner` rule group
 
 Watches the upload scanner inside each tenant's Ghost process. The series are
@@ -394,11 +413,12 @@ target's `job="node"`, `host` and `expected_up` labels plus the adapter's
 `metricCrosscheck.ts` lists them under `EXTERNAL_METRICS` for that reason, since
 this repository cannot scan JavaScript in another one.
 
-| Alert                          | Fires when                                                              | Severity |
-| ------------------------------ | ----------------------------------------------------------------------- | -------- |
-| `ScannerNotConfigured`         | an adapter has no verdict source for 10m (fresh file only)              | warning  |
-| `ScannerUploadsRefused`        | an upload was refused for want of a verdict source in the last 15m      | warning  |
-| `ScannerVerdictChannelFailing` | verdict requests time out or throw in every 5m window for 10m, per kind | warning  |
+| Alert                          | Fires when                                                                                                        | Severity |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------- | -------- |
+| `ScannerNotConfigured`         | an adapter has no verdict source for 10m (fresh file only)                                                        | warning  |
+| `ScannerUploadsRefused`        | an upload was refused for want of a verdict source in the last 15m                                                | warning  |
+| `ScannerVerdictChannelFailing` | verdict requests time out or throw in every 5m window for 10m, per kind                                           | warning  |
+| `ScannerFreezeIncomplete`      | a copy a freeze could not take out of the served location: any increase in 15m, or a series first seen above zero | page     |
 
 Why nothing here can fire from absence. Every rule selects
 `job="node", expected_up="true"`, so a host whose exporter is not yet confirmed

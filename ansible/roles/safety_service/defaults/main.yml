@@ -8,3 +8,12 @@
 safety_service_image: ghcr.io/branchleft/content-safety@sha256:306cb9b35751a65de78d14ac2fd6076431270a5371d6c544e94549e4991f4b98
 safety_service_arachnid_base_url: ''
 safety_service_hosts: []
+# The local answer: the storage gateway on this host asks this service over a local
+# socket, and the service dials the hash source only. Off by default: with it off the service runs as
+# it did, and the rendered configuration, environment and unit are the ones it had before.
+safety_service_local_answer_enabled: false
+# The image the local answer runs, pinned by digest: the signed build that carries the local answer.
+# Used only while the switch above is on; the image above stays the one ops1 runs.
+safety_service_local_answer_image: ghcr.io/branchleft/content-safety@sha256:c7a0ec293f67a0bf1cc13a886c9b5720db6f27e431184305afa317fa3dcd0066
+# The estate the local answer judges for: demo or tenant. The policy reads it, never a question.
+safety_service_local_answer_kind: tenant

@@ -1,0 +1,11 @@
+---
+argument_specs:
+  main:
+    short_description: Make a database login's password and check value, once each
+    description: >-
+      For each name in vars/main.yml, makes one root-only directory holding the login's password
+      and its MySQL caching_sha2_password check value, once: a well-formed password is never
+      replaced, and a check value is replaced only when it is not the one the password makes. The
+      role takes no input: the names and the root are role variables.
+    author: branchLeft
+    options: {}

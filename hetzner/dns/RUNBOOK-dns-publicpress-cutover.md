@@ -16,22 +16,23 @@ banners stripped by `zonecheck.py strip-transcript`, are
 `publicpress.co.uk.json` declares exactly what that transcript shows
 (`zonecheck.py check-capture`).
 
-| Host                 | Type  | TTL  | Value                   |
-| -------------------- | ----- | ---- | ----------------------- |
-| @                    | A     | 3600 | 46.225.95.167           |
-| @                    | MX    | 3600 | 10 mx00.ionos.co.uk.    |
-| @                    | MX    | 3600 | 10 mx01.ionos.co.uk.    |
-| @                    | TXT   | 3600 | the SPF record          |
-| \_dmarc              | TXT   | 3600 | the DMARC record        |
-| \_domainconnect      | CNAME | 3600 | \_domainconnect.ionos.… |
-| autodiscover         | CNAME | 3600 | adsredir.ionos.info.    |
-| bl.\_domainkey       | TXT   | 3600 | our DKIM public key     |
-| id                   | A     | 3600 | 46.225.95.167           |
-| portal               | A     | 3600 | 46.225.95.167           |
-| s1-ionos.\_domainkey | CNAME | 3600 | s1.dkim.ionos.com.      |
-| s2-ionos.\_domainkey | CNAME | 3600 | s2.dkim.ionos.com.      |
-| sites                | A     | 3600 | 46.225.95.167           |
-| start (Hetzner only) | A     | 3600 | 46.225.95.167           |
+| Host                    | Type  | TTL  | Value                   |
+| ----------------------- | ----- | ---- | ----------------------- |
+| @                       | A     | 3600 | 46.225.95.167           |
+| @                       | MX    | 3600 | 10 mx00.ionos.co.uk.    |
+| @                       | MX    | 3600 | 10 mx01.ionos.co.uk.    |
+| @                       | TXT   | 3600 | the SPF record          |
+| \_dmarc                 | TXT   | 3600 | the DMARC record        |
+| \_domainconnect         | CNAME | 3600 | \_domainconnect.ionos.… |
+| autodiscover            | CNAME | 3600 | adsredir.ionos.info.    |
+| bl.\_domainkey          | TXT   | 3600 | our DKIM public key     |
+| id                      | A     | 3600 | 46.225.95.167           |
+| portal                  | A     | 3600 | 46.225.95.167           |
+| s1-ionos.\_domainkey    | CNAME | 3600 | s1.dkim.ionos.com.      |
+| s2-ionos.\_domainkey    | CNAME | 3600 | s2.dkim.ionos.com.      |
+| sites                   | A     | 3600 | 46.225.95.167           |
+| start (Hetzner only)    | A     | 3600 | 46.225.95.167           |
+| \*.sites (Hetzner only) | A     | 3600 | 94.130.108.53           |
 
 `start` is the front door's public name (edge1). The owner chose Hetzner DNS for
 it, so IONOS never held it: it is listed under `hetzner_only` in the zone file.
@@ -39,6 +40,13 @@ The capture check expects it absent from the IONOS transcript, `compare` expects
 it absent from the four IONOS servers and present on the three Hetzner ones, and
 it resolves only once the nameservers are switched (step 8). A rollback to IONOS
 takes it off the air.
+
+`*.sites` is the wildcard that gives every customer name under `sites` an
+address (`<slug>.sites.publicpress.co.uk`). It is Hetzner only for the same
+reason, and the same rules apply to it. A name under `sites` with no record of
+its own is answered from it; a name with a record at or below it is not (see
+`zonecheck.md`, Wildcards). The table above and every count below include
+both Hetzner-only records.
 
 The apex SOA and NS are IONOS's own and are recorded in the transcript but not
 declared: Hetzner serves its own. That is the only difference in what resolves.
@@ -88,16 +96,16 @@ that run, wait for **Plan (hetzner dns, pulumi preview)** to go green, and read
 its summary, **Hetzner dns plan - read before approving the apply**. The
 **Apply (hetzner dns, pulumi up)** job then waits in `production-dns`.
 
-Expected: 14 resources to create and nothing else: `hcloud:index/zone:Zone`
-`publicpress-co-uk` and 13 `hcloud:index/zoneRrset:ZoneRrset`, each named
+Expected: 15 resources to create and nothing else: `hcloud:index/zone:Zone`
+`publicpress-co-uk` and 14 `hcloud:index/zoneRrset:ZoneRrset`, each named
 `publicpress-co-uk-` followed by the owner and type (`publicpress-co-uk-apex-a`,
 `publicpress-co-uk-apex-mx`, `publicpress-co-uk-apex-txt`,
 `publicpress-co-uk-_dmarc-txt`, `publicpress-co-uk-_domainconnect-cname`,
 `publicpress-co-uk-autodiscover-cname`, `publicpress-co-uk-bl._domainkey-txt`,
 `publicpress-co-uk-id-a`, `publicpress-co-uk-portal-a`,
 `publicpress-co-uk-s1-ionos._domainkey-cname`,
-`publicpress-co-uk-s2-ionos._domainkey-cname`, `publicpress-co-uk-sites-a`, `publicpress-co-uk-start-a`). In
-the JSON, `changeSummary` must show `create` 14, with only `same` besides it (the existing
+`publicpress-co-uk-s2-ionos._domainkey-cname`, `publicpress-co-uk-sites-a`, `publicpress-co-uk-*.sites-a`,
+`publicpress-co-uk-start-a`). In the JSON, `changeSummary` must show `create` 15, with only `same` besides it (the existing
 branchleft.co.uk resources).
 
 **Any `update`, `delete` or `replace`, or any `create` that is not a
@@ -124,7 +132,7 @@ new one: approve the newest run, and merge nothing under the dns inputs between
 step 2 and this approval.
 
 Creating the zone and its records changes no resolution: the registry still
-points at IONOS until step 8. Expected in the apply job log: `Resources: 13
+points at IONOS until step 8. Expected in the apply job log: `Resources: 15
 created`. Then, from a network that does not intercept port 53 (see above),
 read the nameservers Hetzner assigned (read only):
 
@@ -157,7 +165,7 @@ dig +short DS publicpress.co.uk @1.1.1.1
 its defaults (found at the branchleft.co.uk cutover). Expected, and nothing else:
 
 ```text
-no differences: 13 rrsets, 145 names, 12 types, 7 servers; both controls caught
+no differences: 14 rrsets, 145 names, 12 types, 7 servers; both controls caught
 ```
 
 and an empty line for the DS query (the zone is unsigned; a signed zone moved
@@ -263,7 +271,7 @@ stop: switch back under Rollback.
 
 ## Rollback
 
-1. Check the IONOS copy still holds all 12 registrar rrsets (every one but start), from a network that does not
+1. Check the IONOS copy still holds all 12 registrar rrsets (every one but `start` and `*.sites`), from a network that does not
    intercept port 53 (as in step 5). Every server is compared against the
    committed zone file, in step 5's shape: the four IONOS servers on the left,
    the three Hetzner servers on the right. The comparison needs two different
@@ -277,7 +285,7 @@ stop: switch back under Rollback.
    Expected, and nothing else:
 
    ```text
-   no differences: 13 rrsets, 145 names, 12 types, 7 servers; both controls caught
+   no differences: 14 rrsets, 145 names, 12 types, 7 servers; both controls caught
    ```
 
    Any `DIFF` line names its server and record. A DIFF on an IONOS server means

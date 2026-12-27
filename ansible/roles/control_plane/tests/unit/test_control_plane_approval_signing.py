@@ -196,13 +196,19 @@ class BothSwitchesTests(unittest.TestCase):
             and "combine" in str(t)
         ]
         self.assertEqual(1, len(built), "one task builds the merged override from both features")
-        self.assertIn("control_plane_controller_socket_enabled", str(built[0]))
+        self.assertIn("if (control_plane_any_socket_enabled | bool) else {}", str(built[0]))
 
-    def test_the_approval_remove_keeps_the_controllers_override_when_its_switch_is_on(self) -> None:
+    def test_the_approval_remove_keeps_the_override_while_any_socket_is_on(self) -> None:
         tasks = _load(TASKS)
         remove = [t for t in tasks if _module(t)[1].get("state") == "absent"]
         self.assertEqual(1, len(remove))
-        self.assertIn("control_plane_controller_socket_enabled", str(remove[0].get("when")))
+        self.assertEqual(
+            [
+                "not (control_plane_approval_signing_enabled | bool)",
+                "not (control_plane_any_socket_enabled | bool)",
+            ],
+            remove[0].get("when"),
+        )
 
     def test_merged_document_keeps_both_mounts_and_the_switch(self) -> None:
         controller = cast(

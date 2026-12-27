@@ -70,7 +70,7 @@ argument_specs:
           lower-case hex digits of the 32-byte public half of the broker's
           request-signing key, with at most one line feed after them. The role
           writes the 32 raw bytes to the host. The private half never leaves the
-          owner's workstation and is not an input to this role.
+          host that signs and is not an input to this role.
         default: '{{ role_path }}/files/broker-verify-key.hex'
       broker_deploy_verify_key_sha256:
         type: str
@@ -79,7 +79,7 @@ argument_specs:
           digits. The role refuses, before it writes anything, a key file that is
           not exactly 64 hex digits or whose 32 bytes do not have this digest, and
           refuses an empty value. A digest is not a secret.
-        default: '9647c37c09ae127cc30d175210245706b87fdb23df606c2fa2bf64deb3d48c22'
+        default: '25db4947726d6f518594b1cc4e61af694e75400b2278fa60d5a0aa971dde13ba'
       broker_deploy_node_version:
         type: str
         description: The Node version the broker runs, as it appears in the download path.

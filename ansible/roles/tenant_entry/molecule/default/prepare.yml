@@ -37,6 +37,14 @@
   hosts: all
   gather_facts: false
   tasks:
+    # The role makes the tenant signing key with /usr/bin/ssh-keygen, which a real tenant host has
+    # from openssh-client. The image ships without it, so the instance gets the same package.
+    - name: Install the OpenSSH client the tenant signing key is made with
+      ansible.builtin.apt:
+        name: openssh-client
+        state: present
+        update_cache: true
+
     - name: Keep a copy of the main sudoers file as the image ships it
       ansible.builtin.copy:
         src: /etc/sudoers

@@ -11,6 +11,8 @@ import {
   renderPageReceiverBlock,
   renderPageRoute,
   renderPageTimingLines,
+  renderUnresolvedPageReceiverBlock,
+  renderUnresolvedPageRoute,
   type PageRegisterEntry,
 } from './pageRegister';
 import {
@@ -460,6 +462,21 @@ export function renderPrometheusConfig(
     `      - targets: ['${RELEASE_WATCHER_HOST}:443']`,
     '        labels: {host: github}',
   ].join('\n')}\n`;
+}
+
+/**
+ * True once the demo lifecycle worker's heartbeat is wired to a node_exporter that reads it on a delivered
+ * host (the textfile directory in ansible/roles/node_exporter). Until then the absence clause stays off:
+ * the worker is inert until its inputs arrive, so absent() would page on a host that was never wired.
+ * Flip it in a reviewed change once the heartbeat is seen on the host, as with expectedUp.
+ */
+export const DEMO_LIFECYCLE_HEARTBEAT_EXPECTED = false;
+
+/** The DemoLifecycleStale expression: a stale heartbeat, plus absence once the heartbeat is expected. */
+export function demoLifecycleStaleExpr(): string {
+  const metric = 'branchleft_demo_lifecycle_last_pass_timestamp_seconds';
+  const stale = `(time() - ${metric} > 1800)`;
+  return DEMO_LIFECYCLE_HEARTBEAT_EXPECTED ? `${stale} or absent(${metric})` : stale;
 }
 
 export function renderAlertRules(): string {
@@ -937,6 +954,55 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            systemctl status ring-controller.timer and journalctl -u ring-controller.service on ops1: the',
     '            timer may be held off, or the sink may have stopped. The hold itself is still recorded and open.',
     '',
+    // The demo lifecycle worker's heartbeat. A pass that has not completed for thirty minutes (its stale
+    // provisioning sweep limit) means demos are not being freed or provisioned; absence fires too once the heartbeat is expected.
+    '      - alert: DemoLifecycleStale',
+    `        expr: ${demoLifecycleStaleExpr()}`,
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The demo lifecycle worker has not completed a pass for thirty minutes."',
+    '          description: >-',
+    '            The demo lifecycle worker writes its heartbeat each time a pass completes. A heartbeat older than',
+    '            thirty minutes means no pass has freed or provisioned demo slots: a stopped',
+    '            worker, a demo stuck in PROVISIONING, or a heartbeat textfile node_exporter does not read.',
+    '            Read the worker unit and its journal on the control host.',
+    '',
+    // Every candidate demo slot is held (free count 0) while the heartbeat is fresh. The count is gated on
+    // the heartbeat's age, so a stopped worker's frozen 0 does not page here (DemoLifecycleStale covers it),
+    // and an absent gauge is silent.
+    '      - alert: NoFreeDemoSlot',
+    '        expr: >-',
+    '          branchleft_demo_lifecycle_free_slots == 0',
+    '          and on(instance, host)',
+    '          (time() - branchleft_demo_lifecycle_last_pass_timestamp_seconds <= 1800)',
+    '        for: 15m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "Every demo slot is held and a demo may be waiting for one."',
+    '          description: >-',
+    '            The demo lifecycle heartbeat reports no free candidate demo slot for fifteen minutes.',
+    '            New demos cannot be provisioned until a demo is released. Check the demo lifecycle',
+    '            worker journal on the control host and the bound slots it reads.',
+    '',
+    // A candidate slot the broker does not answer healthy, held or not. Gated on the heartbeat's age like
+    // NoFreeDemoSlot, so a stopped worker's frozen count does not page here; an absent gauge is silent.
+    '      - alert: DemoSlotUnhealthy',
+    '        expr: >-',
+    '          branchleft_demo_lifecycle_unhealthy_slots > 0',
+    '          and on(instance, host)',
+    '          (time() - branchleft_demo_lifecycle_last_pass_timestamp_seconds <= 1800)',
+    '        for: 15m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "A demo slot the broker does not report healthy."',
+    '          description: >-',
+    '            The demo lifecycle heartbeat reports at least one candidate demo slot whose status the broker did',
+    '            not answer healthy for fifteen minutes. A dead slot no demo holds is counted here too.',
+    '            Check the broker status of each slot and the demo lifecycle worker journal on the control host.',
+    '',
     // A hold record file on ops1 that cannot be read. The hold sink counts these in the gauge; each
     // one needs its own look, so the alert is warning and waits ten minutes before it fires.
     '      - alert: RingControllerHoldRecordsUnreadable',
@@ -1156,6 +1222,24 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            cannot see. Warning, never page. On ops1, read journalctl -u',
     '            branchleft-control-plane-backup.service and systemctl list-timers.',
     '',
+    // A value a host refused to open, written by the host_age_identity Ansible role on each host that
+    // holds sealed values: one series per listed value, 1 when refused. One rule for every host, so no
+    // list of servers; the host and the value come from the labels. A warning, never a page: the refusal
+    // alone stops nothing, and an older value may still be in use.
+    '      - alert: SealedValueRefused',
+    '        expr: >-',
+    '          branchleft_sealed_value_refused == 1',
+    '        for: 5m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "{{ $labels.host }} refused the sealed value {{ $labels.name }}."',
+    '          description: >-',
+    '            The host refused to open the sealed value {{ $labels.name }}; its state is',
+    '            {{ $labels.state }}, so no new value was installed. An older value may still be in use.',
+    '            The delivery can be green all the same. Run the host-look check host-age-key on that host, then',
+    "            seal the value again to that server's key, and this clears on the next apply that opens it.",
+    '',
     // See render.comments.md, block 39.
     '      - alert: BinlogPullGap',
     '        expr: >-',
@@ -1365,6 +1449,37 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            owner sets the targets that would add a rate or an age',
     '            bound. One alert per kind (timeout, error) per tenant.',
     '',
+    // Paged, not a digest item: a copy still served is live exposure. The first
+    // clause catches every increase; the second catches a series that first appears
+    // above zero, which increase() cannot see (no earlier sample to rise from). The
+    // 15m window bounds how long it fires, and the page register owns the route.
+    '      - alert: ScannerFreezeIncomplete',
+    '        expr: >-',
+    `          increase(scanning_storage_freeze_incomplete_total{${SCANNER_SELECTOR}}[15m]) > 0`,
+    `          or (scanning_storage_freeze_incomplete_total{${SCANNER_SELECTOR}} > 0`,
+    `            unless scanning_storage_freeze_incomplete_total{${SCANNER_SELECTOR}} offset 15m)`,
+    '        labels:',
+    '          severity: page',
+    '        annotations:',
+    '          summary: "{{ $labels.tenant }} has a refused file that could not be fully taken out of public view."',
+    '          description: >-',
+    '            A copy of a refused file could not be taken out of the place it',
+    '            is served from, so it may still be public. The adapter counts each',
+    '            copy it could not remove. Open adapters/scanning-storage/src/policy.md',
+    '            in branchLeft/ghost-platform first, then act on the tenant named in',
+    '            this page. Act now: the copy stays served until it is removed.',
+    '      - alert: ScannerHeldStuck',
+    '        expr: sum by (instance, tenant) (scanning_storage_held_stuck) > 0',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "{{ $labels.tenant }} has an upload held unserved whose retries have stopped."',
+    '          description: >-',
+    '            A held upload stopped retrying after repeated failed writes, so it',
+    '            stays unserved until an operator acts. Nothing retries it on its',
+    '            own. Look for the stuck log line from the picture check on the',
+    '            host named in the instance label.',
+    '',
     // The storage gateway host's own probe, written as a node_exporter textfile
     // (ansible/roles/storage_gateway). Every rule is scoped to expected_up="true" on the
     // host's node target, so the group is silent until the host exists, is in
@@ -1448,6 +1563,21 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            private one, an answer on a global address of the host, or any global address',
     '            on the host at all. Close the port or remove the address first, then look for',
     '            how it opened.',
+    '',
+    '      - alert: StoragePictureReaderDown',
+    '        expr: >-',
+    `          branchleft_storage_gateway_picture_reader_up{${STORAGE_GATEWAY_SELECTOR}} == 0`,
+    '        for: 5m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The picture reader of the storage gateway has not answered its health check for 5 minutes."',
+    '          description: >-',
+    '            The gateway asks the picture reader about every picture it checks. With the reader',
+    '            away, the gateway refuses each picture upload rather than store it unchecked, so an',
+    '            upload that carries a picture fails until the reader answers again. The probe on the',
+    '            host asks the reader its health route on its socket every minute; this alert is',
+    '            that answer, not a reading of the reader itself. Absent while the reader is off.',
     '',
     '  - name: probes',
     '    rules:',
@@ -1608,6 +1738,46 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            Gated on up == 1 so a scrape outage pages once, as',
     '            HostOrServiceDown, rather than twice here as well.',
     '',
+    // One bounce is quiet: a single permanent failure is one message, and the
+    // floor of three is what separates a pattern from a message. See
+    // alert_rules_test.yml, which pins both directions.
+    '      - alert: MailDeliveryFailuresPersist',
+    '        expr: >-',
+    '          sum(delivery_dsn_perm_fail unless delivery_dsn_perm_fail offset 6h) >= 3',
+    '          or sum(increase(delivery_dsn_perm_fail[6h])) >= 3',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "mx1 permanently failed at least 3 deliveries in the last 6 hours."',
+    '          description: >-',
+    '            Three or more delivery_dsn_perm_fail bounces in six hours is a',
+    '            pattern, not a single message: mx1 keeps failing to deliver and',
+    '            keeps bouncing senders. Check which messages are bouncing before',
+    '            assuming a recipient list problem. See RUNBOOK-monitoring.md.',
+    '',
+    // A day with no completed delivery while the scrape answers. The 24-hour
+    // window still holds the morning of a quiet night, so a quiet night does
+    // not fire. The `up` gate leaves a scrape outage to HostOrServiceDown.
+    '      - alert: MailDeliveriesStopped',
+    '        expr: >-',
+    '          sum(increase(delivery_completed[24h])) == 0',
+    '          and on() (up{job="stalwart"} == 1)',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "mx1 has completed no delivery in the last 24 hours while its scrape is up."',
+    '          description: >-',
+    '            The scrape answers but delivery_completed has not moved for a',
+    '            full day. A quiet night does not fire this: the window still',
+    "            holds the day's deliveries. The counter also counts local",
+    '            deliveries, so inbound mail moving it does not show that mail',
+    "            leaves the server; outbound deferral is MailDeliveryDeferred's",
+    '            job. One completed delivery clears it, so it can fire again a',
+    '            day later. After a restart with no delivery since, the counter',
+    '            is absent and this rule stays silent; MailDeliveryMetricsMissing',
+    '            fires instead. Check the queue on mx1 and whether Stalwart',
+    '            accepts mail. See RUNBOOK-monitoring.md.',
+    '',
     // Both deferral rules carry `notify: on-host`. The provider deferring mx1
     // is most often the one hosting ALERT_RECIPIENT_EMAIL, so an alert routed
     // there would queue behind the mail it reports on, and every retry would
@@ -1647,6 +1817,33 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            born: Stalwart publishes a counter only once it has counted',
     '            something, and increase() cannot see a first sample.',
     '            See RUNBOOK-monitoring.md.',
+    '',
+    // See render.comments.md, block 55.
+    '      - alert: MailCollectorOnOlderValue',
+    '        expr: mail_collector_left_running_on_older_value == 1',
+    '        for: 10m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The mail collector still uses an older password or alarm address because the new one was refused."',
+    '          description: >-',
+    '            The old value is STILL IN USE, so do not treat it as switched off. On ops1,',
+    '            the host look host-age-key names the refused value and its state, and',
+    '            unit-status shows decision left-running. Seal the value again and deliver it.',
+    '            The alert clears after a delivery that accepts both values. Warning, never page.',
+    '',
+    '      - alert: MailCollectorHeldOff',
+    '        expr: mail_collector_held_off == 1',
+    '        for: 10m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The mail collector is held off because its password or alarm address was missing or refused."',
+    '          description: >-',
+    "            Customers' mail waits on their own servers and is not lost. On ops1, the host",
+    '            look host-age-key names the refused value and its state, and unit-status shows',
+    '            decision off with reason value-not-usable. Seal the value again and deliver it.',
+    '            The alert clears after a delivery that accepts both values. Warning, never page.',
     '  - name: alerting-pipeline',
     // See render.comments.md, block 44.
     '    rules:',
@@ -1954,6 +2151,7 @@ export function renderAlertmanagerTemplate(
 ): string {
   const routedRegister = edgeBanOwnerEnabled ? register : holdEdgeBanOwnerStale(register);
   const pageRoute = renderPageRoute(routedRegister);
+  const unresolvedPageRoute = renderUnresolvedPageRoute(routedRegister);
   const ownedEdgeBanRoute = renderOwnedEdgeBanRoute(routedRegister);
   const discardRoute = edgeBanOwnerEnabled ? '' : renderEdgeBanOwnerStaleDiscardRoute(register);
   return `${[
@@ -2033,6 +2231,7 @@ export function renderAlertmanagerTemplate(
     ...(discardRoute ? [discardRoute] : []),
     ...(ownedEdgeBanRoute ? [ownedEdgeBanRoute] : []),
     ...(pageRoute ? [pageRoute] : []),
+    ...(unresolvedPageRoute ? [unresolvedPageRoute] : []),
     '',
     // An alert whose cause is already firing adds nothing but another
     // message. The first two key on `instance`, which both rules inherit
@@ -2060,6 +2259,8 @@ export function renderAlertmanagerTemplate(
     '',
     'receivers:',
     renderPageReceiverBlock(),
+    '',
+    renderUnresolvedPageReceiverBlock(),
     '',
     '  - name: email',
     '    email_configs:',

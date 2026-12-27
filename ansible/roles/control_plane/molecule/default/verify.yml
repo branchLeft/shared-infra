@@ -13,8 +13,14 @@
     verify_project_dir: /opt/branchleft/control-plane
     verify_env_file: /etc/branchleft/control-plane.env
     verify_masterkey_file: /etc/branchleft/control-plane/zitadel-masterkey
-    # The image the stand-in for docker reports as running; the scenario's pin ends in 2s.
-    verify_running_image: example.invalid/example-app@sha256:1111111111111111111111111111111111111111111111111111111111111111
+    # The sign-in digest the compose file pins, read from the repository. The stand-in for docker
+    # reports the sign-in container as running this digest, so the role finds no version change and
+    # takes no database copy (that copy and its refusal are unit-tested, and the harness has no backup unit).
+    verify_sign_in_digest: >-
+      {{ ((lookup('ansible.builtin.file', verify_stack_source ~ '/compose.yml') | ansible.builtin.from_yaml).services.zitadel.image)
+         | ansible.builtin.regex_search('sha256:[0-9a-f]{64}') }}
+    # The image the stand-in for docker reports as running.
+    verify_running_image: 'example.invalid/example-app@{{ verify_sign_in_digest }}'
     # The digest in the deploy wrapper's record in the record cases.
     verify_recorded_image: example.invalid/example-app@sha256:4444444444444444444444444444444444444444444444444444444444444444
     verify_sink_source: '{{ verify_repo }}ansible/roles/control_plane/files'

@@ -47,14 +47,16 @@
   become: false
   register: export_bundler_vendored_found
 
-# What is there that no pin names, as paths relative to the vendored root.
+# What is there that no pin names, as paths relative to the vendored root. A folder is named
+# only when a pinned file lies in it (export_bundler_dist_subdirs), so an empty or unpinned
+# folder is left in the list and refused.
 - name: Work out which files under dist no pin names
   ansible.builtin.set_fact:
     export_bundler_vendored_unpinned: >-
       {{ export_bundler_vendored_found.files
          | map(attribute='path')
          | map('relpath', export_bundler_vendored_root)
-         | difference(export_bundler_release_files | map(attribute='path') | list)
+         | difference((export_bundler_release_files | map(attribute='path') | list) + export_bundler_dist_subdirs)
          | list }}
 
 - name: Refuse a file under dist that no pin names

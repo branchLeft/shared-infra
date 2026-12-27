@@ -13,6 +13,9 @@ What it reports (all gauges):
 * ``public_addresses``: global addresses on the host. A private-only host has none.
 * ``outside_reachable``: 1 when a listener on the gateway's port is bound to anything but the
   private address, or the port answers on a global address of this host; 0 otherwise.
+* ``picture_reader_up``: only when the picture reader is on (its socket is named in the
+  environment file): 1 when the reader answers its health route on its socket, 0 otherwise. Absent
+  when the reader is off, so an off host raises nothing.
 """
 
 from __future__ import annotations
@@ -40,6 +43,11 @@ LOOPBACK_HOSTS = frozenset({"127.0.0.1", "::1"})
 CONNECT_TIMEOUT_SECONDS = 2.0
 READY_TIMEOUT_SECONDS = 5.0
 COMMAND_TIMEOUT_SECONDS = 20
+# The picture reader's socket, named in the environment file only while the reader is on, and its
+# health route on that socket (the reader's own contract, GET /healthz).
+READER_SOCKET_ENV = "STORAGE_GATEWAY_READER_PROBE_SOCKET"
+READER_HEALTH_PATH = "/healthz"
+READER_TIMEOUT_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -186,6 +194,7 @@ def render_metrics(
     up: bool,
     counts: LogCounts,
     exposure: Exposure,
+    reader_up: bool | None = None,
 ) -> str:
     """Return the textfile body, with the exposition format's HELP and TYPE lines."""
     rows: list[tuple[str, str, int | float]] = [
@@ -213,6 +222,14 @@ def render_metrics(
             exposure.outside_reachable,
         ),
     ]
+    if reader_up is not None:
+        rows.append(
+            (
+                "picture_reader_up",
+                "1 when the picture reader answers its health route on its socket, else 0.",
+                int(reader_up),
+            )
+        )
     out: list[str] = []
     for name, help_text, value in rows:
         full = METRIC_PREFIX + name
@@ -269,6 +286,36 @@ def is_ready(address: str, port: int) -> bool:
         connection.close()
 
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    """An HTTP connection over a unix socket, to the picture reader's health route."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__("localhost", timeout=READER_TIMEOUT_SECONDS)
+        self._path = path
+
+    def connect(self) -> None:
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(READER_TIMEOUT_SECONDS)
+        try:
+            sock.connect(self._path)
+        except OSError:
+            sock.close()
+            raise
+        self.sock = sock
+
+
+def reader_healthy(socket_path: str) -> bool:
+    """Return True when the picture reader answers 200 on its health route over its socket."""
+    connection = _UnixHTTPConnection(socket_path)
+    try:
+        connection.request("GET", READER_HEALTH_PATH)
+        return connection.getresponse().status == 200
+    except (OSError, http.client.HTTPException):
+        return False
+    finally:
+        connection.close()
+
+
 def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     """Read the command line: the private address and the paths, never a value."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -314,11 +361,13 @@ def main(argv: Sequence[str]) -> int:
             "--no-pager",
         ]
     )
+    reader_socket = os.environ.get(READER_SOCKET_ENV)
     text = render_metrics(
         now=time.time(),
         up=is_ready(address, port),
         counts=count_log_lines(journal.splitlines()),
         exposure=exposure,
+        reader_up=None if not reader_socket else reader_healthy(reader_socket),
     )
     write_atomically(Path(arguments.output), text)
     return 0

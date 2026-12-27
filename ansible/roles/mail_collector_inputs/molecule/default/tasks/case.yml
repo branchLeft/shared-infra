@@ -1,10 +1,16 @@
 ---
 # One case, included by verify.yml with scenario_case set. It puts the host in one bad state,
-# runs the role, requires the expected code in the message (or acceptance, for a control), and
-# then puts the host back in the good state, whatever the outcome.
-- name: Reset what an earlier case left behind
+# runs the role against it and judges what happened, then puts the host back in the good state
+# whatever the outcome, by running the role once more on the good sealed files.
+# The host-age facts are another role's names, set here only to drive the case, so the naming rule of
+# this role does not apply to them.
+- name: Reset what an earlier case left behind, and set the host-age facts the case names # noqa: var-naming[no-role-prefix]
   ansible.builtin.set_fact:
     mail_collector_inputs_case_outcome: ''
+    mail_collector_inputs_case_held: ''
+    # The default is both sealed values accepted and judged, which is the owner's real state.
+    host_age_identity_sealed_ok: "{{ scenario_case.sealed_ok | default(['collector-smtp-password', 'collector-heartbeat-url']) }}"
+    host_age_identity_sealed_judged: '{{ scenario_case.judged | default(true) }}'
 
 - name: Make the bad state, run the role against it and judge what happened
   block:
@@ -26,9 +32,12 @@
           vars:
             mail_collector_hosts: '{{ scenario_case.hosts | default([]) }}'
 
-        - name: Note that the role accepted
+        # A held code does not stop the role, so a run that held a value is 'accepted' here, and its
+        # held codes are read from the role's own result, which the check below matches.
+        - name: Note that the role accepted, and the codes that held its input
           ansible.builtin.set_fact:
             mail_collector_inputs_case_outcome: accepted
+            mail_collector_inputs_case_held: "{{ mail_collector_inputs_result.held | default([]) | join(',') }}"
       rescue:
         - name: Note the message the role stopped with
           ansible.builtin.set_fact:
@@ -40,45 +49,68 @@
           - >-
             mail_collector_inputs_case_outcome == 'accepted'
             if scenario_case.expect == 'accepted'
-            else scenario_case.expect in mail_collector_inputs_case_outcome
-          - scenario_value_token not in mail_collector_inputs_case_outcome
+            else scenario_case.expect in (mail_collector_inputs_case_outcome ~ ' ' ~ mail_collector_inputs_case_held)
           - scenario_value_pass not in mail_collector_inputs_case_outcome
           - scenario_value_url_id not in mail_collector_inputs_case_outcome
         fail_msg: 'Case "{{ scenario_case.name }}" gave "{{ mail_collector_inputs_case_outcome }}".'
         quiet: true
       no_log: true
+
+    # The input file is left as the case names it: present or absent, and only when named. The
+    # file's content is not read; a held case must leave it as it was, which its mode and
+    # presence show here and the unit tests prove byte for byte.
+    - name: Look at the input file the case leaves
+      ansible.builtin.stat:
+        path: '{{ scenario_credentials }}'
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: mail_collector_inputs_case_file
+
+    - name: Require the input file to be present or absent as the case names it
+      ansible.builtin.assert:
+        that:
+          - mail_collector_inputs_case_file.stat.exists == (scenario_case.file == 'present')
+        fail_msg: 'Case "{{ scenario_case.name }}" left the input file in the wrong state.'
+        quiet: true
+      when: scenario_case.file is defined
   always:
-    - name: Remove the file a link case moved aside
+    - name: Remove what a case moved aside, linked or changed
       ansible.builtin.file:
-        path: '{{ scenario_credentials }}.real'
+        path: '{{ item }}'
         state: absent
+      loop:
+        - '{{ scenario_sealed_password }}.aside'
+        - '{{ scenario_sealed_url }}.aside'
+        - '{{ scenario_sealed_password }}'
+        - '{{ scenario_sealed_url }}'
+        - '{{ scenario_credentials }}.real'
+        - '{{ scenario_credentials }}'
 
-    - name: Put the directory back to what the owner made
-      ansible.builtin.file:
-        path: '{{ scenario_directory }}'
-        state: directory
-        owner: root
-        group: root
-        mode: '0755'
-
-    - name: Put the good state back
+    - name: Put the sealed files back as the owner placed them
       ansible.builtin.copy:
-        content: |
-          COLLECTOR_DRAIN_TOKEN={{ scenario_value_token }}
-          COLLECTOR_HEARTBEAT_URL={{ scenario_value_url }}
-          COLLECTOR_SMTP_USER=example-submission-user
-          COLLECTOR_SMTP_PASS={{ scenario_value_pass }}
-        dest: '{{ scenario_credentials }}'
+        content: "{{ item.value }}\n"
+        dest: '{{ item.path }}'
         owner: root
         group: root
         mode: '0600'
+      loop:
+        - { path: '{{ scenario_sealed_password }}', value: '{{ scenario_value_pass }}' }
+        - { path: '{{ scenario_sealed_url }}', value: '{{ scenario_value_url }}' }
+      loop_control:
+        label: '{{ item.path }}'
       no_log: true
       diff: false
 
-    - name: Put the descriptor back
-      ansible.builtin.copy:
-        content: '{}'
-        dest: '{{ scenario_descriptor }}'
-        owner: root
-        group: root
-        mode: '0644'
+    # A set_fact outranks the include's vars, so the good facts are set here, not passed to the include.
+    - name: Set the host-age facts back to both values accepted and judged # noqa: var-naming[no-role-prefix]
+      ansible.builtin.set_fact:
+        host_age_identity_sealed_ok: ['collector-smtp-password', 'collector-heartbeat-url']
+        host_age_identity_sealed_judged: true
+
+    - name: Put the good state back by running the role on the listed host
+      ansible.builtin.include_role:
+        name: branchleft.mail_collector_inputs
+      vars:
+        mail_collector_hosts: '{{ scenario_listed }}'
+      no_log: true

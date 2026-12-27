@@ -18,6 +18,7 @@ expected-fails a test: a role suite is a control, so a skipped test is a control
 not run. Each suite runs from its role's directory with files/ and library/ on PYTHONPATH,
 because the roles' tests import from both.
 
+The lint job runs them in two legs, `light` and `heavy` (ROLE_UNIT_PART; see `HEAVY_ROLES`).
 The roles run side by side, one worker each, so the step takes as long as its slowest role
 rather than the sum of all of them. Each role writes its own log, and the logs are printed in
 role order once every role has finished, so the output reads the same as a serial run. A role's

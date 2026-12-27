@@ -1,0 +1,12 @@
+---
+# The names are the role's constants (vars/main.yml). Nothing is passed in.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    # Molecule links the role under its namespace and name, the namespace from
+    # galaxy_info in meta/main.yml.
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: branchleft.database_login_values
+      no_log: true

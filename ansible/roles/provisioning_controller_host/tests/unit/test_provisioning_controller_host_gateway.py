@@ -35,9 +35,13 @@ CERT = (
 
 
 def baseline_values() -> dict[str, object]:
-    """The values the baseline was rendered with: the role's variables and the two route users."""
+    """The values the baseline was rendered with: the role's variables and the two route users.
+
+    The edge entry is held off: its section has its own tests, and this hash is about the gateway.
+    """
     return {
         **units.role_vars(),
+        PREFIX + "edge_entry_enabled": False,
         PREFIX + "edge1_jump_user": "jumpone",
         PREFIX + "edget_jump_user": "jumptwo",
     }
@@ -199,6 +203,51 @@ class TaskTests(unittest.TestCase):
         text = (ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")
         self.assertNotIn("id_ed25519", text)
         self.assertEqual(units.forbidden_in(text), [])
+
+
+class KeyWithoutTheGateway(unittest.TestCase):
+    """The admin key and its public half come with every apply; only the configuration waits."""
+
+    ENABLED = PREFIX + "storage_gateway_enabled"
+    KEY_TASKS = [
+        "Make the storage gateway's admin key",
+        "Stop if the storage gateway key module refused",
+        "Write the public half of the storage gateway's admin key",
+        "Record the public half of the storage gateway's admin key",
+    ]
+
+    @staticmethod
+    def when_of(text: str) -> str:
+        """Return the task's `when` as one string, the way Ansible reads it."""
+        (found,) = [t for t in units.tasks() if str(t.get("name", "")).startswith(text)]
+        when = found.get("when", [])
+        return " ".join(str(w) for w in (when if isinstance(when, list) else [when]))
+
+    def test_the_key_and_its_checks_are_not_gated_on_the_gateway(self) -> None:
+        for text in self.KEY_TASKS:
+            with self.subTest(text):
+                self.assertNotIn(self.ENABLED, self.when_of(text))
+
+    def test_the_key_still_waits_for_its_directory_and_the_account(self) -> None:
+        when = self.when_of("Make the storage gateway's admin key")
+        self.assertIn(PREFIX + "key_ready", when)
+        self.assertIn(PREFIX + "account_present", when)
+
+    def test_the_configuration_and_the_ca_file_stay_gated_on_the_gateway(self) -> None:
+        self.assertIn(self.ENABLED, self.when_of("Write the storage gateway's CA certificate"))
+        (route,) = [
+            t
+            for t in units.tasks()
+            if str(t.get("name", "")).startswith("Refuse the storage gateway while the route")
+        ]
+        self.assertIn(self.ENABLED, json.dumps(route["ansible.builtin.assert"]))
+
+    def test_no_task_removes_the_key_or_its_folder(self) -> None:
+        for task in units.tasks():
+            text = json.dumps(task, sort_keys=True)
+            with self.subTest(task.get("name")):
+                if '"absent"' in text:
+                    self.assertNotIn("storage_gateway", text)
 
 
 class PinnedBundle(unittest.TestCase):

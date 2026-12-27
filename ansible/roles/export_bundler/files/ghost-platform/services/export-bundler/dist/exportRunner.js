@@ -167,7 +167,7 @@ async function exportOnScratch(deps, request, grant, cleanup) {
         await cleanup.attempt(() => deps.scratch.destroy());
     }
 }
-async function bundle(deps, request, grant, contentAndSettings, postAnalytics, extensions) {
+export async function bundle(deps, request, grant, contentAndSettings, postAnalytics, extensions) {
     const generatedAt = deps.nowIso();
     const extensionFiles = extensions.flatMap((e) => e.files);
     const fingerprint = recipientFingerprint(request.ageRecipient);

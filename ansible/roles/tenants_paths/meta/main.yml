@@ -1,0 +1,8 @@
+---
+galaxy_info:
+  standalone: true
+  author: branchLeft
+  namespace: branchleft
+  description: Lets ops1 reach one port of a private tenants host through the jump host, one forward per row of a table.
+  license: PolyForm-Shield-1.0.0
+  min_ansible_version: '2.21.6'

@@ -61,7 +61,7 @@ provisioner:
         # so a changed pin fails the comparison. The version is the one nodejs.org's digest for
         # the platform's own build names.
         scenario_owner_program: /root/platform-provision/provision-owner.mjs
-        scenario_owner_sha256: 4aa7094cd22bcddf90ffe195fa44775812be4968f557ab7dba0d87d3eb77dc97
+        scenario_owner_sha256: 8e23f50269adaf9d1665673e36ad03a935a5ef5a991aaf9e5d5d35b4a90d6820
         scenario_node_dir: /usr/local/lib/branchleft-tenant-entry/node
         scenario_node: /usr/local/lib/branchleft-tenant-entry/node/bin/node
         scenario_node_version: v26.5.0

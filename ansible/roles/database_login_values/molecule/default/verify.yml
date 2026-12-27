@@ -1,0 +1,62 @@
+---
+# Read back what the first converge made, run the role again, and require the same password.
+# No value is printed: the password and the check value are compared, never shown.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Look at the login's directory, the root and the password and check value
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - /etc/branchleft/database-logins
+        - /etc/branchleft/database-logins/tenants-db-dump
+        - /etc/branchleft/database-logins/tenants-db-dump/password
+        - /etc/branchleft/database-logins/tenants-db-dump/verifier
+      loop_control:
+        label: '{{ item }}'
+      register: database_login_values_test_stats
+      no_log: true
+
+    - name: Require the modes and owners that the role sets
+      ansible.builtin.assert:
+        that:
+          - database_login_values_test_stats.results[0].stat.mode == '0700'
+          - database_login_values_test_stats.results[1].stat.mode == '0700'
+          - database_login_values_test_stats.results[2].stat.isreg
+          - database_login_values_test_stats.results[2].stat.mode == '0600'
+          - database_login_values_test_stats.results[3].stat.isreg
+          - database_login_values_test_stats.results[3].stat.mode == '0600'
+          - database_login_values_test_stats.results | map(attribute='stat.pw_name') | unique | list == ['root']
+        quiet: true
+        fail_msg: The login's directories, password or check value are not root's with the modes the role sets.
+      no_log: true
+
+    # Compared by digest, never printed. The second converge must leave the password as it is.
+    - name: Read the password's digest once, for the comparison only
+      ansible.builtin.stat:
+        path: /etc/branchleft/database-logins/tenants-db-dump/password
+        checksum_algorithm: sha256
+      register: database_login_values_test_before
+      no_log: true
+
+    - name: Apply the role again
+      ansible.builtin.include_role:
+        name: branchleft.database_login_values
+      no_log: true
+
+    - name: Read the password's digest again, for the comparison only
+      ansible.builtin.stat:
+        path: /etc/branchleft/database-logins/tenants-db-dump/password
+        checksum_algorithm: sha256
+      register: database_login_values_test_after
+      no_log: true
+
+    - name: Require the same password after a second converge
+      ansible.builtin.assert:
+        that:
+          - database_login_values_test_after.stat.checksum == database_login_values_test_before.stat.checksum
+        quiet: true
+        fail_msg: The second converge replaced the database login's password.
+      no_log: true

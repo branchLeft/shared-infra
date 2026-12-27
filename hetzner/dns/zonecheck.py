@@ -214,13 +214,50 @@ class Zone:
         seen = {name for name, _ in self.rrsets} | set(self.probe_names)
         return sorted(seen, key=lambda n: (n != "@", n))
 
-    def expected_rcode(self, name: str) -> str:
-        """NOERROR for a name that holds records or has a name below it."""
+    def _exists(self, name: str) -> bool:
+        """RFC 4592: a name exists when a record sits at it or below it. The apex always does."""
+        if name == "@":
+            return True
         suffix = "." + name
-        for owner, _ in self.rrsets:
-            if owner == name or (name != "@" and owner.endswith(suffix)):
-                return "NOERROR"
-        return "NXDOMAIN" if name != "@" else "NOERROR"
+        return any(owner == name or owner.endswith(suffix) for owner, _ in self.rrsets)
+
+    def covering_wildcard(self, name: str) -> str | None:
+        """The owner of the wildcard that answers `name`, or None (RFC 4592).
+
+        A wildcard answers a name that does not exist itself. Its owner is `*.E`, where E is the
+        closest encloser: the nearest proper ancestor that exists. Names between the two do not
+        exist, by choice of E, so the wildcard is the only thing that can answer.
+        """
+        if name == "@" or self._exists(name):
+            return None
+        labels = name.split(".")
+        for depth in range(1, len(labels) + 1):
+            ancestor = "@" if depth == len(labels) else ".".join(labels[depth:])
+            if self._exists(ancestor):
+                owner = "*" if ancestor == "@" else f"*.{ancestor}"
+                return owner if any(key[0] == owner for key in self.rrsets) else None
+        return None
+
+    def expected_rrset(self, name: str, rtype: str) -> tuple[int | None, frozenset[str]]:
+        """The (ttl, values) a correct server gives for name and type; (None, empty) for none.
+
+        A name with records of its own is answered from them. A name the wildcard covers is answered
+        from the wildcard's rrset of the same type, or with nothing for a type it lacks.
+        """
+        if (name, rtype) in self.rrsets:
+            ttl, values = self.rrsets[(name, rtype)]
+            return ttl, values
+        owner = self.covering_wildcard(name)
+        if owner is not None and (owner, rtype) in self.rrsets:
+            ttl, values = self.rrsets[(owner, rtype)]
+            return ttl, values
+        return None, frozenset()
+
+    def expected_rcode(self, name: str) -> str:
+        """NOERROR for a name that exists, or that a wildcard answers; NXDOMAIN otherwise."""
+        if self._exists(name) or self.covering_wildcard(name) is not None:
+            return "NOERROR"
+        return "NXDOMAIN"
 
 
 def load_zone(path: pathlib.Path) -> Zone:
@@ -243,6 +280,24 @@ def load_zone(path: pathlib.Path) -> Zone:
         if key[0] not in probes:
             raise ValueError(f"{path}: {HETZNER_ONLY} lists {key[0]} {key[1]}, whose name is not in probe_names")
     return Zone(data["zone"], rrsets, list(data.get("probe_names", [])), extra)
+
+
+def sites_name_traps(zone: Zone) -> list[str]:
+    """Owners at or below a customer's `<slug>.sites` name, other than the wildcard itself.
+
+    A record at or below a customer's name makes that name exist, and RFC 4592 then stops `*.sites`
+    answering for it, so the customer's site disappears. The zone therefore declares none: `sites`
+    and `*.sites` are the only owners allowed under the sites name.
+    """
+    traps = []
+    for name, _rtype in zone.rrsets:
+        labels = name.split(".")
+        if len(labels) < 2 or labels[-1] != "sites":
+            continue
+        if labels[-2] == "*":
+            continue
+        traps.append(name)
+    return sorted(set(traps))
 
 
 def zone_to_json(zone: Zone) -> str:
@@ -313,7 +368,7 @@ def diff_server(zone: Zone, server: str, answers: dict[tuple[str, str], Answer],
             if (name, rtype) in PROVIDER_OWNED:
                 continue
             got = answers[(name, rtype)]
-            ttl, expected_values = zone.rrsets.get((name, rtype), (None, frozenset()))
+            ttl, expected_values = zone.expected_rrset(name, rtype)
             if got.values() != expected_values:
                 diffs.append(Diff(server, name, rtype, _describe(expected_values), _describe(got.values())))
             elif check_ttl and expected_values and {t for t, _ in got.records} != {ttl}:
@@ -583,6 +638,16 @@ def main(argv: list[str] | None = None, run: Runner = _run_dig) -> int:
         return 0
     try:
         existing = load_zone(args.zone_file)
+        if args.command in ("check-capture", "compare"):
+            traps = sites_name_traps(existing)
+            if traps:
+                for name in traps:
+                    print(
+                        f"REFUSED {name}: a record at or below a customer's sites name stops *.sites "
+                        f"answering for it (RFC 4592); remove it from {args.zone_file.name}",
+                        file=sys.stderr,
+                    )
+                return 1
         if args.command == "check-capture":
             problems = check_capture(args.transcript.read_text(), existing)
             for problem in problems:

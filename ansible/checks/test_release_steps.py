@@ -3219,10 +3219,10 @@ class AlwaysHeldLock(unittest.TestCase):
     def test_the_gate_and_the_steps_hold_the_same_always_held_and_barred_hosts(self) -> None:
         self.assertEqual(release_gate.ALWAYS_HELD_HOSTS, release_steps.ALWAYS_HELD_HOSTS)
         self.assertEqual(release_gate.OWNER_WAIT_DETAIL, release_steps.OWNER_WAIT_DETAIL)
-        # The committed bar is micros1, pinned here alone: changing it is a deliberate edit to
-        # this test. No other test needs a real host barred: they patch in a made-up one.
+        # No host is barred in the committed code: micros1 is enrolled and mx1 is held by
+        # ALWAYS_HELD_HOSTS. No other test needs a real host barred: they patch in a made-up one.
         self.assertEqual(release_gate.NEVER_HOSTS, release_steps.NEVER_HOSTS)
-        self.assertEqual(release_steps.NEVER_HOSTS, frozenset({"micros1"}))
+        self.assertEqual(release_steps.NEVER_HOSTS, frozenset())
 
 
 if __name__ == "__main__":

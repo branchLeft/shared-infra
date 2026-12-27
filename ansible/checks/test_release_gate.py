@@ -1627,7 +1627,7 @@ class CommandLine(WorldCase):
     def test_the_default_delivered_list_is_the_repository_s_own(self) -> None:
         delivered = rc.read_delivered()
         self.assertEqual("pull", delivered.routes["mx1"])
-        self.assertNotIn("micros1", delivered.routes)
+        self.assertEqual("pull", delivered.routes["micros1"])
         self.assertTrue(rg.NEVER_HOSTS <= {*delivered.excluded, *delivered.not_enrolled})
         self.assertTrue(rg.ALWAYS_HELD_HOSTS <= set(delivered.routes))
 

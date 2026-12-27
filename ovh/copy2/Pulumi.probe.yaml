@@ -28,19 +28,9 @@ config:
         - sid: ProbeBucketA
           effect: Allow
           buckets: [zz-probe-a]
-          actions:
-            - s3:ListBucket
-            - s3:ListBucketVersions
-            - s3:GetBucketLocation
-            - s3:GetBucketObjectLockConfiguration
-            - s3:PutBucketObjectLockConfiguration
-            - s3:GetObject
-            - s3:GetObjectVersion
-            - s3:PutObject
-            - s3:DeleteObject
-            - s3:DeleteObjectVersion
-            - s3:GetObjectRetention
-            - s3:BypassGovernanceRetention
+          # Every action, in the form OVHcloud documents. Its list of actions names no
+          # versioned delete, so naming single ones could leave bucket A impossible to empty.
+          actions: ['s3:*']
     # Makes the two checks the probe credential cannot: it may ask bucket B to
     # take a lock and may read bucket C's lock settings. Without a credential
     # that is allowed to try, a refusal on B would only mean "not permitted".

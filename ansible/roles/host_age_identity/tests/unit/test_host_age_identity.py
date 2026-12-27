@@ -1007,5 +1007,164 @@ class SealedFileLocationTests(unittest.TestCase):
         self.assertEqual(stray_age_files(listed.split("\0")), [])
 
 
+METRIC_TEMPLATE = "sealed-values.prom.j2"
+METRIC_DIR = "{{ host_age_identity_metrics_dir }}"
+METRIC_FILE = "{{ host_age_identity_metrics_file }}"
+
+
+def role_task_files() -> list[list[dict[str, object]]]:
+    found: list[list[dict[str, object]]] = []
+    for path in sorted(ROLE.rglob("*.yml")):
+        if "molecule" in path.parts or "tests" in path.parts:
+            continue
+        document = load(path)
+        if isinstance(document, list) and all(isinstance(item, dict) for item in document):
+            found.append(flatten(cast(list[dict[str, object]], document)))
+    return found
+
+
+class SealedMetricTests(unittest.TestCase):
+    """The refused sealed values are one textfile metric, written into the exporter's folder only when
+    that folder is already there. The role never makes the folder, and check mode writes nothing."""
+
+    def _tasks(self) -> list[dict[str, object]]:
+        return flatten(cast(list[dict[str, object]], load(ROLE / "tasks" / "_sealed.yml")))
+
+    def _main(self) -> list[dict[str, object]]:
+        return flatten(cast(list[dict[str, object]], load(MAIN)))
+
+    def _named(self, tasks: list[dict[str, object]], part: str) -> dict[str, object]:
+        found = [t for t in tasks if part in str(t.get("name", ""))]
+        self.assertEqual(len(found), 1, part)
+        return found[0]
+
+    def _render(self, statuses: list[tuple[str, str]]) -> list[str]:
+        import jinja2
+
+        template = (ROLE / "templates" / METRIC_TEMPLATE).read_text(encoding="utf-8")
+        rendered = jinja2.Template(template).render(
+            host_age_identity_status=[
+                {"name": name, "state": state, "disposition": "none"} for name, state in statuses
+            ]
+        )
+        return [line for line in rendered.splitlines() if line.strip()]
+
+    def test_the_metric_is_written_atomically_root_only_0644_inside_the_block(self) -> None:
+        task = self._named(self._tasks(), "Write the sealed-value metric")
+        args = cast(dict[str, object], task["ansible.builtin.template"])
+        self.assertEqual(args["src"], METRIC_TEMPLATE)
+        self.assertEqual(args["dest"], METRIC_FILE)
+        self.assertEqual((args["owner"], args["group"], args["mode"]), ("root", "root", "0644"))
+        self.assertIn(task, self._block_items())
+
+    def _block_items(self) -> list[dict[str, object]]:
+        top = cast(list[dict[str, object]], load(ROLE / "tasks" / "_sealed.yml"))
+        blocks = [t for t in top if "block" in t]
+        self.assertEqual(len(blocks), 1)
+        return flatten(cast(list[dict[str, object]], blocks[0]["block"]))
+
+    def test_one_line_per_listed_value_in_list_order_refused_as_one_and_ok_as_zero(self) -> None:
+        lines = self._render(
+            [("alpha", "ok"), ("bravo", "not-opened"), ("charlie", "empty"), ("delta", "wrong-access")]
+        )
+        self.assertEqual(
+            lines,
+            [
+                "# HELP branchleft_sealed_value_refused 1 when this host refused a value sealed to it, 0 when it opened it.",
+                "# TYPE branchleft_sealed_value_refused gauge",
+                'branchleft_sealed_value_refused{name="alpha",state="ok"} 0',
+                'branchleft_sealed_value_refused{name="bravo",state="not-opened"} 1',
+                'branchleft_sealed_value_refused{name="charlie",state="empty"} 1',
+                'branchleft_sealed_value_refused{name="delta",state="wrong-access"} 1',
+            ],
+        )
+
+    def test_the_metric_is_fed_the_whole_status_list_not_a_filtered_one(self) -> None:
+        # A refused value is the point of the metric: a filter that dropped it would hide it.
+        task = self._named(self._tasks(), "Write the sealed-value metric")
+        self.assertNotIn("rejectattr", str(task))
+        self.assertNotIn("selectattr", str(task))
+        template = (ROLE / "templates" / METRIC_TEMPLATE).read_text(encoding="utf-8")
+        self.assertIn("{% for line in host_age_identity_status %}", template)
+
+    def test_the_metric_is_written_only_into_an_existing_root_owned_folder_that_is_not_a_link(
+        self,
+    ) -> None:
+        stat = self._named(self._tasks(), "Look at the exporter's folder")
+        probe = cast(dict[str, object], stat["ansible.builtin.stat"])
+        self.assertEqual(probe["path"], METRIC_DIR)
+        self.assertIs(probe["follow"], False)
+        write = self._named(self._tasks(), "Write the sealed-value metric")
+        when = " ".join(cast(list[str], write["when"]))
+        for condition in (
+            "exists",
+            "isdir",
+            "not",
+            "islnk",
+            "== 'root'",
+        ):
+            self.assertIn(condition, when)
+        note = self._named(self._tasks(), "Say the sealed-value metric was not written:")
+        self.assertIn("ansible.builtin.debug", note)
+
+    def _metric_block(self) -> dict[str, object]:
+        top = cast(list[dict[str, object]], load(ROLE / "tasks" / "_sealed.yml"))
+        inner = cast(list[dict[str, object]], next(t for t in top if "block" in t)["block"])
+        found = [t for t in inner if "block" in t and "metric" in str(t.get("name", ""))]
+        self.assertEqual(len(found), 1)
+        return found[0]
+
+    def test_a_metric_that_cannot_be_written_never_stops_the_delivery(self) -> None:
+        # Without a rescue of its own, a full disk would reach the role's rescue, which removes the
+        # status file and stops the play, although every value was installed.
+        block = self._metric_block()
+        inner = [str(t.get("name")) for t in cast(list[dict[str, object]], block["block"])]
+        self.assertTrue(any("Look at the exporter's folder" in name for name in inner))
+        self.assertTrue(any("Write the sealed-value metric" in name for name in inner))
+        rescue = cast(list[dict[str, object]], block["rescue"])
+        self.assertEqual([list(t)[1] for t in rescue], ["ansible.builtin.debug"])
+        removal = self._named(self._main(), "Remove the sealed-value metric when no sealed value")
+        self.assertIs(removal["failed_when"], False)
+
+    def test_the_metric_is_never_a_change_to_report(self) -> None:
+        # On a fresh server the folder comes later in the first run, so the second run writes the file
+        # for the first time. A second run must report no change.
+        write = self._named(self._tasks(), "Write the sealed-value metric")
+        self.assertIs(write["changed_when"], False)
+
+    def test_an_owner_without_a_name_does_not_break_the_folder_check(self) -> None:
+        for part in ("Write the sealed-value metric", "Say the sealed-value metric was not written:"):
+            task = self._named(self._tasks(), part)
+            self.assertIn("pw_name | default('')", str(task["when"]), part)
+
+    def test_no_task_of_the_role_makes_the_exporter_folder(self) -> None:
+        for tasks in role_task_files():
+            for task in tasks:
+                args = task.get("ansible.builtin.file")
+                if isinstance(args, dict) and args.get("path") in (METRIC_DIR, METRIC_FILE):
+                    self.assertNotEqual(args.get("state"), "directory", task.get("name"))
+                    self.assertNotEqual(args.get("state"), "touch", task.get("name"))
+
+    def test_the_metric_file_is_removed_when_no_value_is_listed_and_not_in_check_mode(self) -> None:
+        removal = self._named(self._main(), "Remove the sealed-value metric when no sealed value")
+        args = cast(dict[str, object], removal["ansible.builtin.file"])
+        self.assertEqual(args["path"], METRIC_FILE)
+        self.assertEqual(args["state"], "absent")
+        when = cast(list[str], removal["when"])
+        self.assertIn("host_age_identity_sealed | length == 0", when)
+        self.assertIn("not ansible_check_mode", when)
+
+    def test_the_metric_default_paths_are_the_exporter_folder_and_its_file(self) -> None:
+        defaults = cast(dict[str, object], load(DEFAULTS))
+        self.assertEqual(
+            defaults["host_age_identity_metrics_dir"],
+            "/var/lib/branchleft/backup-worker-exporter",
+        )
+        self.assertEqual(
+            defaults["host_age_identity_metrics_file"],
+            "{{ host_age_identity_metrics_dir }}/sealed_values.prom",
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

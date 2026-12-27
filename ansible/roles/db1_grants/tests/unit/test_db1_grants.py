@@ -7,6 +7,7 @@ and imported from a temporary directory: this repository keeps no copy. The READ
 
 import ast
 import atexit
+import functools
 import hashlib
 import http.client
 import importlib
@@ -19,6 +20,7 @@ import time
 import unittest
 import urllib.request
 from pathlib import Path
+from types import ModuleType
 
 import jinja2
 import yaml
@@ -73,11 +75,18 @@ def fetch_programs() -> Path:
     return directory
 
 
-PROGRAMS = fetch_programs()
-sys.dont_write_bytecode = True
-sys.path.insert(0, str(PROGRAMS))
-naming = importlib.import_module("naming")
-provision = importlib.import_module("provision_tenant_db")
+@functools.cache
+def programs() -> Path:
+    """The pinned programs, fetched on first use. Importing this file touches no network."""
+    return fetch_programs()
+
+
+@functools.cache
+def program_modules() -> tuple[ModuleType, ModuleType]:
+    """The two pinned modules the rule tests compare with, imported on first use from programs()."""
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(programs()))
+    return importlib.import_module("naming"), importlib.import_module("provision_tenant_db")
 
 
 def main_tasks() -> list[dict]:
@@ -104,7 +113,7 @@ def all_tasks() -> list[tuple[str, dict]]:
 class PinTests(unittest.TestCase):
     def test_every_program_fetched_from_the_pinned_commit_is_the_pinned_bytes(self) -> None:
         for name, digest in VARS["db1_grants_program_sha256"].items():
-            self.assertEqual(sha256(PROGRAMS / name), digest, name)
+            self.assertEqual(sha256(programs() / name), digest, name)
 
     def test_the_pins_are_full_digests_and_a_full_commit(self) -> None:
         for name, digest in VARS["db1_grants_program_sha256"].items():
@@ -113,8 +122,8 @@ class PinTests(unittest.TestCase):
 
     def test_the_staged_files_are_the_program_and_the_module_it_imports(self) -> None:
         self.assertEqual(sorted(VARS["db1_grants_staged_files"]), ["naming.py", "provision_tenant_db.py"])
-        imports = re.findall(r"^from (\w+) import", (PROGRAMS / "provision_tenant_db.py").read_text(), re.MULTILINE)
-        local = [name for name in imports if (PROGRAMS / f"{name}.py").exists()]
+        imports = re.findall(r"^from (\w+) import", (programs() / "provision_tenant_db.py").read_text(), re.MULTILINE)
+        local = [name for name in imports if (programs() / f"{name}.py").exists()]
         self.assertEqual(local, ["naming"])
 
     def test_the_role_that_delivers_the_dump_programs_pins_the_same_bytes(self) -> None:
@@ -137,19 +146,24 @@ class ProgramRuleTests(unittest.TestCase):
     """The role's fixed values are the pinned program's own."""
 
     def test_the_tenant_host_is_the_programs(self) -> None:
+        naming, _ = program_modules()
         self.assertEqual(VARS["db1_grants_tenant_host"], naming.TENANT_USER_HOST)
 
     def test_the_prefix_and_the_length_limit_are_the_programs(self) -> None:
+        naming, _ = program_modules()
         self.assertEqual(VARS["db1_grants_tenant_prefix"], naming.TENANT_DB_PREFIX)
         self.assertEqual(VARS["db1_grants_slug_max_length"], naming.MAX_TENANT_NAME_LENGTH)
 
     def test_the_slug_pattern_is_the_programs(self) -> None:
+        naming, _ = program_modules()
         self.assertEqual(VARS["db1_grants_slug_pattern"], naming.TENANT_NAME_PATTERN.pattern)
 
     def test_the_connection_limit_is_the_programs_default(self) -> None:
+        _, provision = program_modules()
         self.assertEqual(VARS["db1_grants_max_user_connections"], provision.DEFAULT_MAX_USER_CONNECTIONS)
 
     def test_the_slug_rule_agrees_with_the_program_over_a_table(self) -> None:
+        naming, _ = program_modules()
         pattern = re.compile(VARS["db1_grants_slug_pattern"])
         limit = VARS["db1_grants_slug_max_length"]
         table = [
@@ -244,6 +258,7 @@ class DerivedNameTests(unittest.TestCase):
         self.assertNotIn("\\", task["vars"]["db1_grants_bs"] + task["vars"]["db1_grants_user"])
 
     def test_the_account_and_the_escaped_target_are_the_programs_over_a_table(self) -> None:
+        naming, provision = program_modules()
         for slug in ("blog", "second-site", "a", "a-b-c", "x1-y2", "ab", "a-1", "z" * 26):
             name = naming.database_and_user_name(naming.sql_identifier(slug))
             derived = self.derive(slug)
@@ -253,6 +268,7 @@ class DerivedNameTests(unittest.TestCase):
             self.assertEqual(derived["host"], naming.TENANT_USER_HOST)
 
     def test_the_escape_is_the_programs_over_a_table_of_the_characters_it_exists_for(self) -> None:
+        _, provision = program_modules()
         table = [
             "ghost_blog", "ghost_a_b", "ghost_a%b", "a\\b", "\\", "_", "%", "_%\\_", "plain", "a__b", "%%", "\\_", "\\\\",
             "ghost_second_site", "a\\_b", "\\%",

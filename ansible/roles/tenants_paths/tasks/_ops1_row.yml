@@ -1,0 +1,75 @@
+---
+# One enabled row on ops1: its key drop-in (naming the row's key file for LoadCredential), its ssh config
+# and pinned known_hosts, then its instance. The unit template names no credential, so this drop-in is
+# the only one. The config holds the jump account's name, so it is written with no_log and diff false.
+# The instance starts only here, on the row being named in the switch, never because a key exists.
+- name: Create the row's drop-in directory
+  ansible.builtin.file:
+    path: '/etc/systemd/system/branchleft-tenants-path@{{ tenants_paths_row.name }}.service.d'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Point the row's instance at its key file by a drop-in
+  ansible.builtin.copy:
+    dest: '/etc/systemd/system/branchleft-tenants-path@{{ tenants_paths_row.name }}.service.d/own-key.conf'
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # Written by the tenants_paths role. The row's key was made by tunnel_keys; this line is the row's
+      # only credential.
+      [Service]
+      LoadCredential=ssh-key:{{ tenants_paths_row.private_key_file }}
+  register: tenants_paths_own_key_dropin
+  no_log: true
+  diff: false
+
+- name: Write the row's ssh config
+  ansible.builtin.template:
+    src: ssh_config.j2
+    dest: '{{ tenants_paths_config_dir }}/{{ tenants_paths_row.name }}.ssh_config'
+    owner: root
+    group: '{{ tenants_paths_user }}'
+    mode: '0640'
+  vars:
+    row_address: '{{ tenants_paths_row.address }}'
+    row_port: '{{ tenants_paths_row.port }}'
+    row_listen: '{{ tenants_paths_row.listen }}'
+    jump_address: '{{ tenants_paths_jump_address }}'
+    jump_user: '{{ tenants_paths_jump_user }}'
+    target_user: '{{ tenants_paths_user }}'
+    identity_file: '{{ tenants_paths_credential_dir }}/branchleft-tenants-path@{{ tenants_paths_row.name }}.service/ssh-key'
+    known_hosts_file: '{{ tenants_paths_config_dir }}/{{ tenants_paths_row.name }}.known_hosts'
+  no_log: true
+  diff: false
+  register: tenants_paths_config
+
+- name: Pin the row's host keys
+  ansible.builtin.template:
+    src: known_hosts.j2
+    dest: '{{ tenants_paths_config_dir }}/{{ tenants_paths_row.name }}.known_hosts'
+    owner: root
+    group: '{{ tenants_paths_user }}'
+    mode: '0640'
+  vars:
+    jump_address: '{{ tenants_paths_jump_address }}'
+    jump_host_key: '{{ tenants_paths_jump_host_key }}'
+    far_address: '{{ tenants_paths_row.address }}'
+    far_host_key: '{{ lookup("ansible.builtin.vars", tenants_paths_row.host_key_var, default="") }}'
+  no_log: true
+  diff: false
+  register: tenants_paths_known
+
+- name: Reload systemd when the row's key drop-in changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: not ansible_check_mode and tenants_paths_own_key_dropin.changed
+
+- name: Enable the row's instance and start it, or restart it when its files changed
+  ansible.builtin.systemd_service:
+    name: 'branchleft-tenants-path@{{ tenants_paths_row.name }}.service'
+    enabled: true
+    state: '{{ "restarted" if (tenants_paths_config.changed or tenants_paths_known.changed or tenants_paths_own_key_dropin.changed) else "started" }}'
+  when: not ansible_check_mode and (tenants_paths_row.name in tenants_paths_enabled)

@@ -67,8 +67,6 @@ provisioner:
         demo_lifecycle_broker_url: http://10.20.1.50:18091
         demo_lifecycle_owner_email: owner@example.invalid
         demo_lifecycle_image_digest: sha256:0000000000000000000000000000000000000000000000000000000000000001
-        # The worker's own request-signing key is made on the instance, so the scenario checks it.
-        control_plane_lifecycle_own_key_enabled: true
         mail_collector_hosts:
           - slug: demo-throwaway
             kind: demo

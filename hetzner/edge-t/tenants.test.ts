@@ -16,6 +16,7 @@ import {
   tenantGlobalOptions,
 } from './tenants';
 import { TENANT_POSTURE, renderTenantCaddyfile } from './render';
+import { NO_SITE_PAGE_HEREDOC } from './noSitePage';
 
 // Why: render.md, "Tenant names are data". The behaviour these lines describe is run on stock
 // Caddy by tenants.live.test.ts; this file holds the shape of the rendered files.
@@ -56,7 +57,9 @@ describe('the tenant site is one block that names no host', () => {
     expect(handle).toBeGreaterThan(block.indexOf('map {http.request.host}'));
     expect(block.slice(handle, proxy)).not.toContain('}');
     expect(block).toContain('default ""');
-    const refusals = block.split('\n').filter((line) => line.startsWith('\t\trespond "No site'));
+    const refusals = block
+      .split('\n')
+      .filter((line) => line.trim() === `respond <<${NO_SITE_PAGE_HEREDOC}`);
     expect(refusals).toHaveLength(1);
   });
 
@@ -149,7 +152,8 @@ describe('both ports read the same routes file', () => {
     expect(http).toContain(
       'redir @tenant_routed https://{http.request.host}{http.request.uri} 308'
     );
-    expect(http).toContain('respond "No site is served at this name." 503');
+    expect(http).toContain('respond <<EDGE_NO_SITE_PAGE_EOF');
+    expect(http).toContain('EDGE_NO_SITE_PAGE_EOF 503');
     expect(http).not.toContain('reverse_proxy');
   });
 

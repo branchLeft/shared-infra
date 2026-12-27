@@ -13,11 +13,19 @@ Host {{ item.slug }}
 {% endif %}
 {% if item.jump %}
 
+{% if item.jump and item.slug in spool_paths_keyed_hosts %}
+Host {{ item.slug }}-jump
+    HostName {{ item.jump.host }}
+    Port {{ item.jump.port }}
+    User {{ spool_paths_shared_jump_user }}
+    IdentityFile {{ spool_paths_dir }}/{{ item.slug }}{{ spool_paths_key_suffix }}
+{% elif item.jump %}
 Host {{ item.slug }}-jump
     HostName {{ item.jump.host }}
     Port {{ item.jump.port }}
     IdentityFile {{ spool_paths_dir }}/{{ item.slug }}{{ spool_paths_jump_key_suffix }}
     Include {{ spool_paths_dir }}/{{ item.slug }}{{ spool_paths_jump_user_suffix }}
+{% endif %}
 {% endif %}
 
 Host *

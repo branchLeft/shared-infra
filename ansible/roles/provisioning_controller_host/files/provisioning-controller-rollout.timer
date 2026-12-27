@@ -1,0 +1,14 @@
+# Starts a site rollout pass every half hour, so that a stopped rollout is taken up again and its
+# stop record is cleared by the next pass that does not stop. Installed by the
+# provisioning_controller_host role, enabled only when the rollout switch and the bundle digest are
+# both set, and stopped and disabled again otherwise.
+[Unit]
+Description=Provisioning controller, site rollout tick
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=30min
+Unit=provisioning-controller-rollout.service
+
+[Install]
+WantedBy=timers.target

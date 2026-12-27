@@ -1,0 +1,29 @@
+---
+# The path account, shared by both halves: refuse an existing account with a login shell, make the
+# account with no login shell, and read its shell back from the passwd database.
+- name: Look up the path account and refuse a login shell on it
+  ansible.builtin.include_tasks: _account_lookup.yml
+
+- name: Create the path account with no login shell
+  ansible.builtin.user:
+    name: '{{ tenants_paths_user }}'
+    system: true
+    create_home: false
+    home: /nonexistent
+    shell: '{{ tenants_paths_nologin }}'
+
+- name: Read the path account's shell back
+  ansible.builtin.command:
+    argv: [getent, passwd, '{{ tenants_paths_user }}']
+  register: tenants_paths_passwd_after
+  changed_when: false
+  check_mode: false
+  when: not ansible_check_mode
+
+- name: Assert the path account has no login shell
+  ansible.builtin.assert:
+    that:
+      - (tenants_paths_passwd_after.stdout.split(':') | last) == tenants_paths_nologin
+    quiet: true
+    fail_msg: The path account does not have the no-login shell.
+  when: not ansible_check_mode

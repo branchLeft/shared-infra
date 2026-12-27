@@ -65,9 +65,10 @@ class NameAndAccessTests(unittest.TestCase):
             seal.check_access("ops1", "world")
 
     def test_provisioning_controller_is_refused_for_any_host_but_ops1(self) -> None:
-        with self.assertRaises(seal.RefusalError) as caught:
-            seal.check_access("db1", "provisioning-controller")
-        self.assertIn("ops1 only", str(caught.exception))
+        for host in ("db1", "edge1", "app1", "micros1"):
+            with self.subTest(host=host), self.assertRaises(seal.RefusalError) as caught:
+                seal.check_access(host, "provisioning-controller")
+            self.assertIn("ops1 only", str(caught.exception))
 
     def test_a_pair_without_a_colon_is_refused_and_a_pair_is_split_at_the_first(self) -> None:
         with self.assertRaises(seal.RefusalError):
@@ -453,7 +454,7 @@ class MainTests(Harness):
         self.assertEqual(out.getvalue(), "")
         self.assertIn("more than one value needs a terminal", err.getvalue())
 
-    def test_a_host_outside_the_four_is_refused_by_the_parser(self) -> None:
+    def test_a_host_outside_the_list_is_refused_by_the_parser(self) -> None:
         with (
             mock.patch("sys.stderr", new_callable=io.StringIO),
             self.assertRaises(SystemExit),
@@ -655,7 +656,7 @@ class RealTerminalTests(unittest.TestCase):
 
 
 class HostTests(Harness):
-    def test_a_host_outside_the_four_is_refused_before_any_prompt_or_read(self) -> None:
+    def test_a_host_outside_the_list_is_refused_before_any_prompt_or_read(self) -> None:
         for bad in ("ops2", "app2", "OPS1", ""):
             with self.subTest(host=bad), self.assertRaises(seal.RefusalError):
                 seal.run(
@@ -683,8 +684,12 @@ class HostTests(Harness):
 
 
 class ToolHostsTests(unittest.TestCase):
-    def test_hosts_are_the_four_the_role_runs_on(self) -> None:
-        self.assertEqual(seal.HOSTS, ("ops1", "db1", "edge1", "app1"))
+    def test_hosts_are_the_ones_the_role_runs_on(self) -> None:
+        self.assertEqual(seal.HOSTS, ("ops1", "db1", "edge1", "app1", "micros1"))
+
+    def test_micros1_is_accepted_with_the_root_word(self) -> None:
+        self.assertEqual(seal.check_host("micros1"), "micros1")
+        self.assertEqual(seal.check_access("micros1", "root"), ("root", "root", "0600"))
 
 
 class ByteTestIsNotQuietlySkippedTests(unittest.TestCase):

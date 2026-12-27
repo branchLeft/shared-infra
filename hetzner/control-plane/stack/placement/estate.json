@@ -2,6 +2,6 @@
   "hosts": ["app-t1"],
   "perHostLimit": 3,
   "mediaBucket": "branchleft-shared-media-1",
-  "imageDigest": "sha256:8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d",
+  "imageDigest": "sha256:afbb44891f4168eb67ff4bb2c22b5a15a4100a266cb4f815461f26fa8cb5d224",
   "mediaMode": "gateway"
 }

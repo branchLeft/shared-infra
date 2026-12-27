@@ -1,0 +1,56 @@
+---
+# What a delivery says and owes about the role's certificates. The authority's certificate is public:
+# clients pin it, and nobody reads this host by hand, so each delivery prints it. No key is read.
+- name: Look at the two certificates
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    checksum_algorithm: sha256
+    get_mime: false
+    get_attributes: false
+  loop:
+    - '{{ storage_gateway_tls_ca_cert_file }}'
+    - '{{ storage_gateway_tls_cert_file }}'
+  register: storage_gateway_tls_certs
+
+# A plan issues nothing, so on a host between the two certificates only the one that is there is read.
+- name: Read the end date of each certificate that is there
+  community.crypto.x509_certificate_info:
+    path: '{{ item.item }}'
+  loop: '{{ storage_gateway_tls_certs.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  register: storage_gateway_tls_ends
+  when: item.stat.exists
+
+- name: Read the authority's certificate
+  ansible.builtin.slurp:
+    src: '{{ storage_gateway_tls_ca_cert_file }}'
+  register: storage_gateway_tls_ca_public
+  when: storage_gateway_tls_certs.results[0].stat.exists
+
+- name: Print the authority's public certificate and the two end dates
+  ansible.builtin.debug:
+    msg: >-
+      storage_gateway_tls: clients pin this authority certificate, which ends
+      {{ storage_gateway_tls_ends.results[0].not_after }}; the server certificate ends
+      {{ storage_gateway_tls_ends.results[1].not_after | default('(not issued yet)') }}. Base64 of
+      ca.crt: {{ storage_gateway_tls_ca_public.content }}
+  when: storage_gateway_tls_certs.results[0].stat.exists
+
+# N2: the gateway reads its certificate only at its start. A run that issued one and then failed
+# leaves the stamp of the old one, so the next run still owes the restart.
+- name: Read the stamp of the certificate the gateway was last started with
+  ansible.builtin.slurp:
+    src: '{{ storage_gateway_tls_served_stamp }}'
+  register: storage_gateway_tls_served
+  failed_when: false
+
+- name: Owe a restart when the certificate differs from the one the gateway was started with
+  ansible.builtin.debug:
+    msg: The gateway was last started with another certificate, so it is restarted.
+  changed_when: true
+  notify: Restart the storage gateway
+  when:
+    - storage_gateway_tls_served.content is defined
+    - storage_gateway_tls_certs.results[1].stat.exists
+    - (storage_gateway_tls_served.content | b64decode) != storage_gateway_tls_certs.results[1].stat.checksum

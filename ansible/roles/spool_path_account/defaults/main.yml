@@ -3,3 +3,9 @@
 # spool publishes 8095, which a test holds equal to the demo role's own default. The account's key
 # may open this port and no other.
 spool_path_account_spool_port: 8095
+# The two values the owner may give as variables instead of the two files: the public half of the
+# key ops1 holds, and the one IPv4 address the key may be used from. Both or neither. Empty means
+# not given, so the role reads the files as before. They are never set in this repository: the owner
+# gives them in ansible/owner_vars/appt1.yml. A value is shown by no task (ANS-16).
+spool_path_account_public_key: ''
+spool_path_account_from_address: ''

@@ -46,6 +46,10 @@
 - name: Compare the sudoers grant with the pinned generator
   ansible.builtin.include_tasks: _sudoers_check.yml
 
+# PyYAML, which the slot wrapper imports; installed before the wrapper is put where sudo runs it.
+- name: Install the library the slot wrapper imports
+  ansible.builtin.include_tasks: _library.yml
+
 - name: Install the programs that sudo and systemd run
   ansible.builtin.include_tasks: _programs.yml
 
@@ -60,6 +64,10 @@
 
 - name: Declare the socket tree and the drain-flag directory
   ansible.builtin.include_tasks: _dirs.yml
+
+# The root-only directory the slot wrapper copies its checked slot files into (PR 1839).
+- name: Declare the root-only run directory of the slot wrapper
+  ansible.builtin.include_tasks: _run_root.yml
 
 # The slot directories the broker writes its artefacts into. After the broker group exists
 # (_accounts and broker_deploy), before the units that start from them.

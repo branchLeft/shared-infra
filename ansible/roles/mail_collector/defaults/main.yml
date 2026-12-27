@@ -1,6 +1,6 @@
 ---
 # Every input is public data. None is a secret: the sending credential, the drain token and the
-# heartbeat URL are a root-only file the owner places (vars/main.yml names it), never a value here.
+# heartbeat URL are a root-only file that mail_collector_inputs makes (vars/main.yml names it), never a value here.
 #
 # The image is a placeholder that refuses to run: the right shape, a digest of all zeros. The role
 # installs everything and holds the unit disabled and stopped until the owner replaces it with the

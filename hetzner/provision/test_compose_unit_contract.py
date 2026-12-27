@@ -78,6 +78,13 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "the unscoped wrapper from its own CI. That repository is the only "
         "thing that reads the file, and it runs no equivalent of this module."
     ),
+    "nextcloud-backup": (
+        "The nightly backup program: its source is branchLeft/ghost-platform's "
+        "control/provision/nextcloud_backup.py, downloaded at a pinned commit by "
+        "ansible/roles/nextcloud_backup and run by a systemd service, not a Compose "
+        "stack. Nothing committed here is a Compose file for it, so nothing here "
+        "sees whether it declares a health signal."
+    ),
     "db": (
         "branchLeft/ghost-platform commits db/stack/compose.yml for the "
         "database host. Same shape as website: committed in that repository, "
@@ -132,6 +139,12 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
     ),
     "demo-gate": (
         "A ghost-platform demo-host stack, vendored: branchLeft/ghost-platform owns it."
+    ),
+    "demo-edge": (
+        "The demo host's edge stack, `branchleft-compose@demo-edge`, named by the slot wrapper "
+        "vendored from branchLeft/ghost-platform's demo-host/provision. That repository owns it; "
+        "no Compose file for it is committed here, so nothing here sees whether it declares a "
+        "health signal."
     ),
     "demo-sidecar": (
         "Not an instance of the template: `/etc/branchleft/demo-sidecar.image.env` "

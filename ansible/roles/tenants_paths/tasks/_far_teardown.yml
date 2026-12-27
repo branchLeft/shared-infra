@@ -1,0 +1,91 @@
+---
+# A far host's half taken down, because no row of this host has a public key now. The drop-in and the
+# authorized keys go first; then sshd is checked as a whole, reloaded, and its effective settings for
+# the account are read back. A failure of any of those puts the previous files back and fails the run,
+# as the install does. Only then is any connection the account still holds ended, the directory of the
+# keys removed and the account removed. Under --check nothing is removed.
+- name: Report that the far half is being taken down
+  ansible.builtin.debug:
+    msg: >-
+      tenants_paths teardown: no row of this far host has a public_key, and this half is installed, so the
+      path account, its authorized keys and its sshd drop-in are removed.
+
+- name: Remove the sshd drop-in and the authorized keys, then check and reload sshd
+  block:
+    - name: Remove the sshd drop-in for the path account
+      ansible.builtin.file:
+        path: '{{ tenants_paths_sshd_dropin }}'
+        state: absent
+      register: tenants_paths_dropin_removed
+
+    - name: Remove the authorized keys
+      ansible.builtin.file:
+        path: '{{ tenants_paths_authorized_keys_file }}'
+        state: absent
+      register: tenants_paths_keys_removed
+
+    # Checked as a whole, as the install does. Not run in check mode: nothing was removed there.
+    - name: Check the whole sshd configuration before it is reloaded
+      ansible.builtin.command:
+        argv: [sshd, -t]
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Reload sshd when the path's files were removed
+      ansible.builtin.systemd_service:
+        name: '{{ tenants_paths_sshd_service }}'
+        state: reloaded
+      when: not ansible_check_mode and (tenants_paths_keys_removed.changed or tenants_paths_dropin_removed.changed)
+
+    # The settings sshd applies to the account now, read back from sshd -T: none of the role's must remain.
+    - name: Read the effective sshd settings for the path account
+      ansible.builtin.command:
+        argv: [sshd, -T, -C, 'user={{ tenants_paths_user }},host=localhost,addr=127.0.0.1']
+      register: tenants_paths_effective
+      changed_when: false
+      when: not ansible_check_mode
+      no_log: true
+
+    - name: Assert sshd no longer applies the path's settings to the account
+      ansible.builtin.assert:
+        that:
+          - tenants_paths_effective.stdout_lines | select('search', tenants_paths_authorized_keys_dir) | list | length == 0
+          - ('forcecommand ' ~ tenants_paths_nologin) not in tenants_paths_effective.stdout_lines
+          - >-
+            tenants_paths_effective.stdout_lines | select('match', '^permitopen ')
+            | select('search', tenants_paths_far_addresses | map('regex_escape') | join('|'))
+            | list | length == 0
+        quiet: true
+        fail_msg: The effective sshd settings for the path account still hold the path's after its files were removed.
+      vars:
+        tenants_paths_far_addresses: '{{ tenants_paths_targets | selectattr("far_host", "equalto", enrolled_host) | map(attribute="address") | list }}'
+      when: not ansible_check_mode
+      no_log: true
+
+  rescue:
+    - name: Put the previous files back and reload sshd
+      ansible.builtin.include_tasks: _far_rollback.yml
+
+    - name: Fail with the cause, after the previous files are back
+      ansible.builtin.fail:
+        msg: >-
+          TENANTS_PATHS_SSHD_REFUSED: the far host's sshd configuration did not pass its check or read-back
+          after the path's files were removed. The previous sshd drop-in and authorized keys are back in place.
+
+# The account may hold a connection that the reload did not end: sshd keeps a session open across a reload.
+- name: End any connection the path account still holds open
+  ansible.builtin.command:
+    argv: [pkill, -KILL, -u, '{{ tenants_paths_user }}']
+  register: tenants_paths_ended
+  changed_when: tenants_paths_ended.rc == 0
+  failed_when: tenants_paths_ended.rc not in [0, 1]
+  when: tenants_paths_passwd.rc == 0 and not ansible_check_mode
+
+- name: Remove the directory of the authorized keys
+  ansible.builtin.file:
+    path: '{{ tenants_paths_authorized_keys_dir }}'
+    state: absent
+
+- name: Remove the path account
+  ansible.builtin.include_tasks: _account_remove.yml
+  when: tenants_paths_passwd.rc == 0

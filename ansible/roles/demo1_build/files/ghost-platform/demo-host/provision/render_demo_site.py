@@ -3,9 +3,13 @@
 wildcard site.
 
 Usage: render_demo_site.py --base DOMAIN --site SLOT=EDGE_JSON [--site ...]
+                           --trial-form URL
                            (--dns-directive DIRECTIVE | --tls DIRECTIVE)
                            [--out FILE] [--gate-env-out FILE]
        render_demo_site.py --print-upload-guard
+       render_demo_site.py --front-door --base DOMAIN --slots SLOT[,SLOT...] --policy EDGE_JSON
+                           --trial-form URL
+                           (--dns-directive DIRECTIVE | --tls DIRECTIVE) [--out FILE]
 
 `EDGE_JSON` is the JSON of render-core's `EdgeSiteBlock` (the shape of
 `render-core/test/golden/demo.edge.json`). Exactly one TLS source is
@@ -21,7 +25,7 @@ import argparse
 import json
 import re
 import sys
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, NamedTuple, Sequence
 
 import render_demo_edge as rde
 from render_slot_sudoers import SLOT_NAMES
@@ -36,21 +40,16 @@ GATE_VERIFY_URI = "/__gate/verify"
 GATE_LOGIN_PATH = "/__gate/login"
 # The emailed arrival link's two halves: a page that shows a form, and the form's POST.
 GATE_ENTER_PATH = "/__gate/enter"
-GATE_OWN_PATHS = (GATE_LOGIN_PATH, GATE_ENTER_PATH)
+# The gate's one font, served with no passphrase so the pages a visitor sees before
+# any login carry the house face.
+GATE_FONT_PATH = "/__gate/jost.woff2"
+GATE_OWN_PATHS = (GATE_LOGIN_PATH, GATE_ENTER_PATH, GATE_FONT_PATH)
 
-# The stranger's start page: the one page served before the gate. Its visible
-# words are ALL_CAPS placeholders until the owner authorises the copy. Its link
-# goes on to the front-door form, which is not built yet.
+# The stranger's start page is a redirect to the trial form, whose address the
+# renderer takes from configuration (--trial-form). It is the one route the gate
+# is not asked about, and only for GET and HEAD.
 LANDING_PATH = "/start"
-FRONT_DOOR_PATH = "/front-door"
-LANDING_HTML = (
-    "<!doctype html><html lang='en'><head><meta charset='utf-8'>"
-    "<meta name='viewport' content='width=device-width, initial-scale=1'>"
-    "<title>HEADLINE_TEXT</title></head><body>"
-    "<h1>HEADLINE_TEXT</h1><p>BODY_TEXT</p>"
-    f"<p><a href='{FRONT_DOOR_PATH}'>CTA_LABEL</a></p>"
-    "</body></html>"
-)
+TRIAL_FORM_URL_PATTERN = re.compile(r"https://[a-z0-9.-]+(?:/[A-Za-z0-9._~/%-]*)?(?:\?[A-Za-z0-9._~=&%-]*)?\Z")
 
 # The federation surface: ActivityPub's actor and inbox prefix, WebFinger and
 # NodeInfo. A demo never has federation (render-core refuses an `on` demo), so
@@ -83,6 +82,95 @@ THEME_INSTALL_PATH_GLOBS = (
     "/ghost/api/*/admin/themes/install/",
 )
 
+# Ghost Admin API addresses the demo edge refuses, one row each:
+# (name, methods, path). The path is the route below /ghost/api/admin, as the
+# Ghost route file writes it; `*` stands for any text in one id segment. Each
+# row refuses those methods on that path, whatever its letter case, its version
+# prefix (/ghost/api/<v>/admin) and a trailing slash. Why a demo must never reach
+# these, and why some listed pairs are not Ghost routes, is in render_demo_site.md.
+class AdminRefusal(NamedTuple):
+    name: str
+    methods: tuple[str, ...]
+    path: str
+
+
+ADMIN_API_ROOT = "/ghost/api/admin"
+ADMIN_API_VERSIONED_ROOT = "/ghost/api/*/admin"
+
+DEMO_ADMIN_REFUSALS: tuple[AdminRefusal, ...] = (
+    # Upload, export and whole-site content: the demo's content is the demo's own. The names
+    # rendered as comments are read raw by the server's judge, so none may hold the word import.
+    AdminRefusal("db-content", ("GET", "POST"), "/db"),
+    AdminRefusal("posts-csv-upload", ("POST",), "/posts/upload"),
+    AdminRefusal("routes-file-upload", ("POST",), "/settings/routes/yaml"),
+    AdminRefusal("redirects-file-upload", ("POST",), "/redirects/upload"),
+    # Custom integrations, with the API keys they mint.
+    AdminRefusal("integrations", ("POST", "PUT", "DELETE"), "/integrations"),
+    AdminRefusal("integration", ("POST", "PUT", "DELETE"), "/integrations/*"),
+    AdminRefusal("integration-api-key-refresh", ("POST",), "/integrations/*/api_key/*/refresh"),
+    # Webhooks: each one sends the demo's content to an address a visitor chose.
+    AdminRefusal("webhooks", ("POST", "PUT", "DELETE"), "/webhooks"),
+    AdminRefusal("webhook", ("POST", "PUT", "DELETE"), "/webhooks/*"),
+    # Ghost fetches an outside address into the site.
+    AdminRefusal("db-media-inline", ("POST",), "/db/media/inline"),
+    # Destructive or outward: a visitor could wipe the demo, back it up, or send a message.
+    AdminRefusal("db-delete-all", ("DELETE",), "/db"),
+    AdminRefusal("db-backup", ("POST",), "/db/backup"),
+    AdminRefusal("exports", ("POST", "GET"), "/exports"),
+    AdminRefusal("exports-download", ("POST", "GET"), "/exports/download"),
+    AdminRefusal("slack-test", ("POST",), "/slack/test"),
+    AdminRefusal("members-stripe-connect", ("GET",), "/members/stripe_connect"),
+)
+
+def admin_refusal_globs(path: str) -> tuple[str, ...]:
+    """The Caddy `path` globs for one row: with and without a trailing slash,
+    under the plain admin root and under any version prefix. Caddy's `path`
+    matches the whole path, so `/integrations-foo` is not `/integrations`."""
+    return tuple(
+        f"{root}{base}"
+        for root in (ADMIN_API_ROOT, ADMIN_API_VERSIONED_ROOT)
+        for base in (path, f"{path}/")
+    )
+
+
+def admin_refusal_regexp(path: str) -> str:
+    """The `path_regexp` for one row, over the path as received, anchored at
+    both ends. Its version prefix is v<digits> or canary, as Ghost's own
+    legacy-path matcher accepts; the glob above covers any other."""
+    body = ".*".join(re.escape(part) for part in path.split("*"))
+    return r"(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin" + body + "/?$"
+
+
+def admin_refused_methods(refusal: AdminRefusal) -> tuple[str, ...]:
+    """The methods one row refuses: those it lists, and HEAD wherever it lists
+    GET, because Ghost answers a HEAD with the GET route's handler."""
+    extra = ("HEAD",) if "GET" in refusal.methods else ()
+    return refusal.methods + extra
+
+
+def render_admin_refusals() -> list[str]:
+    """One matcher pair per row of DEMO_ADMIN_REFUSALS, each followed by a 403,
+    indented for the slot's `route` block. A refused request is answered here,
+    after forward_auth and before the slot's upstream, so Ghost never sees it."""
+    lines = ["\t\t\t# Ghost Admin API addresses the demo never serves (DEMO_ADMIN_REFUSALS)."]
+    for index, refusal in enumerate(DEMO_ADMIN_REFUSALS, start=1):
+        methods = " ".join(admin_refused_methods(refusal))
+        lines += [
+            f"\t\t\t# {refusal.name}",
+            f"\t\t\t@adminRefusal{index}ByPath {{",
+            f"\t\t\t\tmethod {methods}",
+            f"\t\t\t\tpath {' '.join(admin_refusal_globs(refusal.path))}",
+            "\t\t\t}",
+            f"\t\t\t@adminRefusal{index}ByPattern {{",
+            f"\t\t\t\tmethod {methods}",
+            f"\t\t\t\tpath_regexp {admin_refusal_regexp(refusal.path)}",
+            "\t\t\t}",
+            f"\t\t\trespond @adminRefusal{index}ByPath 403",
+            f"\t\t\trespond @adminRefusal{index}ByPattern 403",
+        ]
+    return lines
+
+
 # Why uploads of active content are refused, not served as a download:
 # render_demo_site.md. Ghost serves what a tenant uploads from the tenant's
 # own origin under these three prefixes (render-core's STATIC_FILE_URL_PREFIX),
@@ -107,6 +195,11 @@ NOINDEX = "noindex, nofollow"
 
 HOSTNAME_PATTERN = re.compile(r"\A[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+\Z")
 BODY_SIZE_PATTERN = re.compile(r"\A[0-9]{1,6}(KiB|MiB|GiB|KB|MB|GB)?\Z")
+# The largest upload a demo takes at its own edge, for every slot: 10 MiB (the
+# owner's "10 MB", in binary units). A descriptor's smaller limit is kept.
+DEMO_BODY_LIMIT = "10MiB"
+_BODY_UNIT_BYTES = {"": 1, "KB": 10**3, "MB": 10**6, "GB": 10**9,
+                    "KiB": 2**10, "MiB": 2**20, "GiB": 2**30}
 # Characters a header value may carry into a quoted Caddyfile string.
 CSP_FORBIDDEN = re.compile(r'["\\\r\n{}`]')
 # The wildcard covers one label, so the base and each slot host are one dot apart.
@@ -153,6 +246,19 @@ def validate_base(base: str) -> None:
     at least two labels, with a non-numeric last one."""
     _require(BASE_PATTERN.match(base) is not None,
              f"base {base!r} is not a plain lower-case domain", InvalidBaseDomain)
+
+
+class InvalidTrialFormUrl(InvalidEdgeBlock):
+    """Raised unless the trial form's address is a plain https URL."""
+
+
+def validate_trial_form_url(trial_form_url: str | None) -> str:
+    """The trial form's address, as the start redirect's target. Raises
+    InvalidTrialFormUrl for anything but a plain https URL: the target is written
+    into the Caddyfile, so a space, quote or brace is refused."""
+    _require(isinstance(trial_form_url, str) and TRIAL_FORM_URL_PATTERN.match(trial_form_url) is not None,
+             f"the trial form's address {trial_form_url!r} is not a plain https URL", InvalidTrialFormUrl)
+    return str(trial_form_url)
 
 
 def _slot_host(edge: Mapping[str, Any], base: str) -> str:
@@ -211,17 +317,42 @@ def render_federation_refusal() -> list[str]:
     ]
 
 
-def render_slot_body(slot: str, edge: Mapping[str, Any]) -> list[str]:
+def body_limit_bytes(size: str) -> int:
+    """The byte count of a Caddy size that BODY_SIZE_PATTERN has accepted."""
+    digits = re.match(r"[0-9]+", size)
+    assert digits is not None
+    return int(digits.group(0)) * _BODY_UNIT_BYTES[size[digits.end():]]
+
+
+def render_slot_body(slot: str, edge: Mapping[str, Any], trial_form_url: str) -> list[str]:
     """One slot's gated directives, indented one tab. Every path goes through
-    `forward_auth`; the only routes that do not are the gate's own login and
-    arrival, which have to carry a body and are the gate's to answer."""
+    `forward_auth`; the only routes that do not are the gate's own paths: the
+    login and arrival forms, which carry a body and are the gate's to answer,
+    and the public font, which needs no session."""
     rde._validate_slot_name(slot)
+    return [
+        *render_policy(edge),
+        "",
+        "\troute {",
+        *routing_lines(slot, trial_form_url),
+        "\t}",
+    ]
+
+
+def render_policy(edge: Mapping[str, Any]) -> list[str]:
+    """The policy every site shares, indented one tab: the gate kind, the
+    upload limit and the response headers. Read only from the edge's policy
+    fields, so the front door and each per-slot block render the same text."""
     gate = edge.get("gate") or {}
     _require(gate.get("kind") == "passphrase",
              "every demo is gated: a gate kind other than passphrase is a rendering mistake")
     max_size = edge.get("requestBodyMaxSize")
     _require(isinstance(max_size, str) and BODY_SIZE_PATTERN.match(max_size) is not None,
              f"requestBodyMaxSize {max_size!r} is not a Caddy size")
+    _require(body_limit_bytes(max_size) > 0,
+             f"requestBodyMaxSize {max_size!r} is zero, which Caddy reads as no limit")
+    if body_limit_bytes(max_size) > body_limit_bytes(DEMO_BODY_LIMIT):
+        max_size = DEMO_BODY_LIMIT
     csp = edge.get("contentSecurityPolicy")
     _require(isinstance(csp, str) and csp != "" and CSP_FORBIDDEN.search(csp) is None,
              "contentSecurityPolicy is empty or carries a character that escapes a quoted header")
@@ -238,33 +369,30 @@ def render_slot_body(slot: str, edge: Mapping[str, Any]) -> list[str]:
         f"\trequest_body {{",
         f"\t\tmax_size {max_size}",
         "\t}",
-        "",
-        "\troute {",
-        *routing_lines(slot),
-        "\t}",
     ]
 
 
-def render_landing() -> list[str]:
-    """The start page's route, one tab deep for the slot's `route` block. It is
-    the one page the gate is not asked about, and only for GET and HEAD: a
-    visitor with no cookie reads it, and nothing else is served ahead of the gate."""
+def render_landing(trial_form_url: str) -> list[str]:
+    """The start route, one tab deep for the slot's `route` block: a 302 to the
+    trial form. It is the one route the gate is not asked about, and only for GET
+    and HEAD: a visitor with no cookie is redirected, and nothing else is served
+    ahead of the gate. Raises InvalidTrialFormUrl for a bad address."""
+    validate_trial_form_url(trial_form_url)
     return [
-        "\t# The stranger's start page: public and read-only. It is the one page the",
-        "\t# gate is not asked about; every other path, the gate's own included, is.",
+        "\t# The stranger's start page: a redirect to the trial form. It is the one route",
+        "\t# the gate is not asked about; every other path, the gate's own included, is.",
         "\t@landing {",
         "\t\tmethod GET HEAD",
         f"\t\tpath {LANDING_PATH}",
         "\t}",
         "\thandle @landing {",
-        "\t\theader Content-Type \"text/html; charset=utf-8\"",
-        f"\t\trespond \"{LANDING_HTML}\" 200",
+        f"\t\tredir {trial_form_url} 302",
         "\t}",
         "",
     ]
 
 
-def routing_lines(slot: str) -> list[str]:
+def routing_lines(slot: str, trial_form_url: str) -> list[str]:
     """The slot's routing, in the order Caddy must run it, one tab deep. One
     `route` block keeps the written order: Caddy otherwise runs a directive
     by its own order, so a `respond` written before the catch-all can sit
@@ -273,14 +401,8 @@ def routing_lines(slot: str) -> list[str]:
     return [
         *render_federation_refusal(),
         "",
-        *render_landing(),
-        "\t# The login form and the arrival link's form carry a body, which forward_auth does",
-        "\t# not forward, and neither can hold a session yet: both are the gate's to answer.",
-        f"\t@gateOwn path {' '.join(GATE_OWN_PATHS)}",
-        "\thandle @gateOwn {",
-        f"\t\treverse_proxy {GATE_UPSTREAM}",
-        "\t}",
-        "",
+        *render_landing(trial_form_url),
+        *render_gate_own(),
         "\t# Everything else, /ghost/ and /ghost/api/admin/ included, is asked of",
         "\t# the gate first. `route` fixes the order: auth, then the upload",
         "\t# refusal, then the slot.",
@@ -289,6 +411,35 @@ def routing_lines(slot: str) -> list[str]:
         f"\t\t\tforward_auth {GATE_UPSTREAM} {{",
         f"\t\t\t\turi {GATE_VERIFY_URI}",
         "\t\t\t}",
+        *render_refusals(),
+        f"\t\t\timport {rde.snippet_name(slot)}",
+        "\t\t}",
+        "\t}",
+    ]
+
+
+def render_gate_own() -> list[str]:
+    """The gate's own paths, one tab deep: the login and arrival forms (bodies
+    forward_auth does not forward) and the public font. The gate answers these,
+    never forward_auth. Ends with a blank line."""
+    return [
+        "\t# The login form and the arrival link's form carry a body, which forward_auth does",
+        "\t# not forward, and neither can hold a session yet: both are the gate's to answer.",
+        "\t# The font is public, so a visitor with no passphrase still gets it from the gate.",
+        f"\t@gateOwn path {' '.join(GATE_OWN_PATHS)}",
+        "\thandle @gateOwn {",
+        f"\t\treverse_proxy {GATE_UPSTREAM}",
+        "\t}",
+        "",
+    ]
+
+
+def render_refusals() -> list[str]:
+    """The refusals that follow the gate, three tabs deep: the members import,
+    theme install and upload, the Admin API addresses the demo never serves,
+    and the uploaded active-content guard. Each answers 403 only after the
+    gate has let the visitor through, so a visitor with no cookie gets 401."""
+    return [
         "\t\t\t@membersImportByPath {",
         "\t\t\t\tmethod POST",
         f"\t\t\t\tpath {' '.join(MEMBERS_UPLOAD_PATH_GLOBS)}",
@@ -304,19 +455,17 @@ def routing_lines(slot: str) -> list[str]:
         f"\t\t\t\tpath {' '.join(THEME_INSTALL_PATH_GLOBS)}",
         "\t\t\t}",
         "\t\t\trespond @themeInstall 403",
+        *render_admin_refusals(),
         *render_upload_guard(),
-        f"\t\t\timport {rde.snippet_name(slot)}",
-        "\t\t}",
-        "\t}",
     ]
 
 
-def render_slot_handle(slot: str, edge: Mapping[str, Any], base: str) -> list[str]:
+def render_slot_handle(slot: str, edge: Mapping[str, Any], base: str, trial_form_url: str) -> list[str]:
     """One slot's host matcher and the `handle` that carries its gated body.
     Raises what `_slot_host` and `render_slot_body` raise."""
     rde._validate_slot_name(slot)
     host = _slot_host(edge, base)
-    body = render_slot_body(slot, edge)
+    body = render_slot_body(slot, edge, trial_form_url)
     return [
         f"\t@slot{slot} host {host}",
         f"\thandle @slot{slot} {{",
@@ -356,7 +505,7 @@ def render_tls_lines(tls: str | None, dns_directive: str | None) -> list[str]:
     return ["\ttls {", f"\t\t{_checked_dns_directive(dns_directive)}", "\t}"]
 
 
-def _render_slot_handles(base: str, sites: Sequence[tuple[str, Mapping[str, Any]]]) -> list[str]:
+def _render_slot_handles(base: str, sites: Sequence[tuple[str, Mapping[str, Any]]], trial_form_url: str) -> list[str]:
     seen_hosts: set[str] = set()
     seen_slots: set[str] = set()
     lines: list[str] = []
@@ -364,7 +513,7 @@ def _render_slot_handles(base: str, sites: Sequence[tuple[str, Mapping[str, Any]
         _require(slot in SLOT_NAMES, f"slot {slot!r} is not in the slot table")
         _require(slot not in seen_slots, f"slot {slot} appears twice")
         seen_slots.add(slot)
-        handle = render_slot_handle(slot, edge, base)
+        handle = render_slot_handle(slot, edge, base, trial_form_url)
         host = edge["displayHostname"]
         _require(host not in seen_hosts, f"host {host!r} appears twice")
         seen_hosts.add(host)
@@ -391,6 +540,8 @@ def render_caddyfile(
     sites: Sequence[tuple[str, Mapping[str, Any]]],
     tls: str | None = None,
     dns_directive: str | None = None,
+    *,
+    trial_form_url: str,
 ) -> str:
     """The whole demo Caddyfile: global options and every slot's upstream
     snippet (render_demo_edge) once, then one `*.<base>` site whose
@@ -401,11 +552,12 @@ def render_caddyfile(
     Raises InvalidBaseDomain, InvalidTlsSource, InvalidDnsDirective,
     HostOutsideWildcard, or InvalidEdgeBlock for a bad slot, host or edge."""
     validate_base(base)
+    validate_trial_form_url(trial_form_url)
     tls_lines = render_tls_lines(tls, dns_directive)
     lines = [
         f"*.{base} {{",
         *tls_lines,
-        *_render_slot_handles(base, sites),
+        *_render_slot_handles(base, sites, trial_form_url),
         *render_error_headers(),
         "\thandle {",
         "\t\tabort",
@@ -413,6 +565,118 @@ def render_caddyfile(
         "}",
     ]
     return rde.render() + "\n" + "\n".join(lines) + "\n"
+
+
+# The front door: one static site for every trial, rendered from a slot list
+# and a policy, never from a name. The gate maps the visitor's host to a slot
+# and answers 200 with that slot in this header; Caddy takes the header only
+# from that answer and proxies to the slot's upstream.
+FRONT_DOOR_SLOT_HEADER = "X-Demo-Slot"
+
+
+class InvalidFrontDoor(InvalidEdgeBlock):
+    """Raised for a front-door slot list the renderer refuses."""
+
+
+def parse_front_door_slots(text: str) -> list[str]:
+    """`--slots` as a list: comma-separated, with nothing for an empty text."""
+    if text == "":
+        return []
+    return text.split(",")
+
+
+def validate_front_door_slots(slots: Sequence[str]) -> list[str]:
+    """Raises InvalidFrontDoor for a slot outside the slot table (SLOT_NAMES, the
+    broker's own seven) or a slot given twice. An empty list is allowed: it is
+    the front door before any slot is listed, and it refuses every trial request
+    (render_front_door_caddyfile). A missing list is the command line's refusal."""
+    for slot in slots:
+        _require(slot in SLOT_NAMES, f"slot {slot!r} is not in the slot table", InvalidFrontDoor)
+    _require(len(set(slots)) == len(slots), "the front door's slot list names a slot twice", InvalidFrontDoor)
+    return list(slots)
+
+
+def _indent(lines: Sequence[str]) -> list[str]:
+    return [f"\t{line}" if line else line for line in lines]
+
+
+def render_front_door_slot_routes(slots: Sequence[str]) -> list[str]:
+    """One match per listed slot on the header the gate set, then a catch-all
+    403. The catch-all is what refuses a request with no header, a header the
+    gate did not send, and a slot not in the list. Four tabs deep."""
+    lines: list[str] = []
+    if not slots:
+        lines.append("\t\t\t\t# No slot is listed: a trial request is refused here, and the gate is not asked.")
+    for slot in slots:
+        lines += [
+            f"\t\t\t\t@frontSlot{slot} header {FRONT_DOOR_SLOT_HEADER} {slot}",
+            f"\t\t\t\thandle @frontSlot{slot} {{",
+            f"\t\t\t\t\timport {rde.snippet_name(slot)}",
+            "\t\t\t\t}",
+        ]
+    lines += ["\t\t\t\thandle {", "\t\t\t\t\trespond 403", "\t\t\t\t}"]
+    return lines
+
+
+def render_front_door_caddyfile(
+    base: str,
+    slots: Sequence[str],
+    policy: Mapping[str, Any],
+    tls: str | None = None,
+    dns_directive: str | None = None,
+    *,
+    trial_form_url: str,
+) -> str:
+    """The static front door: one `*.<base>` site with no host matcher. Every
+    request passes the policy, the federation refusal and the gate's own paths
+    as the per-slot site does; the rest is `forward_auth`, which names the
+    slot. Caddy strips the visitor's `X-Demo-Slot` (both spellings: hyphen and
+    underscore) before the gate sees the request, copies the header from the
+    gate's 200 only, and routes that slot alone. The upload and admin
+    refusals run after the gate, as before. The site carries no `abort`: a
+    name the gate does not know is the gate's to answer.
+
+    `policy` is any edge JSON of the release: only its policy fields are read
+    (gate kind, requestBodyMaxSize, contentSecurityPolicy and its mode), and the
+    same validation as a per-slot block applies. Raises InvalidBaseDomain,
+    InvalidTlsSource, InvalidDnsDirective, InvalidFrontDoor, or InvalidEdgeBlock."""
+    validate_base(base)
+    slot_list = validate_front_door_slots(slots)
+    tls_lines = render_tls_lines(tls, dns_directive)
+    # With no slot listed the gate is not asked about a trial request at all:
+    # the route is the refusal alone, so no header from anyone can name a slot.
+    gated_lines = [] if not slot_list else [
+        "\t\t\t\t# The visitor's own slot header is removed before the gate sees the request:",
+        "\t\t\t\t# only the gate's 200 can name a slot. Both spellings are removed.",
+        f"\t\t\t\trequest_header -{FRONT_DOOR_SLOT_HEADER}",
+        "\t\t\t\trequest_header -X_Demo_Slot",
+        f"\t\t\t\tforward_auth {GATE_UPSTREAM} {{",
+        f"\t\t\t\t\turi {GATE_VERIFY_URI}",
+        f"\t\t\t\t\tcopy_headers {FRONT_DOOR_SLOT_HEADER}",
+        "\t\t\t\t}",
+        *_indent(render_refusals()),
+    ]
+    lines = [
+        f"*.{base} {{",
+        *tls_lines,
+        "\troute {",
+        *_indent(render_policy(policy)),
+        "",
+        *_indent(render_federation_refusal()),
+        "",
+        *_indent(render_landing(trial_form_url)),
+        *_indent(render_gate_own()),
+        "\t\thandle {",
+        "\t\t\troute {",
+        *gated_lines,
+        *render_front_door_slot_routes(slot_list),
+        "\t\t\t}",
+        "\t\t}",
+        "\t}",
+        *render_error_headers(),
+        "}",
+    ]
+    return rde.render(slot_list) + "\n" + "\n".join(lines) + "\n"
 
 
 def render_gate_environment() -> str:
@@ -446,19 +710,45 @@ def main(argv: list[str] | None = None) -> int:
                         help="print only the uploaded-file refusal block, so a proof imports the rule itself")
     parser.add_argument("--dns-directive", help="the production TLS source: one `dns <provider> {file.<path>}` line")
     parser.add_argument("--tls", help="the local-CA proof's TLS source, e.g. `tls internal`; never for production")
+    parser.add_argument("--trial-form", dest="trial_form", metavar="URL",
+                        help="the trial form's https address: where /start redirects; required to render")
     parser.add_argument("--out")
     parser.add_argument("--gate-env-out", help="also write the gate's environment file here")
+    parser.add_argument("--front-door", action="store_true",
+                        help="render the static front door for --slots instead of one site per --site; "
+                             "takes --base, --slots and --policy, and its output never names a trial")
+    parser.add_argument("--slots", help="--front-door: comma-separated slot numbers, e.g. 0,3")
+    parser.add_argument("--policy", help="--front-door: an edge JSON whose policy fields all slots share")
     args = parser.parse_args(argv)
     if args.print_upload_guard:
         sys.stdout.write("\n".join(render_upload_guard()) + "\n")
         return 0
+    if args.front_door:
+        if args.trial_form is None:
+            parser.error("--front-door needs --trial-form")
+        if args.site or args.gate_env_out is not None or args.base is None or args.slots is None or args.policy is None:
+            parser.error("--front-door takes --base, --slots and --policy, and not --site or --gate-env-out")
+        with open(args.policy, encoding="utf-8") as handle:
+            policy = json.load(handle)
+        _require(isinstance(policy, dict), "the --policy file is not a JSON object")
+        content = render_front_door_caddyfile(
+            args.base, parse_front_door_slots(args.slots), policy,
+            tls=args.tls, dns_directive=args.dns_directive, trial_form_url=args.trial_form)
+        if args.out is None:
+            sys.stdout.write(content)
+        else:
+            rde.write_generated_file(args.out, content)
+        return 0
     if args.base is None or not args.site:
         parser.error("--base and at least one --site are required")
+    if args.trial_form is None:
+        parser.error("rendering a site needs --trial-form")
     sites = []
     for slot, edge_json in args.site:
         with open(edge_json, encoding="utf-8") as handle:
             sites.append((slot, json.load(handle)))
-    content = render_caddyfile(args.base, sites, tls=args.tls, dns_directive=args.dns_directive)
+    content = render_caddyfile(args.base, sites, tls=args.tls, dns_directive=args.dns_directive,
+                               trial_form_url=args.trial_form)
     if args.out is None:
         sys.stdout.write(content)
     else:

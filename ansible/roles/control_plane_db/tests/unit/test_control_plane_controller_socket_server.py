@@ -23,6 +23,7 @@ without one it fails, because a skipped role test is a control that does not run
 import re
 import secrets
 import subprocess
+import sys
 import time
 import unittest
 import uuid
@@ -42,6 +43,9 @@ ROLE = Path(__file__).resolve().parents[2]
 ROOT = ROLE.parents[2]
 CONTROLLER_STACK = ROOT / "hetzner" / "control-plane" / "stack" / "controller"
 CONTROL_PLANE_VARS = ROLE.parent / "control_plane" / "vars" / "main.yml"
+sys.path.insert(0, str(ROOT / "ansible" / "tests" / "support"))
+
+from socket_rules import hba as rendered_hba  # noqa: E402
 
 # The controller's account on the host and a stranger's, as numeric ids a container can run as.
 GROUP_ID = 2000
@@ -52,6 +56,15 @@ SOCKET_IN_CONTAINER = "/run/controller-socket"
 LOGIN = "portal_controller_login"
 OTHER_LOGIN = "portal_tenant_login"
 PERMISSION_DENIED = "42501"
+
+API_GROUP_ID = 1000
+API_SOCKET_IN_CONTAINER = "/run/provisioning-socket"
+API_LOGIN = "portal_provisioning_api_login"
+# The API's login joins the same read-only role as the controller's: nothing is granted to it.
+API_SETUP = """
+\\connect postgres
+create role {login} login noinherit password '{password}' in role portal_controller;
+"""
 
 SETUP = """
 create role portal_controller nologin;
@@ -79,9 +92,14 @@ def socket_dir_mode() -> str:
     return str(_yaml(CONTROL_PLANE_VARS)["control_plane_controller_socket_dir_mode"])
 
 
-def database_command() -> list[str]:
+def api_dir_mode() -> str:
+    """The mode the control_plane role gives the API's socket directory."""
+    return str(_yaml(CONTROL_PLANE_VARS)["control_plane_api_socket_dir_mode"])
+
+
+def database_command(override_file: str = "compose.override.yml") -> list[str]:
     """The database's command line as the switched-on stack runs it, from the override file."""
-    override = _yaml(CONTROLLER_STACK / "compose.override.yml")
+    override = _yaml(CONTROLLER_STACK / override_file)
     services = cast(dict[str, dict[str, object]], override["services"])
     return [str(word) for word in cast(list[object], services["db"]["command"])][1:]
 
@@ -97,6 +115,12 @@ def run(
 
 class ControllerSocketAgainstARealServerTests(unittest.TestCase):
     """The socket, the one rule and the directory's mode, on the pinned server."""
+
+    # Which switches are on, and the override file that matches. A subclass turns the API's on too.
+    api_on = False
+    override_file = "compose.override.yml"
+    api_socket_volume: str
+    api_password: str
 
     run_id: str
     container: str
@@ -116,17 +140,19 @@ class ControllerSocketAgainstARealServerTests(unittest.TestCase):
         cls.container = f"cpdb-controller-socket-{cls.run_id}"
         cls.hba_volume = f"cpdb-controller-hba-{cls.run_id}"
         cls.socket_volume = f"cpdb-controller-sock-{cls.run_id}"
+        cls.api_socket_volume = f"cpdb-api-sock-{cls.run_id}"
+        cls.api_password = f"throwaway-{secrets.token_hex(12)}"
         cls.image = image_reference()
         cls.login_password = f"throwaway-{secrets.token_hex(12)}"
         cls.other_password = f"throwaway-{secrets.token_hex(12)}"
         admin_password = f"throwaway-{secrets.token_hex(12)}"
         cls.addClassCleanup(cls.remove)
-        for volume in (cls.hba_volume, cls.socket_volume):
+        for volume in cls.volumes():
             cls.must(
                 ["docker", "volume", "create", "--label", f"{TEST_RUN_LABEL}={cls.run_id}", volume]
             )
         # The delivered rules, as the stack mounts them: a directory holding the one file.
-        rules = (CONTROLLER_STACK / "postgres" / "pg_hba.conf").read_text(encoding="utf-8")
+        rules = rendered_hba(controller=True, api=cls.api_on)
         cls.must(
             ["docker", "run", "--rm", "-i", "-v", f"{cls.hba_volume}:/hba", "--entrypoint", "sh",
              cls.image, "-c", "cat > /hba/pg_hba.conf && chmod 0644 /hba/pg_hba.conf"],
@@ -139,13 +165,23 @@ class ControllerSocketAgainstARealServerTests(unittest.TestCase):
              cls.image, "-c",
              f"chown {DATABASE_USER}:{GROUP_ID} /s && chmod {socket_dir_mode()} /s"]
         )  # fmt: skip
+        if cls.api_on:
+            # The API's directory: the database user's, the image's group, and the role's mode.
+            cls.must(
+                ["docker", "run", "--rm", "-v", f"{cls.api_socket_volume}:/s", "--entrypoint", "sh",
+                 cls.image, "-c",
+                 f"chown {DATABASE_USER}:{API_GROUP_ID} /s && chmod {api_dir_mode()} /s"]
+            )  # fmt: skip
+        api_mount = (
+            ["-v", f"{cls.api_socket_volume}:{API_SOCKET_IN_CONTAINER}"] if cls.api_on else []
+        )
         cls.must(
             ["docker", "run", "--detach", "--name", cls.container,
              "--label", f"{TEST_RUN_LABEL}={cls.run_id}",
              "--env", "POSTGRES_USER=postgres", "--env", f"POSTGRES_PASSWORD={admin_password}",
              "-v", f"{cls.hba_volume}:/etc/postgresql-hba:ro",
-             "-v", f"{cls.socket_volume}:{SOCKET_IN_CONTAINER}",
-             cls.image, "postgres", *database_command()]
+             "-v", f"{cls.socket_volume}:{SOCKET_IN_CONTAINER}", *api_mount,
+             cls.image, "postgres", *database_command(cls.override_file)]
         )  # fmt: skip
         deadline = time.monotonic() + START_TIMEOUT_SECONDS
         while time.monotonic() < deadline:
@@ -161,6 +197,8 @@ class ControllerSocketAgainstARealServerTests(unittest.TestCase):
             other=OTHER_LOGIN,
             other_password=cls.other_password,
         )
+        if cls.api_on:
+            setup += API_SETUP.format(login=API_LOGIN, password=cls.api_password)
         done = cls.admin_script(setup)
         if done.returncode != 0:
             message = f"the test database could not be made: {done.stderr[:300]}"
@@ -176,8 +214,12 @@ class ControllerSocketAgainstARealServerTests(unittest.TestCase):
     @classmethod
     def remove(cls) -> None:
         run(["docker", "rm", "--force", "--volumes", cls.container])
-        for volume in (cls.hba_volume, cls.socket_volume):
+        for volume in cls.volumes():
             run(["docker", "volume", "rm", "--force", volume])
+
+    @classmethod
+    def volumes(cls) -> list[str]:
+        return [cls.hba_volume, cls.socket_volume] + ([cls.api_socket_volume] if cls.api_on else [])
 
     @classmethod
     def admin_script(cls, sql: str) -> "subprocess.CompletedProcess[str]":
@@ -194,7 +236,7 @@ class ControllerSocketAgainstARealServerTests(unittest.TestCase):
         return done.stdout.strip() if done.returncode == 0 else f"ERROR {done.stderr[:200]}"
 
     def client(
-        self, user_id: int, login: str, password: str, sql: str
+        self, user_id: int, login: str, password: str, sql: str, *, api: bool = False
     ) -> "subprocess.CompletedProcess[str]":
         """Run SQL from a container running as user_id:user_id with the socket directory mounted.
 
@@ -202,10 +244,12 @@ class ControllerSocketAgainstARealServerTests(unittest.TestCase):
         """
         return run(
             ["docker", "run", "--rm", "-i", "--user", f"{user_id}:{user_id}",
-             "-v", f"{self.socket_volume}:{SOCKET_IN_CONTAINER}:ro",
+             "-v", f"{self.api_socket_volume if api else self.socket_volume}:"
+                   f"{API_SOCKET_IN_CONTAINER if api else SOCKET_IN_CONTAINER}:ro",
              "--env", f"PGPASSWORD={password}", "--env", "PGSSLMODE=disable",
              "--entrypoint", "psql", self.image,
-             "-h", SOCKET_IN_CONTAINER, "-U", login, "-d", "portal",
+             "-h", API_SOCKET_IN_CONTAINER if api else SOCKET_IN_CONTAINER,
+             "-U", login, "-d", "portal",
              "-v", "ON_ERROR_STOP=1", "-v", "VERBOSITY=verbose", "-qtA"],
             sql,
         )  # fmt: skip
@@ -302,6 +346,88 @@ class ControllerSocketAgainstARealServerTests(unittest.TestCase):
         ports = run(["docker", "port", self.container])
         self.assertEqual("", ports.stdout.strip())
         self.assertTrue(re.fullmatch(r"0[0-7]{3}", socket_dir_mode()))
+
+
+class ApiSocketAgainstARealServerTests(ControllerSocketAgainstARealServerTests):
+    """Both switches on: the controller's tests all hold again, and the API's login joins them.
+
+    The server runs the both-switches override and rules. Every test of the controller above runs
+    again here, so adding the second login leaves the first one's way in as it was; the tests below
+    are the API's own.
+    """
+
+    api_on = True
+    override_file = "compose.override.controller-api.yml"
+
+    def as_api(self, sql: str, user_id: int = API_GROUP_ID) -> "subprocess.CompletedProcess[str]":
+        return self.client(
+            user_id, API_LOGIN, self.api_password, f"set role portal_controller;\n{sql}", api=True
+        )
+
+    def test_the_apis_login_connects_over_its_socket_and_reads_its_table(self) -> None:
+        done = self.as_api("select count(*) from portal.approval;")
+        self.assertEqual(0, done.returncode, done.stderr)
+        self.assertEqual("0", done.stdout.strip())
+
+    def test_the_apis_login_cannot_write(self) -> None:
+        for sql in (
+            "insert into portal.approval values (1);",
+            "update portal.approval set approval_id = 2;",
+            "delete from portal.approval;",
+            "create table portal.probe (i int);",
+        ):
+            with self.subTest(sql=sql):
+                done = self.as_api(sql)
+                self.assertNotEqual(0, done.returncode)
+                self.assertIn(PERMISSION_DENIED, done.stderr)
+
+    def test_the_apis_login_cannot_read_a_table_its_role_does_not_hold(self) -> None:
+        done = self.as_api("select * from portal.account;")
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn(PERMISSION_DENIED, done.stderr)
+
+    def test_a_user_outside_the_apis_directory_group_cannot_open_its_socket(self) -> None:
+        done = self.client(STRANGER_ID, API_LOGIN, self.api_password, "select 1;", api=True)
+        self.assertNotEqual(0, done.returncode)
+        self.assertRegex(done.stderr, r"(?i)permission denied|could not connect")
+
+    def test_the_apis_login_is_refused_over_the_network(self) -> None:
+        shell = (
+            f'PGPASSWORD="{self.api_password}" exec psql -h 127.0.0.1 -U {API_LOGIN} -d portal '
+            '-qtA -c "select 1"'
+        )
+        done = run(["docker", "exec", self.container, "sh", "-c", shell])
+        self.assertNotEqual(0, done.returncode)
+        self.assertRegex(done.stderr, r"pg_hba\.conf rejects connection")
+
+    def test_no_other_login_is_admitted_over_the_apis_socket(self) -> None:
+        done = self.client(API_GROUP_ID, OTHER_LOGIN, self.other_password, "select 1;", api=True)
+        self.assertNotEqual(0, done.returncode)
+        self.assertRegex(done.stderr, r"pg_hba\.conf rejects connection")
+
+    def test_the_rules_are_per_login_so_the_apis_container_gets_only_its_own_way_in(self) -> None:
+        # A rule names a login, not a socket: from the API's directory the controller's login is
+        # looked at too, and is stopped only by its password, which the container does not hold.
+        done = self.client(
+            API_GROUP_ID, LOGIN, "not-the-controllers-password", "select 1;", api=True
+        )
+        self.assertNotEqual(0, done.returncode)
+        self.assertIn("password authentication failed", done.stderr)
+
+    def test_the_server_loaded_one_rule_for_each_login_and_neither_names_the_other(self) -> None:
+        rules = self.admin(
+            "postgres",
+            "select type, database, user_name, auth_method from pg_hba_file_rules "
+            "where user_name && array['portal_controller_login','portal_provisioning_api_login'] "
+            "order by line_number;",
+        )
+        self.assertEqual(
+            [
+                "local|{portal}|{portal_controller_login}|scram-sha-256",
+                "local|{portal}|{portal_provisioning_api_login}|scram-sha-256",
+            ],
+            rules.splitlines(),
+        )
 
 
 if __name__ == "__main__":

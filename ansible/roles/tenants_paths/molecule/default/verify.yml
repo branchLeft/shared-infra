@@ -1,0 +1,504 @@
+---
+# Reads the host back. Nothing in the role's own results is trusted; each check asks the host. In order:
+#   1  the far account, and every file both halves left: owner, mode and exact content, the key line
+#      and the authorized keys held to the values this run made
+#   2  the instance: its unit, its config and known_hosts, its drop-in, and the row's port carried
+#      through the jump and the far login to the listener
+#   3  what the real sshd evaluates for the far account, and for another user
+#   4  connections to the real sshd: one allowed forward, six refusals, each with one thing different,
+#      and two keys that must be turned away
+#   5  the log of every run of this scenario read for a private key header and for its lines (ANS-16)
+# Nothing here changes the host.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    tenants_paths_test_verify_dir: "{{ lookup('ansible.builtin.env', 'MOLECULE_SCENARIO_DIRECTORY') }}"
+    tenants_paths_test_nl: "\n"
+    tenants_paths_test_expected_files:
+      - path: '{{ tenants_paths_test_key_root }}/tenants-db'
+        owner: root
+        group: root
+        mode: '0700'
+      - path: '{{ tenants_paths_test_key_root }}/tenants-db/id_ed25519'
+        owner: root
+        group: root
+        mode: '0600'
+      - path: '{{ tenants_paths_test_key_root }}/tenants-second/id_ed25519'
+        owner: root
+        group: root
+        mode: '0600'
+      - path: '{{ tenants_paths_test_config_dir }}'
+        owner: root
+        group: '{{ tenants_paths_test_user }}'
+        mode: '0750'
+      - path: '{{ tenants_paths_test_config_dir }}/tenants-db.ssh_config'
+        owner: root
+        group: '{{ tenants_paths_test_user }}'
+        mode: '0640'
+      - path: '{{ tenants_paths_test_config_dir }}/tenants-db.known_hosts'
+        owner: root
+        group: '{{ tenants_paths_test_user }}'
+        mode: '0640'
+      - path: '/etc/systemd/system/branchleft-tenants-path@tenants-db.service.d'
+        owner: root
+        group: root
+        mode: '0755'
+      - path: '/etc/systemd/system/branchleft-tenants-path@tenants-db.service.d/own-key.conf'
+        owner: root
+        group: root
+        mode: '0644'
+      - path: '{{ tenants_paths_test_unit_template }}'
+        owner: root
+        group: root
+        mode: '0644'
+      - path: '{{ tenants_paths_test_authorized_keys_dir }}'
+        owner: root
+        group: root
+        mode: '0755'
+      - path: '{{ tenants_paths_test_authorized_keys_file }}'
+        owner: root
+        group: root
+        mode: '0644'
+      - path: '{{ tenants_paths_test_dropin_file }}'
+        owner: root
+        group: root
+        mode: '0644'
+      - path: '{{ tenants_paths_test_second_marker }}'
+        owner: root
+        group: root
+        mode: '0644'
+  tasks:
+    # ---- The far account and its files -------------------------------------------
+    - name: Read the far account back from the passwd database
+      ansible.builtin.command:
+        argv: [getent, passwd, '{{ tenants_paths_test_user }}']
+      register: tenants_paths_test_verify_passwd
+      changed_when: false
+
+    - name: Assert the far account has no login shell and no home directory
+      ansible.builtin.assert:
+        that:
+          - (tenants_paths_test_verify_passwd.stdout.split(':') | last | trim) == '/usr/sbin/nologin'
+          - tenants_paths_test_verify_passwd.stdout.split(':')[5] == '/nonexistent'
+        quiet: true
+
+    - name: Look for a path made from the account's name
+      ansible.builtin.command:
+        argv: [find, /etc, /usr/local, -iname, '*{{ tenants_paths_test_user }}*']
+      register: tenants_paths_test_verify_named
+      changed_when: false
+
+    - name: Assert no path holds the account's name
+      ansible.builtin.assert:
+        that:
+          - tenants_paths_test_verify_named.stdout == ''
+        quiet: true
+
+    - name: Read the owner and mode of what the halves wrote
+      ansible.builtin.stat:
+        path: '{{ item.path }}'
+        get_checksum: false
+      loop: '{{ tenants_paths_test_expected_files }}'
+      loop_control:
+        label: '{{ item.path }}'
+      register: tenants_paths_test_verify_modes
+
+    - name: Assert the owners and modes
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == item.item.owner
+          - item.stat.gr_name == item.item.group
+          - item.stat.mode == item.item.mode
+        quiet: true
+        fail_msg: 'The owner, group or mode of {{ item.item.path }} is not the expected one.'
+      loop: '{{ tenants_paths_test_verify_modes.results }}'
+      loop_control:
+        label: '{{ item.item.path }}'
+
+    - name: Read the public keys of the rows and the files the halves wrote
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ tenants_paths_test_key_root }}/tenants-db/id_ed25519.pub'
+        - '{{ tenants_paths_test_key_root }}/tenants-second/id_ed25519.pub'
+        - '{{ tenants_paths_test_authorized_keys_file }}'
+        - '{{ tenants_paths_test_config_dir }}/tenants-db.ssh_config'
+        - '{{ tenants_paths_test_config_dir }}/tenants-db.known_hosts'
+        - '/etc/systemd/system/branchleft-tenants-path@tenants-db.service.d/own-key.conf'
+        - '{{ tenants_paths_test_dropin_file }}'
+      register: tenants_paths_test_verify_files
+      no_log: true
+
+    - name: Set the values the content is held to
+      ansible.builtin.set_fact:
+        tenants_paths_test_verify_pub_a: "{{ (tenants_paths_test_verify_files.results[0].content | b64decode).split(' ')[0:2] | join(' ') }}"
+        tenants_paths_test_verify_pub_b: "{{ (tenants_paths_test_verify_files.results[1].content | b64decode).split(' ')[0:2] | join(' ') }}"
+      no_log: true
+
+    - name: Read the container's host key, which the table gives as the far and jump host key
+      ansible.builtin.slurp:
+        src: /etc/ssh/ssh_host_ed25519_key.pub
+      register: tenants_paths_test_verify_host_raw
+      no_log: true
+
+    - name: Set the host key the known hosts are held to
+      ansible.builtin.set_fact:
+        tenants_paths_test_host_key: "{{ (tenants_paths_test_verify_host_raw.content | b64decode).split(' ')[0:2] | join(' ') }}"
+      no_log: true
+
+    - name: Assert the authorized keys are the header and the one line for the row this host holds
+      ansible.builtin.assert:
+        that:
+          - (tenants_paths_test_verify_files.results[2].content | b64decode).splitlines() == tenants_paths_test_verify_expected_keys
+        quiet: true
+        fail_msg: The authorized keys are not the one line the first far host's row makes.
+      no_log: true
+      vars:
+        tenants_paths_test_verify_expected_keys:
+          - '# Written by the tenants_paths role: one restricted line for each row this host holds.'
+          - "restrict,port-forwarding,permitopen=\"{{ tenants_paths_test_row_a.address }}:{{ tenants_paths_test_row_a.port }}\",\
+            from=\"{{ tenants_paths_test_hop_source }}\",command=\"/usr/sbin/nologin\" {{ tenants_paths_test_verify_pub_a }}"
+
+    - name: Assert the ssh config names the jump, the target and the row's forward
+      ansible.builtin.assert:
+        that:
+          - tenants_paths_test_verify_expected_config | difference(tenants_paths_test_verify_config_lines) == []
+        quiet: true
+        fail_msg: The instance's ssh config lacks a line for the jump, the credential or the row's forward.
+      vars:
+        tenants_paths_test_verify_config_lines: >-
+          {{ (tenants_paths_test_verify_files.results[3].content | b64decode).splitlines() | map("trim") | list }}
+        tenants_paths_test_verify_expected_config:
+          - 'HostName {{ tenants_paths_test_jump_address }}'
+          - 'User {{ tenants_paths_test_jump_user }}'
+          - LogLevel QUIET
+          - 'IdentityFile /run/credentials/branchleft-tenants-path@tenants-db.service/ssh-key'
+          - >-
+            LocalForward {{ tenants_paths_test_row_a.listen }}:{{ tenants_paths_test_row_a.port }}
+            {{ tenants_paths_test_row_a.address }}:{{ tenants_paths_test_row_a.port }}
+      no_log: true
+
+    - name: Assert the known hosts pin the jump and the far host, and nothing else
+      ansible.builtin.assert:
+        that:
+          - (tenants_paths_test_verify_files.results[4].content | b64decode).splitlines()[0].startswith('# Written by the tenants_paths role')
+          - (tenants_paths_test_verify_files.results[4].content | b64decode).splitlines()[1:]
+            == [tenants_paths_test_jump_address ~ ' ' ~ tenants_paths_test_host_key, tenants_paths_test_row_a.address ~ ' ' ~ tenants_paths_test_host_key]
+        quiet: true
+        fail_msg: The pinned known hosts are not the two host keys the role was given.
+      no_log: true
+
+    - name: Assert the instance's drop-in names the row's key file for LoadCredential
+      ansible.builtin.assert:
+        that:
+          - >-
+            'LoadCredential=ssh-key:' ~ tenants_paths_test_row_a.private_key_file
+            in (tenants_paths_test_verify_files.results[5].content | b64decode).splitlines()
+        quiet: true
+        fail_msg: The instance's drop-in does not name the row's key file.
+      no_log: true
+
+    - name: Assert the sshd drop-in ends the Match block
+      ansible.builtin.assert:
+        that:
+          - (tenants_paths_test_verify_files.results[6].content | b64decode).splitlines() | last == 'Match all'
+        quiet: true
+      no_log: true
+
+    # ---- The instance -----------------------------------------------------------------
+    - name: Read the template unit's digest back and hold it to the role's source and pin
+      ansible.builtin.stat:
+        path: '{{ tenants_paths_test_unit_template }}'
+        checksum_algorithm: sha256
+      register: tenants_paths_test_verify_unit_file
+
+    - name: Load the role's constants
+      ansible.builtin.include_vars:
+        file: '{{ tenants_paths_test_verify_dir }}/../../vars/main.yml'
+        name: tenants_paths_test_verify_constants
+
+    - name: Read the digest of the unit file the role ships
+      ansible.builtin.set_fact:
+        tenants_paths_test_verify_source_digest:
+          "{{ lookup('ansible.builtin.file', tenants_paths_test_verify_dir ~ '/../../files/branchleft-tenants-path@.service',\
+          rstrip=false) | hash('sha256') }}"
+
+    - name: Assert the installed unit is the role's file and has the pinned digest
+      ansible.builtin.assert:
+        that:
+          - tenants_paths_test_verify_unit_file.stat.checksum == tenants_paths_test_verify_source_digest
+          - tenants_paths_test_verify_unit_file.stat.checksum == tenants_paths_test_verify_constants.tenants_paths_unit_sha256
+        quiet: true
+
+    # The whole path, as ops1 uses it: the instance's ssh passes the jump with the credential systemd gave
+    # it, logs in at the far host with the same key, and carries the row's loopback port to the listener.
+    # Only the row's key opens either login, so an answer proves the credential, both pinned host keys, the
+    # key line and the forward together.
+    - name: Assert the instance runs as the far account with its sandbox, and carries the row's port
+      block:
+        - name: Ask the row's loopback port, which the listener answers through both logins
+          ansible.builtin.wait_for:
+            host: '{{ tenants_paths_test_row_a.listen }}'
+            port: '{{ tenants_paths_test_row_a.port }}'
+            search_regex: '{{ tenants_paths_test_listener_answer }}'
+            timeout: 60
+
+        - name: Read how systemd sees the instance
+          ansible.builtin.command:
+            argv:
+              - systemctl
+              - show
+              - '{{ tenants_paths_test_unit_name }}'
+              - --property=LoadState
+              - --property=UnitFileState
+              - --property=ActiveState
+              - --property=User
+              - --property=NoNewPrivileges
+              - --property=ProtectSystem
+              - --property=ProtectHome
+              - --property=CapabilityBoundingSet
+          register: tenants_paths_test_verify_instance
+          changed_when: false
+
+        - name: Assert systemd loaded it, enabled it, and runs it with its sandbox
+          ansible.builtin.assert:
+            that:
+              - tenants_paths_test_verify_wanted | difference(tenants_paths_test_verify_instance.stdout_lines) == []
+            quiet: true
+          vars:
+            tenants_paths_test_verify_wanted:
+              - LoadState=loaded
+              - UnitFileState=enabled
+              - ActiveState=active
+              - 'User={{ tenants_paths_test_user }}'
+              - NoNewPrivileges=yes
+              - ProtectSystem=strict
+              - ProtectHome=yes
+              - CapabilityBoundingSet=
+      rescue:
+        - name: Fail with the instance's status and journal
+          ansible.builtin.include_tasks: tasks/unit_diagnostics.yml
+          vars:
+            diagnose_reason: The instance does not carry the row's port, or is not running as it should be.
+
+    # ---- What the real sshd evaluates ---------------------------------------------------
+    - name: Read the effective sshd settings for the far account
+      ansible.builtin.command:
+        argv: [sshd, -T, -C, 'user={{ tenants_paths_test_user }},host=localhost,addr=127.0.0.1']
+      register: tenants_paths_test_verify_sshd
+      changed_when: false
+
+    - name: Assert sshd applies one forward kind, the row's destination, no listener and no command
+      ansible.builtin.assert:
+        that:
+          - tenants_paths_test_verify_sshd.stdout_lines | select('match', '^permitopen ') | list | length == 1
+          - >-
+            (tenants_paths_test_verify_sshd.stdout_lines | select('match', '^permitopen ') | list | first).split(' ')[1:]
+            == [tenants_paths_test_verify_row_a_dest]
+          - "'permitlisten none' in tenants_paths_test_verify_sshd.stdout_lines"
+          - "'allowtcpforwarding local' in tenants_paths_test_verify_sshd.stdout_lines"
+          - "'forcecommand /usr/sbin/nologin' in tenants_paths_test_verify_sshd.stdout_lines"
+          - "'authenticationmethods publickey' in tenants_paths_test_verify_sshd.stdout_lines"
+          - "('authorizedkeysfile ' ~ tenants_paths_test_authorized_keys_file) in tenants_paths_test_verify_sshd.stdout_lines"
+          - "'gatewayports no' in tenants_paths_test_verify_sshd.stdout_lines"
+          - "'permituserrc no' in tenants_paths_test_verify_sshd.stdout_lines"
+          - "'permittty no' in tenants_paths_test_verify_sshd.stdout_lines"
+        quiet: true
+      vars:
+        tenants_paths_test_verify_row_a_dest: '{{ tenants_paths_test_row_a.address }}:{{ tenants_paths_test_row_a.port }}'
+
+    - name: Read the effective sshd settings for another user
+      ansible.builtin.command:
+        argv: [sshd, -T, -C, 'user=root,host=localhost,addr=127.0.0.1']
+      register: tenants_paths_test_verify_sshd_other
+      changed_when: false
+
+    - name: Assert the far account's restrictions do not apply to another user
+      ansible.builtin.assert:
+        that:
+          - tenants_paths_test_verify_sshd_other.stdout_lines | select('match', '^permitopen 10[.]20[.]1[.]') | list == []
+          - "'forcecommand /usr/sbin/nologin' not in tenants_paths_test_verify_sshd_other.stdout_lines"
+          - "'allowtcpforwarding yes' in tenants_paths_test_verify_sshd_other.stdout_lines"
+        quiet: true
+
+    - name: Check the whole sshd configuration
+      ansible.builtin.command:
+        argv: [sshd, -t]
+      changed_when: false
+
+    # ---- Connections to the real sshd ---------------------------------------------------
+    - name: Forward to the row's own address and port, which the listener answers
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: '{{ tenants_paths_test_key_root }}/tenants-db/id_ed25519'
+        attempt_target: '{{ tenants_paths_test_row_a.address }}:{{ tenants_paths_test_row_a.port }}'
+        attempt_expect: allowed
+
+    - name: Refuse a plain login, which is a shell
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: '{{ tenants_paths_test_key_root }}/tenants-db/id_ed25519'
+        attempt_expect: shell
+
+    - name: Refuse a remote command after the login
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: '{{ tenants_paths_test_key_root }}/tenants-db/id_ed25519'
+        attempt_command: 'touch {{ tenants_paths_test_marker_file }}'
+        attempt_expect: no_command
+
+    - name: Refuse a forward to the same address and another port
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: '{{ tenants_paths_test_key_root }}/tenants-db/id_ed25519'
+        attempt_target: '{{ tenants_paths_test_row_a.address }}:3308'
+        attempt_expect: refused
+
+    - name: Refuse a forward to another address and the same port
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: '{{ tenants_paths_test_key_root }}/tenants-db/id_ed25519'
+        attempt_target: '10.20.1.11:{{ tenants_paths_test_row_a.port }}'
+        attempt_expect: refused
+
+    - name: Refuse a remote forward, which asks sshd to listen
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: '{{ tenants_paths_test_key_root }}/tenants-db/id_ed25519'
+        attempt_target: '{{ tenants_paths_test_row_a.address }}:{{ tenants_paths_test_row_a.port }}'
+        attempt_expect: no_remote_forward
+
+    - name: Refuse the same forward from another address
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: '{{ tenants_paths_test_key_root }}/tenants-db/id_ed25519'
+        attempt_source: '{{ tenants_paths_test_other_source }}'
+        attempt_target: '{{ tenants_paths_test_row_a.address }}:{{ tenants_paths_test_row_a.port }}'
+        attempt_expect: wrong_source
+
+    - name: Turn away a key that no file lists
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: '{{ tenants_paths_test_key_root }}/intruder'
+        attempt_target: '{{ tenants_paths_test_row_a.address }}:{{ tenants_paths_test_row_a.port }}'
+        attempt_expect: turned_away
+
+    # The second row's key was in the file until the second host's apply was overwritten by the first's.
+    - name: Turn away the second row's key, which the first host's apply took out
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: '{{ tenants_paths_test_key_root }}/tenants-second/id_ed25519'
+        attempt_target: '{{ tenants_paths_test_row_b.address }}:{{ tenants_paths_test_row_b.port }}'
+        attempt_expect: turned_away
+
+    # ---- What a refused jump login says ---------------------------------------------------
+    # The role's own config, with a key the jump does not know. The second copy lets the jump hop speak, and
+    # shows that ssh would print the account's name: without it, a silent client would prove nothing.
+    - name: Write the config with an unknown key, as shipped and with the jump hop's messages on
+      ansible.builtin.copy:
+        content: >-
+          {{ tenants_paths_test_verify_unknown if item == 'shipped'
+          else tenants_paths_test_verify_unknown | replace('LogLevel QUIET', 'LogLevel INFO') }}
+        dest: '{{ tenants_paths_test_key_root }}/refused-{{ item }}.ssh_config'
+        owner: root
+        group: root
+        mode: '0600'
+      loop: [shipped, speaking]
+      vars:
+        tenants_paths_test_verify_unknown: >-
+          {{ tenants_paths_test_verify_files.results[3].content | b64decode
+          | replace('/run/credentials/branchleft-tenants-path@tenants-db.service/ssh-key', tenants_paths_test_key_root ~ '/intruder') }}
+      no_log: true
+
+    - name: Dial through the jump with the unknown key
+      ansible.builtin.command:
+        argv:
+          - timeout
+          - '30'
+          - ssh
+          - -F
+          - '{{ tenants_paths_test_key_root }}/refused-{{ item }}.ssh_config'
+          - -N
+          - -T
+          - tenants-target
+      loop: [shipped, speaking]
+      register: tenants_paths_test_verify_refused
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Assert the shipped config reports the closed hop and keeps the jump account's name out
+      ansible.builtin.assert:
+        that:
+          - tenants_paths_test_verify_refused.results[0].rc == 255
+          - "'onnection closed' in tenants_paths_test_verify_refused.results[0].stderr"
+          - tenants_paths_test_jump_user not in tenants_paths_test_verify_refused.results[0].stderr
+        quiet: true
+        fail_msg: The shipped config did not report a closed hop, or a refused jump login printed the account's name.
+
+    - name: Assert the name would be printed if the jump hop spoke
+      ansible.builtin.assert:
+        that:
+          - tenants_paths_test_verify_refused.results[1].rc == 255
+          - tenants_paths_test_jump_user in tenants_paths_test_verify_refused.results[1].stderr
+        quiet: true
+        fail_msg: The jump hop's own messages did not hold the account's name, so the check above proves nothing.
+
+    # ---- ANS-16: no private key in any log -----------------------------------------------
+    - name: Read the log of this scenario's Ansible runs
+      ansible.builtin.set_fact:
+        tenants_paths_test_log: "{{ lookup('ansible.builtin.file', tenants_paths_test_log_path).partition('PLAY [Prepare the instance]')[2] }}"
+      no_log: true
+
+    - name: Assert the log holds the output the scan is meant to read
+      ansible.builtin.assert:
+        that:
+          - item.needle in tenants_paths_test_log
+        fail_msg: 'The log lacks {{ item.what }}, so an empty scan would prove nothing.'
+        quiet: true
+      loop:
+        - what: the authorized keys task
+          needle: ' : Write the authorized keys, one restricted line per row'
+        - what: the pinned host keys task
+          needle: " : Pin the row's host keys"
+        - what: a result censored by no_log
+          needle: '(censored due to no_log)'
+        - what: a diff header from the check run
+          needle: '+++ after: '
+      loop_control:
+        label: '{{ item.what }}'
+
+    - name: Read the private keys, to know what must not be in the log
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - '{{ tenants_paths_test_key_root }}/tenants-db/id_ed25519'
+        - '{{ tenants_paths_test_key_root }}/tenants-second/id_ed25519'
+        - '{{ tenants_paths_test_key_root }}/intruder'
+      register: tenants_paths_test_verify_private
+      no_log: true
+
+    - name: Assert no private key header and no private key line reached the log
+      ansible.builtin.assert:
+        that:
+          - "'-----BEGIN ' ~ 'OPENSSH PRIVATE KEY-----' not in tenants_paths_test_log"
+          - tenants_paths_test_verify_key_lines | select('in', tenants_paths_test_log) | list | length == 0
+        quiet: true
+        fail_msg: A private key, or its header, reached the log of this scenario.
+      vars:
+        tenants_paths_test_verify_key_lines: "{{ (item.content | b64decode).splitlines() | reject('match', '^-----') | reject('equalto', '') | list }}"
+      loop: '{{ tenants_paths_test_verify_private.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+      no_log: true
+
+    # The second host's apply runs once, so its marker is the proof it was applied.
+    - name: Assert the second far host's apply was made, once
+      ansible.builtin.assert:
+        that:
+          - >-
+            tenants_paths_test_verify_modes.results | selectattr('item.path', 'equalto', tenants_paths_test_second_marker)
+            | map(attribute='stat.exists') | first
+        quiet: true

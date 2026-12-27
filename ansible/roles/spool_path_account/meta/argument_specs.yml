@@ -16,3 +16,11 @@ argument_specs:
         type: int
         default: 8095
         description: The port the spool's drain listener is bound to on this host's loopback address, 1 to 65535.
+      spool_path_account_public_key:
+        type: str
+        default: ''
+        description: The public half of the key ops1 holds, one ssh-ed25519 line. Given with the from address, or neither.
+      spool_path_account_from_address:
+        type: str
+        default: ''
+        description: The one IPv4 address the key may be used from. Given with the public key, or neither.

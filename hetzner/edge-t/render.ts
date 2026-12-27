@@ -35,6 +35,7 @@ import {
   tenantGlobalOptions,
   tenantRedirectLines,
 } from './tenants';
+import { NO_SITE_STATUS, noSiteAnswerLines } from './noSitePage';
 
 // Why: the tenant edge's profile of the estate renderer. Pure strings, committed to
 // stack/. It takes no hostname and no registry: every name it serves is a tenant's and
@@ -48,8 +49,7 @@ export const TENANT_POSTURE: EdgePosture = {
 };
 
 /** What an unknown Host on port 80 is answered with, and the one status this edge gives it. */
-export const UNKNOWN_HOST_STATUS = 503;
-const UNKNOWN_HOST_BODY = 'No site is served at this name.';
+export const UNKNOWN_HOST_STATUS = NO_SITE_STATUS;
 
 /** The one catch-all's throttle zone, named so no tenant site can share its counter. */
 const UNKNOWN_HOST_ZONE = 'unknown_host_per_ip';
@@ -80,7 +80,7 @@ export function renderTenantCaddyfile(
       'route {',
       ...protectionChain(posture, UNKNOWN_HOST_ZONE, { appsec: 'none' }).map((line) => `\t${line}`),
       ...tenantRedirectLines().map((line) => `\t${line}`),
-      `\trespond "${UNKNOWN_HOST_BODY}" ${UNKNOWN_HOST_STATUS}`,
+      ...noSiteAnswerLines().map((line) => `\t${line}`),
       '}',
     ],
   };

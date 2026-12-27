@@ -31,7 +31,7 @@ from typing import Final, NamedTuple, Protocol
 
 REPO_ROOT: Final = Path(__file__).resolve().parents[2]
 SEALED_ROOT: Final = REPO_ROOT / "ansible" / "roles" / "host_age_identity" / "files" / "sealed"
-HOSTS: Final = ("ops1", "db1", "edge1", "app1")
+HOSTS: Final = ("ops1", "db1", "edge1", "app1", "micros1")
 ENVELOPE_PREFIX: Final = "branchleft-sealed-v1 access="
 NAME_PATTERN: Final = re.compile(r"[a-z][a-z0-9-]{0,62}")
 KEY_PATTERN: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
@@ -118,7 +118,7 @@ def check_name(name: str) -> str:
 
 
 def check_host(host: str) -> str:
-    """Return the host when it is one of the four, else refuse.
+    """Return the host when it is one of HOSTS, else refuse.
 
     Raises:
         RefusalError: when the host is not on the list.

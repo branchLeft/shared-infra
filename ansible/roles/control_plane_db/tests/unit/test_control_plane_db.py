@@ -1077,7 +1077,10 @@ class DeliveryTests(unittest.TestCase):
         )
         self.assertEqual(outer["when"], "not ansible_check_mode")
         report = _deliver_task("Report that this image's migrations would be applied")
-        self.assertEqual(report["when"], "ansible_check_mode")
+        self.assertEqual(
+            report["when"],
+            ["ansible_check_mode", "not control_plane_db_delivery_marker_stat.stat.exists"],
+        )
         self.assertEqual(report["changed_when"], True)
 
     def test_no_case_holds_the_migration_back_and_lets_the_stack_move(self) -> None:
@@ -1174,14 +1177,20 @@ class DeliveryTests(unittest.TestCase):
     def test_a_present_marker_skips_every_task_that_reaches_the_database_or_the_credential(
         self,
     ) -> None:
-        """Marker present: the held block (which holds every DB and credential task) is skipped."""
+        """Marker present: the held block (every DB and credential task) runs only for a login."""
         tasks = _deliver_tasks()
         (held,) = [
             t
             for t in tasks
             if t.get("name") == "Migrate this image's database before the stack is moved onto it"
         ]
-        self.assertEqual(held["when"], "not control_plane_db_delivery_marker_stat.stat.exists")
+        self.assertEqual(
+            held["when"],
+            [
+                "(not control_plane_db_delivery_marker_stat.stat.exists)"
+                " or (control_plane_db_api_login_due | ansible.builtin.bool)"
+            ],
+        )
         inside = {str(t["name"]) for t in _flatten(held["block"])}
         touching = {
             "command",
@@ -1278,7 +1287,7 @@ class PrincipalsTests(unittest.TestCase):
         self.assertEqual(
             (module["owner"], module["group"], module["mode"]),
             (
-                "root",
+                '{{ item.credential_owner | default("root") }}',
                 '{{ item.credential_group | default("root") }}',
                 '{{ item.credential_mode | default("0600") }}',
             ),
@@ -1289,6 +1298,7 @@ class PrincipalsTests(unittest.TestCase):
                 continue
             self.assertNotIn("credential_group", entry, entry["login"])
             self.assertNotIn("credential_mode", entry, entry["login"])
+            self.assertNotIn("credential_owner", entry, entry["login"])
         self.assertEqual(module["staged_mode"], "{{ control_plane_db_input_mode }}")
         self.assertEqual(module["staged_group"], "{{ control_plane_db_input_gid }}")
 
@@ -1398,7 +1408,7 @@ class PrincipalsTests(unittest.TestCase):
         self.assertEqual(
             (module["owner"], module["group"], module["mode"]),
             (
-                "root",
+                '{{ item.credential_owner | default("root") }}',
                 '{{ item.credential_group | default("root") }}',
                 '{{ item.credential_mode | default("0600") }}',
             ),
@@ -1669,4 +1679,30 @@ class ControllerSwitchTests(unittest.TestCase):
         text = str(_vars()["control_plane_db_principal_logins"])
         self.assertIn("control_plane_db_controller_logins if", text)
         self.assertIn("control_plane_db_controller_enabled | ansible.builtin.bool) else []", text)
+        self.assertEqual(4, len(cast(list[object], _vars()["control_plane_db_new_logins"])))
+
+
+class ApiSwitchTests(unittest.TestCase):
+    """The API's login is kept only while its own switch is on, and the switch is off."""
+
+    def test_the_switch_is_a_constant_and_off_and_is_not_the_controllers(self) -> None:
+        self.assertIs(False, _vars()["control_plane_db_api_enabled"])
+        defaults = (ROLE / "defaults" / "main.yml").read_text(encoding="utf-8")
+        self.assertNotIn("control_plane_db_api_enabled", defaults)
+        text = str(_vars()["control_plane_db_principal_logins"])
+        self.assertIn("control_plane_db_api_logins if", text)
+        self.assertIn("control_plane_db_api_enabled | ansible.builtin.bool) else []", text)
+
+    def test_the_apis_entry_is_a_bare_password_for_the_image_user_alone_and_the_four_are_unchanged(
+        self,
+    ) -> None:
+        (entry,) = cast(list[dict[str, str]], _vars()["control_plane_db_api_logins"])
+        self.assertEqual("portal_provisioning_api_login", _vars()["control_plane_db_api_login"])
+        self.assertEqual("password", entry["credential_format"])
+        self.assertEqual(
+            ("1000", "1000", "0400"),
+            (entry["credential_owner"], entry["credential_group"], entry["credential_mode"]),
+        )
+        self.assertEqual("PORTAL_PROVISIONING_API_PASSWORD_FILE", entry["env"])
+        self.assertEqual("true", str(entry["reissue_without_file"]).lower())
         self.assertEqual(4, len(cast(list[object], _vars()["control_plane_db_new_logins"])))

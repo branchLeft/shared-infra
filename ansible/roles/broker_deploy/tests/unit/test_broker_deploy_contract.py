@@ -26,10 +26,11 @@ DIGEST = re.compile(r"^[0-9a-f]{64}\Z")
 # template to it.
 TENANT_PLATFORM_ZONE = "sites.publicpress.co.uk"
 PLAIN_PATH = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*\Z")
-# The broker's request-signing public key, as the owner published it, and the sha256 of its 32
-# raw bytes. Both are public. A change to either, or to the carried file, is a change of key.
-OWNER_VERIFY_KEY_HEX = "8c982742f57d3cac32e06fc01c263dfd3654b268ae4ac2bf653553a5c4bd9b21"
-OWNER_VERIFY_KEY_SHA256 = "9647c37c09ae127cc30d175210245706b87fdb23df606c2fa2bf64deb3d48c22"
+# The broker's request-signing public key, as the trial server that signs requests published it,
+# and the sha256 of its 32 raw bytes. Both are public. A change to either, or to the carried
+# file, is a change of key.
+VERIFY_KEY_HEX = "89ad2c2d0535e1bea26b4761be06d9a58a020312502c33fb5bcf043681b0949f"
+VERIFY_KEY_SHA256 = "25db4947726d6f518594b1cc4e61af694e75400b2278fa60d5a0aa971dde13ba"
 # The demo gate's real-traffic counter, which the broker's pre-stop check reads. ghost-platform's
 # services/broker/systemd/broker.env.example and demo-host/provision/state-dirs.golden.json name
 # the same path, and its stateDirsGolden test holds the example to the golden. Another repo, so
@@ -142,13 +143,13 @@ class Pins(unittest.TestCase):
             "{{ role_path }}/files/broker-verify-key.hex",
         )
         self.assertTrue(carried.is_file() and not carried.is_symlink())
-        self.assertEqual(carried.read_text(encoding="ascii"), OWNER_VERIFY_KEY_HEX + "\n")
-        key = bytes.fromhex(OWNER_VERIFY_KEY_HEX)
+        self.assertEqual(carried.read_text(encoding="ascii"), VERIFY_KEY_HEX + "\n")
+        key = bytes.fromhex(VERIFY_KEY_HEX)
         self.assertEqual(len(key), 32)
-        self.assertEqual(hashlib.sha256(key).hexdigest(), OWNER_VERIFY_KEY_SHA256)
+        self.assertEqual(hashlib.sha256(key).hexdigest(), VERIFY_KEY_SHA256)
         digest = cast("str", self.defaults["broker_deploy_verify_key_sha256"])
         self.assertRegex(digest, DIGEST)
-        self.assertEqual(digest, OWNER_VERIFY_KEY_SHA256)
+        self.assertEqual(digest, VERIFY_KEY_SHA256)
         self.assertEqual(self.options["broker_deploy_verify_key_sha256"]["default"], digest)
 
     def test_no_binary_file_is_carried_in_the_role(self) -> None:
@@ -232,6 +233,18 @@ class Agreements(unittest.TestCase):
         template = (ROLE / "templates" / "broker.env.j2").read_text(encoding="utf-8")
         values = re.findall(r"^BROKER_TRAFFIC_COUNTER_DIR=(\S+)$", template, re.MULTILINE)
         self.assertEqual(values, [TRAFFIC_COUNTER_DIR])
+
+    def test_the_verdict_hop_gid_is_the_machines_hop_group_gid(self) -> None:
+        # The renderer refuses a production verdict source without BROKER_VERDICT_HOP_GID
+        # (ghost-platform services/broker, config.ts#verdictHopGidFromEnv). The value is the
+        # hop group's gid, one fact with one home in tenant_onboarding/vars/main.yml.
+        template = (ROLE / "templates" / "broker.env.j2").read_text(encoding="utf-8")
+        values = re.findall(r"^BROKER_VERDICT_HOP_GID=([0-9]+)$", template, re.MULTILINE)
+        self.assertEqual(len(values), 1)
+        hop = (ROLE.parent / "tenant_onboarding" / "vars" / "main.yml").read_text(encoding="utf-8")
+        gids = re.findall(r"^tenant_onboarding_hop_gid: ([0-9]+)$", hop, re.MULTILINE)
+        self.assertEqual(values, gids)
+        self.assertTrue(1 <= int(values[0]) <= 2_147_483_647)
 
     def test_the_readiness_port_is_the_environment_files_port(self) -> None:
         constants = mapping(ROLE / "vars" / "main.yml")

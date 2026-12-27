@@ -18,6 +18,16 @@
     get_attributes: false
   register: storage_gateway_rule_systemd_running
 
+# The program's arguments, once: the tenant port's, and the admin port's pair only when the admin
+# listener is on, so the same command reads the same chain the unit loads.
+- name: Build the rule program's arguments
+  ansible.builtin.set_fact:
+    storage_gateway_rule_args: >-
+      {{ [storage_gateway_rule_program_dest, '--allow-source', storage_gateway_client_address,
+      '--self-address', storage_gateway_private_address, '--port', storage_gateway_port | string]
+      + (['--admin-source', storage_gateway_admin_source, '--admin-port', storage_gateway_admin_port | string]
+      if storage_gateway_admin_on | bool else []) }}
+
 # Mode 0755 and root ownership are load-bearing: systemd runs this file as root at every boot,
 # so a group- or world-writable copy is a root shell for whoever can write it. The program is on
 # disk before the unit that names it.
@@ -73,15 +83,7 @@
 # apply would make and its output is the diff, anything else is a refusal that fails the plan.
 - name: Ask the rule program whether the loaded rule is the wanted one
   ansible.builtin.command:
-    argv:
-      - '{{ storage_gateway_rule_program_dest }}'
-      - --allow-source
-      - '{{ storage_gateway_client_address }}'
-      - --self-address
-      - '{{ storage_gateway_private_address }}'
-      - --port
-      - '{{ storage_gateway_port }}'
-      - --check
+    argv: "{{ storage_gateway_rule_args + ['--check'] }}"
   register: storage_gateway_rule_probe
   changed_when: storage_gateway_rule_probe.rc == storage_gateway_rule_probe_differs_status
   failed_when: storage_gateway_rule_probe.rc not in [0, storage_gateway_rule_probe_differs_status]
@@ -139,15 +141,7 @@
 # The kernel is asked again, by the same program, after the load: exit 0 or the run stops.
 - name: Read the loaded rule back from the kernel
   ansible.builtin.command:
-    argv:
-      - '{{ storage_gateway_rule_program_dest }}'
-      - --allow-source
-      - '{{ storage_gateway_client_address }}'
-      - --self-address
-      - '{{ storage_gateway_private_address }}'
-      - --port
-      - '{{ storage_gateway_port }}'
-      - --check
+    argv: "{{ storage_gateway_rule_args + ['--check'] }}"
   register: storage_gateway_rule_readback
   changed_when: false
   failed_when: false
