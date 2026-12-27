@@ -18,3 +18,9 @@ node_exporter_subnet_prefix: '10.20.1.'
 # percentage full, the STOP of the db1 runbook's first section. Molecule
 # overrides it, because the container's mounts belong to the test host.
 node_exporter_disk_stop_percent: 70
+
+# Switches for the two tenant readers. Both are off by default; a playbook turns on only the host
+# that can hold the thing it reads: the mail reader on the tenant app host, the public reader on the
+# edge that publishes tenant names. A host with neither installs neither unit.
+node_exporter_tenant_mail_reader_enabled: false
+node_exporter_tenant_public_reader_enabled: false

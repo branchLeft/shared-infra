@@ -1,0 +1,49 @@
+# The tenant public reader: a root timer, on the edge that publishes tenant names, that writes
+# whether each tenant's name is on the edge's live list. It writes into the textfile directory the
+# exporter already reads; the role makes that directory on every host.
+
+- name: Install the tenant public reader program
+  ansible.builtin.copy:
+    src: branchleft_tenant_public_reader.py
+    dest: '{{ node_exporter_tenant_public_reader_bin }}'
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the tenant public reader service and timer
+  ansible.builtin.copy:
+    src: '{{ item }}'
+    dest: '{{ node_exporter_tenant_metrics_reader_unit_dir }}/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop:
+    - branchleft-tenant-public-reader.service
+    - branchleft-tenant-public-reader.timer
+  notify: Reload systemd manager
+
+# Check mode writes no unit file on a fresh host, so the timer is enabled only in a real run (ANS-10).
+- name: Load the new units before the timer is enabled
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the tenant public reader timer
+  ansible.builtin.systemd_service:
+    name: branchleft-tenant-public-reader.timer
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
+# Run the tenant public reader once now and require its heartbeat file. A reader that has never run has no file, so
+# the apply fails here, not at the first timer tick. A failed read still writes the heartbeat, with its
+# read-failed gauge at 1, so this check holds for a reader whose input is bad too.
+- name: Run the tenant public reader once
+  ansible.builtin.command: '{{ node_exporter_tenant_public_reader_bin }}'
+  changed_when: false
+  when: not ansible_check_mode
+
+- name: Require the tenant public reader's heartbeat file
+  ansible.builtin.stat:
+    path: '{{ node_exporter_tenant_metrics_textfile_dir }}/public-reader.prom'
+  register: node_exporter_tenant_public_reader_heartbeat
+  failed_when: not node_exporter_tenant_public_reader_heartbeat.stat.exists
+  when: not ansible_check_mode

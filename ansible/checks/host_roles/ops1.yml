@@ -18,9 +18,11 @@
 - backup_restore
 - control_plane_backup
 - control_plane_db
+- erasure_late_textfile
 - node_exporter
 - mail_collector_inputs
 - mail_collector
+- mail_collector_metrics
 - spool_paths
 - node_runtime
 - ring_controller_host

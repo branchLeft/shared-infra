@@ -133,6 +133,13 @@ edge_stack_entry_program_src: '{{ role_path }}/../../../hetzner/edge-t/entry/bra
 edge_stack_entry_descriptor_dir: /var/lib/branchleft/edge-descriptors
 # routes.map, written by the program and read by Caddy through a read-only mount of this directory.
 edge_stack_entry_routes_dir: /etc/branchleft/edge-tenants
+# The media folder lines the program writes (folders/media.map), read by Caddy through a read-only mount
+# of this directory (compose.yml, /etc/caddy-media), and the bucket-to-shard file the program reads. The
+# file is hetzner/edge-t/media-shards.json, rendered by media.ts and held equal to it by media.test.ts.
+edge_stack_entry_media_dir: /etc/branchleft/edge-media
+edge_stack_entry_media_folders_dir: /etc/branchleft/edge-media/folders
+edge_stack_entry_shards_file: /etc/branchleft/edge-media-shards.json
+edge_stack_entry_shards_src: '{{ role_path }}/../../../hetzner/edge-t/media-shards.json'
 # The two values the program reads to tell a name under the platform's zone from a customer's own.
 # Public: the same values as BROKER_PLATFORM_ZONE and BROKER_OWNED_DOMAINS of the demo broker.
 edge_stack_entry_zones_file: /etc/branchleft/edge-zones.json

@@ -1,7 +1,5 @@
-# One instance per Compose stack on the host, named for the directory under
-# /opt/branchleft. Templated rather than one unit per stack so that adding a
-# tenant or a service is a directory plus an `systemctl enable`, with no unit
-# file to write and no chance of two stacks' units drifting apart.
+# One instance per Compose stack, named for its directory under /opt/branchleft. Templated, so
+# adding a stack needs no new unit file and no drift between stacks.
 [Unit]
 Description=branchLeft Compose stack %i
 Documentation=https://github.com/branchLeft/ghost-platform/blob/main/RUNBOOK-tenant-onboarding.md#if-the-first-deploy-fails
@@ -9,27 +7,18 @@ Requires=docker.service
 After=docker.service network-online.target
 Wants=network-online.target
 
-# Assert (not Condition*=) so a missing pin is named exactly rather than
-# silently skipped. Per systemd.unit(5) a failed assert leaves the unit
-# inactive/dead, not failed -- check `systemctl status`, not `--failed`.
-# Full rationale and recovery: hetzner/README.md's "Deploys" section.
+# Assert, not Condition*=, so a missing pin is named, not skipped. A failed assert leaves the
+# unit inactive, not failed: check `systemctl status`. See hetzner/README.md, "Deploys".
 AssertPathExists=/etc/branchleft/%i.image.env
 
-# A failed start is retried (see Restart= below), and this is what makes the
-# retry stop. Every start counts against it, `systemctl restart` included, so
-# a stack that cannot start ends `failed` after five starts inside the window --
-# the bound. The window is an hour, not a quarter of an hour, because a start
-# that hangs runs to TimeoutStartSec (600 seconds) before it fails: five starts
-# a hang and a pause apart are 4 x 630 = 2520 seconds, which a 900 second window
-# never held, so such a stack retried about every ten minutes for ever. Numbers,
-# and what to do once it is hit: hetzner/README.md's "Deploys" section.
+# Stops the retries of Restart= below. Every start counts, `systemctl restart` included, so a
+# stack that cannot start ends `failed` after five starts in the window. The window is an hour
+# because a hung start runs to TimeoutStartSec (600s): 4 x 630 = 2520s, past a 900s window.
+# Details: hetzner/README.md, "Deploys".
 StartLimitIntervalSec=3600
-# Five starts is one try and four retries. With the pause below that is two
-# minutes of retrying when a start fails at once, which outlasts a `containerd`
-# restart, and it leaves a deploy's two explicit starts room after a short run
-# of retries. The burst cannot go above six: the seventh start of a hung stack is
-# 6 x 630 = 3780 seconds in, past the window, and the limit would never trip.
-# test_compose_unit_contract.py holds that relation.
+# Five starts: one try and four retries, about two minutes at the pause below. The burst must
+# stay at or below six, or the limit never trips on a hung stack. test_compose_unit_contract.py
+# holds that relation.
 StartLimitBurst=5
 
 [Service]
@@ -37,65 +26,36 @@ Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/opt/branchleft/%i
 
-# No leading dash: the image pin is mandatory. A stack whose pin file is
-# missing must fail to start rather than fall back to whatever `latest`
-# resolves to at that moment.
+# No leading dash: the image pin is mandatory; a missing pin must fail, not fall back to `latest`.
 EnvironmentFile=/etc/branchleft/%i.image.env
-# Leading dash: stack secrets are optional and are never written by an
-# automated path. Only branchleft-deploy writes the file above.
+# Leading dash: stack secrets are optional and never written by an automated path.
 EnvironmentFile=-/etc/branchleft/%i.env
 
-# The registry read key's docker config, for the pull. A directory that is not
-# there is anonymous access, so a public image still pulls. The directory is
-# placed by the owner and checked by the deploy_verifier role; this unit never
-# writes it. See branchleft_deploy.md, "The registry read key".
+# Registry read key's docker config. Absent means anonymous pull. Placed by the owner, checked
+# by the deploy_verifier role; this unit never writes it. See branchleft_deploy.md.
 Environment=DOCKER_CONFIG=/etc/branchleft/registry/docker
 
-# Leading dash: a failed pull of any kind (an unknown flag on an older Compose, or
-# the registry being down) does not block the start. A missing image still fails
-# at `up`, which is the right place.
+# Leading dash: a failed pull does not block the start; a missing image still fails at `up`.
 ExecStartPre=-/usr/bin/docker compose pull --quiet --policy missing
-# `--wait` waits for *healthy* only where the service declares a healthcheck;
-# without one it waits for *running*, which a crash-looping container is. That
-# is the whole rollback signal.
-#
-# That contract is checked for the stacks whose Compose files this
-# repository commits -- `edge`, `edge-t` (the tenant profile of the `edge`
-# instance, on its own host), `monitoring`, `nextcloud1` and
-# `control-plane` -- by test_compose_unit_contract.py, which leaves no service
-# in any of them without a health signal. It is checked for no other instance of this
-# template, because their Compose files live in other repositories and nothing
-# here reads them. Which instances those are, and who owns each one, is the
-# register in that same module; hetzner/README.md states the same split in
-# prose.
+# `--wait` waits for *healthy* only where a healthcheck exists, else for *running*, which a
+# crash-looping container is: that is the rollback signal. test_compose_unit_contract.py checks
+# that every service in the stacks it covers has a health signal: `edge`, `edge-t` (the tenant
+# profile of `edge`), `monitoring`, `nextcloud1` and `control-plane`. Other instances are not read.
+# hetzner/README.md states the split.
 ExecStart=/usr/bin/docker compose up -d --remove-orphans --wait
 
-# No ExecStop. `branchleft-deploy` restarts this unit for every image bump,
-# and `systemctl restart` always reruns ExecStart even though it also runs
-# a stop transition first -- with no ExecStop, that stop transition marks
-# the oneshot unit inactive and executes nothing, so a restart's only real
-# effect is a fresh `docker compose up -d --wait`, and Compose recreates
-# only the service whose config actually changed rather than every
-# container in the stack. Tearing a stack down outright -- decommissioning
-# it, not updating it -- is `docker compose down` run directly on the host;
-# nothing routed through this unit does that anymore.
+# No ExecStop: a restart (every image bump) then only reruns `up -d --wait`, which recreates
+# just the changed services. Decommissioning is `docker compose down` by hand; nothing here does it.
 
-# A registry pull plus a health-check wait on a cold host exceeds systemd's
-# 90 second default, and a timeout there is indistinguishable from a genuine
-# deploy failure. It is also half of the retry bound above: a hung start fails
-# at this mark, so the start limit's window is sized from it.
+# A cold pull plus health wait exceeds systemd's 90s default; a timeout looks like a real
+# failure. Half of the retry bound above: a hung start fails here.
 TimeoutStartSec=600
 
-# A start that races a `containerd` restart fails with `Unavailable: error
-# reading from server: EOF` and would succeed a minute later; with no retry the
-# unit stayed `failed` until someone noticed. `on-failure` retries only a start
-# that failed, so a stop is never undone, and `systemctl restart` still returns
-# the failed start's exit code before the retry timer fires -- the signal
-# `branchleft-deploy` rolls back on. See hetzner/README.md's "Deploys" section.
+# A start racing a `containerd` restart succeeds a minute later, so it is retried. `on-failure`
+# retries only a failed start, never undoes a stop, and `systemctl restart` still returns the
+# failed exit code that `branchleft-deploy` rolls back on. See hetzner/README.md, "Deploys".
 Restart=on-failure
-# Long enough for `containerd` and the daemon above it to be back, short enough
-# that the retries of a fast failure land well inside the hour-long limit above.
-# Deploys section too.
+# Long enough for containerd to return; short enough for fast-failure retries to fit the hour.
 RestartSec=30s
 
 [Install]
