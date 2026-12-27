@@ -37,17 +37,39 @@ STANDARDS_TEMPLATE = [
 
 # Paths that must be the owner's, by class. Each is a file in the repository unless
 # STANDS_FOR_MORE names it.
+# The secret-bearing workflows and scripts (kind K4, and K5 for the gate runners).
 GITHUB_PATHS = [
     ".github/CODEOWNERS",
+    ".github/workflows/ansible.yml",
+    ".github/workflows/ansible-step.yml",
     ".github/workflows/ci.yml",
     ".github/workflows/release.yml",
     ".github/workflows/standards.yml",
     ".github/workflows/docs-lint.yml",
-    ".github/workflows/ghost-pin-lag.yml",
-    ".github/workflows/a_new_workflow.yml",
+    ".github/scripts/copy-secrets-requirements.txt",
+    ".github/scripts/copy_secrets_to_environments.py",
+    ".github/scripts/release_failure_page.py",
+    ".github/scripts/secret_alert_pager.py",
+]
+
+# Ordinary CI: no secret, environment, write grant, privileged trigger, secret-bearing callee or
+# refusing gate over the owner's paths. New files of this kind need no line anywhere.
+ORDINARY_GITHUB_PATHS = [
+    ".github/actions/ansible-venv/action.yml",
     ".github/actions/ci-skip/action.yml",
     ".github/actions/a_new_action/action.yml",
-    ".github/scripts/secret_alert_pager.py",
+    ".github/scripts/test_copy_secrets_to_environments.py",
+    ".github/scripts/test_release_failure_page.py",
+    ".github/scripts/test_secret_alert_pager.py",
+    ".github/workflows/a_new_workflow.yml",
+    ".github/workflows/ansible-environment-probe.yml",
+    ".github/workflows/ansible-offline.yml",
+    ".github/workflows/ci-config-validate.yml",
+    ".github/workflows/ci-metrics.yml",
+    ".github/workflows/copy-secrets-to-environments-ci.yml",
+    ".github/workflows/ghost-pin-lag.yml",
+    ".github/workflows/host-roundtrip.yml",
+    ".github/workflows/verify-package-attestations.yml",
 ]
 
 AGENT_PATHS = [
@@ -86,8 +108,8 @@ NEVER_LIST_PATHS = [
     "ansible/owner_vars/mx1.yml",
 ]
 
-# The lock-out and access roles (kind K3 of CODEOWNERS): a role that can lock the owner out of a host
-# or widen what can be reached. Their Markdown and test legs are released, as the rule requires.
+# The lock-out and access roles (kind K3 of CODEOWNERS): a role that can lock the owner out of a
+# host or widen what can be reached. Their Markdown and test legs are released.
 LOCKOUT_PATHS = [
     "ansible/roles/breakglass_mint_host/tasks/main.yml",
     "ansible/roles/ci_jump/tasks/main.yml",
@@ -211,9 +233,9 @@ LOCKOUT_DIRECTORIES = tuple(
     )
 )
 
-# The gate programs in ansible/checks (kind K5): owned. Their tests are owned too, except the unit tests of
-# helper and bookkeeping code listed here, which are released (a test that pins, baselines or refuses a change
-# stays owned). The bookkeeping scripts are released.
+# The gate programs in ansible/checks (kind K5): owned. Their tests are owned too, except the unit
+# tests of helper and bookkeeping code listed here, which are released (a test that pins, baselines
+# or refuses a change stays owned). The bookkeeping scripts are released.
 RELEASED_CHECK_TESTS = (
     "ansible/checks/test_ci_durations.py",
     "ansible/checks/test_delivery_select.py",
@@ -255,7 +277,6 @@ CHECKS_PATHS = [
 
 # The directories whose Markdown CODEOWNERS releases again after owning the directory whole.
 RELEASED_DIRECTORIES = (
-    ".github/",
     "ansible/checks/",
     *LOCKOUT_DIRECTORIES,
     "ansible/trust/",
@@ -266,7 +287,6 @@ RELEASED_DIRECTORIES = (
 # The directories CODEOWNERS owns whole.
 OWNED_DIRECTORIES = (
     ".claude/",
-    ".github/",
     "ansible/checks/",
     *LOCKOUT_DIRECTORIES,
     "ansible/trust/",
@@ -297,7 +317,12 @@ def blocks_of(text: str) -> list[list[str]]:
     return [b for b in blocks if b]
 
 
-def hold_reasons(text: str, is_action: bool) -> list[str]:
+# What makes a workflow a gate that refuses a change to the owner's paths: it runs the check
+# programs (with test_codeowners.py among them) or calls the standards workflows.
+GATE_RUN = re.compile(r"run_check_tests\.py|branchLeft/standards/|/docs-lint\.yml@")
+
+
+def hold_reasons(text: str) -> list[str]:
     """Why a workflow or action file stays owned, read from its own text.
 
     See test_codeowners.comments.md, block 2.
@@ -306,25 +331,36 @@ def hold_reasons(text: str, is_action: bool) -> list[str]:
     if (
         re.search(r"(?<![\w-])secrets\.(?!GITHUB_TOKEN\b)[A-Za-z_]", text)
         or re.search(r"(?<![\w-])secrets\[", text)
-        or re.search(r"secrets:\s*inherit", text)
+        or re.search(r"^\s+secrets:\s*inherit", text, re.M)
+        or re.search(r"^ {4}secrets:\s*(\{.*)?$", text, re.M)
     ):
         out.append("secrets")
     if re.search(r"^\s+environment:", text, re.M):
         out.append("environment")
     if re.search(r"^\s+[a-z-]+:\s*write\s*(#.*)?$", text, re.M) or re.search(
-        r"permissions:\s*write-all", text
+        r"permissions:\s*(write-all|\{[^}]*\bwrite\b)", text
     ):
         out.append("write permission")
-    if re.search(r"workflow_call:", text) and re.search(r"^\s{4}secrets:\s*$", text, re.M):
-        out.append("workflow_call secrets")
-    if not is_action and not re.search(r"^permissions:", text, re.M):
-        start = re.search(r"^jobs:\s*$", text, re.M)
-        body = text[start.end() :] if start else ""
-        pattern = r"^  (?=[A-Za-z0-9_.-]+:\s*(?:#.*)?$)"
-        jobs = re.split(pattern, body, flags=re.M)[1:]
-        if not jobs or any(not re.search(r"^    permissions:", job, re.M) for job in jobs):
-            out.append("no permissions block")
+    if re.search(r"^\s+(pull_request_target|workflow_run)\s*:", text, re.M) or re.search(
+        r"^on:.*\b(pull_request_target|workflow_run)\b", text, re.M
+    ):
+        out.append("privileged trigger")
+    # A job-level `uses:` calls a reusable workflow. Its secrets and environments are in the
+    # callee, which this file cannot show, so every call is held.
+    if re.search(r"^ {4}uses:", text, re.M):
+        out.append("reusable workflow call")
+    for name in re.findall(r"uses:\s*\./\.github/actions/([\w.-]+)", text):
+        action = ROOT / ".github" / "actions" / name / "action.yml"
+        if action.is_file() and hold_reasons(action.read_text(encoding="utf-8")):
+            out.append(f"calls {name}")
+    if GATE_RUN.search(text):
+        out.append("standards gate")
     return out
+
+
+def workflow_and_action_files() -> list[Path]:
+    files = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
+    return files + sorted((ROOT / ".github" / "actions").glob("*/action.y*ml"))
 
 
 class CodeownersTests(unittest.TestCase):
@@ -360,44 +396,79 @@ class CodeownersTests(unittest.TestCase):
             self.assertIn(kept, classes)
         self.assertGreaterEqual(sum(1 for sample in SAMPLES if not sample.owned), 20)
 
-    def test_github_workflows_actions_scripts_and_settings_are_owned(self) -> None:
+    def test_secret_bearing_workflows_and_scripts_are_owned_and_ordinary_ci_is_not(self) -> None:
         self.assert_owned(GITHUB_PATHS)
+        self.assert_unowned(ORDINARY_GITHUB_PATHS)
 
     def test_the_hold_rule_reads_what_it_names(self) -> None:
         cases = {
             "a secret": ("env:\n  T: ${{ secrets.TOKEN }}\n", "secrets"),
+            "inherited secrets": ("jobs:\n  a:\n    secrets: inherit\n", "secrets"),
+            "a secrets block": ("jobs:\n  a:\n    secrets:\n      t: x\n", "secrets"),
             "an environment": ("jobs:\n  a:\n    environment: prod\n", "environment"),
             "a write": ("permissions:\n  contents: write\n", "write permission"),
-            "no block": ("on: push\njobs:\n  a:\n    runs-on: x\n", "no permissions block"),
+            "an id token": ("permissions:\n  id-token: write\n", "write permission"),
+            "write-all": ("permissions: write-all\n", "write permission"),
+            "a target trigger": ("on:\n  pull_request_target:\n", "privileged trigger"),
+            "a run trigger": ("on:\n  workflow_run:\n", "privileged trigger"),
+            "a call": (
+                "jobs:\n  a:\n    uses: o/r/.github/workflows/x.yml@v1\n",
+                "reusable workflow call",
+            ),
+            "a gate": ("run: python ansible/checks/run_check_tests.py main\n", "standards gate"),
         }
         for name, (text, reason) in cases.items():
             with self.subTest(case=name):
-                self.assertIn(reason, hold_reasons(text, False))
-        plain = "env:\n  T: ${{ secrets.GITHUB_TOKEN }}\npermissions: {}\n"
-        self.assertEqual([], hold_reasons(plain, False))
+                self.assertIn(reason, hold_reasons(text))
+        plain = (
+            "env:\n  T: ${{ secrets.GITHUB_TOKEN }}\npermissions: {}\njobs:\n  a:\n    runs-on: x\n"
+        )
+        self.assertEqual([], hold_reasons(plain))
 
-    def test_a_workflow_or_action_that_matches_the_hold_rule_is_owned(self) -> None:
-        # The rule is read from each file's own text, so a new workflow that holds a secret or
-        # grants a write cannot be released by a name no line matches. The scripts a workflow
-        # runs from .github/scripts/ stay owned with it.
-        files = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
-        files += sorted((ROOT / ".github" / "actions").glob("*/action.y*ml"))
+    def test_a_workflow_or_action_is_owned_exactly_when_it_matches_the_hold_rule(self) -> None:
+        # Read from each file's own text, so a new workflow that holds a secret, grants a write or
+        # runs a gate cannot be released by a name no line matches, and a line cannot take an
+        # ordinary workflow to the owner.
+        files = workflow_and_action_files()
         self.assertGreaterEqual(len(files), 10)
         for file in files:
             path = file.relative_to(ROOT).as_posix()
-            reasons = hold_reasons(file.read_text(encoding="utf-8"), "/actions/" in path)
-            if reasons:
-                with self.subTest(path=path, reasons=reasons):
-                    self.assertEqual([OWNER], owners_of(path, self.rules))
-        pager_dir = ROOT / ".github" / "scripts"
-        scripts = sorted(p.relative_to(ROOT).as_posix() for p in pager_dir.iterdir())
-        self.assertTrue(scripts)
-        self.assert_owned(scripts)
+            reasons = hold_reasons(file.read_text(encoding="utf-8"))
+            with self.subTest(path=path, reasons=reasons):
+                self.assertEqual([OWNER] if reasons else [], owners_of(path, self.rules))
 
-    def test_a_workflow_that_gates_a_deploy_or_emits_a_required_check_is_owned(self) -> None:
-        # A workflow nothing names is released, so one that adds an approval environment, or a
-        # job a required check is named after, would slip out of the owner's review. This reads
-        # every workflow: any that waits on an environment, or emits a required job, must be owned.
+    def test_dropping_a_line_or_adding_a_secret_is_caught(self) -> None:
+        # The sabotage of the two halves of the rule: a bearing file that loses its line, and a
+        # released file that gains a secret, each give an owner answer the hold rule refuses.
+        path = ".github/workflows/release.yml"
+        without = [rule for rule in self.rules if rule[0] != f"/{path}"]
+        self.assertEqual(len(self.rules) - 1, len(without))
+        self.assertTrue(hold_reasons((ROOT / path).read_text(encoding="utf-8")))
+        self.assertEqual([], owners_of(path, without))
+        self.assertIn(path, [s.path for s in mismatches(without)])
+        released = ".github/workflows/ghost-pin-lag.yml"
+        text = (ROOT / released).read_text(encoding="utf-8")
+        self.assertEqual([], hold_reasons(text))
+        self.assertIn("secrets", hold_reasons(text + "\nenv:\n  T: ${{ secrets.A_TOKEN }}\n"))
+        self.assertEqual([], owners_of(released, self.rules))
+
+    def test_a_script_is_owned_exactly_when_a_secret_bearing_file_names_it(self) -> None:
+        # Tests are ordinary: no secret reaches the job that runs them.
+        named: set[str] = set()
+        for file in workflow_and_action_files():
+            text = file.read_text(encoding="utf-8")
+            if hold_reasons(text):
+                named |= set(re.findall(r"\.github/scripts/([\w-]+\.(?:py|txt|sh))", text))
+        named = {f".github/scripts/{n}" for n in named if not n.startswith("test_")}
+        self.assertGreaterEqual(len(named), 4)
+        scripts = [f for f in repository_files() if f.startswith(".github/scripts/")]
+        scripts = [f for f in scripts if "__pycache__" not in f and not f.endswith(".md")]
+        self.assert_owned(sorted(named))
+        self.assert_unowned([f for f in scripts if f not in named])
+
+    def test_a_workflow_that_gates_a_deploy_is_owned(self) -> None:
+        # Any workflow that waits on an environment is owned, and every required job name still
+        # exists, so a renamed job is seen.
         required_jobs = (
             "Type check",
             "Type check (mail)",
@@ -417,31 +488,16 @@ class CodeownersTests(unittest.TestCase):
         for workflow in workflows:
             text = workflow.read_text(encoding="utf-8")
             found = re.findall(r"^    name: (.+?)\s*$", text, re.MULTILINE)
-            names = {m.strip("'\"") for m in found}
-            emitted |= names
-            gates = bool(re.search(r"^    +environment:", text, re.MULTILINE)) or bool(
-                names & set(required_jobs)
-            )
-            if gates:
+            emitted |= {m.strip("'\"") for m in found}
+            if re.search(r"^    +environment:", text, re.MULTILINE):
                 with self.subTest(workflow=workflow.name):
                     path = f".github/workflows/{workflow.name}"
                     self.assertEqual([OWNER], owners_of(path, self.rules))
         self.assertEqual(set(required_jobs) - emitted, set(), "a required job no workflow emits")
 
-    def test_every_workflow_action_and_script_is_owned(self) -> None:
-        # Derived from the checkout, so a new workflow, action or script needs no line here.
-        # The Markdown beside them is released, and has its own test.
-        directories = (".github/workflows/", ".github/actions/", ".github/scripts/")
-        files = [
-            f for f in repository_files() if f.startswith(directories) and not f.endswith(".md")
-        ]
-        self.assertGreaterEqual(len(files), 10)
-        self.assert_owned(files)
-
     def test_the_dependabot_settings_and_other_github_files_have_no_owner(self) -> None:
-        # There is no /.github/ blanket (an owner ruling removed it): only the
-        # workflows, actions and scripts are listed. Dependabot settings, templates and the
-        # like are agent-reviewed.
+        # There is no /.github/ blanket (an owner ruling removed it): only the secret-bearing
+        # files are listed. Dependabot settings, templates and the like are agent-reviewed.
         self.assert_unowned(
             [
                 ".github/dependabot.yml",
@@ -482,7 +538,8 @@ class CodeownersTests(unittest.TestCase):
         programs = [
             f
             for f in files
-            if not os.path.basename(f).startswith("test_") and os.path.basename(f) not in RELEASED_CHECK_FILES
+            if not os.path.basename(f).startswith("test_")
+            and os.path.basename(f) not in RELEASED_CHECK_FILES
         ]
         tests = [f for f in files if os.path.basename(f).startswith("test_")]
         self.assertGreaterEqual(len(programs), 40)
@@ -498,8 +555,8 @@ class CodeownersTests(unittest.TestCase):
         # configuration are released, except the keys and the secret reader named here.
         self.assert_owned(LOCKOUT_PATHS)
         self.assert_owned(["ansible/roles/backup_worker/templates/backup-worker-recipients.j2"])
-        # The Docker apt trust root (the key, its pins, the repository line, the digest refusal) is a
-        # signer root (kind K3); the symlink's target is the key itself.
+        # The Docker apt trust root (the key, its pins, the repository line, the digest refusal)
+        # is a signer root (kind K3); the symlink's target is the key itself.
         self.assert_owned(
             [
                 "ansible/roles/host_baseline/files/docker.asc",
@@ -509,6 +566,8 @@ class CodeownersTests(unittest.TestCase):
                 "ansible/roles/host_baseline/tasks/_docker.yml",
                 "ansible/roles/host_baseline/templates/docker.list.j2",
                 "ansible/roles/host_baseline/files/51branchleft-unattended-origins",
+                # The only call of the ignore-list refusal, and the task that enables fail2ban.
+                "ansible/roles/host_baseline/tasks/_updates_fail2ban.yml",
                 # The step account's sudoers and key, and the owner's values for ops1 (kind K3).
                 "ansible/roles/ci_step_login/tasks/_sudoers.yml",
                 "ansible/owner_vars/ops1.yml",
@@ -522,6 +581,17 @@ class CodeownersTests(unittest.TestCase):
                 "ansible/roles/host_baseline/tasks/_journal_retention.yml",
             ]
         )
+
+    def test_the_ordinary_test_legs_of_the_owned_roles_are_released(self) -> None:
+        roles = [d.removeprefix("ansible/roles/").rstrip("/") for d in LOCKOUT_DIRECTORIES]
+        prefixes = tuple(
+            f"ansible/roles/{role}/{leg}/"
+            for role in (*roles, "ci_step_login")
+            for leg in ("molecule", "tests")
+        )
+        legs = [f for f in repository_files() if f.startswith(prefixes) and "__pycache__" not in f]
+        self.assertGreaterEqual(len(legs), 100)
+        self.assert_unowned([f for f in legs if os.path.basename(f) != "CLAUDE.md"])
 
     def test_dns_and_mail_are_owned_whole(self) -> None:
         # Live mail is the owner's: every file under /mail/, the mx1 playbook and variables, and
@@ -640,6 +710,7 @@ class CodeownersTests(unittest.TestCase):
         # A path typed wrongly in a list here owns nothing and nothing says so.
         listed = (
             GITHUB_PATHS
+            + ORDINARY_GITHUB_PATHS
             + AGENT_PATHS
             + EXEMPTION_PATHS
             + TRUST_PATHS

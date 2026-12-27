@@ -66,10 +66,13 @@ SAMPLES: tuple[Sample, ...] = (
     Sample(".github/workflows/ci.yml", "github: a workflow with required checks", True),
     Sample(".github/workflows/standards.yml", "rule: the required Standards gates", True),
     Sample(".github/workflows/docs-lint.yml", "rule: the required docs-lint", True),
-    Sample(".github/actions/ci-skip/action.yml", "github: an action", True),
-    Sample(".github/workflows/ghost-pin-lag.yml", "github: a workflow", True),
+    Sample(".github/actions/ci-skip/action.yml", "released: an ordinary action", False),
+    Sample(".github/workflows/ghost-pin-lag.yml", "released: an ordinary workflow", False),
+    Sample(".github/workflows/release.yml", "github: a secret-bearing workflow", True),
+    Sample(".github/workflows/ansible.yml", "github: runs the gate programs", True),
+    Sample(".github/workflows/ansible-step.yml", "github: calls a secret-bearing workflow", True),
     Sample(".github/scripts/secret_alert_pager.py", "github: run by the secret pager", True),
-    Sample(".github/scripts/test_secret_alert_pager.py", "github: a script test", True),
+    Sample(".github/scripts/test_secret_alert_pager.py", "released: a script test", False),
     # Scan and standards exemptions.
     Sample(".image-scan-exemptions.json", "scan: an exemption file", True),
     Sample(".docs-lint.mode", "scan: the docs-lint setting", True),
@@ -99,18 +102,45 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("ansible/roles/ci_jump/tasks/main.yml", "lockout: ssh key options", True),
     Sample("ansible/roles/pull_trigger/tasks/main.yml", "lockout: a pull role", True),
     Sample("ansible/roles/backup_worker/defaults/main.yml", "released: backup settings", False),
-    Sample("ansible/roles/backup_worker/templates/backup-worker-recipients.j2", "trust: backup encryption keys", True),
+    Sample(
+        "ansible/roles/backup_worker/templates/backup-worker-recipients.j2",
+        "trust: backup encryption keys",
+        True,
+    ),
     Sample("ansible/roles/host_baseline/tasks/_ssh.yml", "lockout: sshd", True),
-    Sample("ansible/roles/host_baseline/tasks/_docker.yml", "trust: docker apt key install and digest refusal", True),
+    Sample(
+        "ansible/roles/host_baseline/tasks/_docker.yml",
+        "trust: docker apt key install and digest refusal",
+        True,
+    ),
     Sample("ansible/roles/host_baseline/files/docker.asc", "trust: docker apt signing key", True),
-    Sample("ansible/roles/host_baseline/templates/journald-retention.conf.j2", "released: journal retention", False),
-    Sample("ansible/roles/deploy_tooling/molecule/default/verify.yml", "released: a molecule test leg", False),
+    Sample(
+        "ansible/roles/host_baseline/templates/journald-retention.conf.j2",
+        "released: journal retention",
+        False,
+    ),
+    Sample(
+        "ansible/roles/deploy_tooling/molecule/default/verify.yml",
+        "released: a molecule test leg",
+        False,
+    ),
     Sample("ansible/checks/test_release_gate.py", "checks: a release gate's own test", True),
     Sample("mail/mta-sts/test_mta_sts.py", "released: a unit test of the mail module", False),
-    Sample("mail/provision/test_check_dkim_signature_scope.py", "checks: a mail guard's own test", True),
-    Sample("ansible/roles/ci_step_login/tasks/_sudoers.yml", "lockout: the step account's sudoers", True),
+    Sample(
+        "mail/provision/test_check_dkim_signature_scope.py", "checks: a mail guard's own test", True
+    ),
+    Sample(
+        "ansible/roles/ci_step_login/tasks/_sudoers.yml",
+        "lockout: the step account's sudoers",
+        True,
+    ),
     Sample("ansible/owner_vars/ops1.yml", "trust: the ops1 owner-supplied values", True),
     Sample("ansible/checks/release_record.py", "released: release bookkeeping", False),
+    Sample("ansible/roles/host_baseline/tasks/_updates_fail2ban.yml", "lockout: fail2ban", True),
+    Sample("ansible/roles/ci_jump/molecule/default/verify.yml", "released: a role test leg", False),
+    Sample(
+        "ansible/roles/ci_step_login/molecule/default/verify.yml", "released: a test leg", False
+    ),
     # Human-facing documents and the owner's words.
     Sample("README.md", "doc: the readme", True),
     Sample("LICENSE", "doc: the licence", True),
