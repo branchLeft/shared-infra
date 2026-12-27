@@ -600,6 +600,16 @@ control_plane_lifecycle_env_text: |
   LIFECYCLE_SMTP_PASSWORD_FILE=/run/lifecycle/smtp-password
   LIFECYCLE_SMTP_SENDER=hello@trypublicpress.co.uk
 
+# The promotion controller's bindings file: which demo holds which slot. Off by default: until the
+# owner sets this switch the worker writes no file, so an apply that lands the program changes nothing.
+# The file sits in the worker's own state directory, which the host keeps at
+# /var/lib/branchleft/demo-lifecycle, so the controller reads it there.
+control_plane_lifecycle_demo_bindings_enabled: false
+control_plane_lifecycle_bindings_env_text: |
+  {% if control_plane_lifecycle_demo_bindings_enabled | bool -%}
+  LIFECYCLE_DEMO_BINDINGS_FILE=/var/lib/demo-lifecycle/demo-bindings.json
+  {% endif -%}
+
 # The worker's service and timer, delivered as static files from files/. Neither has a line the
 # plan's secret scan reads as an assignment, so both show their diff; the plan-diff test fails if one
 # gains such a line.

@@ -1656,6 +1656,48 @@ class RolloutTimerTests(unittest.TestCase):
             self.assertIn(lock.rsplit("/", 1)[0], text)
 
 
+class PromotionRouteConfigTests(unittest.TestCase):
+    """The promotion block of the controller's config: absent while the switch is off.
+
+    Sabotage: remove the switch's `if` in templates/config.json.j2; test_the_block_is_absent_while_off
+    then goes red.
+    """
+
+    ON: dict[str, object] = {
+        PREFIX + "promotion_enabled": True,
+        PREFIX + "demo1_address": "10.20.5.5",
+        PREFIX + "demo1_host_key": "ssh-ed25519 AAAAdemo",
+        "demo_lifecycle_broker_url": "http://172.31.250.1:18090",
+        PREFIX + "edge1_jump_user": "jumpone",
+        PREFIX + "edget_jump_user": "jumptwo",
+    }
+
+    def config(self, overrides: dict[str, object]) -> dict[str, object]:
+        values = {
+            **role_vars(),
+            PREFIX + "edge1_jump_user": "jumpone",
+            PREFIX + "edget_jump_user": "jumptwo",
+            **overrides,
+        }
+        return cast(dict[str, object], json.loads(render(CONFIG_TEMPLATE, values)))
+
+    def test_the_block_is_absent_while_off(self) -> None:
+        self.assertNotIn("promotion", self.config({}))
+
+    def test_the_block_names_the_demo_export_and_the_controllers_own_key(self) -> None:
+        promotion = cast(dict[str, object], self.config(self.ON)["promotion"])
+        self.assertIs(True, promotion["enabled"])
+        self.assertEqual(promotion["brokerUrl"], "http://172.31.250.1:18090")
+        demo_ssh = cast(dict[str, object], promotion["demoSsh"])
+        self.assertEqual(
+            demo_ssh["target"], {"user": "promoexport", "host": "10.20.5.5"}
+        )
+        self.assertEqual(
+            demo_ssh["keyFile"], role_vars()[PREFIX + "ssh_key_runtime_path"]
+        )
+
+
+
 if __name__ == "__main__":
     unittest.main()
 

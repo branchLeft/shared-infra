@@ -299,3 +299,17 @@ provisioning_controller_host_storage_gateway_supported: false
 # around it.
 provisioning_controller_host_storage_gateway_url_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?\Z'
 provisioning_controller_host_storage_gateway_ca_pattern: '^-----BEGIN CERTIFICATE-----\n([A-Za-z0-9+/=]+\n)+-----END CERTIFICATE-----\n?\Z'
+
+# --- The promotion route's fixed paths and names (the switch and the demo1 inputs are defaults).
+# The controller's directory for the promotion's ledger, spooled bundles and failed marks.
+provisioning_controller_host_promotion_dir: /var/lib/branchleft/promotion
+# The controller's broker key: 32 raw bytes, made once by the role and never reused for another
+# purpose (the lifecycle worker keeps its own key). Root-only, beside the controller's ssh key.
+provisioning_controller_host_promotion_broker_key_file: /etc/branchleft/provisioning-controller/ssh/broker-signing-key
+# Its public half, one base64 line, for the owner's file (owner_vars/demo1.yml). Not a secret.
+provisioning_controller_host_promotion_broker_public_file: /etc/branchleft/provisioning-controller/ssh/broker-signing-key.pub
+# The demo bindings file the lifecycle worker writes into its state directory, which the host keeps
+# at /var/lib/branchleft/demo-lifecycle. The controller only reads it.
+provisioning_controller_host_promotion_bindings_file: /var/lib/branchleft/demo-lifecycle/demo-bindings.json
+# The restricted account the export runs as on demo1 (the export bundler's entry account).
+provisioning_controller_host_demo1_export_user: promoexport

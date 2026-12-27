@@ -622,6 +622,46 @@
       Provisioning controller ssh public half (authorized_keys line):
       {{ provisioning_controller_host_ssh_key_result.public_key | default('not yet made', true) }}
 
+# --- The promotion route (off by default). The controller's broker key is made once, root-only,
+# beside the ssh key, and is never reused: the lifecycle worker keeps its own key. Its public half is
+# a world-readable file; the owner's demo1 file carries it, read by a host look, never typed.
+- name: Stop unless the promotion route's inputs are all set
+  ansible.builtin.assert:
+    that:
+      - demo_lifecycle_broker_url | default("") | length > 0
+      - provisioning_controller_host_demo1_address | length > 0
+      - provisioning_controller_host_demo1_host_key | length > 0
+    fail_msg: >-
+      The promotion route is on, but demo_lifecycle_broker_url, demo1_address or demo1_host_key is
+      unset. The route stays off until all three are set.
+    quiet: true
+  when: provisioning_controller_host_promotion_enabled | bool
+
+- name: Make the promotion route's broker key if absent
+  provisioning_controller_host_broker_key:
+    path: '{{ provisioning_controller_host_promotion_broker_key_file }}'
+    public_file: '{{ provisioning_controller_host_promotion_broker_public_file }}'
+  register: provisioning_controller_host_broker_key_result
+  failed_when: false
+  no_log: true
+  diff: false
+  when:
+    - provisioning_controller_host_promotion_enabled | bool
+    - provisioning_controller_host_key_ready
+
+# failed_when: false makes the failed flag false, so a refusal is read from the message: only a
+# failure carries one. The message is a fixed code and a path, so it is safe to show.
+- name: Stop if the broker key module refused
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_broker_key_result.msg is not defined
+    fail_msg: >-
+      {{ provisioning_controller_host_broker_key_result.msg | default('the broker key module returned no result') }}
+    quiet: true
+  when:
+    - provisioning_controller_host_promotion_enabled | bool
+    - provisioning_controller_host_key_ready
+
 # --- The storage gateway's admin key. It is made on every apply, whether or not the gateway is set:
 # the key is the controller's account's, mode 0400, in a directory the account cannot write, and it
 # is kept, so a later gateway configuration finds it. The module makes it in one process and returns

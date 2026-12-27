@@ -284,6 +284,7 @@ class LibraryIsOwnCopy(unittest.TestCase):
         self.assertEqual(
             names,
             [
+                "provisioning_controller_host_broker_key.py",
                 "provisioning_controller_host_gateway_key.py",
                 "provisioning_controller_host_ssh_key.py",
             ],
