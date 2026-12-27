@@ -33,7 +33,7 @@ ROLES = ANSIBLE / "roles"
 PLAYBOOKS = ANSIBLE / "playbooks"
 TENANT_TASKS = ROLES / "tenant_onboarding" / "tasks"
 INCLUDING_FILES = ("hop.yml", "_volumes.yml")
-PROBE_MARKER = "TASK [verdict_hop : "
+FIRST_ROLE_TASK = "Make the hop group with its fixed gid"
 EXPECTED_INCLUDE = "../roles/verdict_hop"
 
 
@@ -114,7 +114,9 @@ class IncludeResolvesTests(unittest.TestCase):
             )
             output = done.stdout + done.stderr
             self.assertNotIn("was not found in", output, json.dumps(role_name))
-            self.assertIn(PROBE_MARKER, output, "the include ran no task of the hop role")
+            # Ansible prefixes a task with the role name as the include wrote it, path and all.
+            marker = f"TASK [{role_name} : {FIRST_ROLE_TASK}]"
+            self.assertIn(marker, output, "the include ran no task of the hop role")
 
 
 if __name__ == "__main__":
