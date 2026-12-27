@@ -1961,7 +1961,10 @@ class FrontDoorInputTests(unittest.TestCase):
             self.variables["control_plane_frontdoor_outputs_file"],
         )
         frontdoor = compose["services"]["frontdoor"]
-        self.assertEqual(frontdoor["secrets"], ["identity-outputs", "prospect-database-url"])
+        self.assertEqual(
+            frontdoor["secrets"],
+            ["identity-outputs", "prospect-database-url", "frontdoor-accounts"],
+        )
 
     def test_the_outputs_pattern_reads_the_keys_the_front_door_reads(self) -> None:
         """ghost-platform portal/apps src/shell/config.ts: prospectOrgId, and clientIds.prospect."""
