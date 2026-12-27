@@ -1936,10 +1936,12 @@ def _parse_slot_compose(text: str) -> object:
         raise RefusedSlotFile("refused: the slot's compose.yml is not YAML this wrapper reads") from exc
 
 
-def _expected_compose(slot: str, url: str, content_slug: str) -> dict[str, object]:
-    """The one document render-core writes for `slot`, with the two per-lease
+def _expected_compose(slot: str, url: str, content_slug: str, *, capped: bool = True) -> dict[str, object]:
+    """The document render-core writes for demo `slot`, with the two per-lease
     values (`url`, the content slug) passed in. Every other field is derived
-    from the slot exactly as render-core derives it."""
+    from the slot exactly as render-core derives it. `capped=False` is the
+    estate with no member or staff cap: `hostLimitsEnvironment` then writes
+    neither key, so both are absent. No other shape is accepted."""
     uid = _slot_uid(slot)
     name = f"demo-{slot}"
     data_dir = f"/data/{name}"
@@ -1975,8 +1977,6 @@ def _expected_compose(slot: str, url: str, content_slug: str) -> dict[str, objec
         "mail__from": mail_from,
         "bulkEmail__mailgun__baseUrl": "http://mail-spool:8080",
         "bulkEmail__mailgun__domain": mail_domain,
-        "hostSettings__limits__members__max": 50,
-        "hostSettings__limits__staff__max": 1,
         "security__allowWebhookInternalIPs": False,
         "hostSettings__limits__limitSocialWeb__disabled": True,
         "hostSettings__limits__limitStripeConnect__disabled": True,
@@ -1988,6 +1988,10 @@ def _expected_compose(slot: str, url: str, content_slug: str) -> dict[str, objec
         "mail__options__auth__pass": pass_ref,
         "bulkEmail__mailgun__apiKey": pass_ref,
     }
+
+    if capped:
+        environment["hostSettings__limits__members__max"] = 50
+        environment["hostSettings__limits__staff__max"] = 1
 
     def service(colour_index: int) -> dict[str, object]:
         port = 9300 + 2 * int(slot) + colour_index
@@ -2038,6 +2042,93 @@ def _expected_compose(slot: str, url: str, content_slug: str) -> dict[str, objec
     }
 
 
+SLOT_ZERO = "0"
+
+
+def _expected_slot_zero_compose(url: str, content_slug: str) -> dict[str, object]:
+    """The one document render-core writes for the owner's first lease
+    (`renderSlot0Descriptor`): mail is off, so there is no mail-spool network,
+    no credential and no mail transport. The stack is named `slot-0`, its
+    database lives under `/data/slot-0`, and its `mail__from` is the slot's own
+    folder name `demo-0`. Pinned by slot-files.golden/slot-0."""
+    uid = _slot_uid(SLOT_ZERO)
+    name = "slot-0"
+    data_dir = f"/data/{name}"
+    data_vol = _data_volume_name(SLOT_ZERO)
+    content_vol = f"ghost-{content_slug}-content"
+    adapters_vol = f"ghost-{content_slug}-adapters"
+    environment: dict[str, object] = {
+        "url": url,
+        "database__client": "sqlite3",
+        "database__connection__filename": f"{data_dir}/ghost.db",
+        "storage__images__adapter": "ScanningStorageAdapter",
+        "storage__images__wraps": "LocalImagesStorage",
+        "storage__images__quarantinePath": "/var/lib/ghost/content/quarantine",
+        "storage__media__adapter": "ScanningStorageAdapter",
+        "storage__media__wraps": "LocalMediaStorage",
+        "storage__media__quarantinePath": "/var/lib/ghost/content/quarantine",
+        "storage__files__adapter": "ScanningStorageAdapter",
+        "storage__files__wraps": "LocalFilesStorage",
+        "storage__files__quarantinePath": "/var/lib/ghost/content/quarantine",
+        "BRANCHLEFT_ALLOW_LOCAL_STORAGE": True,
+        "mail__from": f"demo-{SLOT_ZERO}@{DEMO_MAIL_DOMAIN}",
+        "security__allowWebhookInternalIPs": False,
+        "hostSettings__limits__limitSocialWeb__disabled": True,
+        "hostSettings__limits__limitStripeConnect__disabled": True,
+        "theme__uploadLimits__compressedBytes": 33554432,
+        "theme__uploadLimits__entryUncompressedBytes": 33554432,
+        "theme__uploadLimits__totalUncompressedBytes": 67108864,
+        "privacy__useUpdateCheck": False,
+        "logging__transports": '["stdout"]',
+    }
+
+    def service(colour_index: int) -> dict[str, object]:
+        port = 9300 + 2 * int(SLOT_ZERO) + colour_index
+        return {
+            "image": "${IMAGE}",
+            "restart": "unless-stopped",
+            "stop_grace_period": "60s",
+            "user": f"{uid}:{uid}",
+            "init": True,
+            "read_only": True,
+            "tmpfs": ["/tmp:rw,noexec,nosuid,nodev,size=128m"],
+            "cap_drop": ["ALL"],
+            "security_opt": ["no-new-privileges:true"],
+            "pids_limit": 256,
+            "mem_limit": "640m",
+            "memswap_limit": "640m",
+            "cpus": "1.0",
+            "cpu_shares": 512,
+            "ulimits": {"nofile": {"soft": 4096, "hard": 4096}},
+            "logging": {"driver": "json-file", "options": {"max-size": "10m", "max-file": "3"}},
+            "ports": [f"127.0.0.1:{port}:2368"],
+            "environment": dict(environment),
+            "volumes": [
+                f"{content_vol}:/var/lib/ghost/content",
+                f"{adapters_vol}:/var/lib/ghost/content/adapters:ro",
+                f"{data_vol}:{data_dir}",
+            ],
+            "healthcheck": {
+                "test": ["CMD", "wget", "-q", "-O", "/dev/null", "--header",
+                         "X-Forwarded-Proto: https", "http://127.0.0.1:2368/"],
+                "interval": "30s",
+                "timeout": "5s",
+                "retries": 3,
+                "start_period": "60s",
+            },
+        }
+
+    return {
+        "name": name,
+        "services": {"ghost-a": service(0), "ghost-b": service(1)},
+        "volumes": {
+            content_vol: {"external": True},
+            adapters_vol: {"external": True},
+            data_vol: {"external": True},
+        },
+    }
+
+
 def check_slot_compose(text: str, slot: str) -> str:
     """Checks the broker's `compose.yml` for `slot` and returns root's own
     serialisation of it. Raises `RefusedSlotFile` for any other shape."""
@@ -2066,12 +2157,19 @@ def check_slot_compose(text: str, slot: str) -> str:
     }
     if len(slugs) != 1:
         raise RefusedSlotFile("refused: the slot's compose.yml does not name exactly one content volume")
-    expected = _expected_compose(slot, url, next(iter(slugs)))
-    if doc != expected:
-        raise RefusedSlotFile(
-            f"refused: the slot's compose.yml is not the shape render-core writes for demo-{slot}"
-        )
-    return yaml.safe_dump(expected, default_flow_style=False, sort_keys=True)
+    slug = next(iter(slugs))
+    accepted: list[dict[str, object]] = [
+        _expected_compose(slot, url, slug, capped=True),
+        _expected_compose(slot, url, slug, capped=False),
+    ]
+    if slot == SLOT_ZERO:
+        accepted.append(_expected_slot_zero_compose(url, slug))
+    for expected in accepted:
+        if doc == expected:
+            return yaml.safe_dump(expected, default_flow_style=False, sort_keys=True)
+    raise RefusedSlotFile(
+        f"refused: the slot's compose.yml is not the shape render-core writes for demo-{slot}"
+    )
 
 
 def check_slot_image(text: str) -> str:

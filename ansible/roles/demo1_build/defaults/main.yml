@@ -7,7 +7,7 @@
 # that does not match stops the role before it writes. The commit must be at or after
 # 0a23634b652a37260d77e656ded3c37ff24d62ec, the commit that moved the drain flags to
 # /var/lib/branchleft-broker/drain-flags.
-demo1_build_source_sha: 306ad7539fc9470f2978db02ff2b857c0043ecdd
+demo1_build_source_sha: bf805632fdf09afd6b30dacecc59b3f619e1d254
 
 # The trial form's address, passed to every render as --trial-form: where a stranger's
 # /start redirects. It is the front door's public address (control_plane README, "The
@@ -21,7 +21,7 @@ demo1_build_trial_form_url: 'https://start.publicpress.co.uk/'
 # here: the role declares what they create with modules instead (README).
 demo1_build_release_files:
   - path: demo-host/provision/branchleft_slot.py
-    sha256: 787317307e641a15dcd6500f7fcf220b22e1ce6279ad51a4a2767d85605d9e02
+    sha256: 54ac06b4cbddc936c7113402d826ba708a7c92b52493aff5062d69be6f2ddf22
   - path: demo-host/provision/demo_go_live.py
     sha256: b350298ea56b4b160d80d3596a9b367716db082fa593380228a5882c188da73b
   - path: demo-host/provision/demo_sidecar.py
