@@ -247,9 +247,7 @@ def write_textfile(path: str, text: str) -> None:
     or not a regular file is refused by the open or the rename failing, and the pass says so.
     """
     temporary = f"{path}.tmp"
-    descriptor = os.open(
-        temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644
-    )
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
         handle.write(text)
     os.replace(temporary, path)
@@ -374,9 +372,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if value is not None and not os.path.isabs(value):
             print("pass: every path must be absolute")
             return EXIT_REFUSED
-    return run_pass(
-        Settings(args.program, args.config, args.approvals, args.state, args.textfile)
-    )
+    return run_pass(Settings(args.program, args.config, args.approvals, args.state, args.textfile))
 
 
 if __name__ == "__main__":
