@@ -1616,7 +1616,7 @@ FRONTDOOR_LOOK = "Look at the front door's database credential and the identity 
 FRONTDOOR_READ = "Read the identity outputs file, which names the prospect application"
 FRONTDOOR_UNSAFE = "Work out whether the front door's credential is readable to the image user"
 FRONTDOOR_WORK = "Work out which of the front door's inputs are missing"
-FRONTDOOR_HELD = "Hold the front door alone while one of its inputs is missing"
+FRONTDOOR_HELD = "Hold the front door alone while its switch is off or one of its inputs is missing"
 FRONTDOOR_SAY = "Say in one line what holds the front door, which no value appears in"
 SECRETS_MISSING_FACT = (
     "Work out which secret files the stack names are absent, less the front door's while it is held"
@@ -1808,6 +1808,16 @@ class FrontDoorInputTests(unittest.TestCase):
         self.assertTrue(held(outputs_text=NO_PROSPECT_OUTPUTS))
         self.assertFalse(held())
 
+    def test_the_front_door_stays_held_while_its_switch_is_off_even_with_both_inputs(self) -> None:
+        # With the switch off, both inputs present is not enough to start the front door.
+        self.assertTrue(self._held(switch_on=False))
+        self.assertTrue(
+            self._held(credential={"exists": True, "gid": 1000, "mode": "0640"}, switch_on=False)
+        )
+
+    def test_the_front_door_switch_defaults_to_off(self) -> None:
+        self.assertIs(_vars()["control_plane_frontdoor_switch_on"], False)
+
     def test_an_unsafe_credential_does_not_hold_the_front_door_alone(self) -> None:
         # It is refused, which stops the apply before it writes; it is not a missing input.
         self.assertFalse(self._held(credential={"exists": True, "gid": 0, "mode": "0600"}))
@@ -1818,8 +1828,10 @@ class FrontDoorInputTests(unittest.TestCase):
         credential: Mapping[str, object] | None = None,
         outputs: Mapping[str, object] | None = None,
         outputs_text: str = GOOD_OUTPUTS,
+        switch_on: bool = True,
     ) -> bool:
-        """Evaluate the held decision the way the role does: any missing input holds it."""
+        """Evaluate the held decision the way the role does: any missing input holds it, and so does
+        a switch that is off."""
         task = self.by_name[FRONTDOOR_HELD]
         expression = str(_section(task, "ansible.builtin.set_fact")["control_plane_frontdoor_held"])
         unconfigured = self._evaluate(
@@ -1828,7 +1840,10 @@ class FrontDoorInputTests(unittest.TestCase):
         rendered = (
             _frontdoor_environment()
             .from_string(expression)
-            .render(control_plane_frontdoor_unconfigured=unconfigured)
+            .render(
+                control_plane_frontdoor_unconfigured=unconfigured,
+                control_plane_frontdoor_switch_on=switch_on,
+            )
         )
         return rendered.strip() == "True"
 
