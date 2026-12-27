@@ -30,6 +30,7 @@
 /.github/scripts/copy_secrets_to_environments.py             @branchLeft/branchleft-admin
 /.github/scripts/release_failure_page.py                     @branchLeft/branchleft-admin
 /.github/scripts/secret_alert_pager.py                       @branchLeft/branchleft-admin
+/.github/scripts/test_copy_secrets_to_environments.py        @branchLeft/branchleft-admin
 /.github/workflows/ansible-drift-check.yml                   @branchLeft/branchleft-admin
 /.github/workflows/ansible-step.yml                          @branchLeft/branchleft-admin
 /.github/workflows/ansible.yml                               @branchLeft/branchleft-admin
@@ -57,7 +58,11 @@
 /ansible/playbooks/includes/require_signers.yml              @branchLeft/branchleft-admin
 /ansible/playbooks/mx1.yml                                   @branchLeft/branchleft-admin
 /ansible/roles/backup_restore/tasks/_read_secret.yml         @branchLeft/branchleft-admin
+/ansible/roles/backup_restore/tasks/main.yml                 @branchLeft/branchleft-admin
 /ansible/roles/backup_restore/templates/restore-drill-registry-key.conf.j2 @branchLeft/branchleft-admin
+/ansible/roles/backup_restore/templates/restore-drill.env.j2 @branchLeft/branchleft-admin
+/ansible/roles/backup_restore/templates/state-copy.env.j2    @branchLeft/branchleft-admin
+/ansible/roles/backup_restore/vars/main.yml                  @branchLeft/branchleft-admin
 /ansible/roles/backup_worker/templates/backup-worker-recipients.j2 @branchLeft/branchleft-admin
 /ansible/roles/backup_worker/templates/backup-worker.env.j2  @branchLeft/branchleft-admin
 /ansible/roles/breakglass_mint_host/                         @branchLeft/branchleft-admin
@@ -74,6 +79,7 @@
 /ansible/roles/host_age_identity/files/sealed/               @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/defaults/main.yml               @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/files/01-branchleft-hardening.conf @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/files/20auto-upgrades           @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/files/51branchleft-unattended-origins @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/files/docker.asc                @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/filter_plugins/ignoreip.py      @branchLeft/branchleft-admin
@@ -95,6 +101,11 @@
 /hetzner-host/LICENSE                                        @branchLeft/branchleft-admin
 /hetzner/dns/Pulumi.production.yaml                          @branchLeft/branchleft-admin
 /hetzner/dns/acme_hijack.py                                  @branchLeft/branchleft-admin
+/hetzner/dns/publicpress.co.uk.json                          @branchLeft/branchleft-admin
+/hetzner/dns/test_acme_hijack.py                             @branchLeft/branchleft-admin
+/hetzner/dns/test_zonecheck.py                               @branchLeft/branchleft-admin
+/hetzner/dns/trypublicpress.co.uk.json                       @branchLeft/branchleft-admin
+/hetzner/dns/zone.json                                       @branchLeft/branchleft-admin
 /hetzner/dns/zonecheck.py                                    @branchLeft/branchleft-admin
 /hetzner/edge/publicpress/                                   @branchLeft/branchleft-admin
 /hetzner/provision/fixtures/docker-apt-key.asc               @branchLeft/branchleft-admin
@@ -168,10 +179,11 @@ branchleft-verify-image*                                     @branchLeft/branchl
 /mail/provision/test_shim_compose_healthcheck.py
 /mail/source-ip-spike/test_run_spike.py
 
-# Owner lines after the releases above: the two tests that are K1 (the rule's proof) or K5 (a guard that
-# refuses a change). They must come after the release lines to win.
+# Owner lines after the releases above: the tests that are K1 (the rule's proof) or K5 (a pin or a guard
+# that refuses a change). They must come after the release lines to win.
 /ansible/checks/test_codeowners.py                           @branchLeft/branchleft-admin
 /ansible/checks/test_edge_single_home.py                     @branchLeft/branchleft-admin
+/ansible/roles/deploy_tooling/tests/unit/test_app1_policy_unchanged.py @branchLeft/branchleft-admin
 
 # The shared set from branchLeft/standards templates/codeowners at the tag the Standards job is pinned to (SYNC-1), copied unchanged, in order, as the final lines of this file: GitHub applies the last matching pattern, so nothing may follow them. It covers the standards mode and ignore files, the docs-lint settings, the standards tooling pin, this file, and the standards and docs-lint callers, which are the required Standards gates and docs-lint checks.
 /.standardsignore        @branchLeft/branchleft-admin

@@ -91,7 +91,7 @@ SAMPLES: tuple[Sample, ...] = (
         True,
     ),
     # The never-list: DNS and mail (all of /mail/, and the mx1 playbook and variables).
-    Sample("hetzner/dns/zone.json", "released: zone data, checked by zonecheck", False),
+    Sample("hetzner/dns/zone.json", "trust: DNS records", True),
     Sample("hetzner/dns/zonecheck.py", "never: the DNS checker", True),
     Sample("mail/index.ts", "never: the mail stack program", True),
     Sample("mail/provision/provision_mailboxes.py", "never: a program run on mx1", True),
@@ -141,6 +141,12 @@ SAMPLES: tuple[Sample, ...] = (
     Sample(
         "ansible/roles/ci_step_login/molecule/default/verify.yml", "released: a test leg", False
     ),
+    Sample("ansible/roles/backup_restore/templates/state-copy.env.j2", "trust: state-copy keys", True),
+    Sample("ansible/roles/backup_restore/templates/restore-drill.env.j2", "trust: the drill's key", True),
+    Sample("ansible/roles/host_baseline/files/20auto-upgrades", "lockout: security updates", True),
+    Sample(".github/scripts/test_copy_secrets_to_environments.py", "checks: the secret map's pin", True),
+    Sample("hetzner/dns/test_zonecheck.py", "checks: a zone refusal", True),
+    Sample("ansible/roles/deploy_tooling/tests/unit/test_app1_policy_unchanged.py", "checks: the firewall pin", True),
     # Human-facing documents and the owner's words.
     Sample("README.md", "doc: the readme", True),
     Sample("LICENSE", "doc: the licence", True),

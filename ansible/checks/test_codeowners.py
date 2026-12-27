@@ -58,7 +58,6 @@ ORDINARY_GITHUB_PATHS = [
     ".github/actions/ansible-venv/action.yml",
     ".github/actions/ci-skip/action.yml",
     ".github/actions/a_new_action/action.yml",
-    ".github/scripts/test_copy_secrets_to_environments.py",
     ".github/scripts/test_release_failure_page.py",
     ".github/scripts/test_secret_alert_pager.py",
     ".github/workflows/a_new_workflow.yml",
@@ -121,6 +120,31 @@ LOCKOUT_PATHS = [
     "ansible/roles/tunnel_account/tasks/db1.yml",
     "ansible/roles/control_plane_db/tasks/_hba.yml",
     "ansible/roles/db1_grants/tasks/_apply.yml",
+]
+
+# Tests that hold the only second copy of what they check (kind K5): the secret-to-environment
+# map, the digest of the firewall program app1 runs, and the refusals of a bad DNS zone file.
+PINNING_TESTS = [
+    ".github/scripts/test_copy_secrets_to_environments.py",
+    "ansible/roles/deploy_tooling/tests/unit/test_app1_policy_unchanged.py",
+    "hetzner/dns/test_acme_hijack.py",
+    "hetzner/dns/test_zonecheck.py",
+]
+
+# The templates that write secret keys and the state-copy recipient, with the tasks that write
+# those files and the variables that set their modes (kind K3).
+BACKUP_SECRET_PATHS = [
+    "ansible/roles/backup_restore/tasks/main.yml",
+    "ansible/roles/backup_restore/templates/restore-drill.env.j2",
+    "ansible/roles/backup_restore/templates/state-copy.env.j2",
+    "ansible/roles/backup_restore/vars/main.yml",
+]
+
+# The DNS trust records: SPF, DKIM, DMARC, MX and address records (kind K3).
+DNS_RECORD_PATHS = [
+    "hetzner/dns/publicpress.co.uk.json",
+    "hetzner/dns/trypublicpress.co.uk.json",
+    "hetzner/dns/zone.json",
 ]
 
 # The service register and its checker: the register's `live` flag is the owner's declaration.
@@ -467,7 +491,7 @@ class CodeownersTests(unittest.TestCase):
         scripts = [f for f in repository_files() if f.startswith(".github/scripts/")]
         scripts = [f for f in scripts if "__pycache__" not in f and not f.endswith(".md")]
         self.assert_owned(sorted(named))
-        self.assert_unowned([f for f in scripts if f not in named])
+        self.assert_unowned([f for f in scripts if f not in named and f not in PINNING_TESTS])
 
     def test_a_workflow_that_gates_a_deploy_is_owned(self) -> None:
         # Any workflow that waits on an environment is owned, and every required job name still
@@ -575,11 +599,13 @@ class CodeownersTests(unittest.TestCase):
                 "ansible/roles/ci_step_login/tasks/_sudoers.yml",
                 "ansible/owner_vars/ops1.yml",
                 "ansible/owner_vars/edge1.yml",
+                # What turns unattended security updates on.
+                "ansible/roles/host_baseline/files/20auto-upgrades",
             ]
         )
         self.assert_unowned(
             [
-                "ansible/roles/backup_restore/tasks/main.yml",
+                "ansible/roles/backup_restore/handlers/main.yml",
                 "ansible/roles/backup_worker/defaults/main.yml",
                 "ansible/roles/host_baseline/tasks/_journal_retention.yml",
             ]
@@ -594,7 +620,18 @@ class CodeownersTests(unittest.TestCase):
         )
         legs = [f for f in repository_files() if f.startswith(prefixes) and "__pycache__" not in f]
         self.assertGreaterEqual(len(legs), 100)
-        self.assert_unowned([f for f in legs if os.path.basename(f) != "CLAUDE.md"])
+        self.assert_unowned(
+            [f for f in legs if os.path.basename(f) != "CLAUDE.md" and f not in PINNING_TESTS]
+        )
+
+    def test_the_backup_secret_files_are_owned(self) -> None:
+        self.assert_owned(BACKUP_SECRET_PATHS)
+
+    def test_the_dns_records_are_owned(self) -> None:
+        self.assert_owned(DNS_RECORD_PATHS)
+
+    def test_the_tests_that_pin_or_refuse_are_owned(self) -> None:
+        self.assert_owned(PINNING_TESTS)
 
     def test_dns_and_mail_are_owned_whole(self) -> None:
         # Live mail is the owner's: every file under /mail/, the mx1 playbook and variables, and
@@ -718,6 +755,9 @@ class CodeownersTests(unittest.TestCase):
             + EXEMPTION_PATHS
             + TRUST_PATHS
             + NEVER_LIST_PATHS
+            + PINNING_TESTS
+            + BACKUP_SECRET_PATHS
+            + DNS_RECORD_PATHS
             + REGISTER_PATHS
             + DOCUMENT_PATHS
             + RELEASED_PATHS
