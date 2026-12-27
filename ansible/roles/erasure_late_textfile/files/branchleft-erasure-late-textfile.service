@@ -1,0 +1,14 @@
+[Unit]
+Description=Write the erasure-late gauges (the console's erasure waiting read) to the node_exporter textfile directory
+After=local-fs.target docker.service
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/branchleft-erasure-late-textfile --output /var/lib/branchleft/backup-worker-exporter/branchleft_erasure_waiting.prom --container control-plane-console-1
+TimeoutStartSec=60
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/branchleft/backup-worker-exporter
+PrivateTmp=true

@@ -100,6 +100,8 @@ DIRECTORY_TASKS = {
         "Make the descriptor directory the entry program writes and the certificate check reads"
     ),
     "routes": "Make the routes directory the entry program writes and Caddy reads",
+    "media": "Make the media directory the entry program writes folder lines into and Caddy reads",
+    "folders": "Make the folders directory the entry program writes its folder line into",
 }
 
 
@@ -123,6 +125,29 @@ class PathsMatchTheProgram(unittest.TestCase):
             re.M,
         )
         self.assertEqual(mounts, [text("edge_stack_entry_routes_dir")])
+
+    def test_the_media_paths_are_the_programs(self) -> None:
+        self.assertEqual(text("edge_stack_entry_media_dir"), PROGRAM_MODULE.MEDIA_DIR)
+        self.assertEqual(
+            text("edge_stack_entry_media_folders_dir"),
+            str(Path(PROGRAM_MODULE.MEDIA_DIR) / PROGRAM_MODULE.FOLDERS_DIR_NAME),
+        )
+        self.assertEqual(text("edge_stack_entry_shards_file"), PROGRAM_MODULE.SHARDS_FILE)
+
+    def test_the_media_directory_is_the_programs_and_the_compose_mount(self) -> None:
+        mounts = re.findall(
+            r"^\s*- (/etc/branchleft/edge-media):/etc/caddy-media:ro\s*$",
+            COMPOSE.read_text("utf-8"),
+            re.M,
+        )
+        self.assertEqual(mounts, [text("edge_stack_entry_media_dir")])
+
+    def test_the_shards_source_is_the_rendered_file_the_media_test_holds(self) -> None:
+        src = text("edge_stack_entry_shards_src").replace("{{ role_path }}", str(ROLE))
+        self.assertEqual(
+            Path(src).resolve(), (REPO / "hetzner" / "edge-t" / "media-shards.json").resolve()
+        )
+        self.assertTrue(Path(src).is_file())
 
     def test_the_zone_file_is_the_programs(self) -> None:
         self.assertEqual(text("edge_stack_entry_zones_file"), PROGRAM_MODULE.ZONES_FILE)
@@ -179,6 +204,8 @@ class TasksHaveTheRightShape(unittest.TestCase):
         for name, var in (
             ("descriptor", "edge_stack_entry_descriptor_dir"),
             ("routes", "edge_stack_entry_routes_dir"),
+            ("media", "edge_stack_entry_media_dir"),
+            ("folders", "edge_stack_entry_media_folders_dir"),
         ):
             with self.subTest(directory=name):
                 arguments = params(task_named(DIRECTORY_TASKS[name]))
@@ -209,6 +236,14 @@ class TasksHaveTheRightShape(unittest.TestCase):
         )
         self.assertIn("edge_stack_entry_zones", str(arguments["content"]))
         self.assertIn("to_nice_json", str(arguments["content"]))
+
+    def test_the_shards_file_is_root_owned_0644_copied_from_the_rendered_source(self) -> None:
+        arguments = params(task_named("Install the media shards file the entry program reads"))
+        self.assertEqual(arguments["src"], "{{ edge_stack_entry_shards_src }}")
+        self.assertEqual(arguments["dest"], "{{ edge_stack_entry_shards_file }}")
+        self.assertEqual(
+            (arguments["owner"], arguments["group"], arguments["mode"]), ("root", "root", "0644")
+        )
 
     def test_nothing_runs_a_program_or_a_shell(self) -> None:
         for task in TASKS:

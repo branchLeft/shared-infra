@@ -1,0 +1,6 @@
+---
+# The one input. Off by default: with it off the role places nothing, removes what an earlier release
+# placed (the owned_paths record), and removes the three numbers and the switch file. It is switched on
+# only after the console image that carries dist/erasure/waitingMain.js is the one the stack runs, so a
+# warning never fires before its number exists.
+erasure_late_textfile_enabled: false

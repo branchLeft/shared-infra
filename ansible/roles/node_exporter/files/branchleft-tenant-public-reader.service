@@ -1,0 +1,14 @@
+[Unit]
+Description=Write whether each tenant's name is published on the edge, into the node_exporter textfile directory
+After=local-fs.target
+
+[Service]
+Type=oneshot
+TimeoutStartSec=30s
+User=root
+ExecStart=/usr/local/sbin/branchleft-tenant-public-reader --descriptor-dir /var/lib/branchleft/edge-descriptors --live-colours /etc/branchleft/edge-tenants/live-colours.txt --output /var/lib/branchleft/tenant-metrics-exporter
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/branchleft/tenant-metrics-exporter
+PrivateTmp=true

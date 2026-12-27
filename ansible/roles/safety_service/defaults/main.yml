@@ -8,3 +8,6 @@
 safety_service_image: ghcr.io/branchleft/content-safety@sha256:306cb9b35751a65de78d14ac2fd6076431270a5371d6c544e94549e4991f4b98
 safety_service_arachnid_base_url: ''
 safety_service_hosts: []
+# Off until the pinned image reads the hashSourceGauge key. An image that does not know the key
+# refuses to start, so the key is written only when the owner sets this with a newer image.
+safety_service_hash_source_gauge: false
