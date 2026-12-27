@@ -14,6 +14,13 @@ from check_enrolment import ROOT, check
 
 APPT1_FILE = "owner_vars/appt1.yml"
 OPS1_FILE = "owner_vars/ops1.yml"
+DEMO1_FILE = "owner_vars/demo1.yml"
+GOOD_DEMO1 = (
+    "host_tls_identity_peer_cert: ''\n"
+    "demo1_build_tunnel_ops1_public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample'\n"
+    "spool_path_account_public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample'\n"
+    "spool_path_account_from_address: '10.20.1.210'\n"
+)
 GOOD_APPT1 = (
     "tenant_mail_spool_enabled: true\n"
     "tenant_mail_spool_drain_token_sha256: '" + "a" * 64 + "'\n"
@@ -91,6 +98,31 @@ class SpoolOwnerVars(unittest.TestCase):
         self._append("owner_vars/demo1.yml", "tenant_mail_spool_enabled: false\n")
         findings = _r10(check(self.root))
         self.assertTrue(findings, "demo1 must not accept the appt1 spool key")
+
+    def test_demo1_with_the_spool_account_pair_filled_passes(self) -> None:
+        self._write(DEMO1_FILE, GOOD_DEMO1)
+        self.assertEqual(_r10(check(self.root)), [])
+
+    def test_demo1_spool_account_key_as_a_number_is_refused(self) -> None:
+        self._write(
+            DEMO1_FILE,
+            GOOD_DEMO1.replace(
+                "spool_path_account_public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample'",
+                "spool_path_account_public_key: 5",
+            ),
+        )
+        findings = _r10(check(self.root))
+        self.assertTrue(
+            any("spool_path_account_public_key must be text" in f for f in findings),
+            f"got {findings}",
+        )
+
+    def test_demo1_without_the_spool_account_pair_is_refused(self) -> None:
+        self._write(
+            DEMO1_FILE,
+            GOOD_DEMO1.replace("spool_path_account_from_address: '10.20.1.210'\n", ""),
+        )
+        self.assertTrue(_r10(check(self.root)), "a missing key must be refused")
 
     def test_appt1_without_its_playbook_vars_file_is_refused(self) -> None:
         playbook = self.ansible / "playbooks" / "appt1.yml"

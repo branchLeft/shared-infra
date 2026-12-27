@@ -203,6 +203,10 @@ SPOOL_TEXT_KEYS = frozenset(
     )
 )
 SPOOL_APPT1_KEYS = frozenset((SPOOL_SWITCH_KEY,)) | SPOOL_TEXT_KEYS
+# demo1 trusts ops1's spool key through its spool_path_account role: the public half of
+# ops1's key and the address ops1 dials from. Both are text, and both or neither (the
+# role refuses one alone). Only the type is read here.
+SPOOL_DEMO1_KEYS = frozenset(("spool_path_account_public_key", "spool_path_account_from_address"))
 SPOOL_PATHS_HOSTS_KEY = "spool_paths_hosts"
 SPOOL_PATHS_ALIAS_KEY = "spool_paths_alias_block"
 SPOOL_OPS1_KEYS = frozenset((SPOOL_PATHS_HOSTS_KEY, SPOOL_PATHS_ALIAS_KEY))
@@ -287,7 +291,7 @@ BROKER_TUNNEL_CLIENT_KEYS = frozenset(
 BROKER_TUNNEL_ACCOUNT_KEYS = frozenset(("demo1_build_tunnel_ops1_public_key",))
 _BASE_OWNER_KEYS = {
     "appt1": SPOOL_APPT1_KEYS,
-    "demo1": BROKER_TUNNEL_ACCOUNT_KEYS,
+    "demo1": BROKER_TUNNEL_ACCOUNT_KEYS | SPOOL_DEMO1_KEYS,
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS | frozenset((EDGE_STACK_ACME_EMAIL_KEY,)),
     "mx1": MX1_SWITCH_KEYS,
     "edget": frozenset(
