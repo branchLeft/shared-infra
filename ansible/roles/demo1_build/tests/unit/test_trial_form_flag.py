@@ -71,9 +71,19 @@ class TrialFormFlagTests(unittest.TestCase):
                 path = Path(tmp) / f"demo-{slot}.edge.json"
                 path.write_text(json.dumps({"displayHostname": f"demo-{slot}.{BASE}", **EDGE}))
             flags = rendered_render_flags(tmp)
-            done = subprocess.run(  # noqa: S603 - argv is built here from constants and checked values
-                [sys.executable, "-E", "-s", "-B", str(RENDERER), "--base", BASE, *flags,
-                 "--dns-directive", DNS],
+            done = subprocess.run(  # noqa: S603 - argv is built here from constants
+                [
+                    sys.executable,
+                    "-E",
+                    "-s",
+                    "-B",
+                    str(RENDERER),
+                    "--base",
+                    BASE,
+                    *flags,
+                    "--dns-directive",
+                    DNS,
+                ],
                 capture_output=True,
                 text=True,
             )
@@ -87,9 +97,19 @@ class TrialFormFlagTests(unittest.TestCase):
                 path.write_text(json.dumps({"displayHostname": f"demo-{slot}.{BASE}", **EDGE}))
             flags = rendered_render_flags(tmp)
             without = flags[: flags.index("--trial-form")]
-            done = subprocess.run(  # noqa: S603 - argv is built here from constants and checked values
-                [sys.executable, "-E", "-s", "-B", str(RENDERER), "--base", BASE, *without,
-                 "--dns-directive", DNS],
+            done = subprocess.run(  # noqa: S603 - argv is built here from constants
+                [
+                    sys.executable,
+                    "-E",
+                    "-s",
+                    "-B",
+                    str(RENDERER),
+                    "--base",
+                    BASE,
+                    *without,
+                    "--dns-directive",
+                    DNS,
+                ],
                 capture_output=True,
                 text=True,
             )
