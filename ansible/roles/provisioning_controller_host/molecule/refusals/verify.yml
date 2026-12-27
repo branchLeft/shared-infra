@@ -237,18 +237,36 @@
         absent:
           - /opt/branchleft/provisioning-controller/releases/{{ scenario_digest }}
 
-      # --- The offline attestation reader key. Off by default; on, the key must already be on the host.
-      - name: the offline attestation switch on while the reader key is absent
+      # --- The offline attestation reader key. Off by default. On, it needs the rollout on (refused
+      # before anything else), and the key must already be on the host at its sealed destination.
+      - name: the offline attestation switch on while the rollout is off
         vars:
           provisioning_controller_host_offline_attestation_enabled: true
           provisioning_controller_host_release_record_endpoint: https://nbg1.your-objectstorage.com
           provisioning_controller_host_release_record_bucket: branchleft-release-records
           provisioning_controller_host_release_record_region: nbg1
         expect: >-
+          provisioning_controller_host_offline_attestation_enabled needs provisioning_controller_host_rollout_enabled on;
+          the offline attestation store is written only with the rollout.
+        absent:
+          - /etc/branchleft/sealed/release-records-reader
+      - name: the offline attestation switch on with the rollout on while the reader key is absent
+        vars:
+          provisioning_controller_host_rollout_enabled: true
+          provisioning_controller_host_rollout_sites: [t1]
+          provisioning_controller_host_release_record_endpoint: https://records.example.test
+          provisioning_controller_host_release_record_bucket: branchleft-release-records
+          provisioning_controller_host_release_record_region: eu-west-2
+          provisioning_controller_host_release_record_credentials_file: /etc/branchleft/sealed/release-records-reader
+          provisioning_controller_host_release_record_public_keys: '{{ scenario_host_key }}'
+          provisioning_controller_host_offline_attestation_enabled: true
+        expect: >-
           provisioning_controller_host_offline_attestation_enabled is on, but the release-records reader key is not on
-          the host at /var/lib/branchleft/provisioning-controller/inputs/release-records-reader.credentials. Seal it to this
-          host's public key and list it in host_age_identity_sealed with that dest (the owner's card), then apply again.
+          the host at /etc/branchleft/sealed/release-records-reader. Seal it to this host's public key
+          and list it in host_age_identity_sealed with that dest (the owner's card), then apply again.
           No value is shown.
+        absent:
+          - /etc/branchleft/sealed/release-records-reader
       - name: the offline attestation switch on without the release-records endpoint
         vars:
           provisioning_controller_host_offline_attestation_enabled: true
@@ -268,20 +286,26 @@
           provisioning_controller_host_offline_attestation_enabled is on, but the release-records endpoint, bucket or
           region is not in the shape the controller reads (an https:// origin, a bucket name and a region name). Set
           them in that shape, then apply again. No value is shown.
-      - name: control, the offline attestation switch on with the reader key present
+      - name: control, the offline attestation switch on with the rollout on and the reader key present
         vars:
-          provisioning_controller_host_offline_attestation_enabled: true
-          provisioning_controller_host_release_record_endpoint: https://nbg1.your-objectstorage.com
+          provisioning_controller_host_rollout_enabled: true
+          provisioning_controller_host_rollout_sites: [t1]
+          provisioning_controller_host_release_record_endpoint: https://records.example.test
           provisioning_controller_host_release_record_bucket: branchleft-release-records
-          provisioning_controller_host_release_record_region: nbg1
+          provisioning_controller_host_release_record_region: eu-west-2
+          provisioning_controller_host_release_record_credentials_file: /etc/branchleft/sealed/release-records-reader
+          provisioning_controller_host_release_record_public_keys: '{{ scenario_host_key }}'
+          provisioning_controller_host_offline_attestation_enabled: true
+        commands:
+          - [install, -d, -m, '0755', -o, root, -g, root, /etc/branchleft/sealed]
         files:
-          - path: /var/lib/branchleft/provisioning-controller/inputs/release-records-reader.credentials
+          - path: /etc/branchleft/sealed/release-records-reader
             content: "placeholder, not a key\n"
             mode: '0400'
         restore:
-          - - rm
-            - -f
-            - /var/lib/branchleft/provisioning-controller/inputs/release-records-reader.credentials
+          - [rm, -f, /etc/branchleft/sealed/release-records-reader]
+          - [rmdir, /etc/branchleft/sealed]
+        changes: true
 
       # The last control: well-formed inputs and no digest are accepted, and this one writes the
       # configuration and the pinned host keys, so it is the one case that may change a path.
