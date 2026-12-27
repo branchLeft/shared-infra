@@ -683,7 +683,6 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
     // resolved notice on purpose, and it is pinned by its own test above.
     const receiver = rendered.slice(
       rendered.indexOf('  - name: ntfy-page\n'),
-      rendered.indexOf(`  - name: ${UNRESOLVED_PAGE_RECEIVER_NAME}\n`)
       rendered.indexOf(`  - name: ${PAGE_NO_RESOLVE_RECEIVER_NAME}\n`)
     );
     expect(receiver).toContain('send_resolved: true');

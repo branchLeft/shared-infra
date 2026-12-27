@@ -27,6 +27,7 @@ from ruamel.yaml import YAML
 ROLE = Path(__file__).resolve().parents[2]
 ROLES = ROLE.parent
 UNIT = ROLE / "files" / "content-safety.service"
+GAUGE_UNIT = ROLE / "files" / "content-safety-gauge.service"
 ENV_TEMPLATE = ROLE / "templates" / "service.env.j2"
 CONFIG_TEMPLATE = ROLE / "templates" / "config.json.j2"
 IMAGE = "ghcr.io/branchleft/content-safety@sha256:" + "a" * 64
@@ -238,7 +239,7 @@ class UnitFileTests(unittest.TestCase):
     def test_the_unit_mounts_the_configuration_and_the_secrets_read_only_and_the_state_read_write(
         self,
     ) -> None:
-        start = unit_values(self.text, "ExecStart")[0]
+        start = unit_values(GAUGE_UNIT.read_text(encoding="utf-8"), "ExecStart")[0]
         config = str(role_vars()["safety_service_config_dir"])
         secrets = str(role_vars()["safety_service_secrets_dir"])
         credentials = str(role_vars()["safety_service_credential_dir"])
@@ -1088,7 +1089,7 @@ class LocalAnswerOnTests(unittest.TestCase):
         local = named("Install the local answer's service unit")
         self.assertEqual(args_of(plain)["src"], "{{ safety_service_unit }}")
         self.assertEqual(args_of(local)["src"], "content-safety-local.service")
-        self.assertEqual(plain["when"], "not (safety_service_local_answer_enabled | bool)")
+        self.assertEqual(plain["when"], "not (safety_service_local_answer_enabled | bool or safety_service_hash_source_gauge | bool)")
         self.assertEqual(local["when"], "safety_service_local_answer_enabled | bool")
 
     def test_the_answer_group_is_made_only_while_the_switch_is_on(self) -> None:

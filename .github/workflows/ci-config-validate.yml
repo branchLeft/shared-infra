@@ -403,7 +403,7 @@ jobs:
           # read the answer: a click or action value the server refuses is a
           # 400 here and not a page that never arrives. The first is
           # `wget` exiting non-zero; the second is the title and the button.
-          page_url=$(grep -o "http://ntfy:80/branchleft-pages[^']*" hetzner/monitoring/stack/alertmanager/alertmanager.yml | head -1 | sed 's|http://ntfy:80|http://127.0.0.1:80|')
+          page_url=$(grep -o "http://ntfy:80/branchleft-pages[^']*" hetzner/monitoring/stack/alertmanager/alertmanager.yml | sort -u | sed 's|http://ntfy:80|http://127.0.0.1:80|')
           [ -n "$page_url" ]
           [ "$(wc -l <<<"$page_url")" -eq 1 ]
           for status in firing resolved; do

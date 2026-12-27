@@ -399,7 +399,8 @@
   notify: Restart the content-safety service
 
 # --- The unit, a static file.
-# Two tasks, one per switch position: each source is a literal name the scan can resolve.
+# Three tasks, one per switch position: each source is a literal name the scan can resolve. With both
+# switches off the unit is the one ops1 has, byte for byte; the gauge-only unit adds the gauge folder.
 - name: Install the service unit
   ansible.builtin.copy:
     src: '{{ safety_service_unit }}'
@@ -407,7 +408,19 @@
     owner: root
     group: root
     mode: '0644'
-  when: not (safety_service_local_answer_enabled | bool)
+  when: not (safety_service_local_answer_enabled | bool or safety_service_hash_source_gauge | bool)
+  notify:
+    - Reload systemd manager
+    - Restart the content-safety service
+
+- name: Install the gauge-only service unit with the hash-source gauge folder mounted
+  ansible.builtin.copy:
+    src: content-safety-gauge.service
+    dest: '{{ safety_service_unit_dir }}/{{ safety_service_unit }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: not (safety_service_local_answer_enabled | bool) and (safety_service_hash_source_gauge | bool)
   notify:
     - Reload systemd manager
     - Restart the content-safety service

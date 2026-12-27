@@ -63,8 +63,6 @@ safety_service_answer_dir: /run/safety-answer
 safety_service_answer_socket: /run/safety-answer/answer.sock
 safety_service_answer_mount_unit: 'run-safety\x2danswer.mount'
 safety_service_answer_mount_dest: '/etc/systemd/system/run-safety\x2danswer.mount'
-safety_service_gauge_dir: /var/lib/branchleft/safety-exporter
-safety_service_gauge_file: /var/lib/branchleft/safety-exporter/safety_hash_source.prom
 # The local unit: the same service, plus the answer folder, the gauge folder and the limits of its
 # own (its memory, its processes, its log). Installed in place of the unit above only while the switch
 # is on, so the unit the service has on ops1 is unchanged.
