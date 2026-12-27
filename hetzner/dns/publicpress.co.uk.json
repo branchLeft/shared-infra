@@ -19,8 +19,13 @@
     "hetzner_only lists rrsets declared here and applied at Hetzner that were never",
     "made at the registrar's servers. check-capture and the registrar side of",
     "compare expect them absent there; the Hetzner side expects them present.",
-    "Drop an entry once the registrar serves it and the capture shows it."
+    "Drop an entry once the registrar serves it and the capture shows it.",
+    "",
+    "delegated_to names the nameservers that serve the zone publicly now. It is set",
+    "to hetzner once the NS delegation points at Hetzner (dig NS shows hetzner's",
+    "servers); until then an hetzner_only record is not public and probes must not use it."
   ],
+  "delegated_to": "hetzner",
   "hetzner_only": [
     {
       "name": "start",
