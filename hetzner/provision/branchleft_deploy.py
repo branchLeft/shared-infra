@@ -27,10 +27,7 @@ STACK_DIR = "/opt/branchleft"
 DEPLOY_LOCK_TIMEOUT = 1260.0
 DEPLOY_LOCK_POLL_INTERVAL = 0.2
 
-# Deliberately narrower than the character set systemd would accept in an
-# instance name: this value is interpolated into a unit name and a filesystem
-# path, and every character outside this set is one that would have to be
-# reasoned about twice.
+# Narrower than systemd's instance names: this is interpolated into a unit name and a path.
 STACK_NAME = re.compile(r"\A[a-z][a-z0-9-]{0,31}\Z")
 
 # Registry host and path, an optional tag, and a mandatory sha256 digest.
@@ -69,8 +66,7 @@ VERIFIER = "/usr/local/sbin/branchleft-verify-image"
 
 ATTESTED_REPO = "branchLeft/ghost-platform"
 
-# Each image this host verifies, mapped to the one workflow whose attestation it must carry on
-# refs/heads/main. An absent image is refused unless UNATTESTED_STACK_IMAGES names it. Adding one is a reviewed diff.
+# Each verified image -> the one workflow whose main-branch attestation it must carry. Adding one is a reviewed diff.
 ATTESTED_IMAGES: dict[str, str] = {
     "ghcr.io/branchleft/ghost-tenant": f"{ATTESTED_REPO}/.github/workflows/registry-push.yml",
     "ghcr.io/branchleft/portal-apps": f"{ATTESTED_REPO}/.github/workflows/portal-apps-image.yml",
@@ -85,8 +81,7 @@ ATTESTED_IMAGES: dict[str, str] = {
     "ghcr.io/branchleft/activitypub-migrate": f"{ATTESTED_REPO}/.github/workflows/activitypub-image.yml",
 }
 
-# Reviewed exemptions: image names a stack may deploy unattested, because no workflow attests them yet.
-# Keyed by stack so one stack's exemption opens no other. Each entry is a gap. See branchleft_deploy.md.
+# Reviewed exemptions: images a stack may deploy unattested. Keyed by stack; each entry is a gap.
 UNATTESTED_STACK_IMAGES: dict[str, frozenset[str]] = {
     "publicpress-website": frozenset({"ghcr.io/branchleft/publicpress-website"}),
     # The CrowdSec sidecar beside the edge image: third-party, and nothing here builds it.
@@ -100,15 +95,12 @@ UNATTESTED_STACK_IMAGES: dict[str, frozenset[str]] = {
     "mail-spool": frozenset({"ghcr.io/branchleft/mailgun-shim"}),
 }
 
-# The directory the pinned gh binary is installed into, by the deploy_verifier
-# role, and the empty root-only directory the verifier's gh reads its config from.
-# Neither is on the general PATH, and the home is empty so that root's own
-# ~/.config/gh cannot become an ambient credential for the check.
+# Pinned gh's install dir and the empty root-only verifier home. Neither is on PATH; the empty home
+# keeps root's ~/.config/gh from becoming an ambient credential.
 VERIFIER_GH_DIR = "/usr/local/libexec/branchleft-verifier"
 VERIFIER_HOME = "/var/lib/branchleft/verifier-home"
 
-# Offline verification for a host with no outbound access. The trusted root is placed from a reviewed
-# file, never delivered with an image; where it exists there is no registry fallback. See branchleft_deploy.md.
+# Offline verification (no outbound access). The trusted root is placed from a reviewed file; where it exists there is no registry fallback.
 OFFLINE_TRUSTED_ROOT = "/etc/branchleft/attestation/trusted_root.jsonl"
 OFFLINE_STAGING_DIR = "/var/lib/branchleft/attestations"
 OFFLINE_OWNER_UID = 0
@@ -118,27 +110,20 @@ GH_BIN = f"{VERIFIER_GH_DIR}/gh"
 ATTESTED_SOURCE_REF = "refs/heads/main"
 OIDC_ISSUER = "https://token.actions.githubusercontent.com"
 
-# gh's own words when it holds no credential: its refusal always names the login command. The
-# verifier passes gh's stderr on, so this is read from there.
+# gh's no-credential refusal always names the login command; the verifier passes its stderr on.
 _NEEDS_LOGIN = re.compile(r"gh auth login")
 
-# The registry read key's docker config directory, placed by the owner and checked by the
-# deploy_verifier role. branchleft-compose@.service sets DOCKER_CONFIG to the same path for its
-# pull. An absent directory is anonymous access. See branchleft_deploy.md, "The registry read key".
+# Registry read key's docker config dir, placed by the owner; branchleft-compose@.service uses the same path. Absent means anonymous.
 REGISTRY_DOCKER_CONFIG = "/etc/branchleft/registry/docker"
 
-# What a registry says to a client it will not serve, in the wording gh passes on (UNAUTHORIZED,
-# DENIED, "unauthorised"). Whole words only, so a digest or a status number cannot match.
+# What a registry says when it will not serve the client. Whole words only, so a digest cannot match.
 _REGISTRY_REFUSED = re.compile(
     r"\b(?:unauthori[sz]ed|denied|authentication required)\b", re.IGNORECASE
 )
 
 
 def verifier_env() -> dict[str, str]:
-    """The verifier's entire environment. Nothing is inherited from the host.
-
-    No GitHub API credential is in it. DOCKER_CONFIG is the registry read key; VERIFY_PLAIN_ERRORS keeps refusals readable.
-    """
+    """The verifier's whole environment. Nothing inherited; no GitHub API credential."""
     return {
         "PATH": f"{VERIFIER_GH_DIR}:/usr/bin:/bin",
         "HOME": VERIFIER_HOME,
@@ -153,29 +138,20 @@ def verifier_env() -> dict[str, str]:
 
 
 def attested_name(image: str) -> str:
-    """The register key for a validated image reference: registry host and path.
-
-    A tag and a registry port are spellings, not a different image, so both are dropped.
-    """
+    """The register key for a validated reference: host and path, without tag or port."""
     first, slash, rest = image.partition("@")[0].partition("/")
-    # A port is a spelling only on a registry host (a dotted name or localhost). On a
-    # Docker Hub namespace such as `prom`, `prom:5000/x` is another registry named
-    # `prom`, so the port stays in the name and matches no table entry.
+    # A port is a spelling only on a dotted host or localhost; `prom:5000/x` is another registry.
     if slash and ":" in first and "." not in first and first.partition(":")[0] != "localhost":
         return first + slash + rest.partition(":")[0]
     return first.partition(":")[0] + slash + rest.partition(":")[0]
 
 
-# A register signer is `owner/repo/.github/workflows/<file>`; the first two parts are
-# the repository the attestation must come from.
+# A register signer is `owner/repo/.github/workflows/<file>`; its first two parts are the repository.
 _SIGNER = re.compile(r"(?P<repo>[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)/\.github/workflows/[^/\s]+")
 
 
 def attested_repo(signer: str) -> str:
-    """The repository that owns a register signer: `owner/repo` of its workflow path.
-
-    A malformed signer stops the deploy rather than verifying against a guessed repository.
-    """
+    """The repository owning a register signer. A malformed signer stops the deploy; no guessing."""
     found = _SIGNER.fullmatch(signer)
     if found is None:
         raise DeployError(f"register signer is not owner/repo/.github/workflows/<file>: {signer!r}")
@@ -211,10 +187,7 @@ def _check_offline_directory(image: str, path: str) -> None:
 
 
 def _read_offline_file(image: str, path: str) -> bytes:
-    """Read one staged file, refusing anything but a plain, trusted, bounded regular file.
-
-    Opened without following links, then judged by what was opened.
-    """
+    """Read one staged file: a plain, trusted, bounded regular file. Opened without following links."""
     name = os.path.basename(path)
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -241,10 +214,7 @@ def _read_offline_file(image: str, path: str) -> bytes:
 
 
 def verify_attestation_offline(image: str, signer: str, *, run=subprocess.run) -> None:
-    """Verify an image from the bundle and manifest its delivery staged, with no network.
-
-    The manifest must hash to the image digest; gh verifies the bundle against the trusted root and signer.
-    """
+    """Verify an image from its staged bundle and manifest, with no network. The manifest must hash to the digest."""
     digest = image.partition("@")[2].partition(":")[2]
     trusted_root_dir = os.path.dirname(OFFLINE_TRUSTED_ROOT)
     _check_offline_directory(image, trusted_root_dir)
@@ -308,20 +278,13 @@ def verify_attestation_offline(image: str, signer: str, *, run=subprocess.run) -
     print(f"branchleft-deploy: verified {image} attested by {signer} (offline)", file=sys.stderr)
 
 
-# The third-party images this host is delivered by push and checks by digest. The deploy_tooling
-# role renders them on the host from ansible/checks/third_party_images.yml: this host's rows with
-# route push and check digest, as {"images": [{"image": "<name>@sha256:<digest>"}, ...]}.
+# Third-party images delivered by push and checked by digest. Rendered by deploy_tooling from ansible/checks/third_party_images.yml.
 THIRD_PARTY_IMAGES = "/etc/branchleft/third_party_images.json"
 THIRD_PARTY_FILE_LIMIT = 256 * 1024
 
 
 def push_image_rows(path: str | None = None) -> frozenset[str]:
-    """Return the image references this host is delivered by push, read as root-owned data.
-
-    A missing file is no rows. A file that is a link, not a regular file, hard linked, not owned
-    by root, group or world writable, too large, or not that shape is refused, as the offline
-    staging is: the rows decide what this host runs.
-    """
+    """Image references delivered by push, read as root-owned data. A missing file means no rows; any other defect is refused."""
     path = THIRD_PARTY_IMAGES if path is None else path
     try:
         descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -365,20 +328,9 @@ def push_image_rows(path: str | None = None) -> frozenset[str]:
 def verify_attestation(image: str, *, stack: str, run=subprocess.run) -> bool:
     """Verify a registered image's attestation before anything touches the host.
 
-    Returns True for a registered image the verifier accepted, and False for an
-    image that a reviewed exemption list names for this stack (not verified):
-    UNATTESTED_STACK_IMAGES, by name.
-    Raises:
-        DeployError: for an image in neither place, and when a registered image
-    cannot be verified, for any reason: refused, unknown digest, or the verifier
-    missing. There is no argument, environment variable or stack setting that
-    skips this.
-
-    The design is fail-closed. The host holds no GitHub API credential and the
-    verifier needs none (see branchleft_deploy.md). A gh that still asks for a
-    login is refused with the credential message, a registry that will not serve
-    the image is refused with a message that names the registry read key, and
-    nothing falls back to an unverified deploy.
+    Returns True when verified, False when UNATTESTED_STACK_IMAGES exempts it for this stack.
+    Raises DeployError for an unregistered image or any failed verification. No argument,
+    environment variable or stack setting skips this; it fails closed, with no unverified fallback.
     """
     name = attested_name(image)
     signer = ATTESTED_IMAGES.get(name)
@@ -398,8 +350,7 @@ def verify_attestation(image: str, *, stack: str, run=subprocess.run) -> bool:
             "attestation. Registering an image, or exempting it for a stack, is a "
             "reviewed change to branchleft_deploy.py"
         )
-    # The verifier takes registry/name@digest only, so it is given the register
-    # name and the digest, however the image was spelled.
+    # The verifier takes registry/name@digest only, however the image was spelled.
     canonical = f"{name}@{image.partition('@')[2]}"
     if os.path.lexists(OFFLINE_TRUSTED_ROOT):
         verify_attestation_offline(canonical, signer, run=run)
@@ -456,7 +407,7 @@ CUSTOMER_SITE_REFERENCE = re.compile(re.escape(CUSTOMER_SITE_IMAGE) + r"@sha256:
 
 
 def repository_name(image: str) -> str:
-    """The parsed repository of a reference: host without its port, then the path, no tag or digest."""
+    """The repository of a reference: host without port, then path; no tag or digest."""
     name = image.partition("@")[0]
     host, _, path = name.partition("/")
     if ":" in path.rpartition("/")[2]:
@@ -465,15 +416,10 @@ def repository_name(image: str) -> str:
 
 
 def require_passing_record(image: str, *, config_dir: str = CONFIG_DIR) -> None:
-    """With the offline switch on, refuse a deploy unless this digest has a passing record.
+    """With the offline switch on, refuse unless this digest has a passing record (written by prefetch).
 
-    The record is written by the tenant entry point's prefetch once the proof verified offline. The
-    refusal names its reason: no-record, record-unreadable, record-other-digest or record-failed.
-    With the switch off this passes through, as before.
-
-    Raises:
-        DeployError: the switch is on and the record for this digest is missing, unreadable, for
-            another digest, or a failure.
+    Off means pass-through. Refusals name their reason: no-record, record-unreadable,
+    record-other-digest or record-failed.
     """
     if not os.path.lexists(os.path.join(config_dir, ATTESTATION_SWITCH)):
         return
@@ -520,10 +466,7 @@ def stack_deploy_lock(
     now=time.monotonic,
     sleep=time.sleep,
 ):
-    """Exclusive lock around one stack's read-modify-write-restart sequence.
-
-    See branchleft_deploy.md, "stack_deploy_lock".
-    """
+    """Exclusive lock around one stack's read-modify-write-restart sequence."""
     path = deploy_lock_path(stack, config_dir)
     lock_fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
@@ -571,19 +514,15 @@ def read_current_image(path: str) -> str | None:
     for line in content.splitlines():
         key, _, value = line.partition("=")
         if key.strip() == "IMAGE":
-            # An empty assignment is not a pin. Returning "" would make the
-            # rollback below restore a file the unit then refuses to start
-            # from, while reporting that it had recovered.
+            # An empty assignment is not a pin: returning "" would make rollback restore an unstartable file.
             return value.strip() or None
     return None
 
 
-# `${IMAGE}` and `${IMAGE:?message}` only: both fail closed. `${IMAGE:-default}` fails open, so it is absent.
+# `${IMAGE}` and `${IMAGE:?message}` only: both fail closed. `${IMAGE:-default}` fails open.
 IMAGE_PIN_REFERENCE = re.compile(r"\$\{IMAGE(?::\?[^}]*)?\}")
 
-# The fail-open forms, matched so a caller can name them rather than reporting
-# the far more confusing "does not resolve its image from ${IMAGE}" about a file
-# that visibly mentions IMAGE on the `image:` line.
+# The fail-open forms, named so the error is not the vaguer "does not resolve its image".
 IMAGE_FALLBACK_REFERENCE = re.compile(r"\$\{IMAGE:[-+=][^}]*\}|\$IMAGE(?![A-Za-z0-9_])")
 
 # YAML begins a comment at a `#` that starts the line or follows whitespace.
@@ -591,10 +530,7 @@ _COMMENT = re.compile(r"(?:^|\s)#")
 
 
 def strip_yaml_comments(compose_text: str) -> str:
-    """Drop commented-out text so commentary cannot be read as configuration.
-
-    See branchleft_deploy.md, "strip_yaml_comments".
-    """
+    """Drop commented-out text so commentary cannot be read as configuration."""
     kept = []
     for line in compose_text.splitlines():
         if line.lstrip().startswith("#"):
@@ -605,10 +541,7 @@ def strip_yaml_comments(compose_text: str) -> str:
 
 
 def resolves_image_from_env(compose_text: str) -> bool:
-    """Whether a Compose file substitutes the pin this script writes.
-
-    Module-level so the repository-wide invariant test calls the same definition.
-    """
+    """Whether a Compose file substitutes the pin this script writes. Shared with the invariant test."""
     return bool(IMAGE_PIN_REFERENCE.search(strip_yaml_comments(compose_text)))
 
 
@@ -618,40 +551,24 @@ def has_fail_open_image_reference(compose_text: str) -> bool:
 
 
 class ComposeParseError(AssertionError):
-    """A line under `services:` this parser cannot classify.
-
-    See branchleft_deploy.md, "ComposeParseError".
-    """
+    """A line under `services:` this parser cannot classify."""
 
 
-# The three states a service can be in, kept apart because "no healthcheck key"
-# and "healthcheck key that turns the probe off" mean opposite things for a
-# service whose image ships its own.
+# Kept apart: "no healthcheck key" and "healthcheck that turns the probe off" mean opposite things.
 ABSENT, DECLARED, DISABLED = "absent", "declared", "disabled"
 
-# A top-level mapping key: column 0, so `services:` is told from a key nested
-# under it. Quoted and space-before-colon spellings are matched because YAML
-# accepts them and a `services:` this missed would end the section early,
-# leaving the rest of the file unread.
+# A top-level key (column 0). Quoted and spaced spellings are matched: a missed `services:` would leave the rest unread.
 _TOP_LEVEL_KEY = re.compile(r"""\A(?P<quote>["']?)(?P<key>[A-Za-z0-9_.-]+)(?P=quote)\s*:""")
 
-# A service name under `services:`, at Compose's two-space nesting. Matched at
-# a fixed indent rather than by name so a service added at the wrong depth --
-# which Compose would not read as a service at all -- is not silently counted
-# as one that has a healthcheck.
+# A service name at Compose's two-space nesting. Fixed indent, so a service at the wrong depth is not silently counted.
 _SERVICE_INDENT = 2
 _SERVICE_HEADER = re.compile(rf"\A {{{_SERVICE_INDENT}}}([A-Za-z0-9][A-Za-z0-9_.-]*):\s*\Z")
 
-# The healthcheck key of a service, with whatever follows it on the same line:
-# `healthcheck: {disable: true}` is a declaration that switches the check off,
-# and reads as one that turns it on unless the inline value is looked at.
+# The healthcheck key and any inline value: `healthcheck: {disable: true}` switches the check off.
 _HEALTHCHECK_INDENT = 4
 _HEALTHCHECK_HEADER = re.compile(rf"\A {{{_HEALTHCHECK_INDENT}}}healthcheck:(?P<inline>.*)\Z")
 
-# The two ways Compose switches a healthcheck off. Both leave the `healthcheck:`
-# key in place, so a check for the key alone reads either as a declared probe --
-# and for a service whose image supplies one, `disable: true` is what removes
-# the only probe it has.
+# The two ways Compose switches a healthcheck off. Both keep the key, so a key-only check misreads them as declared.
 _HEALTHCHECK_DISABLED = re.compile(r"\bdisable:\s*(?:true|yes|on)\b", re.IGNORECASE)
 _HEALTHCHECK_TEST_NONE = re.compile(
     r"""\btest:\s*(?:\[\s*)?["']?NONE["']?\s*\]?\s*(?=[,}]|\Z)"""
@@ -660,10 +577,7 @@ _HEALTHCHECK_TEST_NONE = re.compile(
 
 
 def healthcheck_states(compose_text: str) -> dict[str, str]:
-    """Every service in `services:`, mapped to `ABSENT`, `DECLARED` or `DISABLED`.
-
-    See branchleft_deploy.md, "healthcheck_states".
-    """
+    """Every service in `services:`, mapped to `ABSENT`, `DECLARED` or `DISABLED`."""
     states: dict[str, str] = {}
     current: str | None = None
     in_services = False
@@ -717,7 +631,7 @@ def healthcheck_states(compose_text: str) -> dict[str, str]:
     return states
 
 
-# Services whose image carries its own HEALTHCHECK. Listed, not detected: detection needs a daemon and a pulled image.
+# Services whose image carries its own HEALTHCHECK. Listed, not detected.
 IMAGE_PROVIDED_HEALTHCHECK: dict[tuple[str, str], str] = {
     ("monitoring", "cadvisor"): (
         "ghcr.io/google/cadvisor ships HEALTHCHECK CMD-SHELL /usr/bin/healthcheck.sh. "
@@ -727,7 +641,7 @@ IMAGE_PROVIDED_HEALTHCHECK: dict[tuple[str, str], str] = {
     ),
 }
 
-# Reviewed gaps with no health signal: `deploy()` warns for these rather than refusing. Growing this table is a reviewed diff.
+# Reviewed gaps with no health signal: `deploy()` warns rather than refuses. Growing this is a reviewed diff.
 KNOWN_UNHEALTHCHECKED_SERVICES: frozenset[tuple[str, str]] = frozenset(
     {
         # branchLeft/website, deploy/compose.yml.
@@ -737,10 +651,7 @@ KNOWN_UNHEALTHCHECKED_SERVICES: frozenset[tuple[str, str]] = frozenset(
 
 
 def health_signal_gaps(stack: str, compose_text: str) -> tuple[list[str], list[str]]:
-    """`(refused, warned)` services with no health signal, each `service (state)`.
-
-    See branchleft_deploy.md, "health_signal_gaps".
-    """
+    """`(refused, warned)` services with no health signal, each as `service (state)`."""
     refused, warned = [], []
     for service, state in healthcheck_states(compose_text).items():
         if state == DECLARED or (stack, service) in IMAGE_PROVIDED_HEALTHCHECK:
@@ -753,32 +664,26 @@ def health_signal_gaps(stack: str, compose_text: str) -> tuple[list[str], list[s
     return refused, warned
 
 
-# Every image a stack runs is checked, not only the one passed on the command
-# line. The images are read from Docker Compose's own rendering of the stack, not
-# from a reader of this program's own. See branchleft_deploy.md,
-# "verify_compose_images".
+# Every image a stack runs is checked, not only the one passed in. Read from Compose's own rendering.
 
 DOCKER = "/usr/bin/docker"
 
-# As the unit runs it, asking for the model as JSON. `--profile '*'` keeps profiled services;
-# `--no-interpolate` leaves `${IMAGE}` unsubstituted, so no secret is read or printed.
+# As the unit runs it, as JSON. `--no-interpolate` leaves `${IMAGE}` unsubstituted: no secret is printed.
 COMPOSE_RENDER_ARGV = (
     "compose", "--profile", "*", "config", "--format", "json", "--no-interpolate",
 )
 # The same, with `${...}` resolved as the unit resolves it, for refuse_nextcloud_target.
 COMPOSE_RESOLVED_ARGV = ("compose", "--profile", "*", "config", "--format", "json")
 
-# Nothing is inherited. No COMPOSE_* variable of the caller can change which file
-# is read, and Compose needs neither the daemon nor the network to render.
+# Nothing inherited: no caller COMPOSE_* variable can change the file read. Rendering needs no daemon or network.
 COMPOSE_RENDER_ENV = {"PATH": "/usr/bin:/bin", "HOME": "/root", "LC_ALL": "C"}
 COMPOSE_RENDER_TIMEOUT = 60.0
 
-# How much of a failed render's stderr reaches the journal: its first lines, each bounded.
+# Bounds on a failed render's stderr reaching the journal.
 COMPOSE_REASON_LINES = 10
 COMPOSE_REASON_CHARS = 300
 
-# What the rendered model may carry at its top level. `models` and anything new
-# pull artifacts this program does not know to look at, so they refuse.
+# Top-level keys the rendered model may carry. Anything else (e.g. `models`) pulls artifacts we do not inspect.
 MODEL_TOP_LEVEL_KEYS = frozenset({"name", "services", "networks", "volumes", "secrets", "configs"})
 
 # A service key that gets its runnable content from somewhere other than `image:`.
@@ -794,7 +699,7 @@ def render_compose(
     interpolate=False,
     env_values: frozenset[str] = frozenset(),
 ) -> dict:
-    """The stack's Compose model, parsed in memory. Nothing it prints is logged: it can hold inline values."""
+    """The stack's Compose model, parsed in memory. Its output is never logged: it can hold inline values."""
     try:
         result = run(
             [docker, *(COMPOSE_RESOLVED_ARGV if interpolate else COMPOSE_RENDER_ARGV)],
@@ -830,18 +735,14 @@ def render_compose(
     return model
 
 
-# A `failed to read <path>: line N:` line names a file and a line; what follows it is the
-# file's content, which can be a secret with no key beside it.
+# A `failed to read <path>: line N:` line: what follows is file content, possibly a secret.
 _FAILED_TO_READ = re.compile(r"^\s*(failed to read .+?): line (\d+):")
 
 
 def compose_failure_reason(stderr: str | None, *, interpolate: bool, env_values: frozenset[str]) -> str:
-    """What a failed render says about itself, safe for the journal. Stdout is never an input.
+    """What a failed render says, safe for the journal. Stdout is never an input.
 
-    Only the no-interpolate render's stderr is shown: the resolved render's stderr can
-    carry env values with no key beside them. Each of the first lines is taken raw, then
-    a line that holds an env value is replaced whole, a `failed to read` line is cut to its
-    path and line, and the rest is redacted and trimmed.
+    Only the no-interpolate render's stderr is shown: the resolved one can carry env values.
     """
     if interpolate:
         return "its stderr is not logged, as the resolved render can carry env values; run it there by hand to read why"
@@ -870,11 +771,7 @@ def _holds_image_mount(node) -> bool:
 
 
 def model_images(model: dict, image: str) -> tuple[bool, list[tuple[str, str]]]:
-    """`(pin_seen, [(service, literal reference)])` for a rendered Compose model.
-
-    Raises:
-        DeployError: for anything that runs content no `image:` names.
-    """
+    """`(pin_seen, [(service, literal reference)])`. Raises DeployError for content no `image:` names."""
     for key in model:
         if key not in MODEL_TOP_LEVEL_KEYS and not str(key).startswith("x-"):
             raise DeployError(
@@ -922,10 +819,7 @@ def model_images(model: dict, image: str) -> tuple[bool, list[tuple[str, str]]]:
 def verify_compose_images(
     stack: str, directory: str, image: str, *, run=subprocess.run, render=None
 ) -> None:
-    """Hold every image the stack runs to the attestation rule.
-
-    A service on the pin is that image; any other must name a literal digest-pinned reference.
-    """
+    """Hold every image the stack runs to the attestation rule. Non-pin images must be literal digests."""
     model = (render or render_compose)(directory)
     pin_seen, literals = model_images(model, image)
     if not pin_seen:
@@ -951,7 +845,7 @@ def verify_compose_images(
 
 
 def write_image_env(path: str, image: str) -> None:
-    """Replace the file atomically: temp file in the same directory, permissions set before the rename."""
+    """Replace the file atomically, with permissions set before the rename."""
     directory = os.path.dirname(path)
     handle_fd, temporary = tempfile.mkstemp(dir=directory, prefix=".branchleft-deploy-")
     try:
@@ -967,17 +861,12 @@ def write_image_env(path: str, image: str) -> None:
         raise
 
 
-# Health words `docker inspect` may report for a container that counts as up:
-# no healthcheck, still in its start period, or passing. Any other word,
-# including "unhealthy", is not up; the state is only up when it is "running".
+# Health words that count as up (no healthcheck, starting, healthy). "unhealthy" is not up.
 _UP_HEALTH_WORDS = frozenset({"none", "starting", "healthy"})
 
 
 def pinned_image_is_up(stack: str, image: str, *, run=subprocess.run) -> bool | None:
-    """Whether every container running the image just pinned is running and not unhealthy.
-
-    See branchleft_deploy.md, "pinned_image_is_up".
-    """
+    """Whether every container running the just-pinned image is running and not unhealthy."""
     listing = run(
         [
             "docker",
@@ -1030,15 +919,13 @@ def pinned_image_is_up(stack: str, image: str, *, run=subprocess.run) -> bool | 
     return up
 
 
-# See branchleft_deploy.md, "Restart diagnosis".
 DIAGNOSIS_JOURNAL_LINES = 120
 DIAGNOSIS_STATUS_LINES = 30
 DIAGNOSIS_CONFIG_LINES = 40
 DIAGNOSIS_LINE_CHARS = 400
 DIAGNOSIS_TOTAL_BYTES = 8192
 DIAGNOSIS_TIMEOUT = 20
-# Shorter values are not matched as text: a one-character value would blank most of the log.
-# Those are still caught when their line names the key, by the assignment rule below.
+# Shorter values are not matched as text (they would blank the log); the assignment rule still catches them by key.
 DIAGNOSIS_MIN_SECRET_VALUE = 8
 REDACTED = "<redacted>"
 
@@ -1098,7 +985,7 @@ def _redact_long_token(match: re.Match) -> str:
 
 
 def redact_diagnostic_line(line: str) -> str:
-    """One host line made safe for a public CI log. See branchleft_deploy.md, "Restart diagnosis"."""
+    """One host line made safe for a public CI log."""
     line = _CONTROL.sub("", line).rstrip()
     line = _KEY_BLOCK.sub(REDACTED, line)
     line = _AUTH_HEADER.sub(lambda m: f"{m.group(1)}: {REDACTED}", line)
@@ -1119,7 +1006,7 @@ def redact_diagnostic_line(line: str) -> str:
 def bound_diagnosis(
     text: str, *, max_lines: int, env_values: frozenset[str] = frozenset()
 ) -> list[str]:
-    """The last `max_lines` redacted lines of `text`. A line carrying an env-file value is replaced whole."""
+    """The last `max_lines` redacted lines. A line carrying an env-file value is replaced whole."""
     lines = []
     for raw in text.splitlines():
         if any(value in raw for value in env_values):
@@ -1130,10 +1017,7 @@ def bound_diagnosis(
 
 
 def read_env_file(path: str) -> dict[str, str]:
-    """KEY=VALUE pairs of a systemd EnvironmentFile; {} if it does not exist.
-
-    An unreadable file raises, since its values could not be kept out of the log.
-    """
+    """KEY=VALUE pairs of a systemd EnvironmentFile; {} if absent. Unreadable raises (values must stay out of the log)."""
     pairs: dict[str, str] = {}
     try:
         with open(path, encoding="utf-8") as handle:
@@ -1161,10 +1045,7 @@ def restart_diagnosis(
     config_dir: str = CONFIG_DIR,
     stack_dir: str = STACK_DIR,
 ) -> str:
-    """The unit's status, recent journal and Compose validation, redacted and bounded.
-
-    Returns "" on any failure: reading must never change what the deploy does next.
-    """
+    """The unit's status, journal and Compose validation, redacted and bounded. "" on any failure: reading never changes the deploy."""
     unit = f"branchleft-compose@{stack}"
     compose_file = compose_file_path(stack, stack_dir)
     try:
@@ -1175,8 +1056,7 @@ def restart_diagnosis(
     env_values = frozenset(
         value for value in stack_env.values() if len(value) >= DIAGNOSIS_MIN_SECRET_VALUE
     )
-    # The unit's own environment, as systemd would give it: the pin, then the stack's secrets.
-    # Compose interpolates from it, so validation needs it. Its output is never printed bare.
+    # The unit's environment (pin, then stack secrets). Its output is never printed bare.
     unit_env = {**os.environ, **pins, **stack_env}
     sections = []
     for title, argv, limit, extra, report_status in (
@@ -1196,8 +1076,7 @@ def restart_diagnosis(
         ),
         (
             "docker compose config --quiet",
-            # --quiet validates and prints nothing on success. Without it, `config` prints the
-            # resolved file, environment values included, and this log is public.
+            # --quiet: without it `config` prints the resolved file, env values included, into a public log.
             ["docker", "compose", "-f", compose_file, "config", "--quiet"],
             DIAGNOSIS_CONFIG_LINES,
             {"cwd": os.path.dirname(compose_file), "env": unit_env},
@@ -1236,17 +1115,13 @@ def restart_diagnosis(
     return text
 
 
-# Nextcloud shares ops1 and is not a deploy target. These are its compose project
-# and volume names as hetzner/nextcloud1/stack/compose.yml declares them, and
-# test_branchleft_deploy.py holds them to that file. Docker prefixes a named
-# volume with its project, so both forms are refused.
+# Nextcloud is not a deploy target. These names mirror hetzner/nextcloud1/stack/compose.yml (test-held); Docker prefixes volumes with the project, so both forms are refused.
 NEXTCLOUD_PROJECTS = frozenset({"nextcloud1"})
 NEXTCLOUD_VOLUMES = frozenset({"nextcloud-app", "nextcloud-db"})
 NEXTCLOUD_NAMES = NEXTCLOUD_PROJECTS | NEXTCLOUD_VOLUMES | frozenset(
     f"{project}_{volume}" for project in NEXTCLOUD_PROJECTS for volume in NEXTCLOUD_VOLUMES
 )
-# A whole Nextcloud name, or a `container:` reference to one of its containers, which
-# mounts its volumes (`volumes_from`) or joins its namespaces without naming them.
+# A whole Nextcloud name, or a `container:` reference that shares its volumes or namespaces.
 NEXTCLOUD_REFERENCE = re.compile(
     r"(?<![\w.-])(?:"
     + "|".join(re.escape(name) for name in sorted(NEXTCLOUD_NAMES, key=len, reverse=True))
@@ -1255,8 +1130,7 @@ NEXTCLOUD_REFERENCE = re.compile(
     + r")[-_]"
 )
 
-# The only COMPOSE_* variable a stack's environment file may set. Others can change
-# which files, or which project, the unit's `docker compose up` acts on.
+# The only COMPOSE_* variable a stack's env file may set: others can change the files or project acted on.
 ALLOWED_STACK_COMPOSE_VARIABLES = frozenset({"COMPOSE_PROFILES"})
 
 
@@ -1281,10 +1155,7 @@ def nextcloud_reference(node) -> str | None:
 def refuse_nextcloud_target(
     stack: str, image: str, *, config_dir: str = CONFIG_DIR, stack_dir: str = STACK_DIR
 ) -> None:
-    """Refuse a deploy that Compose resolves to Nextcloud's project or volumes.
-
-    See branchleft_deploy.md, "refuse_nextcloud_target".
-    """
+    """Refuse a deploy that Compose resolves to Nextcloud's project or volumes."""
     if stack in NEXTCLOUD_PROJECTS:
         raise DeployError(
             f"stack {stack!r} is Nextcloud's compose project; "
@@ -1314,8 +1185,7 @@ def refuse_nextcloud_target(
     # The unit's environment: the pin, then the stack's own file, which wins.
     unit_env = {**COMPOSE_RENDER_ENV, "IMAGE": image, **stack_env}
     directory = os.path.dirname(compose_file)
-    # Both renders: only the resolved one has the names the unit will use, and only
-    # the unresolved one keeps a volume that is declared and not yet mounted.
+    # Both renders: the resolved one has the names in use; the unresolved keeps declared, unmounted volumes.
     stack_env_values = frozenset(
         value for value in stack_env.values() if len(value) >= DIAGNOSIS_MIN_SECRET_VALUE
     )
@@ -1345,10 +1215,9 @@ def deploy(
 ) -> None:
     validate_stack_name(stack)
     validate_image_ref(image)
-    # First, before any check that reaches the network, and so before anything starts.
+    # Before any network check, so before anything starts.
     refuse_nextcloud_target(stack, image, config_dir=config_dir, stack_dir=stack_dir)
-    # Before the lock, the compose read, the pin write and any restart: a
-    # refusal here leaves the pin file and the running stack exactly as they were.
+    # Before the lock, the pin write and any restart: a refusal here leaves the pin and stack untouched.
     if verify_attestation(image, stack=stack, run=run):
         require_passing_record(image, config_dir=config_dir)
 
@@ -1356,10 +1225,7 @@ def deploy(
     if not os.path.exists(compose_file):
         raise DeployError(f"no compose file at {compose_file}")
 
-    # A validated digest that the Compose file never reads is a pin in name
-    # only: the stack would run whatever tag it hardcodes while this reports
-    # success. The digest-pinning property only exists if the substitution is
-    # actually wired up, so it is checked rather than assumed.
+    # A digest the Compose file never reads is a pin in name only: checked, not assumed.
     with open(compose_file, encoding="utf-8") as handle:
         compose_text = handle.read()
     if not resolves_image_from_env(compose_text):
@@ -1380,15 +1246,11 @@ def deploy(
         stack, os.path.dirname(compose_file), image, run=run, render=render
     )
 
-    # `up --wait` rolls back only a service with a healthcheck; without one a crash loop reports success.
-    # Checked before any filesystem or systemd change, so a refusal leaves the stack running.
+    # `up --wait` rolls back only a service with a healthcheck. Checked before any change.
     try:
         refused, warned = health_signal_gaps(stack, compose_text)
     except ComposeParseError as error:
-        # A parser limitation is not a property of the stack: the regex reads
-        # a narrower shape than Compose's own YAML grammar, so a file this
-        # cannot classify may still start cleanly. Refusing the deploy over
-        # that would be an outage the stack itself never had.
+        # A parser limit is not a property of the stack: refusing over it would be an outage it never had.
         print(
             f"branchleft-deploy: warning: could not determine {stack}'s health "
             f"signal from {compose_file}: {error}",
@@ -1413,7 +1275,7 @@ def deploy(
         )
 
     env_path = image_env_path(stack, config_dir)
-    # The write, restart and rollback share one lock acquisition, so no second deploy can interleave.
+    # Write, restart and rollback share one lock, so no second deploy can interleave.
     with stack_deploy_lock(
         stack, config_dir, timeout=lock_timeout, poll_interval=lock_poll_interval
     ):
@@ -1424,8 +1286,7 @@ def deploy(
         if result.returncode == 0:
             return
 
-        # Before the rollback restarts the unit and the status moves on.
-        # Any failure here, a closed stderr (BrokenPipeError) included, must not stop the rollback.
+        # Any failure here, including a closed stderr, must not stop the rollback.
         try:
             diagnosis = restart_diagnosis(
                 stack, run=run, config_dir=config_dir, stack_dir=stack_dir
@@ -1437,8 +1298,7 @@ def deploy(
             pass
 
         if previous is None:
-            # Nothing to roll back to, and a restart would fail by construction (no leading dash on the pin file).
-            # The unit has no ExecStop, so earlier containers may still be up: do not assert the stack is down.
+            # Nothing to roll back to. No ExecStop, so earlier containers may still be up: do not assert it is down.
             os.unlink(env_path)
             raise DeployError(
                 f"branchleft-compose@{stack} failed to start on {image}, and there "
@@ -1448,7 +1308,6 @@ def deploy(
                 "anything destructive against it"
             )
 
-        # See branchleft_deploy.md, "deploy() rollback decision".
         image_status = pinned_image_is_up(stack, image, run=run)
         if image_status is None:
             raise DeployError(
@@ -1469,7 +1328,7 @@ def deploy(
             )
 
         write_image_env(env_path, previous)
-        # A rollback overwrites the pin with no history; `logger` records it in the host journal.
+        # A rollback overwrites the pin with no history; `logger` records it in the journal.
         run(
             [
                 "logger",
@@ -1481,16 +1340,10 @@ def deploy(
             check=False,
         )
 
-        # The rollback's own outcome decides what this reports. Asserting a
-        # recovery that did not happen is worse than reporting the original
-        # failure: it tells the caller the host is serving on last-known-good
-        # while it is down, which is the state nobody investigates.
+        # The rollback's own outcome decides the report: claiming recovery that did not happen hides the outage.
         rollback = run(["systemctl", "restart", f"branchleft-compose@{stack}"], check=False)
         if rollback.returncode != 0:
-            # The unit carries no ExecStop, so `docker compose down` never fires
-            # here regardless of this restart's exit code -- whatever the most
-            # recent `up -d --wait` attempt started is still running, healthy or
-            # not.
+            # No ExecStop: `docker compose down` never fires, so whatever the last `up` started may still run.
             raise DeployError(
                 f"restart of branchleft-compose@{stack} failed AND the rollback to "
                 f"{previous} also failed to start; branchleft-compose@{stack} is "
@@ -1504,20 +1357,14 @@ def deploy(
         )
 
 
-# Generous next to a reference that cannot exceed a few hundred bytes, and
-# small enough that a caller piping something else entirely is refused rather
-# than read into memory. The read asks for one byte more so "at the limit" and
-# "truncated at the limit" are distinguishable.
+# Generous for a reference, small enough to refuse other input. Reads one byte extra to tell "at" from "over" the limit.
 SLOT_STDIN_LIMIT = 4096
 
 SLOT_FLAG = "--slot"
 
 
 def read_slot_image(stream, *, limit: int = SLOT_STDIN_LIMIT) -> str:
-    """The one caller-supplied value in slot mode, taken from stdin.
-
-    splitlines() also breaks on control separators, so a hidden second token is refused.
-    """
+    """The one caller-supplied value in slot mode, from stdin. splitlines() also breaks on control separators, so a hidden second token is refused."""
     raw = stream.read(limit + 1)
     if len(raw) > limit:
         raise DeployError(
@@ -1535,19 +1382,15 @@ def read_slot_image(stream, *, limit: int = SLOT_STDIN_LIMIT) -> str:
     return validate_image_ref(lines[0])
 
 
-# See branchleft_deploy.md, "LOCK_TIMEOUT_ENV_VAR".
 LOCK_TIMEOUT_ENV_VAR = "BRANCHLEFT_DEPLOY_LOCK_TIMEOUT"
 
 
-# The syslog tag of the journal line below. See branchleft_deploy.md, "Journal line".
+# Syslog tag of the journal line.
 JOURNAL_TAG = "branchleft-deploy"
 
 
 def log_refusal(stack: str, error: DeployError, *, run=subprocess.run) -> None:
-    """Write a refused or failed deploy to the host journal, under JOURNAL_TAG.
-
-    Logging never changes the outcome. The message holds no pin, secret or credential.
-    """
+    """Write a refused or failed deploy to the journal. Logging never changes the outcome; no pin or secret is logged."""
     try:
         run(
             ["logger", "-t", JOURNAL_TAG, f"{stack!r}: refused: {error}"],
@@ -1582,9 +1425,7 @@ def main(argv: list[str], *, stdin=None, deploy=deploy, log=log_refusal) -> int:
             )
     try:
         if slot_mode:
-            # Ahead of the read, which blocks until the caller closes the
-            # channel: a rejected stack name should not first wait on input it
-            # is never going to use.
+            # Ahead of the read, which blocks until stdin closes.
             validate_stack_name(stack)
             image = read_slot_image(stdin or sys.stdin)
         else:

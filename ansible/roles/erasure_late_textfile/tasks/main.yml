@@ -1,0 +1,122 @@
+---
+# The order is the owned_paths pattern's: plan, stop and disable, apply, deliver, reload, start, record.
+# A path an earlier release recorded and this release no longer declares (or a switch off) is removed in
+# the apply. No handler: a notification is lost when a later task fails (ANS-11), and the record comes last.
+- name: Plan what the present release no longer delivers
+  owned_paths:
+    state: plan
+    owner: '{{ erasure_late_textfile_owner }}'
+    roots: '{{ erasure_late_textfile_roots }}'
+    declared: '{{ erasure_late_textfile_declared_now }}'
+  register: erasure_late_textfile_plan
+
+- name: Load unit files before systemd is asked to stop any
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: erasure_late_textfile_plan.units_to_stop | length > 0
+
+- name: Stop and disable each unit the present release no longer declares
+  ansible.builtin.systemd_service:
+    name: '{{ item }}'
+    state: stopped
+    enabled: false
+  loop: '{{ erasure_late_textfile_plan.units_to_stop }}'
+
+- name: Remove what the present release no longer declares
+  owned_paths:
+    state: apply
+    owner: '{{ erasure_late_textfile_owner }}'
+    roots: '{{ erasure_late_textfile_roots }}'
+    declared: '{{ erasure_late_textfile_declared_now }}'
+    stopped_units: '{{ erasure_late_textfile_plan.units_to_stop }}'
+  register: erasure_late_textfile_apply
+
+# Off, the last numbers and the switch file go too: the exporter would serve them for ever, and a switch
+# that nobody set must not leave the rules live.
+- name: Remove the numbers and the switch file while the role is off
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: absent
+  loop:
+    - '{{ erasure_late_textfile_output }}'
+    - '{{ erasure_late_textfile_switch_output }}'
+  when: not (erasure_late_textfile_enabled | ansible.builtin.bool)
+
+# The output directory is node_exporter's and is made here only while enabled, with the same owner and
+# mode the other role uses. It is not declared, so this role never removes it.
+- name: Create the textfile directory the exporter reads
+  ansible.builtin.file:
+    path: '{{ erasure_late_textfile_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: erasure_late_textfile_enabled | ansible.builtin.bool
+
+# Written only while enabled. The alert rules hold on this metric, so it is the switch's only signal.
+- name: Place the switch file the alert rules read
+  ansible.builtin.copy:
+    dest: '{{ erasure_late_textfile_switch_output }}'
+    owner: root
+    group: root
+    mode: '0644'
+    content: |
+      # HELP branchleft_erasure_late_switch 1 while the erasure-late warnings are switched on.
+      # TYPE branchleft_erasure_late_switch gauge
+      branchleft_erasure_late_switch 1
+  when: erasure_late_textfile_enabled | ansible.builtin.bool
+
+- name: Install the program that writes the erasure gauges
+  ansible.builtin.copy:
+    src: branchleft_erasure_late_textfile.py
+    dest: '{{ erasure_late_textfile_program }}'
+    owner: root
+    group: root
+    mode: '0755'
+  when: erasure_late_textfile_program in (erasure_late_textfile_declared_now | map(attribute='path') | list)
+
+- name: Install the service and timer units
+  ansible.builtin.copy:
+    src: '{{ item }}'
+    dest: '{{ erasure_late_textfile_unit_dir }}/{{ item }}'
+    owner: root
+    group: root
+    mode: '0644'
+  loop: '{{ erasure_late_textfile_unit_names }}'
+  when: (erasure_late_textfile_unit_dir ~ '/' ~ item) in (erasure_late_textfile_declared_now | map(attribute='path') | list)
+  register: erasure_late_textfile_units
+
+- name: Reload systemd after a unit file was placed or removed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: >-
+    erasure_late_textfile_plan.reload_needed or
+    (erasure_late_textfile_units.results | selectattr('changed') | list | length > 0)
+
+# Check mode places no unit file, so the read-back is what decides whether the enable runs.
+- name: Read back the unit files
+  ansible.builtin.stat:
+    path: '{{ item.path }}'
+    get_checksum: false
+  loop: '{{ erasure_late_textfile_declared_now | selectattr("kind", "equalto", "unit") | list }}'
+  loop_control:
+    label: '{{ item.path }}'
+  register: erasure_late_textfile_unit_files
+
+# Only the timer is enabled: the service is a oneshot the timer starts, and has no [Install].
+- name: Enable and start the timer
+  ansible.builtin.systemd_service:
+    name: '{{ item.item.path | basename }}'
+    enabled: true
+    state: started
+  loop: '{{ erasure_late_textfile_unit_files.results }}'
+  loop_control:
+    label: '{{ item.item.path }}'
+  when: item.stat.exists and item.item.path.endswith('.timer')
+
+- name: Record what the present release delivered
+  owned_paths:
+    state: record
+    owner: '{{ erasure_late_textfile_owner }}'
+    roots: '{{ erasure_late_textfile_roots }}'
+    declared: '{{ erasure_late_textfile_declared_now }}'

@@ -1,14 +1,11 @@
 #!/usr/bin/python3 -I
-"""Verify that an image was attested by the expected workflow of this repo, on refs/heads/main.
+"""Verify an image was attested by this repo's expected workflow on refs/heads/main.
 
-Fail closed: exit 0 only when gh verified an attestation for exactly that digest, signer and
-ref. This is the Python port of the shell program it replaces, with the same usage, exit codes,
-refusals and messages. Usage, identities and rationale: scripts/verify-image-attestation.md.
+Fails closed: exit 0 only when gh verifies an attestation for that digest, signer and ref.
+Python port of the shell program it replaces (same usage, codes, messages). Details:
+scripts/verify-image-attestation.md. VERIFY_PLAIN_ERRORS=1 prints plain text, not ::error::.
 
-VERIFY_PLAIN_ERRORS=1 prints refusals as plain text, not ::error:: annotations.
-
-Exit codes: 0 verified; 1 refused, or gh did not verify; 2 usage.
-No shell is run: gh is started from an argument list, with the environment built here.
+Exit codes: 0 verified; 1 refused or not verified; 2 usage. No shell is run.
 """
 
 import os
@@ -19,12 +16,11 @@ import sys
 BUNDLE_FLAG = "--bundle-from-oci"
 SOURCE_REF = "refs/heads/main"
 ISSUER = "https://token.actions.githubusercontent.com"
-# A bound on the gh call. The shell program had none; a verify that never returns refuses it.
+# Bound on the gh call: a verify that never returns is refused.
 GH_TIMEOUT_SECONDS = 300
 
-# The digest is what the attestation is bound to. A tag can move after it is checked, so a
-# tag-form reference verifies nothing about what a host pulls. fullmatch, not a line match: a
-# value with a newline in it is refused whole.
+# The attestation binds a digest; a tag can move after the check. fullmatch, so a value with a
+# newline is refused whole.
 IMAGE_RE = re.compile(r"[a-z0-9][a-z0-9.-]*(?::[0-9]+)?/[a-z0-9][a-z0-9._/-]*@sha256:[0-9a-f]{64}")
 REPO_RE = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 
@@ -68,13 +64,10 @@ def main(argv: list[str]) -> int:
         )
         return 1
 
-    # gh refuses to start without a non-empty token, even on --bundle-from-oci, which makes no
-    # GitHub API call: it reads the attestation from the registry and checks it against the
-    # Sigstore trust root. On that path only, and only when neither GH_TOKEN nor GITHUB_TOKEN
-    # holds a value, gh is given a fixed constant that is not a credential, so its local gate
-    # passes. Verification is cryptographic, not account-based. A real token already set is left
-    # alone. Without the flag gh calls the API and needs a real token, so that path refuses
-    # here instead. The constant is never printed.
+    # gh wants a non-empty token even with --bundle-from-oci, which makes no API call. On that
+    # path only, with no token set, gh gets a fixed non-credential constant to pass its local
+    # gate; verification is cryptographic. Without the flag, a real token is required and
+    # refused here. The constant is never printed.
     env = dict(os.environ)
     unset = not env.get("GH_TOKEN", "") and not env.get("GITHUB_TOKEN", "")
     if bundle:

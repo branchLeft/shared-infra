@@ -33,6 +33,33 @@
     group: root
     mode: '0755'
 
+- name: Make the media directory the entry program writes folder lines into and Caddy reads
+  ansible.builtin.file:
+    path: '{{ edge_stack_entry_media_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Make the folders directory the entry program writes its folder line into
+  ansible.builtin.file:
+    path: '{{ edge_stack_entry_media_folders_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# The bucket-to-shard list the program reads when a descriptor names media. Root's and 0644, rendered from
+# media.ts (hetzner/edge-t/media-shards.json). The program refuses (exit 3) while it is absent or writable
+# by anyone but root, and refuses a descriptor for a bucket it does not list.
+- name: Install the media shards file the entry program reads
+  ansible.builtin.copy:
+    src: '{{ edge_stack_entry_shards_src }}'
+    dest: '{{ edge_stack_entry_shards_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+
 # The tenant app hosts the routes point at. The program refuses (exit 3) while this file is absent or
 # is writable by anyone but root, so it is root's and 0644, and the value is a constant of the plan.
 - name: Install the targets file the entry program reads

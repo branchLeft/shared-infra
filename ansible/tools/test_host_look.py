@@ -2838,6 +2838,8 @@ ROLE_UNIT_INSTALLED_AS = {
     # The export bundler's sweep templates are installed as branchleft-export-sweep.*.
     "export-sweep.service": "branchleft-export-sweep.service",
     "export-sweep.timer": "branchleft-export-sweep.timer",
+    # The gauge-only unit is installed under the content-safety unit name (safety_service_unit).
+    "content-safety-gauge.service": "content-safety.service",
 }
 
 
