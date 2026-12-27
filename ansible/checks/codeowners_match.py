@@ -88,7 +88,7 @@ SAMPLES: tuple[Sample, ...] = (
         True,
     ),
     # The never-list: DNS and mail (all of /mail/, and the mx1 playbook and variables).
-    Sample("hetzner/dns/zone.json", "never: zone data", True),
+    Sample("hetzner/dns/zone.json", "released: zone data, checked by zonecheck", False),
     Sample("hetzner/dns/zonecheck.py", "never: the DNS checker", True),
     Sample("mail/index.ts", "never: the mail stack program", True),
     Sample("mail/provision/provision_mailboxes.py", "never: a program run on mx1", True),
@@ -97,9 +97,14 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("ansible/owner_vars/mx1.yml", "never: the mx1 variables, should the file be made", True),
     # The lock-out and data roles: a host or a database the owner could be locked out of or lose.
     Sample("ansible/roles/ci_jump/tasks/main.yml", "lockout: ssh key options", True),
-    Sample("ansible/roles/host_baseline/tasks/_ssh.yml", "lockout: sshd", True),
     Sample("ansible/roles/pull_trigger/tasks/main.yml", "lockout: a pull role", True),
-    Sample("ansible/roles/backup_worker/defaults/main.yml", "data: backup settings", True),
+    Sample("ansible/roles/backup_worker/defaults/main.yml", "released: backup settings", False),
+    Sample("ansible/roles/backup_worker/templates/backup-worker-recipients.j2", "trust: backup encryption keys", True),
+    Sample("ansible/roles/host_baseline/tasks/_ssh.yml", "lockout: sshd", True),
+    Sample("ansible/roles/host_baseline/tasks/_docker.yml", "released: docker host configuration", False),
+    Sample("ansible/roles/deploy_tooling/molecule/default/verify.yml", "released: a molecule test leg", False),
+    Sample("ansible/checks/test_release_gate.py", "released: a test of a gate", False),
+    Sample("ansible/checks/release_record.py", "released: release bookkeeping", False),
     # Human-facing documents and the owner's words.
     Sample("README.md", "doc: the readme", True),
     Sample("LICENSE", "doc: the licence", True),
