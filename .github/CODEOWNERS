@@ -28,7 +28,7 @@
 /README.md                                                   @branchLeft/branchleft-admin
 /ansible/checks/                                             @branchLeft/branchleft-admin
 /ansible/checks/go_live.py                                   @branchLeft/branchleft-admin
-/ansible/owner_vars/mx1.yml                                  @branchLeft/branchleft-admin
+/ansible/owner_vars/                                         @branchLeft/branchleft-admin
 /ansible/playbooks/includes/require_signers.yml              @branchLeft/branchleft-admin
 /ansible/playbooks/mx1.yml                                   @branchLeft/branchleft-admin
 /ansible/roles/backup_restore/tasks/_read_secret.yml         @branchLeft/branchleft-admin
@@ -37,20 +37,30 @@
 /ansible/roles/backup_worker/templates/backup-worker.env.j2  @branchLeft/branchleft-admin
 /ansible/roles/breakglass_mint_host/                         @branchLeft/branchleft-admin
 /ansible/roles/ci_jump/                                      @branchLeft/branchleft-admin
-/ansible/roles/control_plane_db/                             @branchLeft/branchleft-admin
+/ansible/roles/ci_step_login/molecule/                       @branchLeft/branchleft-admin
+/ansible/roles/ci_step_login/tasks/                          @branchLeft/branchleft-admin
+/ansible/roles/ci_step_login/templates/                      @branchLeft/branchleft-admin
+/ansible/roles/ci_step_login/vars/                           @branchLeft/branchleft-admin
+/ansible/roles/control_plane_db/                            @branchLeft/branchleft-admin
 /ansible/roles/db1_grants/                                   @branchLeft/branchleft-admin
 /ansible/roles/deploy_tooling/                               @branchLeft/branchleft-admin
 /ansible/roles/deploy_verifier/files/trusted_root.jsonl      @branchLeft/branchleft-admin
 /ansible/roles/edge_firewall/                                @branchLeft/branchleft-admin
 /ansible/roles/egress_nat/                                   @branchLeft/branchleft-admin
 /ansible/roles/host_age_identity/files/sealed/               @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/defaults/main.yml               @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/files/01-branchleft-hardening.conf @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/files/51branchleft-unattended-origins @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/files/docker.asc                @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/filter_plugins/ignoreip.py      @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/tasks/_docker.yml               @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/tasks/_ssh.yml                  @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/tasks/_ssh_retire.yml           @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/tasks/main.yml                  @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/templates/docker.list.j2        @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/templates/jail.local.j2         @branchLeft/branchleft-admin
 /ansible/roles/host_baseline/tests/unit/test_kex_gate.py     @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/vars/main.yml                   @branchLeft/branchleft-admin
 /ansible/roles/pull_trigger/                                 @branchLeft/branchleft-admin
 /ansible/roles/tunnel_account/                               @branchLeft/branchleft-admin
 /ansible/service_register.yml                                @branchLeft/branchleft-admin
@@ -62,7 +72,8 @@
 /hetzner/dns/acme_hijack.py                                  @branchLeft/branchleft-admin
 /hetzner/dns/zonecheck.py                                    @branchLeft/branchleft-admin
 /hetzner/edge/publicpress/                                   @branchLeft/branchleft-admin
-/mail/                                                       @branchLeft/branchleft-admin
+/hetzner/provision/fixtures/docker-apt-key.asc               @branchLeft/branchleft-admin
+/mail/                                                      @branchLeft/branchleft-admin
 /scripts/pulumi_drift_verdict.py                             @branchLeft/branchleft-admin
 branchleft-verify-image*                                     @branchLeft/branchleft-admin
 
@@ -84,16 +95,39 @@ branchleft-verify-image*                                     @branchLeft/branchl
 /hetzner/dns/**/*.md
 /mail/**/*.md
 
-# Released test legs and tests inside owned directories: ordinary tests, molecule scenarios and fixtures merge
-# on green CI, and the release bookkeeping scripts are not gates.
-/ansible/checks/**/test_*.py
+# Released files inside owned directories: the release bookkeeping scripts, the unit tests of helper and
+# bookkeeping code, the molecule scenarios and tests of two roles, and the ordinary unit tests under /mail/.
+# Every other test under ansible/checks/ stays owned: a test that pins, baselines, or refuses a change is
+# a guard (kind K5). The lines are explicit so that a new test in the directory is owned until it is listed.
 /ansible/checks/daily_red_issue.py
 /ansible/checks/pip-requirements.txt
 /ansible/checks/release_record.py
+/ansible/checks/test_ci_durations.py
+/ansible/checks/test_delivery_select.py
+/ansible/checks/test_release_record.py
+/ansible/checks/test_shard_results.py
 /ansible/roles/deploy_tooling/molecule/
 /ansible/roles/deploy_tooling/tests/
 /ansible/roles/pull_trigger/molecule/
 /ansible/roles/pull_trigger/tests/
+/mail/mta-sts/test_mta_sts.py
+/mail/provision/test_configure_stalwart.py
+/mail/provision/test_dnsbl_alert_forwarding.py
+/mail/provision/test_install_local_resolver.py
+/mail/provision/test_lane_metrics.py
+/mail/provision/test_list_and_clear_blocked_ips.py
+/mail/provision/test_provision_collector_submission_credential.py
+/mail/provision/test_provision_diagnostic_credential.py
+/mail/provision/test_provision_mailboxes.py
+/mail/provision/test_provision_sending_domain.py
+/mail/provision/test_provision_website_submission_credential.py
+/mail/provision/test_provision_zitadel_submission_credential.py
+/mail/provision/test_read_sending_state.py
+/mail/provision/test_render_shim_env.py
+/mail/provision/test_rotate_admin_credential.py
+/mail/provision/test_runbook_scp_commands.py
+/mail/provision/test_shim_compose_healthcheck.py
+/mail/source-ip-spike/test_run_spike.py
 
 # Owner lines after the releases above: the two tests that are K1 (the rule's proof) or K5 (a guard that
 # refuses a change). They must come after the release lines to win.
