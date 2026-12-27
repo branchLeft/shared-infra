@@ -46,7 +46,7 @@ Two stress plans are held to the budget as well, though no delivery has produced
 - a rewrite of the guarded files, each shown at REWRITE_FACTOR times its size, since the old and
   the new text are both in the diff, with the largest other role's copies.
 The guarded files are the vendored, built files of the bundler and nobody reads them in a plan,
-so they show no diff: only their lines of size and sha256 (DIGEST_LINE_BYTES) are counted. When
+so they show no diff: only their lines of size and sha256 are counted, as they print. When
 they were diffed whole, the bump of the bundler to 664ef25f took them from 69,099 to 130,866
 bytes, and a rewrite of them with one other role was 401,217 bytes on app1 and 389,868 on demo1,
 and a bump with two other roles 310,011 on app1: all over the cap, so withheld from the approver.
@@ -73,7 +73,7 @@ Both kinds are held to the budget (the stress plans are the ones no delivery has
 - a bump of the guarded files, with OTHER_ROLES_IN_A_BUMP other roles changed as well;
 - a bump with STRESS_OTHER_ROLES other roles changed (stress);
 - a rewrite of the guarded files (REWRITE_FACTOR times their size) with one other role (stress).
-Each plan carries the report lines of the vendored files shown by digest (DIGEST_LINE_BYTES).
+Each plan carries the report lines of the vendored files shown by digest (digest_report_lines), as they print.
 ```
 
 ## Block 5 (above `role_dir = root / "ansible" / "roles" / role`)

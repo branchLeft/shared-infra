@@ -55,6 +55,50 @@
         mode: '0644'
       changed_when: false
 
+    # Two small trees for the folder cases: package.json, the real dist/cli.js and one file one folder
+    # below dist with its own pin. The second also holds a file no pin names, in that same folder.
+    - name: Make the folders under dist for the two folder trees
+      ansible.builtin.file:
+        path: '{{ converge_work }}/{{ item }}/dist/containerExport'
+        state: directory
+        mode: '0755'
+      loop:
+        - subfolder
+        - subfolder_extra
+      changed_when: false
+
+    - name: Copy the pinned package.json and dist/cli.js into the folder trees
+      ansible.builtin.copy:
+        src: '{{ converge_source }}/{{ item.src }}'
+        dest: '{{ converge_work }}/{{ item.tree }}/{{ item.src }}'
+        mode: '0644'
+        remote_src: true
+      loop:
+        - { tree: subfolder, src: package.json }
+        - { tree: subfolder, src: dist/cli.js }
+        - { tree: subfolder_extra, src: package.json }
+        - { tree: subfolder_extra, src: dist/cli.js }
+      loop_control:
+        label: '{{ item.tree }}/{{ item.src }}'
+      changed_when: false
+
+    - name: Add a file one folder below dist in both folder trees, and a file no pin names in the second
+      ansible.builtin.copy:
+        content: "// a pinned file one folder below dist\n"
+        dest: '{{ converge_work }}/{{ item }}/dist/containerExport/probe.js'
+        mode: '0644'
+      loop:
+        - subfolder
+        - subfolder_extra
+      changed_when: false
+
+    - name: Add a file under the folder that no pin names
+      ansible.builtin.copy:
+        content: "// a file in a folder no pin names\n"
+        dest: '{{ converge_work }}/subfolder_extra/dist/containerExport/extra.js'
+        mode: '0644'
+      changed_when: false
+
     - name: Look at the pinned file in the pristine copy and in the changed copy
       ansible.builtin.stat:
         path: '{{ item }}/dist/cli.js'
@@ -68,7 +112,7 @@
     - name: Assert the case is real, that the changed copy differs from the pinned file
       ansible.builtin.assert:
         that:
-          - export_bundler_converge_cli.results[0].stat.checksum == 'b19d49078a1e32796a63c3d5a01fb2bb5b45896ea2c7db3032149942815e082e'
+          - export_bundler_converge_cli.results[0].stat.checksum == 'e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c'
           - export_bundler_converge_cli.results[1].stat.checksum != export_bundler_converge_cli.results[0].stat.checksum
         quiet: true
         fail_msg: The changed copy was not changed, or the pristine copy is not the pinned one.
@@ -113,6 +157,71 @@
       state_dir: /root/export-bundler-state-case-d
       link_target: /var/tmp/export-bundler-case-d-target
       expect: is not a plain directory
+
+# The folder cases. Each passes its own release list: package.json, the real cli.js and one file one
+# folder below dist. The refusal cases only change the path of the file in it.
+- name: Accept a pinned file one folder below dist
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: a pinned file one folder below dist
+      accepted: true
+      root: '/tmp/export-bundler-refusals-{{ lookup("ansible.builtin.env", "ROLE_TEST_RUN_ID") | default("local", true) }}/subfolder'
+      dir: /root/export-bundler-case-e
+      state_dir: /root/export-bundler-state-case-e
+      subdir_file: dist/containerExport/probe.js
+      release_files: &folder_release
+        - path: package.json
+          sha256: 1a29600ba3984910e8d1ee34d7310e63ae0525898723cca6a24812ea71755711
+        - path: dist/cli.js
+          sha256: e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c
+        - path: dist/containerExport/probe.js
+          sha256: 2f4bd0ca4b884fb8e191d83b8e837d8c419923b40a7495b9b2b7fdab32458e45
+
+- name: Refuse a file two folders below dist
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: a file two folders below dist
+      root: '/tmp/export-bundler-refusals-{{ lookup("ansible.builtin.env", "ROLE_TEST_RUN_ID") | default("local", true) }}/subfolder'
+      dir: /root/export-bundler-case-f
+      state_dir: /root/export-bundler-state-case-f
+      release_files:
+        - path: package.json
+          sha256: 1a29600ba3984910e8d1ee34d7310e63ae0525898723cca6a24812ea71755711
+        - path: dist/cli.js
+          sha256: e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c
+        - path: dist/a/b/c.js
+          sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+      expect: 'dist/FOLDER/NAME.js'
+
+- name: Refuse a path that climbs out of dist
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: a path that climbs out of dist
+      root: '/tmp/export-bundler-refusals-{{ lookup("ansible.builtin.env", "ROLE_TEST_RUN_ID") | default("local", true) }}/subfolder'
+      dir: /root/export-bundler-case-g
+      state_dir: /root/export-bundler-state-case-g
+      release_files:
+        - path: package.json
+          sha256: 1a29600ba3984910e8d1ee34d7310e63ae0525898723cca6a24812ea71755711
+        - path: dist/cli.js
+          sha256: e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c
+        - path: dist/../x.js
+          sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+      expect: 'dist/FOLDER/NAME.js'
+
+- name: Refuse an unpinned file in a folder that holds a pinned file
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: an unpinned file in a pinned folder
+      root: '/tmp/export-bundler-refusals-{{ lookup("ansible.builtin.env", "ROLE_TEST_RUN_ID") | default("local", true) }}/subfolder_extra'
+      dir: /root/export-bundler-case-h
+      state_dir: /root/export-bundler-state-case-h
+      release_files: *folder_release
+      expect: dist/containerExport/extra.js
 
 - name: Remove the altered copies
   hosts: localhost
