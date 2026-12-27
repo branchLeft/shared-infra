@@ -118,7 +118,6 @@
         group: root
         mode: '0644'
       check_mode: true
-      diff: false
       register: tenants_paths_dropin_plan
 
     # Before the drop-in is written. A run that dies between the write and the reload leaves this, and the

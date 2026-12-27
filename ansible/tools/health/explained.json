@@ -205,6 +205,13 @@
       "file": "ansible/roles/backup_restore/defaults/main.yml"
     },
     {
+      "host": "dbt1",
+      "kind": "unit",
+      "name": "branchleft-tenants-path@.service",
+      "reason": "the role ships this template unit for the host that dials: db-t1 runs only the far half, which installs no unit",
+      "file": "ansible/roles/tenants_paths/files/branchleft-tenants-path@.service"
+    },
+    {
       "host": "ops1",
       "kind": "unit",
       "name": "branchleft-tenants-path@.service",
