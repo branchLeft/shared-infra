@@ -41,8 +41,11 @@ OTHER_URL = "http://ntfy:80/branchleft-pages?template=alertmanager&priority=4"
 
 class PageUrlSingleTest(unittest.TestCase):
     def _run_check(self, config: str, check: str) -> int:
-        with tempfile.TemporaryDirectory() as tmp:
-            root = pathlib.Path(tmp)
+        # The fixture is removed by walking it with absolute paths. shutil.rmtree
+        # (which TemporaryDirectory uses) opens the fixture's `hetzner` entry by its
+        # bare name, and trace_reads then mistakes it for a read of the repo's hetzner/.
+        root = pathlib.Path(tempfile.mkdtemp())
+        try:
             alertmanager = root / "hetzner" / "monitoring" / "stack" / "alertmanager"
             alertmanager.mkdir(parents=True)
             (alertmanager / "alertmanager.yml").write_text(config, encoding="utf-8")
@@ -54,6 +57,13 @@ class PageUrlSingleTest(unittest.TestCase):
                 check=False,
             )
             return completed.returncode
+        finally:
+            for path in sorted(root.rglob("*"), key=lambda p: len(p.parts), reverse=True):
+                if path.is_dir() and not path.is_symlink():
+                    path.rmdir()
+                else:
+                    path.unlink()
+            root.rmdir()
 
     def test_several_receivers_sharing_one_url_pass(self) -> None:
         config = _config([SAME_URL, SAME_URL, SAME_URL])
