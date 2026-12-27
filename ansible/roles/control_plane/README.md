@@ -505,6 +505,11 @@ secret files and nothing else: the identity outputs file and the prospect login'
   door is held whatever its inputs say: the role writes `FRONTDOOR_SCALE=0`, runs no container, and prints
   `control_plane[frontdoor-held]` saying the switch is off. It stays held after the failed start, and comes back by
   a reviewed change once the cause is fixed; the input checks below then apply.
+- **Pinned off in the stack file too.** `compose.yml` gives `frontdoor` a literal `scale: 0`, so
+  `FRONTDOOR_SCALE` is read by nothing and turning the switch on alone starts no front door. A
+  `${FRONTDOOR_SCALE:-0}` on that line has stopped the stack's start on ops1, with the variable at `0` too. The
+  change that turns the switch on must first show a scale line that ops1's Compose accepts. The rest of this
+  section describes the role's rule for when it does.
 - **Held alone while an input is missing.** The front door cannot start without its credential and the identity
   outputs file, and a service that cannot start fails the whole stack's start. So while the credential file is
   absent, or the outputs file is absent or names no prospect application and organisation (the owner's identity

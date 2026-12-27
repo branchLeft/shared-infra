@@ -1895,11 +1895,13 @@ class FrontDoorInputTests(unittest.TestCase):
                 self.assertTrue(rendered.endswith(expected), repr(rendered))
                 self.assertNotIn(" FRONTDOOR", rendered)
 
-    def test_the_front_door_is_scaled_by_that_line_and_is_off_without_it(self) -> None:
+    def test_the_front_door_is_pinned_off_by_a_literal_no_variable_moves(self) -> None:
+        # A ${FRONTDOOR_SCALE:-0} here has stopped the stack's start on ops1 each time it was
+        # delivered, with that variable at 0 too; a literal 0 has started. The switch stays off too.
         compose = _load(STACK / "compose.yml")
         if not isinstance(compose, Mapping):
             self.fail("compose.yml is not a mapping")
-        self.assertEqual(compose["services"]["frontdoor"]["scale"], "${FRONTDOOR_SCALE:-0}")
+        self.assertEqual(compose["services"]["frontdoor"]["scale"], 0)
 
     def test_a_held_front_door_leaves_its_own_credential_out_of_the_secret_refusal(self) -> None:
         task = self.by_name[SECRETS_MISSING_FACT]

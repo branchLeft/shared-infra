@@ -501,11 +501,11 @@ class ControlPlaneStackTests(unittest.TestCase):
         self.assertEqual(environment["FRONTDOOR_ACCOUNTS"], "listed")
         self.assertEqual(environment["FRONTDOOR_ACCOUNT_LIST_FILE"], "/run/secrets/frontdoor-accounts")
 
-    def test_the_front_door_is_off_unless_the_role_turns_it_on(self):
-        """The control_plane role writes FRONTDOOR_SCALE=1 only when both of the front door's inputs
-        are on the host. Without the line it runs no container, so it cannot fail the stack's start."""
+    def test_the_front_door_is_off_by_a_literal_scale(self):
+        """The front door runs no container, and no variable can change that: a ${FRONTDOOR_SCALE:-0}
+        here has stopped the stack's start on ops1 each time it was delivered."""
         services = yaml.safe_load(compose_text())["services"]
-        self.assertEqual(services["frontdoor"]["scale"], "${FRONTDOOR_SCALE:-0}")
+        self.assertEqual(services["frontdoor"]["scale"], 0)
 
     def test_the_front_door_container_probe_needs_no_route_the_pinned_image_might_lack(self):
         """Signed out, the form page answers 401, so the container probe accepts any answer under 500 and
