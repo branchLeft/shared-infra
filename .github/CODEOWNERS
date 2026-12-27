@@ -8,14 +8,14 @@
 #   K3 secrets or access: sealed values, owner-supplied variables, signer and trust roots, keys, and roles
 #      or files that grant or widen what a person, program or agent can reach (firewall, jump host,
 #      break-glass, database grants, token minting, signer requirements)
-#   K4 a secret-bearing GitHub workflow, composite action or script, one line per file. Secret-bearing
-#      means any of: it references a secret other than GITHUB_TOKEN or passes a secrets block; a job
-#      names an environment; a permissions block grants write (id-token included) or is write-all; it
-#      triggers on pull_request_target or workflow_run; it calls a workflow or action that is itself
-#      secret-bearing; or it runs the standards gates or another check that refuses a change to the
-#      owner's paths. A script is listed when such a file runs it. Every other workflow, action and
-#      script is ordinary CI and has no owner. test_codeowners.py holds a new secret-bearing file here
-#      (standards.yml and docs-lint.yml are owned by the shared lines at the end)
+#   K4 every file under /.github/actions/ and /.github/scripts/, by folder (they run inside jobs that
+#      hold secrets), and every workflow that is not ordinary, one line per file. A workflow is ordinary
+#      only if it parses as YAML; names no secret but GITHUB_TOKEN and no job has a secrets key; no job
+#      names an environment; it has a top-level permissions block and no block grants more than read; it
+#      does not trigger on pull_request_target or workflow_run; it calls only ordinary reusable
+#      workflows and none that is not ordinary calls it; and it runs no standards gate. The standards
+#      gate "workflow owner scope" judges this (standards.yml and docs-lint.yml are owned by the shared
+#      lines at the end)
 #   K5 standards enforcement: checks, guards, hooks, gates and their configuration whose job is to refuse
 #      a change (including a release check that fails a pipeline)
 #   K6 prose the public or a customer reads, or that the owner must approve as their words
@@ -26,14 +26,10 @@
 
 **/CLAUDE.md                                                 @branchLeft/branchleft-admin
 /.claude/                                                    @branchLeft/branchleft-admin
-/.github/scripts/copy-secrets-requirements.txt               @branchLeft/branchleft-admin
-/.github/scripts/copy_secrets_to_environments.py             @branchLeft/branchleft-admin
-/.github/scripts/release_failure_page.py                     @branchLeft/branchleft-admin
-/.github/scripts/secret_alert_pager.py                       @branchLeft/branchleft-admin
-/.github/scripts/test_copy_secrets_to_environments.py        @branchLeft/branchleft-admin
+/.github/actions/                                            @branchLeft/branchleft-admin
+/.github/scripts/                                            @branchLeft/branchleft-admin
 /.github/workflows/ansible-drift-check.yml                   @branchLeft/branchleft-admin
 /.github/workflows/ansible-step.yml                          @branchLeft/branchleft-admin
-/.github/workflows/ansible.yml                               @branchLeft/branchleft-admin
 /.github/workflows/broker-carry.yml                          @branchLeft/branchleft-admin
 /.github/workflows/ci.yml                                    @branchLeft/branchleft-admin
 /.github/workflows/copy-secrets-to-environments.yml          @branchLeft/branchleft-admin
@@ -63,8 +59,10 @@
 /ansible/roles/backup_restore/templates/restore-drill.env.j2 @branchLeft/branchleft-admin
 /ansible/roles/backup_restore/templates/state-copy.env.j2    @branchLeft/branchleft-admin
 /ansible/roles/backup_restore/vars/main.yml                  @branchLeft/branchleft-admin
+/ansible/roles/backup_worker/tasks/main.yml                  @branchLeft/branchleft-admin
 /ansible/roles/backup_worker/templates/backup-worker-recipients.j2 @branchLeft/branchleft-admin
 /ansible/roles/backup_worker/templates/backup-worker.env.j2  @branchLeft/branchleft-admin
+/ansible/roles/backup_worker/vars/main.yml                   @branchLeft/branchleft-admin
 /ansible/roles/breakglass_mint_host/                         @branchLeft/branchleft-admin
 /ansible/roles/ci_jump/                                      @branchLeft/branchleft-admin
 /ansible/roles/ci_step_login/tasks/                          @branchLeft/branchleft-admin

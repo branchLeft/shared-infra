@@ -37,38 +37,59 @@ STANDARDS_TEMPLATE = [
 
 # Paths that must be the owner's, by class. Each is a file in the repository unless
 # STANDS_FOR_MORE names it.
-# The secret-bearing workflows and scripts (kind K4, and K5 for the gate runners).
+# The folders whose every file is the owner's: they run inside jobs that hold secrets.
+OWNED_GITHUB_FOLDERS = (".github/actions/", ".github/scripts/")
+# The workflows that are not ordinary. See test_codeowners.comments.md, block 2.
+OWNED_WORKFLOWS = [
+    f".github/workflows/{name}.yml"
+    for name in (
+        "ansible-drift-check",
+        "ansible-step",
+        "broker-carry",
+        "ci",
+        "copy-secrets-to-environments",
+        "crowdsec-hub-pin-check",
+        "docs-lint",
+        "hetzner-host-release",
+        "host-look",
+        "ovh-copy2-probe",
+        "publish-edge-caddy",
+        "publish-hetzner-host",
+        "pulumi-drift-check",
+        "release",
+        "release-failure-page",
+        "secret-alert-pager",
+        "standards",
+        "tenants-preview",
+        "tenants-state-rewrap",
+    )
+]
 GITHUB_PATHS = [
     ".github/CODEOWNERS",
-    ".github/workflows/ansible.yml",
-    ".github/workflows/ansible-step.yml",
-    ".github/workflows/ci.yml",
-    ".github/workflows/release.yml",
-    ".github/workflows/standards.yml",
-    ".github/workflows/docs-lint.yml",
-    ".github/scripts/copy-secrets-requirements.txt",
-    ".github/scripts/copy_secrets_to_environments.py",
-    ".github/scripts/release_failure_page.py",
-    ".github/scripts/secret_alert_pager.py",
-]
-
-# Ordinary CI: no secret, environment, write grant, privileged trigger, secret-bearing callee or
-# refusing gate over the owner's paths. New files of this kind need no line anywhere.
-ORDINARY_GITHUB_PATHS = [
     ".github/actions/ansible-venv/action.yml",
     ".github/actions/ci-skip/action.yml",
     ".github/actions/a_new_action/action.yml",
-    ".github/scripts/test_release_failure_page.py",
+    ".github/scripts/a_new_script.py",
+    ".github/scripts/secret_alert_pager.py",
     ".github/scripts/test_secret_alert_pager.py",
-    ".github/workflows/a_new_workflow.yml",
-    ".github/workflows/ansible-environment-probe.yml",
-    ".github/workflows/ansible-offline.yml",
-    ".github/workflows/ci-config-validate.yml",
-    ".github/workflows/ci-metrics.yml",
-    ".github/workflows/copy-secrets-to-environments-ci.yml",
-    ".github/workflows/ghost-pin-lag.yml",
-    ".github/workflows/host-roundtrip.yml",
-    ".github/workflows/verify-package-attestations.yml",
+    *OWNED_WORKFLOWS,
+]
+
+# Ordinary workflows have no owner, and a new one needs no line anywhere.
+ORDINARY_GITHUB_PATHS = [
+    f".github/workflows/{name}.yml"
+    for name in (
+        "a_new_workflow",
+        "ansible",
+        "ansible-environment-probe",
+        "ansible-offline",
+        "ci-config-validate",
+        "ci-metrics",
+        "copy-secrets-to-environments-ci",
+        "ghost-pin-lag",
+        "host-roundtrip",
+        "verify-package-attestations",
+    )
 ]
 
 AGENT_PATHS = [
@@ -138,6 +159,8 @@ BACKUP_SECRET_PATHS = [
     "ansible/roles/backup_restore/templates/restore-drill.env.j2",
     "ansible/roles/backup_restore/templates/state-copy.env.j2",
     "ansible/roles/backup_restore/vars/main.yml",
+    "ansible/roles/backup_worker/tasks/main.yml",
+    "ansible/roles/backup_worker/vars/main.yml",
 ]
 
 # The DNS trust records: SPF, DKIM, DMARC, MX and address records (kind K3).
@@ -234,6 +257,7 @@ STANDS_FOR_MORE = {
     "tools/floors.tsv",
     ".github/workflows/a_new_workflow.yml",
     ".github/actions/a_new_action/action.yml",
+    ".github/scripts/a_new_script.py",
     "mail/a_new_program.py",
     "mail/a_new_runbook.md",
     # Named by the owner's lines; the file or directory is not in the repository yet.
@@ -311,6 +335,7 @@ RELEASED_DIRECTORIES = (
 # The directories CODEOWNERS owns whole.
 OWNED_DIRECTORIES = (
     ".claude/",
+    *OWNED_GITHUB_FOLDERS,
     "ansible/checks/",
     *LOCKOUT_DIRECTORIES,
     "ansible/trust/",
@@ -339,53 +364,6 @@ def blocks_of(text: str) -> list[list[str]]:
         elif not line.startswith("#"):
             blocks[-1].append(line)
     return [b for b in blocks if b]
-
-
-# What makes a workflow a gate that refuses a change to the owner's paths: it runs the check
-# programs (with test_codeowners.py among them) or calls the standards workflows.
-GATE_RUN = re.compile(r"run_check_tests\.py|branchLeft/standards/|/docs-lint\.yml@")
-
-
-def hold_reasons(text: str) -> list[str]:
-    """Why a workflow or action file stays owned, read from its own text.
-
-    See test_codeowners.comments.md, block 2.
-    """
-    out: list[str] = []
-    if (
-        re.search(r"(?<![\w-])secrets\.(?!GITHUB_TOKEN\b)[A-Za-z_]", text)
-        or re.search(r"(?<![\w-])secrets\[", text)
-        or re.search(r"\(\s*secrets\s*[),]", text)
-        or re.search(r"^\s+secrets:\s*inherit", text, re.M)
-        or re.search(r"^ {4}secrets:\s*(\{.*)?$", text, re.M)
-    ):
-        out.append("secrets")
-    if re.search(r"^\s+environment:", text, re.M):
-        out.append("environment")
-    if re.search(r"^\s+[a-z-]+:\s*write\s*(#.*)?$", text, re.M) or re.search(
-        r"permissions:\s*(write-all|\{[^}]*\bwrite\b)", text
-    ):
-        out.append("write permission")
-    if re.search(r"^\s+(-\s+)?(pull_request_target|workflow_run)\s*(:|$)", text, re.M) or re.search(
-        r"^on:.*\b(pull_request_target|workflow_run)\b", text, re.M
-    ):
-        out.append("privileged trigger")
-    # A job-level `uses:` calls a reusable workflow. Its secrets and environments are in the
-    # callee, which this file cannot show, so every call is held.
-    if re.search(r"^ {4}uses:", text, re.M):
-        out.append("reusable workflow call")
-    for name in re.findall(r"uses:\s*\./\.github/actions/([\w.-]+)", text):
-        action = ROOT / ".github" / "actions" / name / "action.yml"
-        if action.is_file() and hold_reasons(action.read_text(encoding="utf-8")):
-            out.append(f"calls {name}")
-    if GATE_RUN.search(text):
-        out.append("standards gate")
-    return out
-
-
-def workflow_and_action_files() -> list[Path]:
-    files = sorted((ROOT / ".github" / "workflows").glob("*.y*ml"))
-    return files + sorted((ROOT / ".github" / "actions").glob("*/action.y*ml"))
 
 
 class CodeownersTests(unittest.TestCase):
@@ -421,77 +399,31 @@ class CodeownersTests(unittest.TestCase):
             self.assertIn(kept, classes)
         self.assertGreaterEqual(sum(1 for sample in SAMPLES if not sample.owned), 20)
 
-    def test_secret_bearing_workflows_and_scripts_are_owned_and_ordinary_ci_is_not(self) -> None:
+    def test_the_listed_github_files_are_owned_and_ordinary_workflows_are_not(self) -> None:
         self.assert_owned(GITHUB_PATHS)
         self.assert_unowned(ORDINARY_GITHUB_PATHS)
 
-    def test_the_hold_rule_reads_what_it_names(self) -> None:
-        cases = {
-            "a secret": ("env:\n  T: ${{ secrets.TOKEN }}\n", "secrets"),
-            "inherited secrets": ("jobs:\n  a:\n    secrets: inherit\n", "secrets"),
-            "a secrets block": ("jobs:\n  a:\n    secrets:\n      t: x\n", "secrets"),
-            "every secret at once": ("env:\n  T: ${{ toJSON(secrets) }}\n", "secrets"),
-            "a listed trigger": ("on:\n  - pull_request_target\n", "privileged trigger"),
-            "an environment": ("jobs:\n  a:\n    environment: prod\n", "environment"),
-            "a write": ("permissions:\n  contents: write\n", "write permission"),
-            "an id token": ("permissions:\n  id-token: write\n", "write permission"),
-            "write-all": ("permissions: write-all\n", "write permission"),
-            "a target trigger": ("on:\n  pull_request_target:\n", "privileged trigger"),
-            "a run trigger": ("on:\n  workflow_run:\n", "privileged trigger"),
-            "a call": (
-                "jobs:\n  a:\n    uses: o/r/.github/workflows/x.yml@v1\n",
-                "reusable workflow call",
-            ),
-            "a gate": ("run: python ansible/checks/run_check_tests.py main\n", "standards gate"),
-        }
-        for name, (text, reason) in cases.items():
-            with self.subTest(case=name):
-                self.assertIn(reason, hold_reasons(text))
-        plain = (
-            "env:\n  T: ${{ secrets.GITHUB_TOKEN }}\npermissions: {}\njobs:\n  a:\n    runs-on: x\n"
-        )
-        self.assertEqual([], hold_reasons(plain))
+    def test_every_file_under_actions_and_scripts_is_owned(self) -> None:
+        files = [
+            f
+            for f in repository_files()
+            if f.startswith(OWNED_GITHUB_FOLDERS) and "__pycache__" not in f
+        ]
+        self.assertGreaterEqual(len(files), 8)
+        self.assert_owned(files)
 
-    def test_a_workflow_or_action_is_owned_exactly_when_it_matches_the_hold_rule(self) -> None:
-        # Read from each file's own text, so a new workflow that holds a secret, grants a write or
-        # runs a gate cannot be released by a name no line matches, and a line cannot take an
-        # ordinary workflow to the owner.
-        files = workflow_and_action_files()
-        self.assertGreaterEqual(len(files), 10)
-        for file in files:
-            path = file.relative_to(ROOT).as_posix()
-            reasons = hold_reasons(file.read_text(encoding="utf-8"))
-            with self.subTest(path=path, reasons=reasons):
-                self.assertEqual([OWNER] if reasons else [], owners_of(path, self.rules))
+    def test_the_workflow_lines_are_exactly_the_owned_workflows(self) -> None:
+        # A line for an ordinary workflow, a line for the whole folder and a dropped line are
+        # each seen. The two Standards callers come from the shared lines at the end.
+        lines = [p for p, _ in self.rules if p.startswith("/.github/workflows")]
+        self.assertEqual(sorted(f"/{path}" for path in OWNED_WORKFLOWS), sorted(lines))
 
-    def test_dropping_a_line_or_adding_a_secret_is_caught(self) -> None:
-        # The sabotage of the two halves of the rule: a bearing file that loses its line, and a
-        # released file that gains a secret, each give an owner answer the hold rule refuses.
-        path = ".github/workflows/release.yml"
-        without = [rule for rule in self.rules if rule[0] != f"/{path}"]
-        self.assertEqual(len(self.rules) - 1, len(without))
-        self.assertTrue(hold_reasons((ROOT / path).read_text(encoding="utf-8")))
-        self.assertEqual([], owners_of(path, without))
-        self.assertIn(path, [s.path for s in mismatches(without)])
-        released = ".github/workflows/ghost-pin-lag.yml"
-        text = (ROOT / released).read_text(encoding="utf-8")
-        self.assertEqual([], hold_reasons(text))
-        self.assertIn("secrets", hold_reasons(text + "\nenv:\n  T: ${{ secrets.A_TOKEN }}\n"))
-        self.assertEqual([], owners_of(released, self.rules))
-
-    def test_a_script_is_owned_exactly_when_a_secret_bearing_file_names_it(self) -> None:
-        # Tests are ordinary: no secret reaches the job that runs them.
-        named: set[str] = set()
-        for file in workflow_and_action_files():
-            text = file.read_text(encoding="utf-8")
-            if hold_reasons(text):
-                named |= set(re.findall(r"\.github/scripts/([\w-]+\.(?:py|txt|sh))", text))
-        named = {f".github/scripts/{n}" for n in named if not n.startswith("test_")}
-        self.assertGreaterEqual(len(named), 4)
-        scripts = [f for f in repository_files() if f.startswith(".github/scripts/")]
-        scripts = [f for f in scripts if "__pycache__" not in f and not f.endswith(".md")]
-        self.assert_owned(sorted(named))
-        self.assert_unowned([f for f in scripts if f not in named and f not in PINNING_TESTS])
+    def test_dropping_a_folder_line_is_caught(self) -> None:
+        for folder in OWNED_GITHUB_FOLDERS:
+            with self.subTest(folder=folder):
+                without = [rule for rule in self.rules if rule[0] != f"/{folder}"]
+                self.assertEqual(len(self.rules) - 1, len(without))
+                self.assertIn(folder, " ".join(s.path for s in mismatches(without)))
 
     def test_a_workflow_that_gates_a_deploy_is_owned(self) -> None:
         # Any workflow that waits on an environment is owned, and every required job name still
@@ -523,8 +455,8 @@ class CodeownersTests(unittest.TestCase):
         self.assertEqual(set(required_jobs) - emitted, set(), "a required job no workflow emits")
 
     def test_the_dependabot_settings_and_other_github_files_have_no_owner(self) -> None:
-        # There is no /.github/ blanket (an owner ruling removed it): only the secret-bearing
-        # files are listed. Dependabot settings, templates and the like are agent-reviewed.
+        # There is no /.github/ blanket (an owner ruling removed it). Dependabot settings,
+        # templates and the like are agent-reviewed.
         self.assert_unowned(
             [
                 ".github/dependabot.yml",

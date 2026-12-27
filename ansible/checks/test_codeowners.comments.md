@@ -8,9 +8,9 @@ The source keeps a pointer to each block here.
 Tests that the owner's paths are the owner's in CODEOWNERS, and nothing else is.
 
 This reads .github/CODEOWNERS the way GitHub does (the last matching line wins; the matcher is
-codeowners_match.py). The owner reviews the secret-bearing workflows, actions and scripts (one
-line each; there is no /.github/ blanket, so ordinary CI, the Dependabot settings and every other
-file under .github have no owner), the trust roots (the
+codeowners_match.py). The owner reviews every file under .github/actions/ and .github/scripts/,
+every workflow that is not ordinary (there is no /.github/ blanket, so ordinary workflows, the
+Dependabot settings and the other files under .github have no owner), the trust roots (the
 pull-signer allowlists and signer include, the image verifier and its trusted root), the values
 sealed to a host's key (encrypted, so no reviewer can read what one holds), mail (all of /mail/,
 with its mx1 playbook and variables), the DNS checkers, the scan and standards exemptions, every
@@ -21,13 +21,19 @@ merges on the reviewer App's approval and green CI. The standards template's lin
 final lines (SYNC-1).
 ```
 
-## Block 2 (source lines 217-222)
+## Block 2 (the workflow lists)
 
 ```text
-Why a workflow or action file stays owned, read from its own text.
+Every file under .github/actions/ and .github/scripts/ is owned, by folder: they run inside jobs
+that hold secrets, and telling which do from text proved unreliable.
 
-A file stays owned when it names a secret other than GITHUB_TOKEN or passes a secrets block,
-carries an environment, grants any write permission, triggers on pull_request_target or
-workflow_run, calls a reusable workflow (whose secrets this file cannot show) or a held local
-action, or runs a gate that refuses a change to the owner's paths.
+A workflow is owned unless it is ordinary: it parses as YAML; names no secret but the default
+token and no job has a `secrets` key; no job names an environment; it has a top-level
+permissions block and no block grants more than read; it does not trigger on
+pull_request_target or workflow_run; it calls only ordinary reusable workflows and no workflow
+that is not ordinary calls it; and it runs no standards gate.
+
+The standards gate "workflow owner scope" judges that and refuses a workflow that is not
+ordinary and has no owner. The lists here do not judge anything; they hold the lines as they
+are. A new ordinary workflow needs no entry.
 ```
