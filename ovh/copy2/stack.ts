@@ -179,7 +179,6 @@ function registerBucket(
         config.objectLock === undefined
           ? undefined
           : {
-              status: 'enabled',
               mode: config.objectLock.mode,
               retentionDays: config.objectLock.retentionDays,
             },
