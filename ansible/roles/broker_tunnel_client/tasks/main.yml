@@ -122,6 +122,12 @@
   diff: false
   when: broker_tunnel_client_dir_stat.stat.exists
 
+# The trial broker network and its rule: only when the container bind address is set (see the
+# assert above). Before the tunnel's unit is handled, so the tunnel never starts without the rule.
+- name: Make the trial broker network, rule and drop-in when the container bind address is set
+  ansible.builtin.import_tasks: _trial_broker.yml
+  when: broker_tunnel_client_bind_in | length > 0
+
 - name: Install the broker tunnel unit
   ansible.builtin.copy:
     src: branchleft-broker-tunnel.service

@@ -1,0 +1,26 @@
+# Loads the trial broker rule: one nftables table of the broker_tunnel_client role's own, from the file
+# the role last wrote. Installed by the role only when the container bind address is set. It has no
+# ExecStop, so stopping or restarting it flushes nothing; the file replaces only its own table.
+# nftables.service never runs on this host (its own drop-in, branchleft-never-runs.conf): its stop would flush every table.
+#
+# The tunnel unit requires this one (a drop-in), so without this rule the tunnel does not start and
+# nothing listens on the trial network's address.
+[Unit]
+Description=branchLeft trial broker rule (own nftables table only)
+Wants=network-pre.target
+Before=network-pre.target
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+StandardInput=null
+ProtectSystem=full
+ProtectHome=true
+ExecStart=/usr/sbin/nft -f /etc/branchleft/broker-tunnel/trial-broker.nft
+ExecReload=/usr/sbin/nft -f /etc/branchleft/broker-tunnel/trial-broker.nft
+
+[Install]
+WantedBy=sysinit.target

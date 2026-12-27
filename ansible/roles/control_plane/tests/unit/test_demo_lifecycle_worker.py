@@ -254,8 +254,11 @@ def worker_findings(unit: str, values: Mapping[str, object]) -> list[str]:
             findings.append("publishes every exposed port")
     if run.values("--publish"):
         findings.append(f"publishes {run.values('--publish')}")
-    if run.values("--network") != ["control-plane_default"]:
-        findings.append(f"network is {run.values('--network')}, not control-plane_default")
+    if run.values("--network") != ["control-plane_default", "branchleft-trial-broker"]:
+        findings.append(
+            f"network is {run.values('--network')}, not control-plane_default "
+            "and branchleft-trial-broker"
+        )
     if run.values("--env"):
         findings.append("sets an environment value on the command line")
     if run.values("--env-file") != [str(values["control_plane_lifecycle_env_file"])]:
