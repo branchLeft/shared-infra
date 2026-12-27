@@ -49,7 +49,7 @@ def rendered_render_flags(tmp: str) -> list[str]:
     )
     # The template renders a Python list literal of plain strings.
     flags = ast.literal_eval(text)
-    assert isinstance(flags, list)
+    assert isinstance(flags, list)  # noqa: S101 - the test's own check that the render is a list
     return [str(f) for f in flags]
 
 
@@ -71,7 +71,7 @@ class TrialFormFlagTests(unittest.TestCase):
                 path = Path(tmp) / f"demo-{slot}.edge.json"
                 path.write_text(json.dumps({"displayHostname": f"demo-{slot}.{BASE}", **EDGE}))
             flags = rendered_render_flags(tmp)
-            done = subprocess.run(
+            done = subprocess.run(  # noqa: S603 - argv is built here from constants and checked values
                 [sys.executable, "-E", "-s", "-B", str(RENDERER), "--base", BASE, *flags,
                  "--dns-directive", DNS],
                 capture_output=True,
@@ -87,7 +87,7 @@ class TrialFormFlagTests(unittest.TestCase):
                 path.write_text(json.dumps({"displayHostname": f"demo-{slot}.{BASE}", **EDGE}))
             flags = rendered_render_flags(tmp)
             without = flags[: flags.index("--trial-form")]
-            done = subprocess.run(
+            done = subprocess.run(  # noqa: S603 - argv is built here from constants and checked values
                 [sys.executable, "-E", "-s", "-B", str(RENDERER), "--base", BASE, *without,
                  "--dns-directive", DNS],
                 capture_output=True,
