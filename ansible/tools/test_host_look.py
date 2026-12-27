@@ -2337,6 +2337,75 @@ class WorkflowTests(unittest.TestCase):
             self.assertRegex(uses, r"@[0-9a-f]{40}\Z")
 
 
+class TrialBrokerListenTests(unittest.TestCase):
+    """The trial-broker-listen check: yes or no for the broker port on each expected address, and
+    never an address. A wildcard listener on the port accepts on every address, so it counts."""
+
+    def runner(self, lines: str, code: int = 0) -> look.Runner:
+        def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            self.assertEqual(tuple(argv), (look.SS, "-H", "-l", "-t", "-n"))
+            return code, lines
+
+        return run
+
+    def fields(self, lines: str, code: int = 0) -> dict[str, str]:
+        runner = self.runner(lines, code)
+        return dict(allowed_lines("trial-broker-listen", look.run_check("trial-broker-listen", runner)))
+
+    def test_the_one_command_is_the_listing_and_the_table_is_valid(self) -> None:
+        self.assertEqual(
+            look.CHECKS["trial-broker-listen"],
+            (look.Run((look.SS, "-H", "-l", "-t", "-n")),),
+        )
+        look.validate_table()
+
+    def test_both_expected_addresses_listening_on_the_port_are_yes(self) -> None:
+        lines = (
+            "LISTEN 0 128 172.31.250.1:18090 0.0.0.0:*\n"
+            "LISTEN 0 128 127.0.0.1:18090 0.0.0.0:*\n"
+        )
+        got = self.fields(lines)
+        self.assertEqual(got["broker_listen_gateway"], "yes")
+        self.assertEqual(got["broker_listen_loopback"], "yes")
+        self.assertNotIn("broker_listen_exit", got, "an exit is printed only when it is not 0")
+
+    def test_only_the_loopback_listener_is_up_and_the_gateway_says_no(self) -> None:
+        got = self.fields("LISTEN 0 128 127.0.0.1:18090 0.0.0.0:*\n")
+        self.assertEqual(got["broker_listen_gateway"], "no")
+        self.assertEqual(got["broker_listen_loopback"], "yes")
+
+    def test_another_port_or_another_address_is_not_the_listener(self) -> None:
+        lines = (
+            "LISTEN 0 128 172.31.250.1:18091 0.0.0.0:*\n"
+            "LISTEN 0 128 127.0.0.2:18090 0.0.0.0:*\n"
+            "LISTEN 0 128 172.31.250.10:18090 0.0.0.0:*\n"
+            "LISTEN 0 128 [::1]:18090 [::]:*\n"
+        )
+        got = self.fields(lines)
+        self.assertEqual(got["broker_listen_gateway"], "no")
+        self.assertEqual(got["broker_listen_loopback"], "no")
+
+    def test_a_wildcard_on_the_port_covers_both_addresses(self) -> None:
+        for wildcard in ("*:18090", "0.0.0.0:18090", "[::]:18090"):
+            with self.subTest(wildcard=wildcard):
+                got = self.fields(f"LISTEN 0 128 {wildcard} *:*\n")
+                self.assertEqual(got["broker_listen_gateway"], "yes")
+                self.assertEqual(got["broker_listen_loopback"], "yes")
+
+    def test_a_failed_read_prints_its_exit_and_no_yes_or_no(self) -> None:
+        got = self.fields("", code=1)
+        self.assertEqual(got, {"broker_listen_exit": "1"})
+
+    def test_nothing_printed_names_an_address_or_a_port(self) -> None:
+        lines = (
+            "LISTEN 0 128 172.31.250.1:18090 0.0.0.0:*\n"
+            "LISTEN 0 128 127.0.0.1:18090 0.0.0.0:*\n"
+        )
+        text = look.run_check("trial-broker-listen", self.runner(lines))
+        for needle in ("172.31", "127.0", "18090", "250.1"):
+            self.assertNotIn(needle, text)
+
+
 class SshEffectiveTests(unittest.TestCase):
     """The ssh-effective check prints the version and the exchange names of the closed list, and
     nothing else `sshd -T` says."""
@@ -2590,6 +2659,7 @@ SLOT_FIELDS = tuple(
 # Every field the named reads and new steps add, by the check that prints it. A test requires each
 # one in the output and a sabotage removes each in turn: the presence test then names it, red.
 NEW_FIELDS: dict[str, tuple[str, ...]] = {
+    "trial-broker-listen": ("broker_listen_gateway", "broker_listen_loopback"),
     "controller-pass": (
         "tenant_ids_controller_status",
         "database_status",
