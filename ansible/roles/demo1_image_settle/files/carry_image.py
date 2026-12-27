@@ -64,6 +64,20 @@ class Image:
     def host_reference(self) -> str:
         return f"{self.name}@{self.digest}"
 
+    @property
+    def local_name(self) -> str:
+        """The repository path without its registry: the name the slots and the edge look up."""
+        return self.repository.removeprefix("ghcr.io/")
+
+    @property
+    def local_tag(self) -> str:
+        """One tag per digest, as the slot wrapper names its images: a later load cannot take it."""
+        return f"{self.local_name}:sha256-{self.digest.removeprefix('sha256:')}"
+
+    @property
+    def local_reference(self) -> str:
+        return f"{self.local_name}@{self.digest}"
+
 
 class Reply(Protocol):
     @property
@@ -160,22 +174,27 @@ def settle(image: Image, runner: Runner) -> str:
     """
     if not image.digest:
         raise RefusedError("not_listed")
-    if _holds_pin(
-        runner(["docker", "image", "inspect", image.host_reference]).stdout, image.digest
+    references = (image.host_reference, image.local_reference)
+    if all(
+        _holds_pin(runner(["docker", "image", "inspect", ref]).stdout, image.digest)
+        for ref in references
     ):
         return "present"
     if not _holds_id(runner(["docker", "image", "inspect", image.digest]).stdout, image.digest):
         raise RefusedError("not_loaded")
-    if runner(["docker", "tag", image.digest, image.name]).returncode != 0:
-        raise RefusedError("tag_failed")
-    if not _holds_pin(
-        runner(["docker", "image", "inspect", image.host_reference]).stdout, image.digest
-    ):
-        raise RefusedError("loaded_digest_mismatch")
-    created = runner(["docker", "create", "--pull", "never", image.host_reference])
-    if created.returncode != 0:
-        raise RefusedError("create_probe_failed")
-    runner(["docker", "rm", created.stdout.strip()])
+    # Both names are given before either is checked: the listed name (the host's label) and
+    # the registry path without its host, under this digest's own tag, which is what the slot
+    # wrapper and the edge run.
+    for name in (image.name, image.local_tag):
+        if runner(["docker", "tag", image.digest, name]).returncode != 0:
+            raise RefusedError("tag_failed")
+    for ref in references:
+        if not _holds_pin(runner(["docker", "image", "inspect", ref]).stdout, image.digest):
+            raise RefusedError("loaded_digest_mismatch")
+        created = runner(["docker", "create", "--pull", "never", ref])
+        if created.returncode != 0:
+            raise RefusedError("create_probe_failed")
+        runner(["docker", "rm", created.stdout.strip()])
     return "named"
 
 

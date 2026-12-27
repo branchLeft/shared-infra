@@ -181,6 +181,9 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-break-glass-textfile.service",
     "branchleft-break-glass-textfile.timer",
     "branchleft-broker-tunnel.service",
+    # ops1: the drop rule in front of the broker tunnel's address on the trial worker's network
+    # (broker_tunnel_client). A oneshot that stays active.
+    "branchleft-trial-broker-rule.service",
     "branchleft-db-binlog-ship.service",
     "branchleft-db-binlog-ship.timer",
     "branchleft-db-dump.service",
@@ -1295,6 +1298,14 @@ REOPENED_ERRORS: Final[frozenset[str]] = frozenset(
 )
 JOURNALCTL: Final = "/usr/bin/journalctl"
 SS: Final = "/usr/bin/ss"
+# ops1: the broker tunnel's port, and the two addresses it must be listening on: the loopback one
+# (`branchleft-broker-tunnel.service`) and the trial network's gateway (its drop-in). Printed as yes
+# or no only, under the fixed names below.
+BROKER_LISTEN_PORT: Final = 18090
+BROKER_LISTEN_ADDRESSES: Final[tuple[tuple[str, str], ...]] = (
+    ("gateway", "172.31.250.1"),
+    ("loopback", "127.0.0.1"),
+)
 SSHD: Final = "/usr/sbin/sshd"
 # `sshd -T` prints the configuration the daemon resolves (every drop-in, first value wins) and
 # `sshd -V` prints its version. Each is the one exact argument list; neither reads or changes a
@@ -1929,6 +1940,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "file-stat": tuple(Stat(path) for path in STAT_PATHS),
     # The listening sockets, and the host's way out: its default routes and its resolver.
     "listeners": (Run((SS, "-H", "-l", "-t", "-n")), Fact("routes"), Fact("resolver")),
+    # ops1: whether a TCP listener covers the broker tunnel's port on each expected address
+    # (`fmt_trial_broker_listen`). The socket list is read whole; only yes or no is printed.
+    "trial-broker-listen": (Run((SS, "-H", "-l", "-t", "-n")),),
     # What sshd resolves for its key exchange and which OpenSSH it is. The output of `sshd -T` is
     # read here and only the exchange names (from the closed list `KEX_NAMES`) are printed.
     "ssh-effective": (Run(SSHD_EFFECTIVE_ARGV), Run(SSHD_VERSION_ARGV)),
@@ -3346,13 +3360,30 @@ DEPLOY_REFUSAL_WORDS: Final[tuple[tuple[str, re.Pattern[str]], ...]] = (
     ("record_failed", re.compile(r"record-failed:")),
 )
 DEPLOY_REFUSAL_CLASSES: Final[tuple[str, ...]] = tuple(word for word, _ in DEPLOY_REFUSAL_WORDS)
-# The stack a refusal names: a valid stack name (the wrapper's own rule), else `other`.
-DEPLOY_STACK: Final = re.compile(r"[a-z][a-z0-9-]{0,31}")
-_DEPLOY_STACK_FIELD: Final = re.compile(r"[a-z][a-z0-9-]{0,31}|other")
+# The stack a refusal names is printed only when it is a platform stack in this closed list; any
+# other name (on app hosts it is a tenant's slug, which must never reach the public log) is `other`.
+PLATFORM_STACKS: Final[frozenset[str]] = frozenset(
+    {
+        "control-plane",
+        "db",
+        "dbt1",
+        "edge",
+        "mail-spool",
+        "mail-spool-for-all-tenant-sites",
+        "monitoring",
+        "nextcloud1",
+        "publicpress-website",
+        "sweego-receiver",
+        "website",
+    }
+)
+_DEPLOY_STACK_FIELD: Final = re.compile(
+    "|".join(re.escape(name) for name in sorted(PLATFORM_STACKS)) + "|other"
+)
 # One journal message of the wrapper: the host, the tag, the stack as Python's repr writes it, then
 # `refused:`. A line that is not this shape is not a refusal and is not counted as one.
 _DEPLOY_REFUSED: Final = re.compile(
-    r"\S+ branchleft-deploy: (?P<stack>'[^']*'|\"[^\"]*\"): refused: (?P<error>.*)\Z"
+    r"\S+ branchleft-deploy(?:\[\d+\])?: (?P<stack>'[^']*'|\"[^\"]*\"): refused: (?P<error>.*)\Z"
 )
 
 
@@ -3597,6 +3628,13 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "listeners_exit": _INT,
         },
         _EGRESS_SCHEMA,
+    ),
+    "trial-broker-listen": _schema(
+        {
+            "broker_listen_gateway": _enum("yes", "no"),
+            "broker_listen_loopback": _enum("yes", "no"),
+            "broker_listen_exit": _INT,
+        },
     ),
     "ssh-effective": _schema(
         {
@@ -6448,6 +6486,29 @@ def fmt_listeners(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"tcp_listeners_{kind}", classes.count(kind))
 
 
+def _covers(local: str, address: str) -> bool:
+    """Whether a listening socket's local address (`host:port`, as `ss` prints it) is the expected
+    address on the broker port, or a wildcard on that port (which accepts on every address)."""
+    host, _, port = local.rpartition(":")
+    host = host.strip("[]").partition("%")[0]
+    wildcard = host in ("*", "0.0.0.0", "::")  # noqa: S104 (a word read from `ss`, nothing is bound)
+    return port == str(BROKER_LISTEN_PORT) and (host == address or wildcard)
+
+
+def fmt_trial_broker_listen(out: Out, results: Sequence[Raw]) -> None:
+    """Whether a listener covers the broker tunnel's port on each expected address: `yes` or `no`
+    under the names `broker_listen_gateway` and `broker_listen_loopback`. A failed read prints its
+    exit code and no yes or no, so it never reads as a `no`. Never an address."""
+    (sockets,) = results
+    _exit(out, "broker_listen_exit", sockets)
+    if sockets.code != 0:
+        return
+    locals_ = [line.split()[3] for line in sockets.lines if len(line.split()) >= 4]
+    for name, address in BROKER_LISTEN_ADDRESSES:
+        covered = any(_covers(local, address) for local in locals_)
+        out.put(f"broker_listen_{name}", "yes" if covered else "no")
+
+
 _OPENSSH_VERSION: Final = re.compile(r"OpenSSH_(\d{1,3})\.(\d{1,3})")
 
 
@@ -6495,7 +6556,7 @@ def fmt_journal_deploy(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"journal_deploy_refusal_{index}_at", moment.strftime("%Y-%m-%dT%H:%M:%SZ"))
         out.put(
             f"journal_deploy_refusal_{index}_stack",
-            name if DEPLOY_STACK.fullmatch(name) else OTHER,
+            name if name in PLATFORM_STACKS else OTHER,
         )
         out.put(f"journal_deploy_refusal_{index}_class", deploy_refusal_word(match["error"]))
 
@@ -8690,6 +8751,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "files-sha256": fmt_files_sha256,
     "etc-branchleft": fmt_etc_branchleft,
     "listeners": fmt_listeners,
+    "trial-broker-listen": fmt_trial_broker_listen,
     "ssh-effective": fmt_ssh_effective,
     "journal-docker": _journal_formatter("journal_docker"),
     "journal-ssh": _journal_formatter("journal_ssh", ssh=True),

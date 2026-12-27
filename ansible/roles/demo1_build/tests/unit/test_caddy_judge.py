@@ -52,6 +52,8 @@ RENDERER = FILES / "ghost-platform" / "demo-host" / "provision" / "render_demo_s
 JUDGE = FILES / "judge_caddy_config.py"
 VARS = ROLE / "vars" / "main.yml"
 DEFAULTS = ROLE / "defaults" / "main.yml"
+# The role's own default: the renderer refuses to render without it.
+TRIAL_FORM = yaml.safe_load(DEFAULTS.read_text())["demo1_build_trial_form_url"]
 
 sys.path.insert(0, str(FILES))
 import judge_caddy_config  # noqa: E402
@@ -438,6 +440,8 @@ def render_good() -> str:
                 "--base",
                 BASE,
                 *flags,
+                "--trial-form",
+                TRIAL_FORM,
                 "--dns-directive",
                 DNS,
             ],

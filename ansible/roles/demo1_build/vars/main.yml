@@ -59,6 +59,7 @@ demo1_build_release_paths_hidden:
   - demo-host/provision/demo_uid_claims.py
   - demo-host/provision/render_slot_sudoers.py
   - demo-host/provision/scan_edge_access_log.py
+  - demo-host/provision/branchleft_slot.py
 
 # The program whose diff is not shown and which the plan shows by its size and sha256 instead
 # (tasks/_release.yml). Every path here, and every path in the hidden list above, is left out of
@@ -68,6 +69,7 @@ demo1_build_release_paths_unshown:
   - demo-host/provision/demo_uid_claims.py
   - demo-host/provision/render_slot_sudoers.py
   - demo-host/provision/scan_edge_access_log.py
+  - demo-host/provision/branchleft_slot.py
   - demo-host/provision/render_demo_site.py
 
 # The staged programs. One release directory per pinned commit, root-owned and
@@ -122,12 +124,14 @@ demo1_build_superseded_candidate_pattern: '^site-[0-9]+\.caddy$'
 # from this file when it runs. The role passes the path and never the token.
 demo1_build_dns_directive: "{{ 'dns hetzner {file.' ~ demo1_build_dns_token_file ~ '}' }}"
 
-# The renderer's flags for the occupied slots: one --site SLOT=EDGE_JSON each.
+# The renderer's flags for the occupied slots: one --site SLOT=EDGE_JSON each, then the
+# trial form's address, which the renderer refuses to render without.
 demo1_build_site_render_flags: |-
   {%- set out = [] -%}
   {%- for slot in demo1_build_site_occupied -%}
   {%- set _ = out.extend(['--site', slot ~ '=' ~ (demo1_build_site_edge_input | replace('{slot}', slot))]) -%}
   {%- endfor -%}
+  {%- set _ = out.extend(['--trial-form', demo1_build_trial_form_url]) -%}
   {{ out }}
 
 # The stated skips of the production candidate. Each starts with the same words, so a

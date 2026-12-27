@@ -2337,6 +2337,73 @@ class WorkflowTests(unittest.TestCase):
             self.assertRegex(uses, r"@[0-9a-f]{40}\Z")
 
 
+GATEWAY = dict(look.BROKER_LISTEN_ADDRESSES)["gateway"]
+
+
+class TrialBrokerListenTests(unittest.TestCase):
+    """The trial-broker-listen check: yes or no for the broker port on each expected address, and
+    never an address. A wildcard listener on the port accepts on every address, so it counts."""
+
+    def runner(self, lines: str, code: int = 0) -> look.Runner:
+        def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            self.assertEqual(tuple(argv), (look.SS, "-H", "-l", "-t", "-n"))
+            return code, lines
+
+        return run
+
+    def fields(self, lines: str, code: int = 0) -> dict[str, str]:
+        runner = self.runner(lines, code)
+        checked = look.run_check("trial-broker-listen", runner)
+        return dict(allowed_lines("trial-broker-listen", checked))
+
+    def test_the_one_command_is_the_listing_and_the_table_is_valid(self) -> None:
+        self.assertEqual(
+            look.CHECKS["trial-broker-listen"],
+            (look.Run((look.SS, "-H", "-l", "-t", "-n")),),
+        )
+        look.validate_table()
+
+    def test_both_expected_addresses_listening_on_the_port_are_yes(self) -> None:
+        lines = f"LISTEN 0 128 {GATEWAY}:18090 0.0.0.0:*\nLISTEN 0 128 127.0.0.1:18090 0.0.0.0:*\n"
+        got = self.fields(lines)
+        self.assertEqual(got["broker_listen_gateway"], "yes")
+        self.assertEqual(got["broker_listen_loopback"], "yes")
+        self.assertNotIn("broker_listen_exit", got, "an exit is printed only when it is not 0")
+
+    def test_only_the_loopback_listener_is_up_and_the_gateway_says_no(self) -> None:
+        got = self.fields("LISTEN 0 128 127.0.0.1:18090 0.0.0.0:*\n")
+        self.assertEqual(got["broker_listen_gateway"], "no")
+        self.assertEqual(got["broker_listen_loopback"], "yes")
+
+    def test_another_port_or_another_address_is_not_the_listener(self) -> None:
+        lines = (
+            f"LISTEN 0 128 {GATEWAY}:18091 0.0.0.0:*\n"
+            "LISTEN 0 128 127.0.0.2:18090 0.0.0.0:*\n"
+            f"LISTEN 0 128 {GATEWAY}0:18090 0.0.0.0:*\n"
+            "LISTEN 0 128 [::1]:18090 [::]:*\n"
+        )
+        got = self.fields(lines)
+        self.assertEqual(got["broker_listen_gateway"], "no")
+        self.assertEqual(got["broker_listen_loopback"], "no")
+
+    def test_a_wildcard_on_the_port_covers_both_addresses(self) -> None:
+        for wildcard in ("*:18090", "0.0.0.0:18090", "[::]:18090"):
+            with self.subTest(wildcard=wildcard):
+                got = self.fields(f"LISTEN 0 128 {wildcard} *:*\n")
+                self.assertEqual(got["broker_listen_gateway"], "yes")
+                self.assertEqual(got["broker_listen_loopback"], "yes")
+
+    def test_a_failed_read_prints_its_exit_and_no_yes_or_no(self) -> None:
+        got = self.fields("", code=1)
+        self.assertEqual(got, {"broker_listen_exit": "1"})
+
+    def test_nothing_printed_names_an_address_or_a_port(self) -> None:
+        lines = f"LISTEN 0 128 {GATEWAY}:18090 0.0.0.0:*\nLISTEN 0 128 127.0.0.1:18090 0.0.0.0:*\n"
+        text = look.run_check("trial-broker-listen", self.runner(lines))
+        for needle in ("172.31", "127.0", "18090", GATEWAY):
+            self.assertNotIn(needle, text)
+
+
 class SshEffectiveTests(unittest.TestCase):
     """The ssh-effective check prints the version and the exchange names of the closed list, and
     nothing else `sshd -T` says."""
@@ -2590,6 +2657,7 @@ SLOT_FIELDS = tuple(
 # Every field the named reads and new steps add, by the check that prints it. A test requires each
 # one in the output and a sabotage removes each in turn: the presence test then names it, red.
 NEW_FIELDS: dict[str, tuple[str, ...]] = {
+    "trial-broker-listen": ("broker_listen_gateway", "broker_listen_loopback"),
     "controller-pass": (
         "tenant_ids_controller_status",
         "database_status",
@@ -9159,6 +9227,41 @@ class DeployRefusalTests(unittest.TestCase):
     def test_a_message_no_pattern_matches_is_other(self) -> None:
         got = self.fields(_journal_deploy_line("'ops1': refused: something new") + "\n")
         self.assertEqual(got["journal_deploy_refusal_1_class"], "other")
+
+    def test_a_refusal_with_the_journald_pid_after_the_tag_is_counted(self) -> None:
+        # journald writes the tag with the pid: `branchleft-deploy[1234]:`, not the bare tag.
+        line = (
+            "2026-12-17T12:05:00+0000 ops1 branchleft-deploy[1234]: "
+            "'control-plane': refused: no compose file at /opt/x"
+        )
+        got = self.fields(line + "\n")
+        self.assertEqual(got["journal_deploy_refusals"], "1")
+        self.assertEqual(got["journal_deploy_refusal_1_stack"], "control-plane")
+        self.assertEqual(got["journal_deploy_refusal_1_class"], "no_compose_file")
+
+    def test_an_app_host_tenant_slug_in_the_journald_pid_shape_is_other_and_never_printed(
+        self,
+    ) -> None:
+        # On app hosts the wrapper's stack is the tenant's slug, so a made-up one stands in here.
+        slug = "example-tenant-gazette"
+        hex_slug = "a" * 32
+        lines = (
+            _journal_deploy_line(f"'{slug}': refused: no compose file at /opt/x").replace(
+                "branchleft-deploy:", "branchleft-deploy[4242]:"
+            )
+            + "\n"
+            + _journal_deploy_line(f"'{hex_slug}': refused: no compose file at /opt/x").replace(
+                "branchleft-deploy:", "branchleft-deploy[4243]:"
+            )
+            + "\n"
+        )
+        got = self.fields(lines)
+        self.assertEqual(got["journal_deploy_refusals"], "2")
+        self.assertEqual(got["journal_deploy_refusal_1_stack"], "other")
+        self.assertEqual(got["journal_deploy_refusal_2_stack"], "other")
+        rendered = "\n".join(f"{k}: {v}" for k, v in got.items())
+        self.assertNotIn(slug, rendered)
+        self.assertNotIn(hex_slug, rendered)
 
     def test_only_refusals_are_counted_a_rollback_line_is_not_one(self) -> None:
         got = self.fields(

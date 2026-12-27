@@ -412,6 +412,7 @@ class ControlPlaneStackTests(unittest.TestCase):
         for name, variable in (
             ("portal", "PORTAL_TRUSTED_PROXIES"),
             ("console", "CONSOLE_TRUSTED_PROXIES"),
+            ("frontdoor", "FRONTDOOR_TRUSTED_PROXIES"),
         ):
             with self.subTest(service=name):
                 self.assertEqual(str(services[name]["environment"].get(variable)), edge.group(1))
@@ -489,19 +490,22 @@ class ControlPlaneStackTests(unittest.TestCase):
         for name in ("portal", "console", "provisioning"):
             with self.subTest(service=name):
                 self.assertNotIn("prospect-database-url", "\n".join(blocks[name]))
+                self.assertNotIn("frontdoor-accounts", "\n".join(blocks[name]))
         services = yaml.safe_load(compose_text())["services"]
-        self.assertEqual(services["frontdoor"]["secrets"], ["identity-outputs", "prospect-database-url"])
-        self.assertNotIn("volumes", services["frontdoor"])
         self.assertEqual(
-            services["frontdoor"]["environment"]["FRONTDOOR_DATABASE_URL_FILE"], "/run/secrets/prospect-database-url"
+            services["frontdoor"]["secrets"], ["identity-outputs", "prospect-database-url", "frontdoor-accounts"]
         )
+        self.assertNotIn("volumes", services["frontdoor"])
+        environment = services["frontdoor"]["environment"]
+        self.assertEqual(environment["FRONTDOOR_DATABASE_URL_FILE"], "/run/secrets/prospect-database-url")
+        self.assertEqual(environment["FRONTDOOR_ACCOUNTS"], "listed")
+        self.assertEqual(environment["FRONTDOOR_ACCOUNT_LIST_FILE"], "/run/secrets/frontdoor-accounts")
 
-    def test_the_front_door_is_not_rendered_until_switch_on(self):
-        """Removed until switch-on (owner ruling): zero replicas, not read from
-        FRONTDOOR_SCALE, so no interpolation file can start the front door on ops1."""
+    def test_the_front_door_is_off_by_a_literal_scale(self):
+        """The front door runs no container, and no variable can change that: a ${FRONTDOOR_SCALE:-0}
+        here has stopped the stack's start on ops1 each time it was delivered."""
         services = yaml.safe_load(compose_text())["services"]
         self.assertEqual(services["frontdoor"]["scale"], 0)
-        self.assertNotIn("FRONTDOOR_SCALE", compose_text())
 
     def test_the_front_door_container_probe_needs_no_route_the_pinned_image_might_lack(self):
         """Signed out, the form page answers 401, so the container probe accepts any answer under 500 and

@@ -12,7 +12,7 @@
   vars:
     verify_slots: ['0', '1', '2', '3', '4', '5', '6']
     verify_colours: [a, b]
-    verify_release: /opt/branchleft/demo-host/releases/efa10ce0a60ccb6f27c2ca77b2f63749e21bdff2
+    verify_release: /opt/branchleft/demo-host/releases/bf805632fdf09afd6b30dacecc59b3f619e1d254
     verify_wrapper: /usr/local/sbin/branchleft-slot
     verify_sidecar: /usr/local/lib/branchleft/demo_sidecar.py
     verify_router: /usr/local/lib/branchleft/health_router.py
@@ -322,7 +322,7 @@
         that:
           - "('ExecStartPost=/usr/bin/python3 ' ~ verify_sidecar ~ ' start ' ~ item.item.0 ~ ' ' ~ item.item.1) in (item.content | b64decode).splitlines()"
           - "('ExecStop=/usr/bin/python3 ' ~ verify_sidecar ~ ' stop ' ~ item.item.0 ~ ' ' ~ item.item.1) in (item.content | b64decode).splitlines()"
-          - "('WorkingDirectory=/opt/branchleft/demo-' ~ item.item.0) in (item.content | b64decode).splitlines()"
+          - "('WorkingDirectory=-/run/branchleft/slots/demo-' ~ item.item.0) in (item.content | b64decode).splitlines()"
         quiet: true
         fail_msg: A colour drop-in does not run its own sidecar from the installed path.
       loop: '{{ demo1_build_verify_dropins.results }}'
@@ -527,7 +527,11 @@
       ansible.builtin.assert:
         that:
           - lines | select('match', '^[^\s#}({]') | list == ['*.site-fixture.invalid {']
-          - text is not search('https://')
+          # The one https:// allowed is the start redirect to the trial form, and only that line.
+          # One per occupied slot: the scenario occupies two.
+          - lines | select('match', '^\s*redir ') | map('trim') | list
+            == ['redir https://start.publicpress.co.uk/ 302', 'redir https://start.publicpress.co.uk/ 302']
+          - text | regex_replace('redir https://start[.]publicpress[.]co[.]uk/ 302', '') is not search('https://')
           - lines | select('search', 'site-fixture[.]invalid') | map('trim') | list
             == ['*.site-fixture.invalid {', '@slot0 host demo-0.site-fixture.invalid', '@slot1 host demo-1.site-fixture.invalid']
           - text | regex_findall('demo-0[.]site-fixture[.]invalid') | length == 1

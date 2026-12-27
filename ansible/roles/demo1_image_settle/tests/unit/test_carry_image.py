@@ -19,6 +19,7 @@ import carry_image as tool
 LIST = tool.LIST_PATH
 DIGEST = "sha256:" + "a" * 64
 OTHER = "sha256:" + "b" * 64
+NAMES = ("demo-edge", "branchleft/demo-edge")
 
 
 @dataclass(frozen=True)
@@ -31,32 +32,33 @@ class Reply:
 class Docker:
     """A fake docker: what an image id lists, and what the name lists once tagged."""
 
+    digest: str = DIGEST  # the digest this load is of
     loaded_id: str | None = DIGEST  # the id of the unnamed image the load left, if any
-    tagged_digest: str = DIGEST  # the digest the name lists after `docker tag`
+    tagged_digest: str = DIGEST  # the digest the names list after `docker tag`
     tag_rc: int = 0
     create_rc: int = 0
-    named: bool = False
+    tagged: set[str] = field(default_factory=set)  # repositories that already hold a tag
     calls: list[tuple[str, ...]] = field(default_factory=list)
 
     def __call__(self, argv: Sequence[str]) -> Reply:
         self.calls.append(tuple(argv))
         if tuple(argv[:3]) == ("docker", "image", "inspect"):
             ref = argv[3]
-            if ref == f"demo-edge@{DIGEST}":
-                if not self.named:
-                    return Reply(returncode=1)
-                listing = [
-                    {"Id": "sha256:" + "c" * 64, "RepoDigests": [f"demo-edge@{self.tagged_digest}"]}
-                ]
-                return Reply(stdout=json.dumps(listing))
-            if ref == DIGEST:
+            for name in NAMES:
+                if ref == f"{name}@{self.digest}":
+                    if name not in self.tagged:
+                        return Reply(returncode=1)
+                    repo_digest = f"{name}@{self.tagged_digest}"
+                    listing = [{"Id": "sha256:" + "c" * 64, "RepoDigests": [repo_digest]}]
+                    return Reply(stdout=json.dumps(listing))
+            if ref == self.digest:
                 if self.loaded_id is None:
                     return Reply(stdout="[]")
                 return Reply(stdout=json.dumps([{"Id": self.loaded_id, "RepoDigests": []}]))
             return Reply(returncode=1)
         if tuple(argv[:2]) == ("docker", "tag"):
             if self.tag_rc == 0:
-                self.named = True
+                self.tagged.add(argv[3].split(":")[0])
             return Reply(returncode=self.tag_rc)
         if tuple(argv[:2]) == ("docker", "create"):
             return Reply(returncode=self.create_rc, stdout="probe-id")
@@ -82,12 +84,36 @@ class Settle(unittest.TestCase):
         docker = Docker()
         self.assertEqual(tool.settle(image(), docker), "named")
         self.assertTrue(docker.ran("docker tag " + DIGEST + " demo-edge"))
+        self.assertTrue(docker.ran("docker tag " + DIGEST + " " + image().local_tag))
+        self.assertFalse(docker.ran("docker tag " + DIGEST + " branchleft/demo-edge "))
         self.assertTrue(docker.ran("docker create --pull never demo-edge@" + DIGEST))
+        self.assertTrue(docker.ran("docker create --pull never branchleft/demo-edge@" + DIGEST))
+
+    def test_the_slot_name_is_the_registry_path_without_its_host(self) -> None:
+        self.assertEqual(image().local_name, "branchleft/demo-edge")
+        self.assertEqual(image().local_reference, "branchleft/demo-edge@" + DIGEST)
 
     def test_an_image_already_named_with_the_pin_is_left_alone(self) -> None:
-        docker = Docker(named=True)
+        docker = Docker(tagged=set(NAMES))
         self.assertEqual(tool.settle(image(), docker), "present")
         self.assertFalse(docker.ran("docker tag"))
+
+    def test_an_image_with_only_the_listed_name_gets_the_slot_name(self) -> None:
+        docker = Docker(tagged={"demo-edge"})
+        self.assertEqual(tool.settle(image(), docker), "named")
+        self.assertTrue(docker.ran("docker tag " + DIGEST + " " + image().local_tag))
+
+    def test_settling_a_second_digest_gives_it_its_own_slot_tag(self) -> None:
+        first = Docker()
+        tool.settle(image(), first)
+        second = Docker(digest=OTHER, loaded_id=OTHER, tagged_digest=OTHER)
+        tool.settle(image(digest=OTHER), second)
+        first_tag = image().local_tag
+        second_tag = image(digest=OTHER).local_tag
+        self.assertNotEqual(first_tag, second_tag)
+        self.assertTrue(first.ran("docker tag " + DIGEST + " " + first_tag))
+        self.assertTrue(second.ran("docker tag " + OTHER + " " + second_tag))
+        self.assertFalse(second.ran("docker tag " + OTHER + " " + first_tag))
 
     def test_no_loaded_image_with_that_id_is_refused_before_any_tag(self) -> None:
         docker = Docker(loaded_id=None)

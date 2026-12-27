@@ -84,6 +84,12 @@ STALE_MOUNT_SIZE_SKIP = (
 
 START_TIMEOUT_SECONDS = 90
 COMMAND_TIMEOUT_SECONDS = 60
+# `docker run` exits 125 when the daemon refuses it: an image pull that failed (a registry 5xx or
+# rate limit), or a name or port already taken. Those are retried, bounded, and Docker's stderr
+# is printed on each failure. Any other exit code fails at once.
+DOCKER_RUN_ATTEMPTS = 3
+DOCKER_RUN_DAEMON_FAILURE = 125
+DOCKER_RUN_RETRY_PAUSE_SECONDS = 10
 
 # Every container a run makes carries this label with the run's id, and the run removes
 # what carries it, so a start that never returns still leaves nothing behind.
@@ -379,30 +385,56 @@ class Server:
         raise AssertionError(f"{self.name} did not accept connections in {deadline}s:\n{self.logs()}")
 
     def _run_detached(self) -> None:
-        subprocess.run(
-            [
-                "docker",
-                "run",
-                "--detach",
-                "--name",
-                self.name,
-                "--label",
-                f"{TEST_RUN_LABEL}={self.run_id}",
-                "--env",
-                "POSTGRES_PASSWORD",
-                "--volume",
-                self.mount,
-                image_reference(),
-                "postgres",
-                "-c",
-                f"hba_file={self.container_file}",
-            ],
-            env={**os.environ, "POSTGRES_PASSWORD": self._admin_password},
-            capture_output=True,
-            text=True,
-            timeout=COMMAND_TIMEOUT_SECONDS * 4,
-            check=True,
-        )
+        """Start the container. The Docker daemon's refusal (exit 125: an image pull that failed, a registry
+        answering 5xx, a name or port already taken) is retried a bounded number of times, after removing any
+        half-made container of this run under this name. Docker's own stderr is printed on the final failure."""
+        for attempt in range(1, DOCKER_RUN_ATTEMPTS + 1):
+            result = subprocess.run(
+                [
+                    "docker",
+                    "run",
+                    "--detach",
+                    "--name",
+                    self.name,
+                    "--label",
+                    f"{TEST_RUN_LABEL}={self.run_id}",
+                    "--env",
+                    "POSTGRES_PASSWORD",
+                    "--volume",
+                    self.mount,
+                    image_reference(),
+                    "postgres",
+                    "-c",
+                    f"hba_file={self.container_file}",
+                ],
+                env={**os.environ, "POSTGRES_PASSWORD": self._admin_password},
+                capture_output=True,
+                text=True,
+                timeout=COMMAND_TIMEOUT_SECONDS * 4,
+                check=False,
+            )
+            if result.returncode == 0:
+                return
+            stderr = result.stderr
+            if self._admin_password:
+                stderr = stderr.replace(self._admin_password, "<redacted>")
+            print(
+                f"docker run for {self.name} exited {result.returncode} (attempt {attempt} of "
+                f"{DOCKER_RUN_ATTEMPTS}):\n{stderr}",
+                file=sys.stderr,
+            )
+            if result.returncode != DOCKER_RUN_DAEMON_FAILURE or attempt == DOCKER_RUN_ATTEMPTS:
+                raise subprocess.CalledProcessError(
+                    result.returncode, result.args, output=result.stdout, stderr=stderr
+                )
+            subprocess.run(
+                ["docker", "rm", "--force", self.name],
+                capture_output=True,
+                text=True,
+                timeout=COMMAND_TIMEOUT_SECONDS,
+                check=False,
+            )
+            time.sleep(DOCKER_RUN_RETRY_PAUSE_SECONDS)
 
     def logs(self) -> str:
         """The last lines the server printed; it prints no password."""

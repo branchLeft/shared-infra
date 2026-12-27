@@ -389,13 +389,14 @@ variables, so the two cannot disagree, and this role adds no second home for the
   counts are kept and printed, never a tenant's name) and refuses when any tenant of the installed file is
   absent from the new one, an empty list included. With no installed file, nothing is lost and the new
   file is written. The way out is to declare the tenants.
-- **A changed file reaches the portal and the console.** `copy` replaces the file by rename, and a
+- **A changed file reaches the applications.** `copy` replaces the file by rename, and a
   container that was started on the old file keeps it (Compose mounts the one file as a secret), so the role
-  restarts the portal and the console (`docker restart control-plane-portal-1 control-plane-console-1`)
-  when either started before the file's last change, read from the containers' start times
+  restarts the portal and the console (`docker restart control-plane-portal-1 control-plane-console-1`),
+  and `control-plane-frontdoor-1` with them when the front door is not held. It does so
+  when any of them started before the file's last change, read from the containers' start times
   (`docker inspect`) and the file's modification time. A repeat apply on the same identifiers restarts
-  nothing, because both containers then started after the file. If the restart fails, the failure is
-  recorded like any other and the run ends red, and the next apply restarts both again, since they still
+  nothing, because every one of them then started after the file. If the restart fails, the failure is
+  recorded like any other and the run ends red, and the next apply restarts them again, since they still
   started before the file. The one after that restarts nothing.
 - **No journey test user.** The reconciler creates no sign-in user and takes no password file; the
   journey test user was removed from production identity. A user left on the live instance by an earlier
@@ -500,6 +501,15 @@ secret files and nothing else: the identity outputs file and the prospect login'
   delivery, which also sets the file to `root:1000 0640` so the container's user reads it through the group
   (that role's README, "The front door's credential"). `pg_hba.conf` admits the login to the `portal` database
   only. This role makes neither.
+- **Held by its switch.** `control_plane_frontdoor_switch_on` is `false` by default. While it is off the front
+  door is held whatever its inputs say: the role writes `FRONTDOOR_SCALE=0`, runs no container, and prints
+  `control_plane[frontdoor-held]` saying the switch is off. It stays held after the failed start, and comes back by
+  a reviewed change once the cause is fixed; the input checks below then apply.
+- **Pinned off in the stack file too.** `compose.yml` gives `frontdoor` a literal `scale: 0`, so
+  `FRONTDOOR_SCALE` is read by nothing and turning the switch on alone starts no front door. A
+  `${FRONTDOOR_SCALE:-0}` on that line has stopped the stack's start on ops1, with the variable at `0` too. The
+  change that turns the switch on must first show a scale line that ops1's Compose accepts. The rest of this
+  section describes the role's rule for when it does.
 - **Held alone while an input is missing.** The front door cannot start without its credential and the identity
   outputs file, and a service that cannot start fails the whole stack's start. So while the credential file is
   absent, or the outputs file is absent or names no prospect application and organisation (the owner's identity
@@ -508,6 +518,11 @@ secret files and nothing else: the identity outputs file and the prospect login'
   `control_plane[frontdoor-held]`, that names what is missing. When both are there the role writes
   `FRONTDOOR_SCALE=1` and the front door starts. No value is printed; only file attributes and the shape of the
   outputs text are read.
+- **Its inputs are delivered before it is.** The role reads the two inputs before the identity reconciler runs, so
+  an apply that first writes the prospect application into the outputs file starts the front door on the next
+  apply, not on its own. The release applies a host twice and refuses a second apply that changes anything, so the
+  outputs file must name the prospect application before a change that lets the front door start is delivered. The
+  `etc-branchleft` host look says whether it does.
 - **Still refused.** The credential file's group and mode are the one thing the role refuses outright: an apply
   stops before it writes anything, with `control_plane[frontdoor-credential-unsafe]`, when the file exists but is
   not group 1000 mode 0640. A plan only warns, because the database role earlier in the same apply sets the group
@@ -577,8 +592,8 @@ its host side in place; it does not build or pull its image.
   mounts the database address copy, the signing key, the estate file, the mail login copy and the
   trial mail list (read only), and the sink and its own state directory (writable). It is started with `--pull never`
   and `--no-healthcheck` (the image's baked health check probes a port this process does not serve).
-- **The trial mail switch** (`control_plane_lifecycle_arrival_accounts` in `vars/main.yml`, off by
-  default). `''` means nobody; `listed` means the one address the owner seals, and only that. `everyone`
+- **The trial mail switch** (`control_plane_lifecycle_arrival_accounts` in `vars/main.yml`, set to
+  `listed` for release 7b). `''` means nobody; `listed` means the one address the owner seals, and only that. `everyone`
   is refused by name, before anything is written: opening trials to the public is the owner's decision.
   With `listed`, the environment file names the program's three settings, and the list file
   (`/etc/branchleft/demo-lifecycle/arrival-accounts`, `demo-lifecycle:root 0400`, always present) holds the
@@ -635,8 +650,10 @@ which is the safe state:
    A sealed value that is not one plain address does not stop the play: it is not used, a debug line
    says so, and the value is never printed. Where the sealed address is missing or bad and no input
    is given, the worker stays off.
-2. **The image digest** (`demo_lifecycle_image_digest`). It has no source yet.
-3. **A `kind: demo` entry in `mail_collector_hosts`**, the demo host the mail collector drains.
+2. **The image digest** (`demo_lifecycle_image_digest`). ops1's is in `ansible/owner_vars/ops1.yml`:
+   the site image the demo host already holds, which it does not pull.
+3. **A `kind: demo` entry in `mail_collector_hosts`**, the demo host the mail collector drains. ops1's
+   is in the same file. Naming the host does not start the collector, which also needs a sending server.
 4. **The broker signing key**, at `/etc/branchleft/demo-lifecycle/broker-signing-key`, owned by uid
    10102 at mode `0400`. This role makes it on the host while
    `control_plane_lifecycle_own_key_enabled` is on, which is the default. The demo host accepts
@@ -743,7 +760,10 @@ An empty string counts as not given.
   `http` address whose host is a private IPv4 address (10/8, 172.16/12 or 192.168/16), with an
   optional port and an optional path of plain characters, and no login, query or fragment. It is
   never `127.0.0.1` and never a name: the worker runs in a container, where a loopback address is the
-  container itself (see "Blocked on"). `demo_lifecycle_owner_email` is one address with a plain
+  container itself (see "Blocked on"). On ops1 it is the trial broker network's gateway,
+  `172.31.250.1`, which only the worker's network reaches (`broker_tunnel_client` README, "The trial
+  broker network"). The worker's unit joins that network as well as `control-plane_default`, and its
+  start fails by name if the network is missing. `demo_lifecycle_owner_email` is one address with a plain
   local part and a dotted host; it is the owner's own address, so it is a **host input** of ops1
   (`host_inputs`, optional, typed once with the seed tool) and never a value in this repository.
   `demo_lifecycle_image_digest` is `sha256:` and 64 lower-case hex digits. The two strings go into an
