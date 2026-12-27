@@ -47,6 +47,20 @@ def _items(value: object) -> list[str]:
     return [str(item) for item in cast(list[object], value)]
 
 
+def _write_content() -> object:
+    """Return the write task's content argument, as written."""
+    flat = _flat(_tasks(_text(MAIN_TASKS)))
+    return _args(_named(flat)[WRITE_TASK], "copy")["content"]
+
+
+def _content(accounts: str, sealed: str) -> object:
+    """Return what the write task would write: its content template over the list text."""
+    return ansible_value(
+        str(_write_content()),
+        {"control_plane_frontdoor_accounts_text": _render_text(accounts, sealed)},
+    )
+
+
 def _render_text(accounts: str, sealed: str) -> object:
     return ansible_value(
         str(_written("control_plane_frontdoor_accounts_text")),
@@ -60,17 +74,17 @@ def _render_text(accounts: str, sealed: str) -> object:
 
 class ListTextTests(unittest.TestCase):
     def test_listed_with_a_good_sealed_address_is_that_address_and_a_line_feed(self) -> None:
-        self.assertEqual(_render_text("listed", SEALED), f"{SEALED}\n")
+        self.assertEqual(_content("listed", SEALED), f"{SEALED}\n")
 
     def test_off_the_text_is_an_empty_string(self) -> None:
-        value = _render_text("", SEALED)
+        value = _content("", SEALED)
         self.assertIsInstance(value, str)
         self.assertEqual(value, "")
 
     def test_listed_with_no_or_a_malformed_sealed_address_is_empty(self) -> None:
         for sealed in ("", "a b@example.invalid", "not-an-address"):
             with self.subTest(sealed=sealed):
-                self.assertEqual(_render_text("listed", sealed), "")
+                self.assertEqual(_content("listed", sealed), "")
 
     def test_sabotage_a_malformed_address_is_listed_once_the_check_is_undone(self) -> None:
         """The address check is the rule under test: without it a bad value would be listed."""
@@ -104,7 +118,7 @@ class WriteTaskTests(unittest.TestCase):
         self.assertIs(task["diff"], False)
 
     def test_the_owner_and_mode_are_the_front_doors_group_read_mode(self) -> None:
-        args = _args(self.by_name[WRITE_TASK], "ansible.builtin.copy")
+        args = _args(self.by_name[WRITE_TASK], "copy")
         self.assertEqual(args["owner"], "root")
         self.assertEqual(
             str(args["group"]), "{{ control_plane_frontdoor_credential_gid | string }}"
@@ -127,7 +141,7 @@ class WriteTaskTests(unittest.TestCase):
         self.assertIn(expected_changed, conditions)
         self.assertIn(expected_held, conditions)
         self.assertIn("not ansible_check_mode", conditions)
-        argv = _items(_args(restart, "ansible.builtin.command")["argv"])
+        argv = _items(_args(restart, "command")["argv"])
         self.assertEqual(argv[:2], ["docker", "restart"])
         self.assertEqual(argv[2], "{{ control_plane_frontdoor_container }}")
 
