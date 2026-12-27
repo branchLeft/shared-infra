@@ -225,18 +225,20 @@ def _stopped_label(key: str | None) -> tuple[str, str]:
     return tenant, step
 
 
-def render_textfile(stopped: tuple[str, str] | None) -> str:
-    """Return the textfile for a pass: one sample for its stopped run, or nothing when none stopped.
+def render_textfile(stopped: Sequence[tuple[str, str]]) -> str:
+    """Return the textfile for a pass: one sample per stopped run, or none when none stopped.
 
-    The sample names the controller's unit, so the rule joins it to that unit's failed state. Only
-    the first stopped run is written: the rule joins one sample per instance.
+    Each stopped run is its own sample, so a shared cause that stops two customers names both: the
+    rule joins every sample to the controller unit's failed state. A distinct (tenant, step) is
+    written once. A stop with no printable key is written only when no stop carries a tenant, so
+    it never hides or duplicates a named one.
     """
-    if stopped is None:
-        return ""
-    tenant, step = stopped
-    return (
+    named = list(dict.fromkeys(label for label in stopped if label[0]))
+    samples = named or ([("", "")] if stopped else [])
+    return "".join(
         'provisioning_controller_run_stopped{name="provisioning-controller.service",'
         f'tenant="{tenant}",step="{step}"}} 1\n'
+        for tenant, step in samples
     )
 
 
@@ -319,12 +321,12 @@ def run_pass(
     finished = hosts_finished() if hosts_finished is not None else set()
     env = {"PATH": FIXED_PATH}
     status = EXIT_OK
-    stopped: tuple[str, str] | None = None
+    stopped: list[tuple[str, str]] = []
     for approval_id in todo:
         if approval_id in finished:
             print(f"pass: approval {approval_id} not run (its hosts report it finished)")
             status = max(status, EXIT_STOPPED)
-            stopped = stopped or ("", "")
+            stopped.append(("", ""))
             continue
         before = sum(1 for r in records if r.get("approvalId") == approval_id)
         argv = [settings.program, "--config", settings.config, "--approval-id", approval_id]
@@ -337,7 +339,7 @@ def run_pass(
         except subprocess.TimeoutExpired as error:
             print(f"pass: approval {approval_id} stopped ({type(error).__name__})")
             status = max(status, EXIT_STOPPED)
-            stopped = stopped or ("", "")
+            stopped.append(("", ""))
             continue
         if code == 0:
             print(f"pass: approval {approval_id} executor exit 0")
@@ -355,7 +357,7 @@ def run_pass(
         print(f"pass: approval {approval_id} executor exit {code}{suffix}")
         if not waiting:
             status = max(status, EXIT_STOPPED)
-            stopped = stopped or _stopped_label(key)
+            stopped.append(_stopped_label(key))
     if settings.textfile is not None:
         try:
             write_textfile(settings.textfile, render_textfile(stopped))

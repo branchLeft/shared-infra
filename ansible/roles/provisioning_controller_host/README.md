@@ -236,7 +236,7 @@ waited no more than 36 hours is waiting, and the pass ends 0; any other outcome,
 that has waited longer, a `step-failed`, `run-halted` or `digest-mismatch` record, no new record, or
 a state file refused after the run, is stopped, and the pass ends 1. The journal line for a waiting
 or stopped run gives the word and the step key (`TENANT/STEP`, printed only when it has that shape),
-and never the record's reason. The pass also rewrites `provisioning_controller_run_stopped.prom` in the node_exporter textfile directory on every run: one sample for the first stopped run, carrying its tenant and step (`TENANT/STEP`), or an empty file when none stopped. `ProvisioningRunStopped` joins that sample to the controller's failed unit, so the alert names the customer and the step. A service run is the account's, never root's, with
+and never the record's reason. The pass also rewrites `provisioning_controller_run_stopped.prom` in the node_exporter textfile directory on every run: one sample per stopped run, each carrying its tenant and step (`TENANT/STEP`), so a shared cause that stops two customers names both; a distinct tenant and step is written once, and a stop with no step key is written only when no stop names a tenant. An empty file when none stopped. `ProvisioningRunStopped` joins every sample to the controller's failed unit, so each alert names its customer and step. A service run is the account's, never root's, with
 `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome` and `PrivateTmp`; the one writable path is
 the state directory, and `PATH` is fixed.
 

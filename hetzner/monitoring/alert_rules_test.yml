@@ -3911,6 +3911,29 @@ tests:
           - labels: 'ALERTS{alertname="ProvisioningRunStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot", tenant="acme-press", step="create-database"}'
             value: 1
 
+  # Two customers stopped on one controller unit (a shared cause, such as the database being down):
+  # the pass writes one sample per stopped run, and the rule names both, one alert each.
+  - interval: 1m
+    input_series:
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot"}'
+        values: '1x40'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="activating", type="oneshot"}'
+        values: '0x40'
+      - series: 'node_systemd_unit_state{job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="inactive", type="oneshot"}'
+        values: '0x40'
+      - series: 'provisioning_controller_run_stopped{job="node", instance="10.20.1.50:9100", name="provisioning-controller.service", tenant="acme-press", step="create-database"}'
+        values: '1x40'
+      - series: 'provisioning_controller_run_stopped{job="node", instance="10.20.1.50:9100", name="provisioning-controller.service", tenant="bravo-press", step="create-database"}'
+        values: '1x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ProvisioningRunStopped", alertstate="firing"}
+        eval_time: 30m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ProvisioningRunStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot", tenant="acme-press", step="create-database"}'
+            value: 1
+          - labels: 'ALERTS{alertname="ProvisioningRunStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", expected_up="true", name="provisioning-controller.service", state="failed", type="oneshot", tenant="bravo-press", step="create-database"}'
+            value: 1
+
   # RingControllerHoldOpen: any open hold on ops1 fires the warning, with no for: a hold is recorded
   # once and stays until it is resolved. A gauge at zero, the cleared state, never fires.
   - interval: 1m

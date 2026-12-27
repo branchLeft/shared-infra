@@ -417,6 +417,44 @@ class TextfileTests(Case):
         self.run_pass()
         self.assertEqual(stat.S_IMODE(self.textfile.stat().st_mode), 0o644)
 
+    def test_a_stop_with_no_key_does_not_hide_a_later_named_customer(self) -> None:
+        """Medium 1: a run halted with no step key first must not blank the later named stop."""
+        self.history("", mode=0o600)
+        self.ledger("appr-1", "appr-2")
+        self.codes["appr-1"] = 1
+        self.appends["appr-1"] = line("appr-1", "run-halted", at=at(1))
+        self.codes["appr-2"] = 1
+        self.appends["appr-2"] = line(
+            "appr-2", "step-failed", key="bravo/create-database", at=at(1)
+        )
+        self.assertEqual(self.run_pass(), program.EXIT_STOPPED)
+        self.assertEqual(
+            self.textfile.read_text(encoding="utf-8"),
+            'provisioning_controller_run_stopped{name="provisioning-controller.service",'
+            'tenant="bravo",step="create-database"} 1\n',
+        )
+
+    def test_two_stopped_customers_are_each_written(self) -> None:
+        """Medium 2: one sample per stopped run, so a shared cause names both customers."""
+        self.history("", mode=0o600)
+        self.ledger("appr-1", "appr-2")
+        self.codes["appr-1"] = 1
+        self.appends["appr-1"] = line(
+            "appr-1", "step-failed", key="alpha/create-database", at=at(1)
+        )
+        self.codes["appr-2"] = 1
+        self.appends["appr-2"] = line(
+            "appr-2", "step-failed", key="bravo/create-database", at=at(1)
+        )
+        self.assertEqual(self.run_pass(), program.EXIT_STOPPED)
+        self.assertEqual(
+            self.textfile.read_text(encoding="utf-8"),
+            'provisioning_controller_run_stopped{name="provisioning-controller.service",'
+            'tenant="alpha",step="create-database"} 1\n'
+            'provisioning_controller_run_stopped{name="provisioning-controller.service",'
+            'tenant="bravo",step="create-database"} 1\n',
+        )
+
     def test_a_clean_pass_writes_an_empty_file(self) -> None:
         self.ledger("appr-1")
         self.assertEqual(self.run_pass(), program.EXIT_OK)

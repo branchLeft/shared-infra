@@ -1333,7 +1333,7 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            unless on (instance, name)',
     '            max_over_time(node_systemd_unit_state{expected_up="true", name=~"provisioning-controller[.]service|branchleft-enrol-tenant-backup[.]service", state="inactive"}[40m]) == 1',
     '          )',
-    '          * on (instance, name) group_left (tenant, step) provisioning_controller_run_stopped',
+    '          * on (instance, name) group_right (host, expected_up, state, type) provisioning_controller_run_stopped',
     '          or',
     '          (',
     '            max_over_time(node_systemd_unit_state{expected_up="true", name=~"provisioning-controller[.]service|branchleft-enrol-tenant-backup[.]service", state="failed"}[3h]) == 1',
