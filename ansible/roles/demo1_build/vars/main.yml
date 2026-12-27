@@ -60,6 +60,16 @@ demo1_build_release_paths_hidden:
   - demo-host/provision/render_slot_sudoers.py
   - demo-host/provision/scan_edge_access_log.py
 
+# The program whose diff is not shown and which the plan shows by its size and sha256 instead
+# (tasks/_release.yml). Every path here, and every path in the hidden list above, is left out of
+# the copy that shows its diff, so the list must hold the hidden list's paths and this one.
+demo1_build_render_demo_site_src: '{{ demo1_build_vendored_root }}/demo-host/provision/render_demo_site.py'
+demo1_build_release_paths_unshown:
+  - demo-host/provision/demo_uid_claims.py
+  - demo-host/provision/render_slot_sudoers.py
+  - demo-host/provision/scan_edge_access_log.py
+  - demo-host/provision/render_demo_site.py
+
 # The staged programs. One release directory per pinned commit, root-owned and
 # writable by nobody else; the programs import one another from it.
 demo1_build_base_dir: /opt/branchleft/demo-host
@@ -216,6 +226,14 @@ demo1_build_installed_programs:
 # bytecode: a read-only render must not leave a __pycache__ in the release.
 demo1_build_python: /usr/bin/python3
 demo1_build_python_flags: ['-E', '-s', '-B']
+
+# The library the slot wrapper imports (PyYAML), from the Debian archive. The wrapper runs under
+# the host's own distribution Python, so the library must be the distribution's.
+demo1_build_yaml_package: python3-yaml
+
+# Root's own checked copy of each slot's two files, and the directory each colour unit runs from
+# (ghost-platform PR 1839). Root-only: the broker can write the slot directory, never this one.
+demo1_build_run_root: /run/branchleft/slots
 
 # The patterns end in \Z, not $, so a trailing line break does not pass.
 demo1_build_sha_pattern: '^[0-9a-f]{40}\Z'

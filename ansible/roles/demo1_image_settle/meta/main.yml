@@ -5,6 +5,6 @@ galaxy_info:
   # Molecule derives a fully qualified role name from the namespace, or from
   # the author when there is none, and refuses an upper-case author.
   namespace: branchleft
-  description: Names the images the broker loaded from the carried list on demo1, on a timer, once the owner switches it on.
+  description: Runs the carried-image settle tool on demo1 by a timer, off until the owner switches it on.
   license: PolyForm-Shield-1.0.0
   min_ansible_version: '2.21.6'

@@ -47,7 +47,7 @@ logical name has no hyphen because `HOST_NAME` allows `[a-z][a-z0-9]*`); app1's
 which the role takes with no default for the class and which a host of class app must name; and mx1's `host_baseline_fail2ban_ignoreip_none: true`; no other variable: a
 templated `lookup`, an `ansible_*` setting or an override of a role's defaults is refused),
 and pins `vars_files`, `roles` and `pre_tasks`, and refuses any play key outside `name`, `hosts`, `gather_facts`, `vars`,
-`vars_files`, `pre_tasks` and `roles`. So a `tasks`, `post_tasks`, `handlers`,
+`vars_files`, `pre_tasks` and `roles`, and `post_tasks` only on ops1 (R2). So a `tasks`, `handlers`,
 `environment`, `module_defaults`, `collections`, `strategy`, `become`, `import_playbook`
 or `include_vars` key, or any key it does not know, is refused by name, and no role can be
 applied to a host by a path other than its `roles` list. A listed role is trusted by
@@ -103,7 +103,12 @@ is not loaded there.
   exists (the playbook and the file must agree both ways), `roles` the runtime entry then the bare trigger as the
   first two entries and nothing attached to either, then only plain entries from that
   host's list in `host_roles/HOST.yml` (R9), and `pre_tasks` exactly the refusal include then
-  the signer include, each a task of only its name and include. A plain entry is a mapping
+  the signer include, each a task of only its name and include. ops1 alone may also carry
+  `post_tasks`, and only as exactly one task: the name and include of
+  `includes/fail_on_identity_problem.yml`, with no task before or after it and no key beside it.
+  That file holds exactly one task, a name, a `fail` whose only key is `msg: '{{ control_plane_identity_problem }}'`,
+  and `when: control_plane_identity_problem | default('') | length > 0`, and no other key; the
+  check pins both values. Every other play refuses `post_tasks` by name. A plain entry is a mapping
   of one key, `role: ../roles/NAME`: no `vars`, `tags`, `when` or other key. A role is
   applied once, may be on its own host's list only, and is refused on any other host. A
   host with no list may apply the two pull roles and nothing else. An enrolled playbook is
@@ -190,10 +195,17 @@ is not loaded there.
   The `health_collector_host` role adds one, `health_collector_host_hosts` (a list), allowed on ops1 only
   and optional, since an empty list is the role's inert default. Each entry is a host's name and private address
   (the estate's tenant hosts, never a tenant); what they may look like is the role's rule alone.
+  The identity step may also take `control_plane_identity_accounts`, allowed on ops1 only and optional
+  (`CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY`): absent is off, and the one value it may hold is `'listed'`, which
+  passes the sealed owner address to the reconciler as its front-door account list. Any other value, empty
+  included, is refused, and the key on any other host is refused as an unknown key.
   The `host_age_identity` role adds two, both optional and allowed on the hosts that apply the role
-  (`HOST_AGE_IDENTITY_HOSTS`: app1, db1, edge1 and ops1): `host_age_identity_enabled`, a bool, and
+  (`HOST_AGE_IDENTITY_HOSTS`: app1, db1, edge1, micros1 and ops1): `host_age_identity_enabled`, a bool, and
   `host_age_identity_sealed`, a list. A list that is not empty needs the bool to be true, since the role skips the
   list while the switch is off. What an entry holds is the role's rule alone.
+  micros1 alone may also hold `storage_gateway_master_secret_replace`, a bool, optional, the switch to replace a
+  master secret already in place with a different one (absent is false). Any other host refuses the key, and a value that
+  is not a bool is refused.
   The `host_tls_identity` role adds one, `host_tls_identity_peer_cert`, text, allowed on the hosts that
   apply the role (`HOST_TLS_HOSTS`: demo1 and edge1) and required there; it is empty until the owner has read the peer's
   public certificate off its host. The role holds every shape rule for it (one certificate, self-signed, the use,

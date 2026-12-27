@@ -263,7 +263,6 @@ STRICT: tuple[tuple[str, str], ...] = (
     ("monitoring_stack", "files/stack"),
     ("monitoring_stack", "defaults/main.yml"),
     ("storage_gateway", "tasks/main.yml"),
-    ("storage_gateway", "files/storage-gateway.service"),
     ("storage_gateway", "tasks/_listener_rule.yml"),
     ("db1_backup_timers", "files/ghost-platform/db/provision/branchleft-db-prune.service"),
     ("db1_backup_timers", "files/ghost-platform/db/provision/branchleft-db-prune.timer"),

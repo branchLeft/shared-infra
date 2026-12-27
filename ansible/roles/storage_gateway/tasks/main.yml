@@ -2,8 +2,10 @@
 # The role installs the storage gateway on its private host as a container unit. It makes the
 # account the gateway runs as, its directories (the spool among them, on the local disk), the
 # tenant port's input rule, the two environment files of public values, the unit, and the probe
-# with its timer. It never writes the master secret, the upstream key or the TLS key: they are
-# files the owner places, and the role holds the unit off until all five are on the host.
+# with its timer. It writes the master secret and the upstream key only from the three values that
+# host_age_identity opened on this host, all three or none (_sealed_values.yml). The TLS key and
+# certificate are the role's own (_tls.yml); a pair placed by hand is left alone. The role holds the
+# unit off until all five files are on the host.
 #
 # It touches only its own paths (vars/main.yml). Which host may apply it is the owner's list
 # (checks/host_roles/, R9); an in-role host test would be no control, because under the pull
@@ -11,6 +13,30 @@
 
 # --- Inputs first, refused before any task changes anything. No message names a value (ANS-16).
 # The argument spec coerces a wrong type rather than rejecting it, so these reject it too.
+# The first assertion of the role: the picture check cannot be on with its reader off.
+- name: Refuse the picture check on while the picture reader is off
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_picture_check is boolean
+      - storage_gateway_picture_reader_enabled is boolean
+      - storage_gateway_picture_reader_enabled | bool or not (storage_gateway_picture_check | bool)
+    quiet: true
+    fail_msg: >-
+      storage_gateway_picture_check cannot be on while storage_gateway_picture_reader_enabled is off:
+      the gateway would refuse every picture, because it would have no picture reader to ask.
+
+- name: Refuse the picture check on without the safety service's socket path
+  ansible.builtin.assert:
+    that:
+      - >-
+        not (storage_gateway_picture_check | bool)
+        or (storage_gateway_safety_socket is string
+            and storage_gateway_safety_socket is match('^/[A-Za-z0-9._/-]+\Z'))
+    quiet: true
+    fail_msg: >-
+      storage_gateway_picture_check needs storage_gateway_safety_socket: the absolute path of the
+      safety service's socket. The gateway refuses to start without it.
+
 - name: Refuse an image that is not the gateway's image pinned by digest
   ansible.builtin.assert:
     that:
@@ -39,6 +65,74 @@
       - storage_gateway_max_concurrent_uploads <= storage_gateway_uploads_max
     quiet: true
     fail_msg: storage_gateway_max_concurrent_uploads must be a whole number from 1 to 32.
+
+- name: Refuse a replace switch that is not true or false
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_master_secret_replace is boolean
+    quiet: true
+    fail_msg: storage_gateway_master_secret_replace must be true or false, without quotes.
+
+# --- The admin listener's inputs. Off unless the controller's key is given with exactly one of the
+# erasure job's key or the caller-absent switch. Every check is on the inputs alone and runs before
+# any change; no message names a key (ANS-16).
+- name: Refuse an admin key that is not a base64 Ed25519 public key, or a switch that is not a boolean
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_admin_controller_public_key is string
+      - storage_gateway_admin_erasure_public_key is string
+      - storage_gateway_admin_erasure_caller_absent is boolean
+      - storage_gateway_admin_controller_public_key | length == 0 or storage_gateway_admin_controller_public_key is match(storage_gateway_admin_key_pattern)
+      - storage_gateway_admin_erasure_public_key | length == 0 or storage_gateway_admin_erasure_public_key is match(storage_gateway_admin_key_pattern)
+    quiet: true
+    fail_msg: >-
+      storage_gateway_admin_controller_public_key and storage_gateway_admin_erasure_public_key must each be
+      empty or 44 base64 characters for 32 bytes, and storage_gateway_admin_erasure_caller_absent a boolean.
+
+- name: Refuse the erasure key or the caller-absent switch without the controller key
+  ansible.builtin.assert:
+    that:
+      - >-
+        storage_gateway_admin_controller_public_key | length > 0
+        or (storage_gateway_admin_erasure_public_key | length == 0
+        and not storage_gateway_admin_erasure_caller_absent | bool)
+    quiet: true
+    fail_msg: The admin listener needs the controller's public key; the erasure key or the caller-absent switch is given without it.
+
+- name: Refuse a controller key given with neither the erasure key nor the caller-absent switch
+  ansible.builtin.assert:
+    that:
+      - >-
+        storage_gateway_admin_controller_public_key | length == 0
+        or storage_gateway_admin_erasure_public_key | length > 0 or storage_gateway_admin_erasure_caller_absent | bool
+    quiet: true
+    fail_msg: The controller's public key is given without the erasure job's key or the caller-absent switch; the admin listener needs exactly one of them.
+
+- name: Refuse the erasure key given together with the caller-absent switch
+  ansible.builtin.assert:
+    that:
+      - not (storage_gateway_admin_erasure_public_key | length > 0 and storage_gateway_admin_erasure_caller_absent | bool)
+    quiet: true
+    fail_msg: The erasure job's key and the caller-absent switch are both given; give exactly one.
+
+- name: Refuse the caller-absent switch while the pinned image cannot read it
+  ansible.builtin.assert:
+    that:
+      - not (storage_gateway_admin_erasure_caller_absent | bool) or storage_gateway_image_reads_erasure_absent | bool
+    quiet: true
+    fail_msg: >-
+      The pinned image does not read the caller-absent setting and would not start. Pin an image
+      that does, in the same change that turns storage_gateway_image_reads_erasure_absent on.
+
+- name: Refuse the two admin callers' keys being equal
+  ansible.builtin.assert:
+    that:
+      - >-
+        storage_gateway_admin_controller_public_key | length == 0
+        or storage_gateway_admin_erasure_public_key | length == 0
+        or storage_gateway_admin_controller_public_key != storage_gateway_admin_erasure_public_key
+    quiet: true
+    fail_msg: The controller's and the erasure job's public keys are equal; each caller holds its own key.
 
 # --- The host's own private address. The play may run with gather_facts off (the pulled playbooks
 # do), so the role asks for the network facts itself, as node_exporter does. The result lists this
@@ -178,6 +272,16 @@
     group: root
     mode: '0755'
 
+# The account reads its keys and may write none of them: root writes into this directory.
+- name: Make the keys directory, root's and readable by the account
+  ansible.builtin.file:
+    path: '{{ storage_gateway_keys_dir }}'
+    state: directory
+    owner: root
+    group: '{{ storage_gateway_account }}'
+    mode: '0750'
+  when: storage_gateway_account_present
+
 - name: Make the directories the account owns, closed to everyone else
   ansible.builtin.file:
     path: '{{ item }}'
@@ -186,13 +290,28 @@
     group: '{{ storage_gateway_account }}'
     mode: '0700'
   loop:
-    - '{{ storage_gateway_keys_dir }}'
     - '{{ storage_gateway_state_dir }}'
     - '{{ storage_gateway_spool_dir }}'
     - '{{ storage_gateway_anchor_dir }}'
   when: storage_gateway_account_present
 
-# --- The five files the owner places. The role reads their status and never their content: a
+# --- The gateway's three values opened on this host, installed before the status of the five files is
+# read. Only when the account exists and the run is not check mode: check mode writes nothing.
+- name: Install the gateway's values that host_age_identity opened on this host, all three or none
+  ansible.builtin.include_tasks: _sealed_values.yml
+  when:
+    - storage_gateway_account_present | bool
+    - not ansible_check_mode
+
+# --- The role's own certificate authority and server pair. Made only when the account exists, so a
+# fresh host in check mode skips them; they are then made before the five files are looked at.
+- name: Make the role's own TLS pair, from its certificate authority
+  ansible.builtin.include_tasks: _tls.yml
+  when: storage_gateway_account_present
+
+# --- The five files. The master secret, the upstream key id and the upstream secret are the three
+# installed from the opened values; the TLS pair is the role's own. The role reads their status and
+# never their content: a
 # missing file keeps the gateway off, and a file that is there but wrongly owned, moded or linked
 # stops the run, because a file the gateway would refuse is a unit that can never start.
 - name: Look at the five files the owner places
@@ -249,6 +368,47 @@
   ansible.builtin.set_fact:
     storage_gateway_run: '{{ storage_gateway_files_present | bool }}'
 
+# --- The picture reader: its account, folder, boot file and unit, or their removal when it is off.
+- name: Hold the picture reader to its switch
+  ansible.builtin.include_tasks: _picture_reader.yml
+# The rule below is reloaded without the admin port when the listener is off. A gateway still
+# serving it would be left unguarded, now or at a boot after a run that failed part way. So it is
+# stopped, and the environment file and the keys it would serve with are removed, before the rule
+# changes. The environment file is written again, without the listener, further down.
+- name: Look for an admin callers' keys file from an earlier run
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_admin_keys_file }}'
+  register: storage_gateway_admin_keys_before
+
+- name: Stop the gateway before the rule stops guarding an admin listener being turned off
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_unit }}'
+    state: stopped
+  when:
+    - not (storage_gateway_admin_on | bool)
+    - storage_gateway_admin_keys_before.stat.exists
+
+# The unit does not start without this file.
+- name: Remove the container environment file so that no boot serves the listener
+  ansible.builtin.file:
+    path: '{{ storage_gateway_container_env_file }}'
+    state: absent
+  when:
+    - not (storage_gateway_admin_on | bool)
+    - storage_gateway_admin_keys_before.stat.exists
+
+# The keys file last: while it is there, a later run does all of this again.
+- name: Remove the admin callers' keys before the rule stops guarding their port
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: absent
+  loop:
+    - '{{ storage_gateway_admin_digest_file }}'
+    - '{{ storage_gateway_admin_keys_file }}'
+  when:
+    - not (storage_gateway_admin_on | bool)
+    - storage_gateway_admin_keys_before.stat.exists
+
 # --- The tenant port's input rule, loaded before the unit that needs it is installed or started.
 - name: Install and load the tenant port's input rule
   ansible.builtin.include_tasks: _listener_rule.yml
@@ -276,10 +436,37 @@
   when: storage_gateway_account_present
   notify: Restart the storage gateway
 
+# --- The admin callers' keys file and its digest. The text is built once, as JSON, and the digest is
+# taken of that same text, so `copy` writes exactly the bytes the digest names (no trailing line
+# break is added to either). Both are public keys, and the file is root's and read-only to all.
+- name: Build the admin callers' keys file text from the public keys given
+  ansible.builtin.set_fact:
+    storage_gateway_admin_callers_text: >-
+      {{ ({'provisioning-controller': storage_gateway_admin_controller_public_key}
+      | combine({'erasure-job': storage_gateway_admin_erasure_public_key})
+      if not (storage_gateway_admin_erasure_caller_absent | bool)
+      else {'provisioning-controller': storage_gateway_admin_controller_public_key}) | to_json(sort_keys=true) }}
+
+- name: Take the digest of the admin callers' keys file text
+  ansible.builtin.set_fact:
+    storage_gateway_admin_callers_digest: "{{ storage_gateway_admin_callers_text | hash('sha256') }}"
+
+# With the listener off, neither file is left in effect: the gateway reads neither, and neither is
+# on the host.
+- name: Remove the admin callers' keys file and its digest when the admin listener is off
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: absent
+  loop:
+    - '{{ storage_gateway_admin_keys_file }}'
+    - '{{ storage_gateway_admin_digest_file }}'
+  when: not (storage_gateway_admin_on | bool)
+  notify: Restart the storage gateway
+
 # --- The units and the probe, static files.
 - name: Install the gateway unit
-  ansible.builtin.copy:
-    src: '{{ storage_gateway_unit }}'
+  ansible.builtin.template:
+    src: '{{ storage_gateway_unit }}.j2'
     dest: '{{ storage_gateway_unit_dir }}/{{ storage_gateway_unit }}'
     owner: root
     group: root
@@ -318,10 +505,65 @@
     - Reload systemd manager
     - Restart the storage gateway probe timer
 
+# The gateway reads its certificate only at its start, so a renewal is issued here, close to the
+# handlers: a run that failed between a new certificate and the restart would lose the restart.
+- name: Renew the server's certificate when it is due or no longer matches
+  ansible.builtin.include_tasks: _tls_cert.yml
+  when:
+    - storage_gateway_account_present
+    - storage_gateway_tls_can_run | default(false) | bool
+    - storage_gateway_tls_own | default(false) | bool
+
+- name: Print the authority's public certificate and end dates
+  ansible.builtin.include_tasks: _tls_show.yml
+  when:
+    - storage_gateway_account_present
+    - storage_gateway_tls_can_run | default(false) | bool
+    - storage_gateway_tls_own | default(false) | bool
+
+# The admin callers' keys are written here, directly before the handlers run: a run that failed
+# between writing a new key and the restart would lose the restart, and the gateway would go on
+# trusting the old key.
+- name: Write the admin callers' keys file
+  ansible.builtin.copy:
+    content: '{{ storage_gateway_admin_callers_text }}'
+    dest: '{{ storage_gateway_admin_keys_file }}'
+    owner: root
+    group: root
+    mode: '0444'
+  when:
+    - storage_gateway_admin_on | bool
+    - storage_gateway_account_present
+  notify: Restart the storage gateway
+
+- name: Write its SHA-256 digest beside the admin callers' keys file
+  ansible.builtin.copy:
+    content: '{{ storage_gateway_admin_callers_digest }}'
+    dest: '{{ storage_gateway_admin_digest_file }}'
+    owner: root
+    group: root
+    mode: '0444'
+  when:
+    - storage_gateway_admin_on | bool
+    - storage_gateway_account_present
+  notify: Restart the storage gateway
+
 # Without this the handlers run at the end of the play, and the tasks below would meet a unit
 # systemd has not read.
 - name: Load the units before they are handled
   ansible.builtin.meta: flush_handlers
+
+# Written only after the handlers have run: a restart that failed stops the run before this.
+- name: Record the certificate the gateway was started with
+  ansible.builtin.copy:
+    content: '{{ storage_gateway_tls_certs.results[1].stat.checksum }}'
+    dest: '{{ storage_gateway_tls_served_stamp }}'
+    owner: root
+    group: root
+    mode: '0600'
+  when:
+    - storage_gateway_tls_certs is defined
+    - storage_gateway_tls_certs.results[1].stat.exists
 
 - name: Look at the installed gateway unit
   ansible.builtin.stat:

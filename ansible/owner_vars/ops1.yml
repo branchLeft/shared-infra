@@ -39,6 +39,15 @@ control_plane_db_identity_hostnames:
   frontdoor: 'start.publicpress.co.uk'
   identity: 'id.publicpress.co.uk'
 #
+# The identity reconciler's switch (control_plane role, README "The identity reconciler"). true makes every
+# apply of ops1 bring the sign-in service's organisations, project, roles and applications to the
+# configuration above and write their identifiers for the portal, the console and the front door. It
+# creates what is missing; it never overwrites a difference in an application's addresses or in granted
+# roles (it names the difference and the run ends red). Settings it holds outright, such as whether the
+# service's own registration forms are on, it sets. It refuses to write identifiers that would drop a
+# tenant. Absent or false keeps the reconciler off.
+control_plane_identity_enabled: true
+#
 pull_trigger_steps:
   - id: migrate
     tag: control_plane_db_migrate
@@ -49,8 +58,8 @@ pull_trigger_steps:
   - id: provision
     tag: control_plane_db_provision
     word: PROVISION-OPS1
-control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:8c6fb26c5f5a3909bfc45bed067d0a26eeade3c271e6ebe6ff69e06f731747ce'
-control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:8c6fb26c5f5a3909bfc45bed067d0a26eeade3c271e6ebe6ff69e06f731747ce'
+control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:d7520069b07e8d7b955c5b7c60df853972c7feb1d9e6c751ab46c92f0b36036e'
+control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:d7520069b07e8d7b955c5b7c60df853972c7feb1d9e6c751ab46c92f0b36036e'
 #
 # The provisioning API's switch (ws#4526). true runs the API on the pinned image above (PROVISIONING_SCALE=1);
 # the apply makes the two provisioning credentials on the host when their files are absent. Absent or false keeps the API off.
@@ -72,6 +81,8 @@ control_plane_backup_timer_enabled: true
 # alarm address, the address the trial worker copies the owner on, and the login of the picture check
 # service. Each file is age ciphertext.
 host_age_identity_enabled: true
+# The front door's invitations go to the sealed owner address only (the role writes the list from it).
+control_plane_identity_accounts: listed
 host_age_identity_sealed:
   - name: collector-smtp-password
     src: sealed/ops1/collector-smtp-password.age
@@ -131,10 +142,10 @@ ring_controller_host_bundle_url: ''
 # four host keys are set here; the two jump account names are not in this file. They are host inputs
 # (ops1's private inputs file, seeded by seed_host_inputs.py). The six route inputs, the names
 # included, are set all together or not at all.
-provisioning_controller_host_bundle_sha256: '2808ced0456c8cc3d8bdb07f165d41a93806c4511fe6826c0f0e8fa14b7e9afb'
+provisioning_controller_host_bundle_sha256: '95fac38cd70dfa745f61d7ff409d4af08caa403d2ca86f99bf70298da033f0d1'
 provisioning_controller_host_bundle_url:
   "https://github.com/branchLeft/ghost-platform/releases/download/\
-  provisioning-controller-v0.2.0/provisioning-controller-bundle-0.2.0.tgz"
+  provisioning-controller-v0.3.0/provisioning-controller-bundle-0.3.0.tgz"
 provisioning_controller_host_edge1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE1TuOBLF5S73X0aIm0kpnj+YYcc2tuuGckmkOPjnpbY'
 provisioning_controller_host_edget_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIgjReiZTc5t23ewIP5/bRtv8RzE8tI+V4VbNA2v2Ro5'
 provisioning_controller_host_app_t1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQahQopfKbFgJ7gHiuTIJXTbW/tAdZvTsTxg0BovtiQ'

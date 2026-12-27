@@ -462,6 +462,21 @@ export function renderPrometheusConfig(
   ].join('\n')}\n`;
 }
 
+/**
+ * True once the demo lifecycle worker's heartbeat is wired to a node_exporter that reads it on a delivered
+ * host (the textfile directory in ansible/roles/node_exporter). Until then the absence clause stays off:
+ * the worker is inert until its inputs arrive, so absent() would page on a host that was never wired.
+ * Flip it in a reviewed change once the heartbeat is seen on the host, as with expectedUp.
+ */
+export const DEMO_LIFECYCLE_HEARTBEAT_EXPECTED = false;
+
+/** The DemoLifecycleStale expression: a stale heartbeat, plus absence once the heartbeat is expected. */
+export function demoLifecycleStaleExpr(): string {
+  const metric = 'branchleft_demo_lifecycle_last_pass_timestamp_seconds';
+  const stale = `(time() - ${metric} > 1800)`;
+  return DEMO_LIFECYCLE_HEARTBEAT_EXPECTED ? `${stale} or absent(${metric})` : stale;
+}
+
 export function renderAlertRules(): string {
   return renderAlertRulesWithDeadline(REPLICA_TUNNEL_DEADLINE);
 }
@@ -937,6 +952,55 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            systemctl status ring-controller.timer and journalctl -u ring-controller.service on ops1: the',
     '            timer may be held off, or the sink may have stopped. The hold itself is still recorded and open.',
     '',
+    // The demo lifecycle worker's heartbeat. A pass that has not completed for thirty minutes (its stale
+    // provisioning sweep limit) means demos are not being freed or provisioned; absence fires too once the heartbeat is expected.
+    '      - alert: DemoLifecycleStale',
+    `        expr: ${demoLifecycleStaleExpr()}`,
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The demo lifecycle worker has not completed a pass for thirty minutes."',
+    '          description: >-',
+    '            The demo lifecycle worker writes its heartbeat each time a pass completes. A heartbeat older than',
+    '            thirty minutes means no pass has freed or provisioned demo slots: a stopped',
+    '            worker, a demo stuck in PROVISIONING, or a heartbeat textfile node_exporter does not read.',
+    '            Read the worker unit and its journal on the control host.',
+    '',
+    // Every candidate demo slot is held (free count 0) while the heartbeat is fresh. The count is gated on
+    // the heartbeat's age, so a stopped worker's frozen 0 does not page here (DemoLifecycleStale covers it),
+    // and an absent gauge is silent.
+    '      - alert: NoFreeDemoSlot',
+    '        expr: >-',
+    '          branchleft_demo_lifecycle_free_slots == 0',
+    '          and on(instance, host)',
+    '          (time() - branchleft_demo_lifecycle_last_pass_timestamp_seconds <= 1800)',
+    '        for: 15m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "Every demo slot is held and a demo may be waiting for one."',
+    '          description: >-',
+    '            The demo lifecycle heartbeat reports no free candidate demo slot for fifteen minutes.',
+    '            New demos cannot be provisioned until a demo is released. Check the demo lifecycle',
+    '            worker journal on the control host and the bound slots it reads.',
+    '',
+    // A candidate slot the broker does not answer healthy, held or not. Gated on the heartbeat's age like
+    // NoFreeDemoSlot, so a stopped worker's frozen count does not page here; an absent gauge is silent.
+    '      - alert: DemoSlotUnhealthy',
+    '        expr: >-',
+    '          branchleft_demo_lifecycle_unhealthy_slots > 0',
+    '          and on(instance, host)',
+    '          (time() - branchleft_demo_lifecycle_last_pass_timestamp_seconds <= 1800)',
+    '        for: 15m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "A demo slot the broker does not report healthy."',
+    '          description: >-',
+    '            The demo lifecycle heartbeat reports at least one candidate demo slot whose status the broker did',
+    '            not answer healthy for fifteen minutes. A dead slot no demo holds is counted here too.',
+    '            Check the broker status of each slot and the demo lifecycle worker journal on the control host.',
+    '',
     // A hold record file on ops1 that cannot be read. The hold sink counts these in the gauge; each
     // one needs its own look, so the alert is warning and waits ten minutes before it fires.
     '      - alert: RingControllerHoldRecordsUnreadable',
@@ -1155,6 +1219,24 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            the rule for a timer that has never run, which ControlPlaneBackupStale',
     '            cannot see. Warning, never page. On ops1, read journalctl -u',
     '            branchleft-control-plane-backup.service and systemctl list-timers.',
+    '',
+    // A value a host refused to open, written by the host_age_identity Ansible role on each host that
+    // holds sealed values: one series per listed value, 1 when refused. One rule for every host, so no
+    // list of servers; the host and the value come from the labels. A warning, never a page: the refusal
+    // alone stops nothing, and an older value may still be in use.
+    '      - alert: SealedValueRefused',
+    '        expr: >-',
+    '          branchleft_sealed_value_refused == 1',
+    '        for: 5m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "{{ $labels.host }} refused the sealed value {{ $labels.name }}."',
+    '          description: >-',
+    '            The host refused to open the sealed value {{ $labels.name }}; its state is',
+    '            {{ $labels.state }}, so no new value was installed. An older value may still be in use.',
+    '            The delivery can be green all the same. Run the host-look check host-age-key on that host, then',
+    "            seal the value again to that server's key, and this clears on the next apply that opens it.",
     '',
     // See render.comments.md, block 39.
     '      - alert: BinlogPullGap',
@@ -1449,6 +1531,21 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            on the host at all. Close the port or remove the address first, then look for',
     '            how it opened.',
     '',
+    '      - alert: StoragePictureReaderDown',
+    '        expr: >-',
+    `          branchleft_storage_gateway_picture_reader_up{${STORAGE_GATEWAY_SELECTOR}} == 0`,
+    '        for: 5m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The picture reader of the storage gateway has not answered its health check for 5 minutes."',
+    '          description: >-',
+    '            The gateway asks the picture reader about every picture it checks. With the reader',
+    '            away, the gateway refuses each picture upload rather than store it unchecked, so an',
+    '            upload that carries a picture fails until the reader answers again. The probe on the',
+    '            host asks the reader its health route on its socket every minute; this alert is',
+    '            that answer, not a reading of the reader itself. Absent while the reader is off.',
+    '',
     '  - name: probes',
     '    rules:',
     '      - alert: BlackboxProbeFailed',
@@ -1607,6 +1704,46 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            host -- which is the failure this whole target exists to avoid.',
     '            Gated on up == 1 so a scrape outage pages once, as',
     '            HostOrServiceDown, rather than twice here as well.',
+    '',
+    // One bounce is quiet: a single permanent failure is one message, and the
+    // floor of three is what separates a pattern from a message. See
+    // alert_rules_test.yml, which pins both directions.
+    '      - alert: MailDeliveryFailuresPersist',
+    '        expr: >-',
+    '          sum(delivery_dsn_perm_fail unless delivery_dsn_perm_fail offset 6h) >= 3',
+    '          or sum(increase(delivery_dsn_perm_fail[6h])) >= 3',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "mx1 permanently failed at least 3 deliveries in the last 6 hours."',
+    '          description: >-',
+    '            Three or more delivery_dsn_perm_fail bounces in six hours is a',
+    '            pattern, not a single message: mx1 keeps failing to deliver and',
+    '            keeps bouncing senders. Check which messages are bouncing before',
+    '            assuming a recipient list problem. See RUNBOOK-monitoring.md.',
+    '',
+    // A day with no completed delivery while the scrape answers. The 24-hour
+    // window still holds the morning of a quiet night, so a quiet night does
+    // not fire. The `up` gate leaves a scrape outage to HostOrServiceDown.
+    '      - alert: MailDeliveriesStopped',
+    '        expr: >-',
+    '          sum(increase(delivery_completed[24h])) == 0',
+    '          and on() (up{job="stalwart"} == 1)',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "mx1 has completed no delivery in the last 24 hours while its scrape is up."',
+    '          description: >-',
+    '            The scrape answers but delivery_completed has not moved for a',
+    '            full day. A quiet night does not fire this: the window still',
+    "            holds the day's deliveries. The counter also counts local",
+    '            deliveries, so inbound mail moving it does not show that mail',
+    "            leaves the server; outbound deferral is MailDeliveryDeferred's",
+    '            job. One completed delivery clears it, so it can fire again a',
+    '            day later. After a restart with no delivery since, the counter',
+    '            is absent and this rule stays silent; MailDeliveryMetricsMissing',
+    '            fires instead. Check the queue on mx1 and whether Stalwart',
+    '            accepts mail. See RUNBOOK-monitoring.md.',
     '',
     // Both deferral rules carry `notify: on-host`. The provider deferring mx1
     // is most often the one hosting ALERT_RECIPIENT_EMAIL, so an alert routed

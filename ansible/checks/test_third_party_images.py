@@ -516,7 +516,7 @@ class RealTree(unittest.TestCase):
             "ansible/roles/status_page/tasks/main.yml",
             "ansible/patterns/compose_stack/tasks/main.yml",
             "ansible/roles/edge_stack/library/edge_stack_apply.py",
-            "ansible/roles/storage_gateway/files/storage-gateway.service",
+            "ansible/roles/storage_gateway/templates/storage-gateway.service.j2",
         ):
             self.assertIn(path, found)
 

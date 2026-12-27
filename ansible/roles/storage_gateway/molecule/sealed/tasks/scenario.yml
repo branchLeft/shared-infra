@@ -1,0 +1,358 @@
+---
+# The scenario, run once on a real run (converge.yml gates it on the marker and on check mode). It is
+# micros1's order on a fresh container: host_age_identity makes the identity and publishes its public
+# half, then storage_gateway makes the account. The owner then places the TLS key and certificate,
+# seals the three values to the host's key, and the two roles run again. Then: a second run changes
+# nothing; a partial set changes nothing and is named; a different master secret with no switch stops
+# the run and changes nothing; with the switch on it is replaced and the gateway restarted; and a last
+# run changes nothing. Every task that touches a value is no_log and diff off. The values are made up.
+- name: Start with no sealed value listed # noqa: var-naming[no-role-prefix]
+  ansible.builtin.set_fact:
+    host_age_identity_sealed: []
+
+- name: Apply the identity role, which makes the host's identity and publishes its public half
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../../../host_age_identity' # noqa: role-name[path]
+  vars:
+    host_age_identity_enabled: true
+
+- name: Apply the gateway role, which makes the account and holds the gateway off
+  ansible.builtin.include_role:
+    name: branchleft.storage_gateway
+
+# The owner's step for the two files that are not sealed: made-up text, owned by the gateway's account.
+- name: Place the TLS key and certificate, as the owner does, with made-up text
+  ansible.builtin.copy:
+    content: '{{ item.content }}'
+    dest: '{{ storage_gateway_keys_dir }}/{{ item.file }}'
+    owner: storage-gateway
+    group: storage-gateway
+    mode: '{{ item.mode }}'
+  loop:
+    - { file: tls.key, mode: '0600', content: 'NOT-A-REAL-SECRET tls key' }
+    - { file: tls.crt, mode: '0644', content: 'NOT-A-REAL-CERTIFICATE' }
+  loop_control:
+    label: '{{ item.file }}'
+  no_log: true
+  diff: false
+
+# The owner seals on the Mac; here the test seals with the same program. The host's public half is
+# read from the file the identity role published. The other key stands for a value sealed elsewhere.
+- name: Read the host's public half, which the identity role published
+  ansible.builtin.slurp:
+    src: /etc/branchleft/host-age.pub
+  register: storage_gateway_public
+  no_log: true
+  diff: false
+
+- name: Make a second key, which the host does not hold
+  ansible.builtin.command:
+    argv: [age-keygen, -o, '{{ storage_gateway_work_dir }}/other.key']
+    creates: '{{ storage_gateway_work_dir }}/other.key'
+  changed_when: true
+  no_log: true
+  diff: false
+
+- name: Read the second key's public half
+  ansible.builtin.command:
+    argv: [age-keygen, -y, '{{ storage_gateway_work_dir }}/other.key']
+  register: storage_gateway_other_public
+  changed_when: false
+  no_log: true
+  diff: false
+
+- name: Name the recipients, the host's public half and the second key's
+  ansible.builtin.set_fact:
+    storage_gateway_host_public: '{{ (storage_gateway_public.content | b64decode) | trim }}'
+    storage_gateway_other_public_key: '{{ storage_gateway_other_public.stdout | trim }}'
+  no_log: true
+  diff: false
+
+- name: Seal the three made-up values to the host, for the first delivery
+  ansible.builtin.set_fact:
+    storage_gateway_seal_now:
+      - name: storage-gateway-master-secret
+        value: '{{ storage_gateway_value_master_one }}'
+        recipient: '{{ storage_gateway_host_public }}'
+      - name: storage-gateway-upstream-key-id
+        value: '{{ storage_gateway_value_key_id }}'
+        recipient: '{{ storage_gateway_host_public }}'
+      - name: storage-gateway-upstream-secret
+        value: '{{ storage_gateway_value_upstream }}'
+        recipient: '{{ storage_gateway_host_public }}'
+  no_log: true
+  diff: false
+
+- name: Seal each value
+  ansible.builtin.include_tasks: seal_one.yml
+  loop: '{{ storage_gateway_seal_now }}'
+  loop_control:
+    loop_var: storage_gateway_one
+    label: '{{ storage_gateway_one.name }}'
+  no_log: true
+
+- name: List the three sealed values for the identity role, as the owner's entries would # noqa: var-naming[no-role-prefix]
+  ansible.builtin.set_fact:
+    host_age_identity_sealed: '{{ scenario_sealed_list }}'
+
+# Delivery one with the values: all three installed, the gateway started.
+- name: Apply the identity role with the three values listed
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../../../host_age_identity' # noqa: role-name[path]
+  vars:
+    host_age_identity_enabled: true
+
+- name: Apply the gateway role, which installs the three values
+  ansible.builtin.include_role:
+    name: branchleft.storage_gateway
+
+- name: Take a snapshot after the first delivery
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Keep the first snapshot
+  ansible.builtin.set_fact:
+    storage_gateway_snap_r1: '{{ storage_gateway_snapshot_now }}'
+    storage_gateway_unit_r1: '{{ storage_gateway_unit_now }}'
+  no_log: true
+  diff: false
+
+- name: Require the three values to be in place, owned by the account, and the gateway to be on
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_snap_r1.results | map(attribute='stat.exists') | select | list | length == 3
+      - storage_gateway_unit_r1.status.ActiveState == 'active'
+    quiet: true
+    fail_msg: The first delivery did not install the three values or did not start the gateway.
+  no_log: true
+  diff: false
+
+# Second run, nothing to change.
+- name: Apply the identity role a second time
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../../../host_age_identity' # noqa: role-name[path]
+  vars:
+    host_age_identity_enabled: true
+
+- name: Apply the gateway role a second time
+  ansible.builtin.include_role:
+    name: branchleft.storage_gateway
+
+- name: Take a snapshot after the second run
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Keep the second snapshot
+  ansible.builtin.set_fact:
+    storage_gateway_snap_r2: '{{ storage_gateway_snapshot_now }}'
+    storage_gateway_unit_r2: '{{ storage_gateway_unit_now }}'
+  no_log: true
+  diff: false
+
+- name: Require the second run to change nothing
+  ansible.builtin.include_tasks: same_as.yml
+  vars:
+    storage_gateway_before: '{{ storage_gateway_snap_r1 }}'
+    storage_gateway_after: '{{ storage_gateway_snap_r2 }}'
+    storage_gateway_before_unit: '{{ storage_gateway_unit_r1 }}'
+    storage_gateway_after_unit: '{{ storage_gateway_unit_r2 }}'
+  no_log: true
+
+# A partial set: upstream-secret is sealed to the second key, so it does not open. Nothing changes,
+# the run goes on, and the run's line names the refused value.
+- name: Seal the upstream secret to the second key, which the host does not hold
+  ansible.builtin.set_fact:
+    storage_gateway_seal_now:
+      - name: storage-gateway-upstream-secret
+        value: '{{ storage_gateway_value_upstream }}'
+        recipient: '{{ storage_gateway_other_public_key }}'
+  no_log: true
+  diff: false
+
+- name: Seal the upstream secret to the second key
+  ansible.builtin.include_tasks: seal_one.yml
+  loop: '{{ storage_gateway_seal_now }}'
+  loop_control:
+    loop_var: storage_gateway_one
+    label: '{{ storage_gateway_one.name }}'
+  no_log: true
+
+- name: Apply the identity role with one value sealed to another key
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../../../host_age_identity' # noqa: role-name[path]
+  vars:
+    host_age_identity_enabled: true
+
+- name: Apply the gateway role, which must keep every file and name the refused value
+  ansible.builtin.include_role:
+    name: branchleft.storage_gateway
+
+- name: Take a snapshot after the partial run
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Keep the partial-run snapshot
+  ansible.builtin.set_fact:
+    storage_gateway_snap_r3: '{{ storage_gateway_snapshot_now }}'
+    storage_gateway_unit_r3: '{{ storage_gateway_unit_now }}'
+  no_log: true
+  diff: false
+
+- name: Require the partial run to change nothing
+  ansible.builtin.include_tasks: same_as.yml
+  vars:
+    storage_gateway_before: '{{ storage_gateway_snap_r2 }}'
+    storage_gateway_after: '{{ storage_gateway_snap_r3 }}'
+    storage_gateway_before_unit: '{{ storage_gateway_unit_r2 }}'
+    storage_gateway_after_unit: '{{ storage_gateway_unit_r3 }}'
+  no_log: true
+
+# Put the good upstream secret back, and seal a different master secret to the host.
+- name: Seal the good upstream secret and a different master secret to the host
+  ansible.builtin.set_fact:
+    storage_gateway_seal_now:
+      - name: storage-gateway-upstream-secret
+        value: '{{ storage_gateway_value_upstream }}'
+        recipient: '{{ storage_gateway_host_public }}'
+      - name: storage-gateway-master-secret
+        value: '{{ storage_gateway_value_master_two }}'
+        recipient: '{{ storage_gateway_host_public }}'
+  no_log: true
+  diff: false
+
+- name: Seal the two values
+  ansible.builtin.include_tasks: seal_one.yml
+  loop: '{{ storage_gateway_seal_now }}'
+  loop_control:
+    loop_var: storage_gateway_one
+    label: '{{ storage_gateway_one.name }}'
+  no_log: true
+
+# Without the switch, a different master secret stops the run before any file changes, and the gateway
+# is not stopped. The failure is expected: the rescue records it.
+- name: Apply both roles with a different master secret and no switch, expecting a refusal
+  block:
+    - name: Apply the identity role with the new master secret listed
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../../../host_age_identity' # noqa: role-name[path]
+      vars:
+        host_age_identity_enabled: true
+
+    - name: Apply the gateway role, which must refuse the replacement
+      ansible.builtin.include_role:
+        name: branchleft.storage_gateway
+  rescue:
+    - name: Record that the gateway role refused the replacement
+      ansible.builtin.set_fact:
+        storage_gateway_refused: true
+
+- name: Require the replacement to have been refused
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_refused | default(false) | bool
+    quiet: true
+    fail_msg: The gateway role replaced the master secret without the switch.
+  no_log: true
+  diff: false
+
+- name: Take a snapshot after the refusal
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Keep the refusal snapshot
+  ansible.builtin.set_fact:
+    storage_gateway_snap_r4: '{{ storage_gateway_snapshot_now }}'
+    storage_gateway_unit_r4: '{{ storage_gateway_unit_now }}'
+  no_log: true
+  diff: false
+
+- name: Require the refusal to change nothing, and the gateway to be left running
+  ansible.builtin.include_tasks: same_as.yml
+  vars:
+    storage_gateway_before: '{{ storage_gateway_snap_r3 }}'
+    storage_gateway_after: '{{ storage_gateway_snap_r4 }}'
+    storage_gateway_before_unit: '{{ storage_gateway_unit_r3 }}'
+    storage_gateway_after_unit: '{{ storage_gateway_unit_r4 }}'
+  no_log: true
+
+# With the switch on, the master secret is replaced, and only it. The gateway is stopped, then started.
+- name: Apply the identity role, then the gateway role with the switch on
+  block:
+    - name: Apply the identity role with the new master secret listed
+      ansible.builtin.include_role:
+        name: '{{ playbook_dir }}/../../../host_age_identity' # noqa: role-name[path]
+      vars:
+        host_age_identity_enabled: true
+
+    - name: Apply the gateway role with the master secret replacement switched on
+      ansible.builtin.include_role:
+        name: branchleft.storage_gateway
+      vars:
+        storage_gateway_master_secret_replace: true
+
+- name: Take a snapshot after the replacement
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Keep the replacement snapshot
+  ansible.builtin.set_fact:
+    storage_gateway_snap_r5: '{{ storage_gateway_snapshot_now }}'
+    storage_gateway_unit_r5: '{{ storage_gateway_unit_now }}'
+  no_log: true
+  diff: false
+
+- name: Look at the new master secret's checksum, from the file the converge wrote
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_work_dir }}/storage-gateway-master-secret.value'
+    checksum_algorithm: sha256
+  register: storage_gateway_master_two_file
+  no_log: true
+  diff: false
+
+- name: Require the replacement to have put the new master secret in place, and only it
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_snap_r5.results[0].stat.checksum == storage_gateway_master_two_file.stat.checksum
+      - storage_gateway_snap_r5.results[1].stat.inode == storage_gateway_snap_r4.results[1].stat.inode
+      - storage_gateway_snap_r5.results[1].stat.checksum == storage_gateway_snap_r4.results[1].stat.checksum
+      - storage_gateway_snap_r5.results[2].stat.inode == storage_gateway_snap_r4.results[2].stat.inode
+      - storage_gateway_snap_r5.results[2].stat.checksum == storage_gateway_snap_r4.results[2].stat.checksum
+      - storage_gateway_unit_r5.status.ActiveEnterTimestampMonotonic | int > storage_gateway_unit_r4.status.ActiveEnterTimestampMonotonic | int
+      - storage_gateway_unit_r5.status.ActiveState == 'active'
+    quiet: true
+    fail_msg: The replacement did not change only the master secret, or did not restart the gateway.
+  no_log: true
+  diff: false
+
+# The last run, with the switch still on: nothing changes.
+- name: Apply the identity role a last time
+  ansible.builtin.include_role:
+    name: '{{ playbook_dir }}/../../../host_age_identity' # noqa: role-name[path]
+  vars:
+    host_age_identity_enabled: true
+
+- name: Apply the gateway role a last time, with the switch on
+  ansible.builtin.include_role:
+    name: branchleft.storage_gateway
+  vars:
+    storage_gateway_master_secret_replace: true
+
+- name: Take a snapshot after the last run
+  ansible.builtin.include_tasks: snapshot.yml
+
+- name: Keep the last snapshot
+  ansible.builtin.set_fact:
+    storage_gateway_snap_r6: '{{ storage_gateway_snapshot_now }}'
+    storage_gateway_unit_r6: '{{ storage_gateway_unit_now }}'
+  no_log: true
+  diff: false
+
+- name: Require the last run to change nothing
+  ansible.builtin.include_tasks: same_as.yml
+  vars:
+    storage_gateway_before: '{{ storage_gateway_snap_r5 }}'
+    storage_gateway_after: '{{ storage_gateway_snap_r6 }}'
+    storage_gateway_before_unit: '{{ storage_gateway_unit_r5 }}'
+    storage_gateway_after_unit: '{{ storage_gateway_unit_r6 }}'
+  no_log: true
+
+- name: Mark the scenario as run, so a second converge changes nothing
+  ansible.builtin.file:
+    path: '{{ storage_gateway_work_dir }}/scenario.done'
+    state: touch
+    mode: '0600'

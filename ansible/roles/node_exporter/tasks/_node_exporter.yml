@@ -107,6 +107,15 @@
     mode: '0755'
     follow: false
 
+# The demo lifecycle worker's state directory: its heartbeat textfile. Made if absent, with no owner or
+# mode beyond 0755, so a host where control_plane made it keeps that role's owner: the worker writes it.
+- name: Create the demo lifecycle heartbeat directory the exporter reads, if absent
+  ansible.builtin.file:
+    path: '{{ node_exporter_demo_lifecycle_textfile_dir }}'
+    state: directory
+    mode: '0755'
+    follow: false
+
 # Regenerated from this run's address every time, so a host that changes its private
 # address does not keep serving on a stale one. The write is compared by content, so an
 # unchanged value does not restart the service.

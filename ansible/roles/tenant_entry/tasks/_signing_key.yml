@@ -1,0 +1,60 @@
+---
+# The tenant host's signing key for its import-key answers. Made once, on the host,
+# root-only; the private half never leaves the host and is never printed. Only the public half is
+# published, beside it at a fixed path, as the host's age identity is. The demo host's allowed
+# signers list names this key under the principal `tenant-host`.
+- name: Make the folder of the tenant signing key, root-only
+  ansible.builtin.file:
+    path: /etc/branchleft/tenant-signing
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Make the tenant signing key once, on the host, with no passphrase
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/ssh-keygen
+      - -q
+      - -t
+      - ed25519
+      - -N
+      - ''
+      - -C
+      - ''
+      - -f
+      - /etc/branchleft/tenant-signing/key
+  args:
+    creates: /etc/branchleft/tenant-signing/key
+  no_log: true
+  diff: false
+
+- name: Find out whether the tenant signing key exists (in check mode a fresh host has none yet)
+  ansible.builtin.stat:
+    path: /etc/branchleft/tenant-signing/key
+  register: tenant_entry_signing_key
+
+- name: Read the public half of the tenant signing key
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/ssh-keygen
+      - -y
+      - -f
+      - /etc/branchleft/tenant-signing/key
+  register: tenant_entry_signing_public
+  when: tenant_entry_signing_key.stat.exists
+  check_mode: false
+  changed_when: false
+  no_log: true
+  diff: false
+
+- name: Publish the public half at the fixed path the demo host's list is built from
+  ansible.builtin.copy:
+    dest: /etc/branchleft/tenant-signing.pub
+    content: "{{ tenant_entry_signing_public.stdout }}\n"
+    owner: root
+    group: root
+    mode: '0644'
+  when: tenant_entry_signing_key.stat.exists
+  no_log: true
+  diff: false

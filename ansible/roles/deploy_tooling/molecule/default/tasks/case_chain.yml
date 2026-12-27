@@ -59,7 +59,9 @@
     run_class: app
     run_variant: standard
 
-# ----- The right rules in the wrong order are refused, and not reordered -----
+# ----- The right rules in the wrong order are put back in order by the program -----
+# The program reorders a chain it can order (insert the correct copy, then delete the misplaced
+# one), so the read-back's failure on the wrong order is repaired by the one restart, not refused.
 
 - name: Take the established-traffic rule out of DOCKER-USER
   ansible.builtin.iptables:
@@ -76,24 +78,30 @@
     action: insert
     rule_num: '5'
 
-- name: Apply the role to the chain in the wrong order
-  ansible.builtin.include_tasks: expect_role_failure.yml
-  vars:
-    expect_label: established accept below the drops
-    expect_msg: 'established accept is in the wrong place'
-    expect_task: 'Read the chains back again'
-    run_class: app
-    run_variant: standard
-
-# The watch applies the module's test, so it fails the unit on the same chain.
+# The watch only reports: it fails on the chain in the wrong order and does not reorder it.
 - name: Run the watch on the chain in the wrong order
   ansible.builtin.include_tasks: expect_watch_failure.yml
   vars:
     expect_label: established accept below the drops
     expect_status: '1'
 
-- name: Reset the chains and run the program to repair
-  ansible.builtin.include_tasks: reapply_policy.yml
+- name: Apply the role to the chain in the wrong order, which the program repairs
+  ansible.builtin.include_tasks: run_role.yml
+  vars:
+    run_class: app
+    run_variant: standard
+
+- name: Assert the read-back found the wrong order and the restart put it right
+  ansible.builtin.assert:
+    that:
+      - deploy_tooling_read_back_repaired
+    fail_msg: The role did not notice the established accept was below the drops.
+    quiet: true
+
+- name: Assert the chains are the policy again
+  ansible.builtin.include_tasks: assert_applied.yml
+  vars:
+    chain_variant: standard
 
 - name: Run the watch on the repaired chain
   ansible.builtin.systemd_service:

@@ -1,0 +1,70 @@
+# Added to the stack's compose.yml, and delivered as compose.override.yml (which Compose reads beside
+# compose.yml with no flag) only while both the controller's and the provisioning API's database switches are on. It is absent otherwise,
+# so a host with the switch off runs exactly compose.yml. Each switch alone has its own variant of this file
+# (compose.override.yml for the controller); the control_plane role delivers the one that matches the switches.
+#
+# The one reach it adds: two Unix sockets for the database, each in a directory of its own: the controller's, shared with the host
+# (compose.override.yml), and the provisioning API's, mounted into the database and into the provisioning
+# service alone. PostgreSQL still listens on the stack's network and on its own
+# in-container socket as before, and still publishes no port. The directory on the host is owned by the
+# database's user and its group is the image's group (1000), mode 0710, so the service, which runs as that
+# group, can open it, and no account outside that group can; the pg_hba.conf delivered with this file lets in
+# the logins it names, for the portal database alone. Every `local` rule applies on every socket, not only
+# the socket its login was given, so a rule is the whole of what a socket admits.
+#
+# `command` is the base file's, with the one added setting. Compose replaces a command whole, so it is
+# written out in full here; a test holds it equal to compose.yml's command plus the setting.
+services:
+  db:
+    command:
+      [
+        'postgres',
+        '-c',
+        'shared_buffers=96MB',
+        '-c',
+        'max_connections=60',
+        '-c',
+        'hba_file=/etc/postgresql-hba/pg_hba.conf',
+        '-c',
+        'unix_socket_directories=/var/run/postgresql,/run/controller-socket,/run/provisioning-socket',
+      ]
+    volumes:
+      - /var/lib/branchleft/control-plane-db-socket:/run/controller-socket
+      - /var/lib/branchleft/control-plane-db-api-socket:/run/provisioning-socket
+    # The base file's runtime lock-down, said again so that this file, read on its own, is as
+    # locked down as the service it adds to. A test holds each value equal to compose.yml's.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 512m
+    pids_limit: 256
+    cpus: 2
+
+  # The provisioning API reads the portal's register as its own login, over the directory mounted above, and
+  # only there: the directory is mounted read-only (connecting to a socket needs no write to the directory), the
+  # password is the one secret named below and no other service mounts it, and the settings are by variable with
+  # the password by file. The service's other inputs are the base file's.
+  provisioning:
+    environment:
+      PROVISIONING_TENANT_SOURCE: database
+      PROVISIONING_REGISTER_DB_HOST: /run/provisioning-db-socket
+      PROVISIONING_REGISTER_DB_NAME: portal
+      PROVISIONING_REGISTER_DB_USER: portal_provisioning_api_login
+      PROVISIONING_REGISTER_DB_PASSWORD_FILE: /run/secrets/provisioning-api-password
+      PROVISIONING_REGISTER_DB_TLS: 'off'
+    volumes:
+      - /var/lib/branchleft/control-plane-db-api-socket:/run/provisioning-db-socket:ro
+    secrets:
+      - provisioning-api-password
+    # The base file's runtime lock-down, said again so that this file, read on its own, is as
+    # locked down as the service it adds to. A test holds each value equal to compose.yml's.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    mem_limit: 128m
+    pids_limit: 128
+    cpus: 1
+
+secrets:
+  provisioning-api-password:
+    file: /etc/branchleft/control-plane/provisioning-api-password

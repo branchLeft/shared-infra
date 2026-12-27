@@ -19,3 +19,11 @@
     name: '{{ storage_gateway_probe_timer }}'
     state: restarted
   when: storage_gateway_account_present | bool and not ansible_check_mode
+
+# Only when the reader is on, and not in check mode, which wrote no unit file. A reader that is
+# restarted goes down alone: nothing here touches the gateway.
+- name: Restart the picture reader
+  ansible.builtin.systemd_service:
+    name: '{{ storage_gateway_reader_unit }}'
+    state: restarted
+  when: storage_gateway_picture_reader_enabled | bool and not ansible_check_mode

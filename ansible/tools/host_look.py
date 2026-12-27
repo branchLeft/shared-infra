@@ -108,6 +108,10 @@ UNITS: Final[tuple[str, ...]] = (
     "provisioning-controller.path",
     "provisioning-controller-relay.service",
     "provisioning-controller-relay.path",
+    # ops1: the rollout pass's oneshot and its timer (provisioning_controller_host, off until the
+    # rollout switch is set, so the timer reads inactive there by design).
+    "provisioning-controller-rollout.service",
+    "provisioning-controller-rollout.timer",
     # demo1: the egress program's unit and the dead-man timer that puts its last confirmed table
     # back (a transient unit: `inactive` means no apply is waiting to be confirmed).
     "branchleft-demo-egress.service",
@@ -208,6 +212,7 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-tenant-scrape.service",
     "content-safety.service",
     "mail-collector.service",
+    "picture-reader.service",
     "restore-drill-failed.service",
     "snds-collector.service",
     "snds-collector.timer",
@@ -596,6 +601,22 @@ APPROVAL_SIGNING_PUBLIC_FILE: Final = "/etc/branchleft/approval-signing.pub"
 # 64 lower-case hex digits and a line feed. Public by design; the role's defaults and the check's
 # test pin the same path.
 BROKER_REQUEST_PUBLIC_FILE: Final = "/etc/branchleft/broker-request-key.pub"
+# The provisioning controller's `current` link on ops1 points at `releases/<bundle sha256>`, the
+# release the role moved it to. The check prints that sha256's first 12 digits, never the path.
+CONTROLLER_RELEASES_DIR: Final = "/opt/branchleft/provisioning-controller/releases"
+CONTROLLER_CURRENT_LINK: Final = "/opt/branchleft/provisioning-controller/current"
+# ops1's image-only public half, written by the `ops1_image_push` role beside its private half,
+# which the role never prints or copies. The role's directory is root's and 0700 and
+# its `make_push_key.py` opens this file with mode 0644 and no chown, so the file is root's and 0644
+# under the usual umask 022. The content is 64 lower-case hex digits and a line feed. A test pins
+# the path and these two values to the role once it is on main.
+IMAGE_PUSH_PUBLIC_FILE: Final = "/etc/branchleft/image-push/push.pub.hex"
+IMAGE_PUSH_PUBLIC_OWNER: Final = "0"
+IMAGE_PUSH_PUBLIC_MODE: Final = "0644"
+PUBLIC_KEY_FILE_LIMIT: Final = 4096
+# The one public-key file a `PublicKeyFile` step may read: its owner, mode and text, never printed
+# unless it is exactly the expected key (`fmt_approval_signing_key`).
+PUBLIC_KEY_FILES: Final[frozenset[str]] = frozenset({IMAGE_PUSH_PUBLIC_FILE})
 # A database login's check value, written once by the database_login_values role
 # (ansible/roles/database_login_values). The role's password file beside it is never named here.
 DATABASE_VERIFIER_FILE: Final = "/etc/branchleft/database-logins/tenants-db-dump/verifier"
@@ -660,6 +681,9 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # Read for each approval's final event and its step counts, never printed: a line's text, an
     # approval id, a step key and a reason stay on the host (see `_run_state`).
     "run-state": ("/var/lib/branchleft/provisioning-controller/run-state.jsonl",),
+    # ops1: the controller's configuration (mode 0600, root reads it). Read for whether the database
+    # switch is on and which customer-stack settings are set, as yes or no; no value is printed.
+    "controller-config": ("/etc/branchleft/provisioning-controller/config.json",),
     # demo1: the staged candidate of the demo edge's one combined site file, read for how many site
     # blocks it has and what it routes for ActivityPub, WebFinger and NodeInfo.
     "demo-edge": ("/var/lib/branchleft/demo-candidates/Caddyfile",),
@@ -881,6 +905,12 @@ class EachImage:
 
 
 @dataclass(frozen=True)
+class DemoEdgeImage:
+    """The demo edge image the role pins, asked of Docker with the role's exact reference
+    (`DEMO_EDGE_IMAGE`). Its answer is one word: `present`, `absent` or `unknown`."""
+
+
+@dataclass(frozen=True)
 class Fact:
     """One named read of `FACT_FILES`: its files are fixed there; the text is never printed."""
 
@@ -900,6 +930,19 @@ class SecretStat:
     only. The file is never opened: its text is not read at all (`SECRET_STAT_FILES`)."""
 
     path: str
+
+
+@dataclass(frozen=True)
+class PublicKeyFile:
+    """One file of `PUBLIC_KEY_FILES`: its owner and mode, and its text, read but never printed
+    unless it is exactly the expected public key. A link is never followed."""
+
+    path: str
+
+
+@dataclass(frozen=True)
+class ControllerRelease:
+    """The `current` link of the provisioning controller: the release it points at, by digest."""
 
 
 @dataclass(frozen=True)
@@ -1008,6 +1051,7 @@ class TenantScrapeUp:
 
 Step = (
     CaddyConfig
+    | DemoEdgeImage
     | EdgeUpstreams
     | UptimeSamples
     | SpoolQueue
@@ -1027,6 +1071,8 @@ Step = (
     | Fact
     | Document
     | SecretStat
+    | PublicKeyFile
+    | ControllerRelease
     | Pin
     | RegistryConfig
     | Answer
@@ -1365,8 +1411,8 @@ PORTAL_DOCUMENTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
 )
 
 # The controller role's grants on the approval tables (`portal-controller-grants`). The expected set
-# is what ghost-platform commit ed6bedd6 grants, the commit the ops1 portal image is built from
-# (`control_plane_app_image` in owner_vars/ops1.yml, digest 8c6fb26c). Its migrations 0031 and 0032
+# is what ghost-platform commit 7ae09ce9 grants, the commit the ops1 portal image is built from
+# (`control_plane_app_image` in owner_vars/ops1.yml, digest d7520069). Its migrations 0031 and 0032
 # and its manifest (`portal/data/provision/manifest.ts`, the `controllerRole` grants) agree on:
 # SELECT on `approval` (table), INSERT and SELECT on `controller_fact` (columns), and SELECT on ten
 # named columns of `move_approval` (0032 replaces 0031's eight). The query lists each (table,
@@ -1374,7 +1420,7 @@ PORTAL_DOCUMENTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
 # columns and of those outside the ten. Every word printed is a fixed identifier from these tuples.
 # `PORTAL_IMAGE_DIGEST` is the digest the test holds beside this list (`test_host_look.py`).
 CONTROLLER_ROLE_NAME: Final = "portal_controller"
-PORTAL_IMAGE_DIGEST: Final = "8c6fb26c5f5a3909bfc45bed067d0a26eeade3c271e6ebe6ff69e06f731747ce"
+PORTAL_IMAGE_DIGEST: Final = "d7520069b07e8d7b955c5b7c60df853972c7feb1d9e6c751ab46c92f0b36036e"
 GRANT_TABLES: Final[tuple[str, ...]] = ("approval", "controller_fact", "move_approval")
 GRANT_PRIVILEGES: Final[tuple[str, ...]] = (
     "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER",
@@ -1691,6 +1737,15 @@ def _tenant_journal(unit: str) -> tuple[str, ...]:
 IMAGE_LS_ARGV: Final = (DOCKER, "image", "ls", "--digests", "--no-trunc", "--format", IMAGE_FORMAT)
 DOCKER_VERSION_ARGV: Final = (DOCKER, "version", "--format", VERSION_FORMAT)
 
+# The demo edge image the role pins: `demo1_edge_image` in
+# ansible/roles/demo1_edge/defaults/main.yml.
+# This program runs on the host and cannot read that repository file, so the pin is held here as a
+# constant, and a test holds it equal to the role's pin. Empty while the role's pin is empty: then
+# nothing is asked of Docker and the word is `unknown`. Only `present`, `absent` or `unknown` is
+# printed; the reference itself is never printed.
+DEMO_EDGE_IMAGE: Final = ""
+DEMO_EDGE_PIN: Final = re.compile(r"[a-z][a-z0-9-]*@sha256:[0-9a-f]{64}")
+
 
 JOURNAL_MAX_LINES: Final = 500
 # The one wider read: the ssh unit's accepted logins alone. The filter is the exact word below (no
@@ -1808,6 +1863,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "image-digests": (
         Run(IMAGE_LS_ARGV),
         EachImage(IMAGE_REVISION_FORMAT),
+        DemoEdgeImage(),
         *(Pin(path) for path in PIN_FILES),
         *(RegistryConfig(path) for path in REGISTRY_CONFIG_PATHS),
     ),
@@ -1876,6 +1932,7 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
         _journal_unit("ssh.service", 100),
         Fact("tenant-ids"),
         Fact("run-state"),
+        Fact("controller-config"),
         Run(PORTAL_DB_ARGV),
         _journal_owner(),
     ),
@@ -1917,7 +1974,12 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # and the zitadel database; counts and dates only, no row value.
     "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
     "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
-    "approval-signing-key": (Fact("approval-signing-public"), Fact("broker-request-public")),
+    "controller-release": (ControllerRelease(),),
+    "approval-signing-key": (
+        Fact("approval-signing-public"),
+        Fact("broker-request-public"),
+        PublicKeyFile(IMAGE_PUSH_PUBLIC_FILE),
+    ),
     # A database login's check value and the database's CA certificate body. Each prints one
     # state word, then the value only in its own shape (`fmt_database_login`).
     "database-login": (Fact("database-login-verifier"), Fact("database-ca-certificate")),
@@ -2034,6 +2096,12 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, SecretStat):
         if step.path not in SECRET_STAT_PATHS:
             raise NotReadOnly("secret-stat-path-not-allowed")
+    elif isinstance(step, PublicKeyFile):
+        if step.path not in PUBLIC_KEY_FILES:
+            raise NotReadOnly("public-key-path-not-allowed")
+        assert_fact_path(step.path, "public-key-file")
+    elif isinstance(step, ControllerRelease):
+        pass
     elif isinstance(step, NamedContainers):
         if step.format not in CONFIG_IMAGE_FORMATS:
             raise NotReadOnly("inspect-format-not-allowed")
@@ -2059,6 +2127,11 @@ def assert_read_only(step: Step) -> None:
             _assert_command(argv)
         return
     elif isinstance(step, EdgeUpstreams | UptimeSamples | EdgeCertAsk | TenantScrapeUp):
+        return
+    elif isinstance(step, DemoEdgeImage):
+        # The reference is a constant; when set it must be a name@sha256 pin, as the role's is.
+        if DEMO_EDGE_IMAGE and not DEMO_EDGE_PIN.fullmatch(DEMO_EDGE_IMAGE):
+            raise NotReadOnly("demo-edge-image-not-a-pin")
         return
     else:
         _assert_command(step.argv)
@@ -2341,6 +2414,7 @@ ENTRY_REASON_WORDS: Final = (
     "stream-long", "stream-sha256", "stream-short", "stream-total",
     "proof-digest", "proof-encoding", "proof-missing", "proof-unknown-image", "proof-verify",
     "stage-proof", "verifier-missing",
+    "bad-expiry", "expired", "no-key", "sign", "sign-key-missing",
 )  # fmt: skip
 STOP_REASON: Final = ("step-failed", "input-changed", "none")
 # The events of the controller's run history (`STEP_EVENTS` and `RUN_EVENTS` in its
@@ -2448,6 +2522,15 @@ TENANT_SLUG: Final = re.compile(r"[a-z0-9-]{1,63}\Z")
 OTHER: Final = "other"
 # What a named read says of a file: it was read, or one word for why it was not.
 READ_STATUS: Final = ("ok", "absent", "unreadable", "not-regular", "too-large")
+# The required customer-stack settings of the controller's configuration, as (the name printed, the
+# key in `customerStack`). The role's template writes these keys; a test holds them to it.
+CUSTOMER_STACK_SETTINGS: Final[tuple[tuple[str, str], ...]] = (
+    ("size", "size"),
+    ("database_host", "databaseHost"),
+    ("database_port", "databasePort"),
+    ("s3_region", "s3Region"),
+    ("s3_endpoint", "s3Endpoint"),
+)
 PARSE: Final = ("ok", "unreadable")
 PATH_KIND: Final = ("file", "dir", "link", OTHER, "none")
 # A default route's gateway, by kind of address: never the address.
@@ -3061,6 +3144,12 @@ _AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}
 _SSH_ED25519_PUBLIC_KEY: Final = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
 # The demo lifecycle worker's request-signing public half: 64 lower-case hex digits.
 _BROKER_REQUEST_PUBLIC_KEY: Final = re.compile(r"[0-9a-f]{64}")
+# The image-only public half: the same 64 lower-case hex digits, printed only as that exact key.
+_IMAGE_PUSH_PUBLIC_KEY: Final = re.compile(r"[0-9a-f]{64}")
+_CONTROLLER_DIGEST: Final = re.compile(r"[0-9a-f]{64}")
+_CONTROLLER_RELEASE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "controller_release": re.compile(r"sha256:[0-9a-f]{12}|absent|unreadable|not-a-link|malformed"),
+}
 _APPROVAL_SIGNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "approval_signing_public_status": _enum(
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
@@ -3070,6 +3159,16 @@ _APPROVAL_SIGNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
         "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
     ),
     "broker_request_public_key": _BROKER_REQUEST_PUBLIC_KEY,
+    "image_push_public_status": _enum(
+        "ok",
+        "absent",
+        "unreadable",
+        "not-regular",
+        "too-large",
+        "wrong-access",
+        "malformed",
+    ),
+    "image_push_public_key": _IMAGE_PUSH_PUBLIC_KEY,
 }
 # A database login's check value: `$A$005$`, a 20-character salt and a 43-character digest, all in
 # the crypt alphabet. Printed only as that whole line.
@@ -3411,6 +3510,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "image_#_id": _SHA256,
             "image_#_revision": _REVISION,
             "images_revision_exit": _INT,
+            "demo_edge_image": _enum("present", "absent", "unknown"),
         },
         _IMAGE_PIN_SCHEMA,
         _REGISTRY_SCHEMA,
@@ -3512,6 +3612,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "relay_approvals_removed": _INT,
             "relay_runs_unchanged": _INT,
             "relay_runs_refused": _INT,
+            "relay_ledger_held_last": _INT_OR_NONE,
             "relay_runs_departures_left_out": _INT,
             "relay_departures_left_out": _INT,
         },
@@ -3545,6 +3646,12 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             # The controller's count of the approvals its database role can read, from the line it
             # prints on each pass: a number, or the fixed word when it could not be read.
             "readable_approvals": _READABLE,
+            # The controller's configuration: whether the database switch is on, and for the
+            # customer stack its required settings, each as yes or no (`_customer_stack`).
+            "controller_config_status": _enum(*READ_STATUS, "malformed"),
+            "controller_database_switch": _BOOL,
+            "controller_customer_stack_present": _BOOL,
+            **{f"controller_customer_{name}_set": _BOOL for name, _ in CUSTOMER_STACK_SETTINGS},
             **{f"controller_errors_{name}": _INT for name in _CONTROLLER_ERRORS.values()},
             "controller_run_#_status": _enum(*RUN_STATUS),
             "controller_run_#_ran": _INT,
@@ -3568,6 +3675,9 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
                 for verb in ENTRY_VERBS
                 for result in ENTRY_RESULTS
             },
+            # The restacks refused for changing a frozen setting (break-glass key, support identity,
+            # tenant name): a count of the entry point's own refusal lines.
+            "entry_restack_frozen_setting_refused": _COUNT_OR_UNREADABLE,
             # The owner verb's result lines, one per line by position (the last 20), dated, each
             # with the fixed word that says why it failed or was refused (`none` when it was done).
             "entry_owner_lines": _INT,
@@ -3585,6 +3695,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "relay_approvals_removed": _INT,
             "relay_runs_unchanged": _INT,
             "relay_runs_refused": _INT,
+            "relay_ledger_held_last": _INT_OR_NONE,
             # The owner verb's first and last result on the app host, and the word for why.
             "entry_owner_first_result": _enum(*OWNER_RESULTS),
             "entry_owner_last_result": _enum(*OWNER_RESULTS),
@@ -3610,6 +3721,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "identity-counts": _schema(_IDENTITY_COUNTS_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
     "approval-signing-key": _schema(_APPROVAL_SIGNING_SCHEMA),
+    "controller-release": _schema(_CONTROLLER_RELEASE_SCHEMA),
     "database-login": _schema(_DATABASE_LOGIN_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
     "edge-live-colour": _schema(_EDGE_LIVE_SCHEMA),
@@ -4554,6 +4666,57 @@ class Files:
         mode = f"{info.st_mode & 0o7777:04o} {info.st_uid} {info.st_gid} {int(info.st_mtime)}"
         return Raw(0, (mode,))
 
+    def controller_release(self) -> Raw:
+        """The sha256 release directory name the controller's `current` link points at, read by
+        `readlink` only and never followed. Codes: 1 absent, 2 unreadable, 3 not a link, 4 a target
+        that is not a digest directory under the releases directory."""
+        try:
+            info = Path(CONTROLLER_CURRENT_LINK).lstat()
+        except FileNotFoundError:
+            return Raw(1)
+        except OSError:
+            return Raw(2)
+        if not stat.S_ISLNK(info.st_mode):
+            return Raw(3)
+        try:
+            target = os.readlink(CONTROLLER_CURRENT_LINK)
+        except OSError:
+            return Raw(2)
+        name = os.path.basename(target)
+        if os.path.dirname(target) != CONTROLLER_RELEASES_DIR or not _CONTROLLER_DIGEST.fullmatch(
+            name
+        ):
+            return Raw(4)
+        return Raw(0, (name,))
+
+    def public_key_file(self, path: str) -> Raw:
+        """The owner and mode of one allowed public-key file, then its text. Codes: 1 absent, 2
+        unreadable, 3 not a regular file (a link counts as one, and is never followed), 4 too large.
+        The text is returned to the formatter only, which prints it only as the exact key."""
+        try:
+            info = Path(path).lstat()
+        except FileNotFoundError:
+            return Raw(1)
+        except OSError:
+            return Raw(2)
+        if not stat.S_ISREG(info.st_mode):
+            return Raw(3)
+        if info.st_size > PUBLIC_KEY_FILE_LIMIT:
+            return Raw(4)
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        except OSError:
+            return Raw(2)
+        with os.fdopen(fd, "rb") as source:
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode):
+                return Raw(3)
+            data = source.read(PUBLIC_KEY_FILE_LIMIT + 1)
+        if len(data) > PUBLIC_KEY_FILE_LIMIT:
+            return Raw(4)
+        owner_mode = f"{opened.st_mode & 0o7777:04o} {opened.st_uid}"
+        return Raw(0, (owner_mode, data.decode("utf-8", errors="replace")))
+
     def file_stat(self, path: str) -> Raw:
         """The one line `_stat_line` makes for one allowed path: state, kind, mode, owner, group and
         the content's digest. Nothing is opened except a regular file, which is hashed."""
@@ -4788,6 +4951,30 @@ def _each_container_rootfs(runner: Runner) -> Raw:
         code, text = runner((DOCKER, "inspect", "--format", ROOTFS_FORMAT, name), STEP_SECONDS)
         lines.append(text.strip() if code == 0 else "unreadable")
     return Raw(0, tuple(lines))
+
+
+def _demo_edge_image(runner: Runner) -> Raw:
+    """One word for the demo edge image: `present` or `absent` by the role's own check (the exact
+    reference is among the image's repository digests), asked of Docker with the role's exact
+    command. `unknown` when no reference is pinned, when Docker fails or times out, or when the
+    answer is not in a shape the check reads. A failure is never `absent`. Only the word is
+    printed."""
+    reference = DEMO_EDGE_IMAGE
+    if not reference:
+        return Raw(0, ("unknown",))
+    argv = (DOCKER, "image", "inspect", "--format", "{{json .RepoDigests}}", reference)
+    code, text = runner(argv, STEP_SECONDS)
+    if code == 0:
+        try:
+            digests = json.loads(text)
+        except json.JSONDecodeError:
+            return Raw(0, ("unknown",))
+        if not isinstance(digests, list) or not all(isinstance(item, str) for item in digests):
+            return Raw(0, ("unknown",))
+        return Raw(0, ("present" if reference in digests else "absent",))
+    if code == 1 and "No such image" in text:
+        return Raw(0, ("absent",))
+    return Raw(0, ("unknown",))
 
 
 def _each_image(fmt: str, runner: Runner) -> Raw:
@@ -5200,6 +5387,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return _named_containers(step.format, runner)
     if isinstance(step, EachImage):
         return _each_image(step.format, runner)
+    if isinstance(step, DemoEdgeImage):
+        return _demo_edge_image(runner)
     if isinstance(step, Fact):
         return files.fact(step.name)
     if isinstance(step, Tail):
@@ -5214,6 +5403,10 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.document(step.path)
     if isinstance(step, SecretStat):
         return files.secret_stat(step.path)
+    if isinstance(step, PublicKeyFile):
+        return files.public_key_file(step.path)
+    if isinstance(step, ControllerRelease):
+        return files.controller_release()
     if isinstance(step, Pin):
         return files.pin(step.path)
     if isinstance(step, RegistryConfig):
@@ -5940,10 +6133,11 @@ def fmt_image_digests(out: Out, results: Sequence[Raw]) -> None:
     """Per image, by position: its digest, id and revision label. Never a repository or tag. Then
     each demo image pin's digest and whether that image is on the host, and the size of root's
     docker client configuration."""
-    listing, revisions, *rest = results
+    listing, revisions, edge, *rest = results
     pins, registry = rest[: len(PIN_FILES)], rest[len(PIN_FILES) :]
     _exit(out, "images_exit", listing)
     _exit(out, "images_revision_exit", revisions)
+    out.put("demo_edge_image", edge.lines[0] if edge.lines else "unknown")
     rows = [line.split("\t") for line in listing.lines if line.strip()]
     _image_pins(out, pins, rows if listing.code == 0 else None)
     for raw in registry:
@@ -6029,6 +6223,33 @@ def _directory(out: Out, prefix: str, raw: Raw) -> None:
 def _named_id(value: object) -> bool:
     """Whether a value is a non-empty string, as the sign-in settings reader requires of an id."""
     return isinstance(value, str) and value != ""
+
+
+def _customer_setting_set(value: object) -> bool:
+    """Whether a setting holds a value: a non-empty text, or a number (never a boolean)."""
+    if isinstance(value, bool):
+        return False
+    return isinstance(value, int) or (isinstance(value, str) and value != "")
+
+
+def _customer_stack(out: Out, raw: Raw) -> None:
+    """Whether the controller's configuration switches the database on, and for its customer stack
+    whether each required setting is set. Yes or no only: no value, host, region, endpoint or path
+    of the file is printed. A file that is not an object prints its state word alone."""
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    document = _json_object(state, text)
+    if document is None:
+        status = "malformed" if state == "ok" else _pick(state, READ_STATUS, "unreadable")
+        out.put("controller_config_status", status)
+        return
+    stack = document.get("customerStack")
+    settings = stack if isinstance(stack, dict) else {}
+    out.put("controller_config_status", "ok")
+    out.put("controller_database_switch", document.get("source") == "database")
+    out.put("controller_customer_stack_present", isinstance(stack, dict))
+    for name, key in CUSTOMER_STACK_SETTINGS:
+        out.put(f"controller_customer_{name}_set", _customer_setting_set(settings.get(key)))
 
 
 def _signin_settings(out: Out, raw: Raw) -> None:
@@ -6588,9 +6809,21 @@ def _controller(out: Out, raw: Raw, run_state: Raw) -> None:
 _ENTRY_RESULT: Final = re.compile(
     r"\bverb=(" + "|".join(ENTRY_VERBS) + r") slug=\S+ result=(" + "|".join(ENTRY_RESULTS) + r")\b"
 )
+# A restack the entry point refused because it would change a frozen setting (the break-glass key,
+# the support identity or the tenant name). The refusal line names the setting list only; it is
+# counted, never printed.
+_ENTRY_FROZEN_RESTACK: Final = re.compile(
+    r"\bverb=restack slug=\S+ result=refused reason=frozen-setting\b"
+)
 _DB_ENTRY_RESULT: Final = re.compile(r"\]: (created-undelivered|created|refused)(?: |\Z)")
 _RELAY_ADDED: Final = re.compile(r"\brelay: (\d{1,9}) new approval\(s\) added")
 _RELAY_UNCHANGED: Final = re.compile(r"\brelay: ledger up to date")
+_RELAY_HELD_UP_TO_DATE: Final = re.compile(
+    r"\brelay: ledger up to date, (\d{1,9}) approval\(s\) held"
+)
+_RELAY_HELD_AFTER_ADD: Final = re.compile(
+    r"\brelay: (\d{1,9}) new approval\(s\) added, (\d{1,9}) already held"
+)
 _RELAY_REFUSED: Final = re.compile(r"\brelay refused:")
 _RELAY_REMOVED: Final = re.compile(
     r"\brelay: (\d{1,9}) approval\(s\) no longer listed removed from the ledger"
@@ -6607,6 +6840,12 @@ def _entry_results(out: Out, raw: Raw) -> None:
             counts[(match[1], match[2])] += 1
     for (verb, result), count in counts.items():
         out.put(f"entry_verb_{verb}_{result}", count)
+    # A failed read says so: a count of 0 would read as a healthy host with no refusals.
+    if raw.code != 0:
+        out.put("entry_restack_frozen_setting_refused", "unreadable")
+    else:
+        frozen = sum(1 for _, text in _journal_entries(raw) if _ENTRY_FROZEN_RESTACK.search(text))
+        out.put("entry_restack_frozen_setting_refused", frozen)
     _owner_order(out, raw)
 
 
@@ -6686,6 +6925,20 @@ def _relay_results(out: Out, raw: Raw) -> None:
     out.put("relay_approvals_removed", sum(removed))
     out.put("relay_runs_unchanged", sum(1 for text in texts if _RELAY_UNCHANGED.search(text)))
     out.put("relay_runs_refused", sum(1 for text in texts if _RELAY_REFUSED.search(text)))
+    out.put("relay_ledger_held_last", _relay_held_last(texts))
+
+
+def _relay_held_last(texts: Sequence[str]) -> str:
+    """How many approvals the ledger held after the last relay run that printed a count. A run that
+    added prints the ones it found held before the add, so the add is taken on top; the relay's own
+    figure, so an absent source file still reads as what the relay printed."""
+    held = "none"
+    for text in texts:
+        if (match := _RELAY_HELD_AFTER_ADD.search(text)) is not None:
+            held = str(int(match[1]) + int(match[2]))
+        elif (match := _RELAY_HELD_UP_TO_DATE.search(text)) is not None:
+            held = match[1]
+    return held
 
 
 def fmt_journal_relay(out: Out, results: Sequence[Raw]) -> None:
@@ -7109,6 +7362,33 @@ def fmt_host_age_key(out: Out, results: Sequence[Raw]) -> None:
     out.put("sealed_refused", ",".join(refused) if refused else "none")
 
 
+_PUBLIC_KEY_STATE: Final[Mapping[int, str]] = {
+    1: "absent",
+    2: "unreadable",
+    3: "not-regular",
+    4: "too-large",
+}
+
+
+def _image_push_public(out: Out, raw: Raw) -> None:
+    """The image-only public half when its file is the owner's root 0644 and holds exactly 64
+    lower-case hex digits and an optional line feed; otherwise one word for why not. The file's text
+    is never printed unless it is that key: a wrong owner or mode is `wrong-access` before the text
+    is looked at, and wrong content is `malformed`."""
+    if raw.code != 0:
+        out.put("image_push_public_status", _PUBLIC_KEY_STATE.get(raw.code, "unreadable"))
+        return
+    owner_mode, text = raw.lines[0].split(), raw.lines[1]
+    if owner_mode != [IMAGE_PUSH_PUBLIC_MODE, IMAGE_PUSH_PUBLIC_OWNER]:
+        out.put("image_push_public_status", "wrong-access")
+        return
+    if re.fullmatch(r"[0-9a-f]{64}\n?", text):
+        out.put("image_push_public_status", "ok")
+        out.put("image_push_public_key", text.rstrip("\n"))
+    else:
+        out.put("image_push_public_status", "malformed")
+
+
 def _mail_collector_state(out: Out, raw: Raw) -> None:
     """The collector's decision and reason, when the file holds exactly those two closed words."""
     state = raw.lines[0] if raw.lines else "absent"
@@ -7128,7 +7408,8 @@ def fmt_approval_signing_key(out: Out, results: Sequence[Raw]) -> None:
     """The approval-signing public key when the file holds exactly one ed25519 key line, and the
     request-signing public half when its file holds exactly 64 lower-case hex digits and an optional
     line feed; otherwise a word for why not. No file's text is printed otherwise."""
-    ssh_raw, broker_raw = results
+    ssh_raw, broker_raw, image_raw = results
+    _image_push_public(out, image_raw)
     state = ssh_raw.lines[0] if ssh_raw.lines else "absent"
     text = ssh_raw.lines[1].strip() if len(ssh_raw.lines) > 1 else ""
     if state == "ok" and _SSH_ED25519_PUBLIC_KEY.fullmatch(text):
@@ -7143,6 +7424,18 @@ def fmt_approval_signing_key(out: Out, results: Sequence[Raw]) -> None:
         out.put("broker_request_public_key", text.rstrip("\n"))
     else:
         out.put("broker_request_public_status", "malformed" if state == "ok" else state)
+
+
+def fmt_controller_release(out: Out, results: Sequence[Raw]) -> None:
+    """`sha256:` and the first 12 digits of the release the controller's `current` link points at;
+    otherwise one word for why not. The path is never printed."""
+    raw = results[0]
+    words = {1: "absent", 2: "unreadable", 3: "not-a-link", 4: "malformed"}
+    if raw.code == 0 and raw.lines and _CONTROLLER_DIGEST.fullmatch(raw.lines[0]):
+        value = f"sha256:{raw.lines[0][:12]}"
+    else:
+        value = words.get(raw.code, "unreadable")
+    out.put("controller_release", value)
 
 
 def _database_verifier(out: Out, raw: Raw) -> None:
@@ -7871,9 +8164,12 @@ def fmt_demo_egress_chain(out: Out, results: Sequence[Raw]) -> None:
 
 def fmt_controller_pass(out: Out, results: Sequence[Raw]) -> None:
     """The controller's runs by position and the counts of each journal that shows its pass."""
-    unit, relay, entry, db_entry, ssh, tenant_ids, run_state, portal_db, owner_window = results
+    unit, relay, entry, db_entry, ssh, tenant_ids, run_state, config, portal_db, owner_window = (
+        results
+    )
     _tenant_ids(out, tenant_ids)
     _run_state(out, run_state, Raw(0, tenant_ids.lines[:2]))
+    _customer_stack(out, config)
     _controller(out, unit, run_state)
     _relay_results(out, relay)
     _entry_results(out, entry)
@@ -8388,6 +8684,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "identity-counts": fmt_identity_counts,
     "host-age-key": fmt_host_age_key,
     "approval-signing-key": fmt_approval_signing_key,
+    "controller-release": fmt_controller_release,
     "database-login": fmt_database_login,
     "secret-file-mode": fmt_secret_file_mode,
     "edge-live-colour": fmt_edge_live_colour,

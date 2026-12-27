@@ -113,7 +113,13 @@ HOST_AGE_IDENTITY_KEY = "host_age_identity_enabled"
 HOST_AGE_IDENTITY_SEALED_KEY = "host_age_identity_sealed"
 HOST_AGE_IDENTITY_KEYS = frozenset((HOST_AGE_IDENTITY_KEY, HOST_AGE_IDENTITY_SEALED_KEY))
 HOST_AGE_IDENTITY_ROLE = "host_age_identity"
-HOST_AGE_IDENTITY_HOSTS = frozenset(("app1", "db1", "edge1", "ops1"))
+HOST_AGE_IDENTITY_HOSTS = frozenset(("app1", "db1", "edge1", "micros1", "ops1"))
+# micros1 only: a bool, optional, that lets the storage_gateway role replace a master secret already
+# in place with a different one. Absent is false, the role's default: a replacement is never by
+# accident.
+STORAGE_GATEWAY_REPLACE_KEY = "storage_gateway_master_secret_replace"
+STORAGE_GATEWAY_REPLACE_HOSTS = frozenset(("micros1",))
+STORAGE_GATEWAY_REPLACE_KEYS = frozenset((STORAGE_GATEWAY_REPLACE_KEY,))
 # The two inputs of the ring_controller_host role. Each is public text that is empty until the
 # owner sets it, and an empty digest keeps the controller's timer off. The role holds the shapes
 # (its vars/main.yml patterns), so only the type is read here, as for APPS_IMAGE_KEY.
@@ -200,10 +206,19 @@ SPOOL_APPT1_KEYS = frozenset((SPOOL_SWITCH_KEY,)) | SPOOL_TEXT_KEYS
 SPOOL_PATHS_HOSTS_KEY = "spool_paths_hosts"
 SPOOL_PATHS_ALIAS_KEY = "spool_paths_alias_block"
 SPOOL_OPS1_KEYS = frozenset((SPOOL_PATHS_HOSTS_KEY, SPOOL_PATHS_ALIAS_KEY))
+# The owner's switch for the identity reconciler in ops1's apply. A bool the control_plane role
+# reads; absent keeps the reconciler off (the role's default). Optional.
+IDENTITY_SWITCH_KEY = "control_plane_identity_enabled"
 # The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
 # forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
 # type is read here.
 DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
+# The identity step's front-door account list switch. The one value an owner file may hold is
+# 'listed', which turns the list on: the sealed owner address becomes the list. Absent is off, the
+# role's default. ops1 only and optional. The role holds the rest (its argument checks), so only
+# the value is read here.
+CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY = "control_plane_identity_accounts"
+CONTROL_PLANE_IDENTITY_ACCOUNTS_VALUE = "listed"
 _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
         (
@@ -212,7 +227,9 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             CONTROL_PLANE_BACKUP_TIMER_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
+            CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
+            IDENTITY_SWITCH_KEY,
         )
     )
     | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
@@ -234,6 +251,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     host: _BASE_OPTIONAL_OWNER_KEYS.get(host, frozenset())
     | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
+    | (STORAGE_GATEWAY_REPLACE_KEYS if host in STORAGE_GATEWAY_REPLACE_HOSTS else frozenset())
     for host in (*_BASE_OPTIONAL_OWNER_KEYS, *HOST_AGE_IDENTITY_HOSTS)
 }
 # micros1's public host key, which the tenants_paths role pins for its tenants-gateway row. Public
@@ -303,8 +321,10 @@ _BASE_OWNER_KEYS = {
         (
             HEALTH_COLLECTOR_HOSTS_KEY,
             DEMO_LIFECYCLE_BROKER_URL_KEY,
+            CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
             DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
             IDENTITY_HOSTNAMES_KEY,
+            IDENTITY_SWITCH_KEY,
         )
     ),
 }
@@ -315,6 +335,7 @@ OWNER_VARS_KEYS = {
     | (SPOOL_OPS1_KEYS if host == "ops1" else frozenset())
     | (frozenset((HOST_TLS_KEY,)) if host in HOST_TLS_HOSTS else frozenset())
     | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
+    | (STORAGE_GATEWAY_REPLACE_KEYS if host in STORAGE_GATEWAY_REPLACE_HOSTS else frozenset())
     for host in (*_BASE_OWNER_KEYS, *JUMP_HOSTS, *HOST_TLS_HOSTS, *HOST_AGE_IDENTITY_HOSTS)
 }
 STEPS_KEY = "pull_trigger_steps"
@@ -437,6 +458,16 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
     "micros1": {"deploy_tooling_host_class": "internal"},
 }
 PLAY_KEYS = frozenset(("name", "hosts", "gather_facts", "vars", "vars_files", "pre_tasks", "roles"))
+# R2: ops1 alone carries post_tasks, exactly one include of the file that ends its run red on the
+# identity problem. The file holds one fail task, pinned below, so the ending is the same on every
+# run.
+ENDING_HOSTS = frozenset(("ops1",))
+ENDING_PLAY_KEYS = PLAY_KEYS | {"post_tasks"}
+ENDING_FILE = "fail_on_identity_problem.yml"
+ENDING_INCLUDE = f"includes/{ENDING_FILE}"
+ENDING_MODULES = ("ansible.builtin.fail", "fail")
+ENDING_MSG = "{{ control_plane_identity_problem }}"
+ENDING_WHEN = "control_plane_identity_problem | default('') | length > 0"
 # R12: a bootstrap playbook, playbooks/bootstrap/HOST.yml, is the one entry for the owner's hand
 # bootstrap that installs the pull and nothing else. It is never pulled (the pull runs only
 # playbooks/HOST.yml, R3), so it is pinned here to the two pull roles, one level deeper than a host
@@ -633,8 +664,9 @@ def _check_enrolled(
         findings.append(f"{label}: expected one play, found {len(plays)}")
         return
     play = plays[0]
-    for key in sorted(set(play) - PLAY_KEYS):
-        findings.append(f"{label}: play key {key} is not allowed, only {sorted(PLAY_KEYS)}")
+    allowed = ENDING_PLAY_KEYS if stem in ENDING_HOSTS else PLAY_KEYS
+    for key in sorted(set(play) - allowed):
+        findings.append(f"{label}: play key {key} is not allowed, only {sorted(allowed)}")
     if play.get("hosts") != "all":
         findings.append(f"{label}: hosts must be all")
     expected_vars = {HOST_KEY: stem, **HOST_PLAY_VARS.get(stem, {})}
@@ -657,6 +689,45 @@ def _check_enrolled(
         )
     ):
         findings.append(f"{label}: pre_tasks must be exactly {REFUSE_TASKS}, then {SIGNER_TASKS}")
+    if stem in ENDING_HOSTS:
+        post_tasks = play.get("post_tasks")
+        if not (
+            isinstance(post_tasks, list)
+            and len(post_tasks) == 1
+            and _exact_include(post_tasks[0], ENDING_INCLUDE)
+        ):
+            findings.append(
+                f"{label}: post_tasks must be exactly the one include of {ENDING_INCLUDE} "
+                f"(the last task of the play, no other task before or after it, and no key "
+                f"beside the include)"
+            )
+
+
+def _check_ending(includes: Path, findings: list[str]) -> None:
+    """R2: the file post_tasks names holds exactly one task: its name, its fail with the identity
+    problem as the message, and its when, and nothing else."""
+    label = f"R2 playbooks/includes/{ENDING_FILE}"
+    path = includes / ENDING_FILE
+    if not path.is_file():
+        findings.append(f"{label} is missing, and ops1's post_tasks names it")
+        return
+    doc = _load(path, findings, label)
+    tasks = doc if isinstance(doc, list) else []
+    if len(tasks) != 1 or not isinstance(tasks[0], dict):
+        findings.append(f"{label}: must hold exactly one task")
+        return
+    task = _mapping(tasks[0])
+    module = next((key for key in ENDING_MODULES if key in task), None)
+    if module is None or set(task) != {"name", module, "when"}:
+        findings.append(
+            f"{label}: the one task must be a name, its fail and its when, nothing else"
+        )
+        return
+    args = _mapping(task[module])
+    if set(args) != {"msg"} or args["msg"] != ENDING_MSG:
+        findings.append(f"{label}: fail must hold exactly msg: {ENDING_MSG!r}")
+    if task["when"] != ENDING_WHEN:
+        findings.append(f"{label}: when must be exactly {ENDING_WHEN!r}")
 
 
 def _check_bootstrap(
@@ -1232,6 +1303,9 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     """What is wrong with the values of an owner_vars file, by key. A missing key is reported
     by the caller, which compares the key set."""
     problems: list[str] = []
+    replace = STORAGE_GATEWAY_REPLACE_KEY
+    if replace in doc and not isinstance(doc[replace], bool):
+        problems.append(f"{replace} must be a bool")
     if STEPS_KEY in doc:
         problems.extend(_step_shape_problems(doc[STEPS_KEY]))
     # Only that it is text. That it is NAME@sha256: and 64 hex digits is the role's pattern
@@ -1287,8 +1361,18 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         doc[DEMO_LIFECYCLE_IMAGE_DIGEST_KEY], str
     ):
         problems.append(f"{DEMO_LIFECYCLE_IMAGE_DIGEST_KEY} must be text")
+    # Only the one value: any other, empty included, is refused, so a typo never reads as a list.
+    if CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY in doc and (
+        doc[CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY] != CONTROL_PLANE_IDENTITY_ACCOUNTS_VALUE
+    ):
+        problems.append(
+            f"{CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY} must be "
+            f"'{CONTROL_PLANE_IDENTITY_ACCOUNTS_VALUE}'"
+        )
     problems.extend(_mail_collector_problems(doc))
     problems.extend(_age_identity_problems(doc))
+    if IDENTITY_SWITCH_KEY in doc and not isinstance(doc[IDENTITY_SWITCH_KEY], bool):
+        problems.append(f"{IDENTITY_SWITCH_KEY} must be a bool")
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
     if TENANTS_PATHS_ENABLED_KEY in doc:
@@ -1411,6 +1495,7 @@ def check(root: Path) -> list[str]:
         if not (includes / name).is_file():
             findings.append(f"R0 playbooks/includes/{name} is missing")
     _check_gates(includes, findings)
+    _check_ending(includes, findings)
     _check_names(ansible, findings)
 
     enrolled: dict[str, list[dict[str, object]]] = {}

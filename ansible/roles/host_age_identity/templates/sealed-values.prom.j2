@@ -1,0 +1,5 @@
+# HELP branchleft_sealed_value_refused 1 when this host refused a value sealed to it, 0 when it opened it.
+# TYPE branchleft_sealed_value_refused gauge
+{% for line in host_age_identity_status %}
+branchleft_sealed_value_refused{name="{{ line.name }}",state="{{ line.state }}"} {{ 0 if line.state == 'ok' else 1 }}
+{% endfor %}

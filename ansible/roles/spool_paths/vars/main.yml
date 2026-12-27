@@ -55,5 +55,6 @@ spool_paths_reserved_blocks:
 # name below equal to ci_jump_spool_account in ansible/roles/ci_jump/vars/main.yml.
 spool_paths_keyed_hosts:
   - appt1
+  - demo1
 spool_paths_shared_jump_user: spool-jump
 spool_paths_keyed_comment: ops1-spool-path

@@ -32,7 +32,7 @@ import shutil
 import stat
 import subprocess
 import sys
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import NoReturn
 
@@ -77,6 +77,9 @@ NO_SUCH_CHAIN_STATUS = 1
 BRIDGE_NAME = re.compile(r"[A-Za-z0-9_.-]{1,15}")
 PORT_NUMBER = re.compile(r"[0-9]{1,5}")
 CONNTRACK_REPLIES = ("-m", "conntrack", "--ctstate", "ESTABLISHED,RELATED", "-j", "ACCEPT")
+# The options whose address iptables prints with a /32 where the rule wrote a bare address.
+ADDRESS_OPTIONS = ("-d", "-s", "--ctorigdst")
+RuleKey = tuple[tuple[str, bool, tuple[str, ...]], ...]
 
 
 def die(*lines: str, status: int = 1) -> NoReturn:
@@ -99,6 +102,10 @@ class Settings:
     protected_ports: tuple[str, ...]
     mail_spool_bridge: str
     mail_range: str
+    # The storage gateway's address and port, when the host is told both. Absent (the default,
+    # and every host but one told them), no rule is written for it.
+    storage_gateway_ip: str | None
+    storage_gateway_port: str | None
 
 
 def is_address(value: str) -> bool:
@@ -159,6 +166,13 @@ def read_settings(environment: Mapping[str, str]) -> Settings:
     no_db = tuple(value("NO_DB_EXCEPTION_ADDRESSES", DEFAULT_NO_DB_EXCEPTION_ADDRESSES).split())
     ports = tuple(value("PROTECTED_PORTS", DEFAULT_PROTECTED_PORTS).split())
     db_host = environment.get(ENVIRONMENT_PREFIX + "DB_HOST")
+    storage_ip = environment.get(ENVIRONMENT_PREFIX + "STORAGE_GATEWAY_IP") or None
+    storage_port = environment.get(ENVIRONMENT_PREFIX + "STORAGE_GATEWAY_PORT") or None
+    if (storage_ip is None) != (storage_port is None):
+        die(
+            f"{PREFIX}: {ENVIRONMENT_PREFIX}STORAGE_GATEWAY_IP and "
+            f"{ENVIRONMENT_PREFIX}STORAGE_GATEWAY_PORT are set together or not at all"
+        )
 
     checks = (
         ("SUBNET", subnet, is_subnet(subnet)),
@@ -168,6 +182,14 @@ def read_settings(environment: Mapping[str, str]) -> Settings:
         ("MAIL_SPOOL_BRIDGE", bridge, BRIDGE_NAME.fullmatch(bridge) is not None),
         ("MAIL_RANGE", mail_range, is_mail_range(mail_range, subnet)),
         ("DB_HOST", db_host or "", db_host is None or db_host == "" or is_address(db_host)),
+        *(
+            (
+                ("STORAGE_GATEWAY_IP", storage_ip, is_address(storage_ip)),
+                ("STORAGE_GATEWAY_PORT", storage_port, is_port(storage_port)),
+            )
+            if storage_ip is not None and storage_port is not None
+            else ()
+        ),
         *(("NO_DB_EXCEPTION_ADDRESSES", address, is_address(address)) for address in no_db),
         *(("PROTECTED_PORTS", port, is_port(port)) for port in ports),
     )
@@ -184,6 +206,8 @@ def read_settings(environment: Mapping[str, str]) -> Settings:
         protected_ports=ports,
         mail_spool_bridge=bridge,
         mail_range=mail_range,
+        storage_gateway_ip=storage_ip,
+        storage_gateway_port=storage_port,
     )
 
 
@@ -317,6 +341,173 @@ def ensure_spool_rules(tool: str, forward_position: int, bridge: str) -> None:
     ensure_rule_at(tool, 1, "INPUT", "-i", bridge, *CONNTRACK_REPLIES)
 
 
+def rule_key(words: Sequence[str]) -> RuleKey:
+    """Return a rule as its set of options, so the order iptables prints them in does not matter.
+
+    iptables writes a host address with /32, sorts a comma list its own way, and names the tcp
+    match that -p tcp already implies. Two spellings of one rule give one key.
+    """
+    options: list[tuple[str, bool, list[str]]] = []
+    negated = False
+    for word in words:
+        if word == "!":
+            negated = True
+        elif word.startswith("-"):
+            options.append((word, negated, []))
+            negated = False
+        elif options:
+            options[-1][2].append(word)
+    key: list[tuple[str, bool, tuple[str, ...]]] = []
+    for flag, negate, values in options:
+        if flag == "-m" and values == ["tcp"]:
+            continue
+        normal: list[str] = []
+        for value in values:
+            if flag in ADDRESS_OPTIONS and value.endswith("/32"):
+                value = value[: -len("/32")]
+            normal.append(",".join(sorted(value.split(","))))
+        key.append((flag, negate, tuple(normal)))
+    return tuple(sorted(key))
+
+
+def listed_docker_user() -> list[list[str]]:
+    """Return the DOCKER-USER rules as they stand, top to bottom, each as its words.
+
+    Only the rule lines count, so a position is a rule's position. A listing that fails is no
+    answer, and the program stops rather than reorder on a guess.
+    """
+    argv = ["iptables", "-t", "filter", "-S", "DOCKER-USER"]
+    result = learn(argv, "which DOCKER-USER rules are in place")
+    if result.returncode != 0:
+        passthrough(result)
+        die(
+            f"{PREFIX}: could not list DOCKER-USER: {' '.join(argv)} exited {result.returncode}",
+            f"{PREFIX}: refusing rather than guess",
+        )
+    return [
+        line.split()[2:]
+        for line in result.stdout.splitlines()
+        if line.startswith("-A DOCKER-USER ")
+    ]
+
+
+def position_of(chain: Sequence[Sequence[str]], key: RuleKey) -> int | None:
+    """Return the 1-based position of the first rule in a listing that has this key, or None."""
+    for number, words in enumerate(chain, start=1):
+        if rule_key(words) == key:
+            return number
+    return None
+
+
+def position_in(rows: Sequence[tuple[RuleKey, list[str]]], key: RuleKey) -> int | None:
+    """Return the 1-based position of the first row with this key, or None."""
+    for number, (row_key, _) in enumerate(rows, start=1):
+        if row_key == key:
+            return number
+    return None
+
+
+def refuse_foreign_crossings(owned: Sequence[tuple[str, ...]]) -> None:
+    """Refuse, before anything changes, a reorder that carries an owned rule below a foreign one.
+
+    Walks the owned rules as reconcile_order does, over a copy of the chain as it stands. A move
+    that passes a rule this policy does not own (Docker's own return, another tool's accept) would
+    leave the owned rule beneath it, where it no longer comes first. Moves that cross owned rules
+    only are allowed and are carried out as before.
+    """
+    owned_keys = {rule_key(words) for words in owned}
+    rows: list[tuple[RuleKey, list[str]]] = [
+        (rule_key(words), words) for words in listed_docker_user()
+    ]
+    previous: RuleKey | None = None
+    for words in owned:
+        key = rule_key(words)
+        here = position_in(rows, key)
+        if here is None:
+            continue
+        if previous is None:
+            previous = key
+            continue
+        above = position_in(rows, previous)
+        if above is None:
+            die(f"{PREFIX}: the owned rule above {' '.join(words)} is no longer in DOCKER-USER")
+        if here > above:
+            previous = key
+            continue
+        for number in range(here + 1, above + 1):
+            passed_key, passed_words = rows[number - 1]
+            if passed_key not in owned_keys:
+                die(
+                    f"{PREFIX}: refusing to move {' '.join(words)} below "
+                    f"{' '.join(passed_words)} in DOCKER-USER: that rule is not this policy's, "
+                    "and the move would leave the rule under it",
+                    f"{PREFIX}: DOCKER-USER is unchanged",
+                )
+        rows.insert(above - 1, rows.pop(here - 1))
+        previous = key
+
+
+def reconcile_order(owned: Sequence[tuple[str, ...]]) -> None:
+    """Hold the DOCKER-USER chain to the owned order, moving only the rules out of place.
+
+    Walks the owned rules in order. A rule present in the chain that is not below the owned rule
+    before it (the nearest one present) is deleted and inserted directly under that rule. Each
+    walk step re-lists the chain, and a rule already in place is never moved. Rules outside
+    the owned list (Docker's own, for one) are never read as a position to move to, and a move
+    that would pass one is refused before the first change (see refuse_foreign_crossings).
+    """
+    refuse_foreign_crossings(owned)
+    previous: RuleKey | None = None
+    for words in owned:
+        key = rule_key(words)
+        chain = listed_docker_user()
+        here = position_of(chain, key)
+        if here is None:
+            continue
+        if previous is None:
+            previous = key
+            continue
+        above = position_of(chain, previous)
+        if above is None:
+            die(f"{PREFIX}: the owned rule above {' '.join(words)} is no longer in DOCKER-USER")
+        if here > above:
+            previous = key
+            continue
+        # Insert the correct copy first, directly under the owned rule above it, so the rule is
+        # never absent. Then delete the misplaced one by its position, which sits above that
+        # rule and so is unaffected by the insert. A spec delete could match the new copy.
+        inserted = run(["iptables", "-t", "filter", "-I", "DOCKER-USER", str(above + 1), *words])
+        if inserted is None or inserted.returncode != 0:
+            if inserted is not None:
+                passthrough(inserted)
+            die(
+                f"{PREFIX}: could not move {' '.join(words)} in DOCKER-USER",
+                status=status_of(inserted),
+            )
+        after_insert = listed_docker_user()
+        if not (
+            rule_key(after_insert[here - 1]) == key
+            and rule_key(after_insert[above - 1]) == previous
+            and rule_key(after_insert[above]) == key
+        ):
+            die(f"{PREFIX}: DOCKER-USER changed while moving {' '.join(words)}")
+        deleted = run(["iptables", "-t", "filter", "-D", "DOCKER-USER", str(here)])
+        if deleted is None or deleted.returncode != 0:
+            if deleted is not None:
+                passthrough(deleted)
+            die(
+                f"{PREFIX}: could not delete the misplaced {' '.join(words)} in DOCKER-USER",
+                status=status_of(deleted),
+            )
+        after_delete = listed_docker_user()
+        if not (
+            rule_key(after_delete[above - 2]) == previous
+            and rule_key(after_delete[above - 1]) == key
+        ):
+            die(f"{PREFIX}: DOCKER-USER changed while moving {' '.join(words)}")
+        previous = key
+
+
 def ensure_mail_range_input(mail_range: str) -> None:
     """Accept replies from the mail range on the host, and refuse the rest of what it sends.
 
@@ -370,6 +561,36 @@ def apply(settings: Settings) -> None:
             "instead of iptables, and there is no safe substitute chain for this policy"
         )
 
+    # The owned order, top to bottom: what a fresh host's inserts leave in the chain, restricted to
+    # the rules this host has. The reconcile holds the chain to it, so a rerun that adds a rule
+    # (the storage accept) cannot leave that rule above the conntrack accept or the spool drop.
+    owned: list[tuple[str, ...]] = [
+        CONNTRACK_REPLIES,
+        ("-i", settings.mail_spool_bridge, "!", "-o", settings.mail_spool_bridge, "-j", "DROP"),
+    ]
+    if holds_protected:
+        owned.extend(port_drop(settings, port) for port in reversed(settings.protected_ports))
+    if settings.storage_gateway_ip is not None and settings.storage_gateway_port is not None:
+        owned.append(
+            (
+                "-d",
+                settings.storage_gateway_ip,
+                "-p",
+                "tcp",
+                "--dport",
+                settings.storage_gateway_port,
+                "-j",
+                "ACCEPT",
+            )
+        )
+    if db_host:
+        owned.append(("-d", db_host, "-p", "tcp", "--dport", settings.db_port, "-j", "ACCEPT"))
+    owned.append(("-d", settings.subnet, "-j", "DROP"))
+    owned.append(("-d", METADATA_ADDRESS, "-j", "DROP"))
+    # Before any change: a chain that needs a reorder across a rule this policy does not own is
+    # refused here, with nothing inserted or deleted.
+    refuse_foreign_crossings(owned)
+
     def insert(position: int, *rule: str) -> None:
         ensure_rule_at("iptables", position, "DOCKER-USER", *rule)
 
@@ -393,6 +614,29 @@ def apply(settings: Settings) -> None:
     if db_host:
         insert(1, "-d", db_host, "-p", "tcp", "--dport", settings.db_port, "-j", "ACCEPT")
 
+    # The storage gateway, when this host is told its address and port: one destination, one
+    # TCP port, accepted above the subnet drop because the gateway sits inside the subnet. Only
+    # the host that holds a tenant's upload path is told it; every other host writes nothing here.
+    storage_accepts = 0
+    if settings.storage_gateway_ip is not None and settings.storage_gateway_port is not None:
+        # Under the spool's forward drop when that drop is already in the chain, so the new
+        # accept never sits above a drop it must lose to. Top of the chain on a fresh host.
+        bridge = settings.mail_spool_bridge
+        spool_drop = rule_key(("-i", bridge, "!", "-o", bridge, "-j", "DROP"))
+        spool_at = position_of(listed_docker_user(), spool_drop)
+        insert(
+            1 if spool_at is None else spool_at + 1,
+            "-d",
+            settings.storage_gateway_ip,
+            "-p",
+            "tcp",
+            "--dport",
+            settings.storage_gateway_port,
+            "-j",
+            "ACCEPT",
+        )
+        storage_accepts = 1
+
     # Has to be the first rule DOCKER-USER evaluates. A published port is a DNAT, so an
     # inbound flow's reply leaves the container with a destination inside the subnet,
     # exactly what the drop above matches, and conntrack state is the only thing that tells
@@ -400,8 +644,9 @@ def apply(settings: Settings) -> None:
     insert(1, *CONNTRACK_REPLIES)
 
     # The drops, under the accepts: the subnet drop ends above the metadata drop, as the
-    # decided order needs. Position 2 with no database accept, 3 with one.
-    under_accepts = 3 if db_host else 2
+    # decided order needs. The drops start under every accept: conntrack, then the database and
+    # storage accepts that are written.
+    under_accepts = 2 + (1 if db_host else 0) + storage_accepts
     insert(under_accepts, "-d", METADATA_ADDRESS, "-j", "DROP")
     insert(under_accepts, "-d", settings.subnet, "-j", "DROP")
 
@@ -415,6 +660,7 @@ def apply(settings: Settings) -> None:
             insert(2, *port_drop(settings, port))
 
     ensure_spool_rules("iptables", 2, settings.mail_spool_bridge)
+    reconcile_order(owned)
     ensure_mail_range_input(settings.mail_range)
     ensure_spool_rules("ip6tables", 1, settings.mail_spool_bridge)
     print(f"{PREFIX}: app-host isolation applied in DOCKER-USER")

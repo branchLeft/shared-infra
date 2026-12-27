@@ -448,6 +448,48 @@ groups:
             systemctl status ring-controller.timer and journalctl -u ring-controller.service on ops1: the
             timer may be held off, or the sink may have stopped. The hold itself is still recorded and open.
 
+      - alert: DemoLifecycleStale
+        expr: (time() - branchleft_demo_lifecycle_last_pass_timestamp_seconds > 1800)
+        labels:
+          severity: warning
+        annotations:
+          summary: "The demo lifecycle worker has not completed a pass for thirty minutes."
+          description: >-
+            The demo lifecycle worker writes its heartbeat each time a pass completes. A heartbeat older than
+            thirty minutes means no pass has freed or provisioned demo slots: a stopped
+            worker, a demo stuck in PROVISIONING, or a heartbeat textfile node_exporter does not read.
+            Read the worker unit and its journal on the control host.
+
+      - alert: NoFreeDemoSlot
+        expr: >-
+          branchleft_demo_lifecycle_free_slots == 0
+          and on(instance, host)
+          (time() - branchleft_demo_lifecycle_last_pass_timestamp_seconds <= 1800)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Every demo slot is held and a demo may be waiting for one."
+          description: >-
+            The demo lifecycle heartbeat reports no free candidate demo slot for fifteen minutes.
+            New demos cannot be provisioned until a demo is released. Check the demo lifecycle
+            worker journal on the control host and the bound slots it reads.
+
+      - alert: DemoSlotUnhealthy
+        expr: >-
+          branchleft_demo_lifecycle_unhealthy_slots > 0
+          and on(instance, host)
+          (time() - branchleft_demo_lifecycle_last_pass_timestamp_seconds <= 1800)
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "A demo slot the broker does not report healthy."
+          description: >-
+            The demo lifecycle heartbeat reports at least one candidate demo slot whose status the broker did
+            not answer healthy for fifteen minutes. A dead slot no demo holds is counted here too.
+            Check the broker status of each slot and the demo lifecycle worker journal on the control host.
+
       - alert: RingControllerHoldRecordsUnreadable
         expr: ring_controller_hold_records_unreadable > 0
         for: 10m
@@ -647,6 +689,20 @@ groups:
             the rule for a timer that has never run, which ControlPlaneBackupStale
             cannot see. Warning, never page. On ops1, read journalctl -u
             branchleft-control-plane-backup.service and systemctl list-timers.
+
+      - alert: SealedValueRefused
+        expr: >-
+          branchleft_sealed_value_refused == 1
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.host }} refused the sealed value {{ $labels.name }}."
+          description: >-
+            The host refused to open the sealed value {{ $labels.name }}; its state is
+            {{ $labels.state }}, so no new value was installed. An older value may still be in use.
+            The delivery can be green all the same. Run the host-look check host-age-key on that host, then
+            seal the value again to that server's key, and this clears on the next apply that opens it.
 
       - alert: BinlogPullGap
         expr: >-
@@ -933,6 +989,21 @@ groups:
             on the host at all. Close the port or remove the address first, then look for
             how it opened.
 
+      - alert: StoragePictureReaderDown
+        expr: >-
+          branchleft_storage_gateway_picture_reader_up{job="node", expected_up="true", host="micros1"} == 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The picture reader of the storage gateway has not answered its health check for 5 minutes."
+          description: >-
+            The gateway asks the picture reader about every picture it checks. With the reader
+            away, the gateway refuses each picture upload rather than store it unchecked, so an
+            upload that carries a picture fails until the reader answers again. The probe on the
+            host asks the reader its health route on its socket every minute; this alert is
+            that answer, not a reading of the reader itself. Absent while the reader is off.
+
   - name: probes
     rules:
       - alert: BlackboxProbeFailed
@@ -1082,6 +1153,40 @@ groups:
             host -- which is the failure this whole target exists to avoid.
             Gated on up == 1 so a scrape outage pages once, as
             HostOrServiceDown, rather than twice here as well.
+
+      - alert: MailDeliveryFailuresPersist
+        expr: >-
+          sum(delivery_dsn_perm_fail unless delivery_dsn_perm_fail offset 6h) >= 3
+          or sum(increase(delivery_dsn_perm_fail[6h])) >= 3
+        labels:
+          severity: warning
+        annotations:
+          summary: "mx1 permanently failed at least 3 deliveries in the last 6 hours."
+          description: >-
+            Three or more delivery_dsn_perm_fail bounces in six hours is a
+            pattern, not a single message: mx1 keeps failing to deliver and
+            keeps bouncing senders. Check which messages are bouncing before
+            assuming a recipient list problem. See RUNBOOK-monitoring.md.
+
+      - alert: MailDeliveriesStopped
+        expr: >-
+          sum(increase(delivery_completed[24h])) == 0
+          and on() (up{job="stalwart"} == 1)
+        labels:
+          severity: warning
+        annotations:
+          summary: "mx1 has completed no delivery in the last 24 hours while its scrape is up."
+          description: >-
+            The scrape answers but delivery_completed has not moved for a
+            full day. A quiet night does not fire this: the window still
+            holds the day's deliveries. The counter also counts local
+            deliveries, so inbound mail moving it does not show that mail
+            leaves the server; outbound deferral is MailDeliveryDeferred's
+            job. One completed delivery clears it, so it can fire again a
+            day later. After a restart with no delivery since, the counter
+            is absent and this rule stays silent; MailDeliveryMetricsMissing
+            fires instead. Check the queue on mx1 and whether Stalwart
+            accepts mail. See RUNBOOK-monitoring.md.
 
       - alert: MailDeliveryDeferred
         expr: sum(increase(queue_rescheduled[6h])) > 5

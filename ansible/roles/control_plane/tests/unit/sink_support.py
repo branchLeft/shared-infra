@@ -5,6 +5,7 @@ module states what it expects. Names with a leading underscore are this package'
 test modules next to it.
 """
 
+import hashlib
 import json
 import re
 import shlex
@@ -108,6 +109,19 @@ def _regex_search(value: object, pattern: str) -> str | None:
     return match.group(1) if match.re.groups else match.group()
 
 
+def _file_lookup(_name: str, path: str, rstrip: bool = True) -> str:
+    """Read a file of the role's files/.
+
+    Raises:
+        UndefinedError: the path is not filled in yet, so the caller tries again later.
+    """
+    if "{{" in path:
+        message = f"the path {path} is not filled in yet"
+        raise UndefinedError(message)
+    text = (ROLE / "files" / path).read_text(encoding="utf-8")
+    return text.rstrip("\n") if rstrip else text
+
+
 def _environment() -> Environment:
     """Return a Jinja environment with the Ansible names the role's expressions use."""
     # Ansible keeps the final newline of a template, so this does too.
@@ -129,6 +143,11 @@ def _environment() -> Environment:
     )
     environment.filters["ansible.builtin.regex_search"] = _regex_search
     environment.filters["ansible.builtin.bool"] = lambda value: str(value).lower() in {"true", "1"}
+    # The access rules and the override checksums are read from the role's files (vars/main.yml).
+    environment.filters["hash"] = lambda value, algorithm="sha1": hashlib.new(
+        algorithm, str(value).encode("utf-8")
+    ).hexdigest()
+    environment.globals["lookup"] = _file_lookup
     environment.filters["ansible.builtin.to_nice_json"] = lambda value: json.dumps(
         value, indent=4, sort_keys=True
     )

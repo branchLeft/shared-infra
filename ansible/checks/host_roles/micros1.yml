@@ -10,8 +10,11 @@
 # directory the gateway's probe writes to, so it comes before storage_gateway, which asserts both.
 # The host has no playbook and no inventory entry yet: creating the server is the owner's, and
 # this list is what the playbook will be held to when it is enrolled.
+# host_age_identity makes the host's own age key and opens the values the owner seals to it.
+# Three of them are the gateway's, so it comes before storage_gateway.
 - host_baseline
 - host_look
+- host_age_identity
 - owner_login_keys
 - egress_nat
 - ci_login

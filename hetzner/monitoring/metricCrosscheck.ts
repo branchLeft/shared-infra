@@ -272,6 +272,8 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
   branchleft_storage_gateway_outside_reachable:
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_picture_reader_up:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
   // db1's own dump and binlog shipper, written by the two scripts named
   // here to the textfile directory db1's node_exporter reads. The source
   // is branchLeft/ghost-platform's db/provision, not scannable from here.
@@ -303,9 +305,24 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     "the binlog_pull Ansible role's program (branchleft_binlog_pull.py pull), a textfile gauge on ops1",
   binlog_pull_unshipped_logs:
     "the binlog_pull Ansible role's program (branchleft_binlog_pull.py pull), a textfile gauge on ops1",
+  // The sealed-value refusal gauge: the host_age_identity Ansible role writes one line per listed value
+  // (templates/sealed-values.prom.j2) to the exporter's textfile folder on each host that holds sealed
+  // values. The writer is a role template, not a Python collector under this root, so nothing here can scan it.
+  branchleft_sealed_value_refused:
+    'the host_age_identity Ansible role (templates/sealed-values.prom.j2), a textfile gauge on each host that holds sealed values',
   // See metricCrosscheck.comments.md, block 14.
   ghost_release_watcher_last_success_timestamp_seconds:
     'the release watcher, services/release-watcher in branchLeft/ghost-platform, scraped by the release_watcher job from the state/release-watcher branch (no source under this root to check against)',
+  // The demo lifecycle heartbeat: written by the demo lifecycle worker (services/broker, controlPlaneDemoLifecycle.ts)
+  // to branchleft_demo_lifecycle.prom in its state directory. Wiring that directory to node_exporter is not in this repo.
+  branchleft_demo_lifecycle_last_pass_timestamp_seconds:
+    'the demo lifecycle worker heartbeat, services/broker src/controlPlaneDemoLifecycle.ts in branchLeft/ghost-platform (textfile, node job)',
+  // The free-slot count in the same heartbeat file (0 means every candidate slot is held).
+  branchleft_demo_lifecycle_free_slots:
+    'the demo lifecycle worker heartbeat, services/broker src/controlPlaneDemoLifecycle.ts in branchLeft/ghost-platform (textfile, node job)',
+  // The unhealthy-slot count in the same heartbeat file (candidate slots the broker does not answer healthy).
+  branchleft_demo_lifecycle_unhealthy_slots:
+    'the demo lifecycle worker heartbeat, services/broker src/controlPlaneDemoLifecycle.ts in branchLeft/ghost-platform (textfile, node job)',
   // The slot gauge is a node_exporter textfile on each app host, read by the node job. The newest-image
   // gauge is written by the image push onto the state/tenant-image branch.
   branchleft_slot_image_info:

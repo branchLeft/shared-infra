@@ -2,18 +2,10 @@
 // CrowdSec has banned, or a request AppSec refuses in-band. Why it exists, where
 // it sits and what it deliberately leaves out: `render.md`, "Blocked page".
 
+import { PAGE_BODY_STYLE, PAGE_HEADING_STYLE, ourPageHeaderLines } from './ourPages';
+
 /** The status the page answers with: the status of the refusal it replaces. */
 export const BLOCKED_PAGE_STATUS = 403;
-
-/** See blockedPage.comments.md, block 1. */
-export const BLOCKED_PAGE_PLACEHOLDERS = [
-  'BLOCKED_PAGE_TITLE',
-  'BLOCKED_PAGE_HEADING',
-  'BLOCKED_PAGE_EXPLANATION',
-  'BLOCKED_PAGE_NEXT_STEPS',
-  'BLOCKED_PAGE_CONTACT',
-  'BLOCKED_PAGE_REFERENCE_LABEL',
-] as const;
 
 /** See blockedPage.comments.md, block 2. */
 export const BLOCKED_PAGE_TIME_PLACEHOLDER = '{time.now.http}';
@@ -33,14 +25,14 @@ const BLOCKED_PAGE_HTML = `<!doctype html>
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <meta name="robots" content="noindex">
-<title>BLOCKED_PAGE_TITLE</title>
+<title>Request refused</title>
 </head>
-<body style="font-family: system-ui, sans-serif; line-height: 1.5; max-width: 40rem; margin: 3rem auto; padding: 0 1rem">
-<h1>BLOCKED_PAGE_HEADING</h1>
-<p>BLOCKED_PAGE_EXPLANATION</p>
-<p>BLOCKED_PAGE_NEXT_STEPS</p>
-<p>BLOCKED_PAGE_CONTACT</p>
-<p style="font-size: 0.875rem">BLOCKED_PAGE_REFERENCE_LABEL: ${BLOCKED_PAGE_TIME_PLACEHOLDER}</p>
+<body style="${PAGE_BODY_STYLE}">
+<h1 style="${PAGE_HEADING_STYLE}">That request was refused.</h1>
+<p>This site&#39;s protection stopped it. That happens when a request looks like an attack, or after several such requests from one connection.</p>
+<p>If you were only reading, wait and try again. A block lifts by itself, in four hours at most.</p>
+<p>If it keeps happening, tell the site&#39;s host: email info@branchleft.co.uk and give the time below.</p>
+<p style="font-family: ui-monospace, monospace; font-size: 0.875rem; margin-top: 2.5rem">Time of this refusal: ${BLOCKED_PAGE_TIME_PLACEHOLDER}</p>
 </body>
 </html>
 `;
@@ -50,12 +42,6 @@ export function blockedPageHtml(): string {
   return BLOCKED_PAGE_HTML;
 }
 
-// Why: nothing may load. `default-src 'none'` forbids every fetch the page could
-// make; the inline style attributes need `style-src 'unsafe-inline'`, which is
-// safe on a page that runs no script and echoes nothing from the request.
-const BLOCKED_PAGE_CSP =
-  "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-
 /** See blockedPage.comments.md, block 4. */
 export function blockedPageErrorBlock(options: { nosniff: boolean }): string[] {
   return [
@@ -64,11 +50,8 @@ export function blockedPageErrorBlock(options: { nosniff: boolean }): string[] {
     ...(options.nosniff ? ['\theader >X-Content-Type-Options "nosniff"'] : []),
     `\t${BLOCKED_MATCHER} expression \`{http.error.status_code} == ${BLOCKED_PAGE_STATUS}\``,
     `\thandle ${BLOCKED_MATCHER} {`,
-    '\t\theader Content-Type "text/html; charset=utf-8"',
-    // A ban is temporary: a cached page would outlive it.
-    '\t\theader Cache-Control "no-store"',
-    '\t\theader X-Robots-Tag "noindex"',
-    `\t\theader Content-Security-Policy "${BLOCKED_PAGE_CSP}"`,
+    // The page's headers: type, no cache, not indexed, the content policy (`ourPages.ts`).
+    ...ourPageHeaderLines().map((line) => `\t\t${line}`),
     `\t\trespond <<${BLOCKED_PAGE_HEREDOC}\n${BLOCKED_PAGE_HTML}${BLOCKED_PAGE_HEREDOC} ${BLOCKED_PAGE_STATUS}`,
     '\t}',
     '}',

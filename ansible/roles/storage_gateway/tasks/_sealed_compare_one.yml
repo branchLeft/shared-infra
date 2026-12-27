@@ -1,0 +1,49 @@
+---
+# One of the gateway's values, compared by checksum only (see _sealed_values.yml). It adds the value's name to
+# storage_gateway_sealed_present when a file is in place, and to storage_gateway_sealed_differs when the file is
+# not there or is not the opened value. Each include runs its own tasks, so the two lists grow one name at a time.
+# No value, checksum or size is printed: every task is no_log with diff off.
+
+- name: Look at the value in place, by existence and checksum only
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_sealed_one.dest }}'
+    checksum_algorithm: sha256
+  register: storage_gateway_sealed_in_place_one
+  no_log: true
+  diff: false
+
+- name: Look at the opened value, by existence and checksum only
+  ansible.builtin.stat:
+    path: '{{ storage_gateway_sealed_one.source }}'
+    checksum_algorithm: sha256
+  register: storage_gateway_sealed_opened_one
+  no_log: true
+  diff: false
+
+- name: Refuse a value that host_age_identity did not open where it says, before any file changes
+  ansible.builtin.assert:
+    that:
+      - storage_gateway_sealed_opened_one.stat.exists
+      - storage_gateway_sealed_opened_one.stat.isreg
+    quiet: true
+    fail_msg: 'The opened value {{ storage_gateway_sealed_one.name }} is not a file, so nothing was installed.'
+  no_log: true
+  diff: false
+
+- name: Note this value as present when a file is in place
+  ansible.builtin.set_fact:
+    storage_gateway_sealed_present: >-
+      {{ storage_gateway_sealed_present + ([storage_gateway_sealed_one.name]
+      if storage_gateway_sealed_in_place_one.stat.exists else []) }}
+  no_log: true
+  diff: false
+
+- name: Note this value as different when it is not in place or is not the opened one
+  ansible.builtin.set_fact:
+    storage_gateway_sealed_differs: >-
+      {{ storage_gateway_sealed_differs + ([storage_gateway_sealed_one.name]
+      if (not storage_gateway_sealed_in_place_one.stat.exists
+      or storage_gateway_sealed_in_place_one.stat.checksum
+      != storage_gateway_sealed_opened_one.stat.checksum) else []) }}
+  no_log: true
+  diff: false

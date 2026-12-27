@@ -16,6 +16,12 @@ program in `dns.ts` only constructs resources from what this returns.
 Every rule here refuses a zone that would apply cleanly and serve something
 other than what the registrar serves today, which is the one outcome the
 cutover cannot survive: the API accepts all of these.
+
+A wildcard address record (`*.<parent>`) answers only the names that do not
+exist. A record at or below a name under it makes that name exist, so the
+wildcard stops answering there, and the zone is refused unless the name holds
+an address record of its own. Underscore labels and `*` are service names and
+are not held to this.
 ```
 
 ## Block 3 (above `export function rrsetResourceName(`)

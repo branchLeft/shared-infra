@@ -94,6 +94,8 @@ ALLOWED_PREFIXES = (
     "/var/lib/branchleft/provisioning-controller",
     "/opt/branchleft/provisioning-controller",
     "/etc/systemd/system/provisioning-controller.",
+    # The site rollout's periodic service and timer (RolloutTimerTests).
+    "/etc/systemd/system/provisioning-controller-rollout.",
     # The approvals relay's own units (test_provisioning_controller_relay_units.py).
     "/etc/systemd/system/provisioning-controller-relay.",
     # The placement recorder's program, installed where its own header documents it (see
@@ -157,6 +159,8 @@ def render(template: Path, values: dict[str, object]) -> str:
         undefined=jinja2.StrictUndefined, keep_trailing_newline=True
     )
     env.filters["to_json"] = json.dumps
+    # Ansible's bool filter, as the role's switches read it (see role_vars).
+    env.filters["bool"] = lambda v: str(v).strip().lower() in ("true", "yes", "1")
     return env.from_string(template.read_text(encoding="utf-8")).render(**values)
 
 
@@ -222,7 +226,9 @@ class UnitTests(unittest.TestCase):
         self.assertIn(f"User={values['provisioning_controller_host_account']}\n", text)
         self.assertIn(f"Group={values['provisioning_controller_host_account']}\n", text)
         expected = (
-            f"ExecStart={values['provisioning_controller_host_pass_program']}"
+            "ExecStart=/usr/bin/flock --exclusive"
+            " /var/lib/branchleft/provisioning-controller/run-state.lock"
+            f" {values['provisioning_controller_host_pass_program']}"
             f" --program {values['provisioning_controller_host_program']}"
             f" --config {values['provisioning_controller_host_config_file']}"
             f" --approvals {values['provisioning_controller_host_approvals_file']}"
@@ -418,7 +424,7 @@ class InterfaceTests(unittest.TestCase):
     def test_the_defaults_pass_the_spec_and_only_the_customer_stack_has_a_value(self) -> None:
         defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
         # The customer stack's size, database host and port, and storage region and endpoint are
-        # set; every other default is empty.
+        # set; every other default is empty, or off.
         self.assertEqual(
             {
                 PREFIX + "customer_size",
@@ -427,7 +433,9 @@ class InterfaceTests(unittest.TestCase):
                 PREFIX + "customer_s3_region",
                 PREFIX + "customer_s3_endpoint",
             },
-            {k for k, v in defaults.items() if v != ""},
+            # The switches (false) and the empty lists are off; the release-records inputs are
+            # empty text.
+            {k for k, v in defaults.items() if not (v == "" or v is False or v == [])},
         )
         result = ArgumentSpecValidator(self.spec()).validate(defaults)
         self.assertFalse(result.error_messages)
@@ -537,6 +545,154 @@ class InterfaceTests(unittest.TestCase):
                     self.assertFalse(pattern.match(text))
 
 
+# The keys version 0.3.0 reads at each level (runConfig.ts TOP_KEYS; sshEntryConfig.ts REQUIRED_KEYS
+# and OPTIONAL_KEYS). A key outside these is refused by name, so a render with one is refused too.
+TOP_LEVEL_KEYS = {
+    "stateFile",
+    "approvalsFile",
+    "registerFile",
+    "source",
+    "database",
+    "hosts",
+    "sshEntry",
+    "dbEntry",
+    "edgeEntry",
+    "backupEnrolDir",
+    "retry",
+    "reportTimeoutMs",
+    "promotion",
+    "rollout",
+    "customerStack",
+    "storageGateway",
+}
+SSH_ENTRY_KEYS = {
+    "keyFile",
+    "knownHostsFile",
+    "jumpHops",
+    "target",
+    "inputs",
+    "sshConfigFile",
+    "sshProgram",
+    "timeoutMs",
+    "connectTimeoutSeconds",
+    "maxOutputBytes",
+    "maxPayloadBytes",
+    "requireImageBeforeDeploy",
+    "offlineAttestation",
+    "releaseRecord",
+}
+# Switched on, the rollout needs the release-records reader and the trusted keys
+# (sshEntry.releaseRecord).
+RELEASE_ON = {
+    PREFIX + "rollout_enabled": True,
+    PREFIX + "rollout_sites": ["alpha-site"],
+    PREFIX + "rollout_controller_uid": "1001",
+    PREFIX + "release_record_endpoint": "https://nbg1.your-objectstorage.com",
+    PREFIX + "release_record_bucket": "branchleft-release-records",
+    PREFIX + "release_record_region": "nbg1",
+    PREFIX + "release_record_credentials_file": "/root/.aws/release-reader",
+    PREFIX + "release_record_trusted_keys_file": "/etc/branchleft/release-keys.pub",
+}
+
+
+OFFLINE_ON: dict[str, object] = {PREFIX + "offline_attestation_enabled": True}
+STORE_VALID: dict[str, object] = {
+    PREFIX + "release_record_endpoint": "https://nbg1.your-objectstorage.com",
+    PREFIX + "release_record_bucket": "branchleft-release-records",
+    PREFIX + "release_record_region": "nbg1",
+}
+
+
+def release_records_store_refusals() -> list[dict[str, object]]:
+    """Return the offline attestation's assertions on the release-records store, by their names."""
+    return [
+        task
+        for task in tasks()
+        if "ansible.builtin.assert" in task
+        and "release-records store" in str(task.get("name", "")).lower()
+    ]
+
+
+class OfflineAttestationRefusalTests(unittest.TestCase):
+    """The offline attestation switch's store refusals, evaluated from the real task file.
+
+    Sabotage: changing a `length > 0` guard to `length >= 0`, or loosening a shape pattern, turns
+    the matching test below red. The shape tests were first shown red, before the assertion existed.
+    """
+
+    base: dict[str, object]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.base = role_vars()
+
+    def refusing(self, overrides: dict[str, object], switch: bool = True) -> list[str]:
+        """Return the names of the store assertions that refuse with these values."""
+        scope = {**self.base, **STORE_VALID, **(OFFLINE_ON if switch else {}), **overrides}
+        return [
+            str(task.get("name"))
+            for task in release_records_store_refusals()
+            if refuses(task, scope)
+        ]
+
+    def test_the_two_store_assertions_are_present(self) -> None:
+        self.assertEqual(2, len(release_records_store_refusals()))
+
+    def test_every_store_input_set_in_its_shape_is_accepted(self) -> None:
+        self.assertEqual([], self.refusing({}))
+
+    def test_each_missing_store_input_is_refused_by_the_presence_assertion(self) -> None:
+        for name in ("endpoint", "bucket", "region"):
+            with self.subTest(name=name):
+                refused = self.refusing({PREFIX + "release_record_" + name: ""})
+                self.assertIn(
+                    "Refuse the offline attestation switch on without its release-records store",
+                    refused,
+                )
+
+    def test_each_malformed_store_input_is_refused_by_the_shape_assertion(self) -> None:
+        bad = {
+            "endpoint": [
+                "nbg1.your-objectstorage.com",
+                "http://nbg1.your-objectstorage.com",
+                "https://nbg1.example/path",
+            ],
+            "bucket": ["BranchLeft", "ab"],
+            "region": ["NBG1", "n"],
+        }
+        for name, values in bad.items():
+            for value in values:
+                with self.subTest(name=name, value=value):
+                    refused = self.refusing({PREFIX + "release_record_" + name: value})
+                    self.assertIn(
+                        "Refuse the offline attestation switch on with a release-records store "
+                        "in the wrong shape",
+                        refused,
+                    )
+
+    def test_the_offline_attestation_refusals_run_before_the_configuration_is_written(self) -> None:
+        # A refusal after the write would leave a half-configured block on the host.
+        names = [str(task.get("name", "")) for task in tasks()]
+        write = names.index(
+            "Write the controller's configuration, closed to everyone but the account"
+        )
+        refusals = [
+            index
+            for index, name in enumerate(names)
+            if "offline attestation" in name.lower() or "release-records reader key" in name.lower()
+        ]
+        self.assertTrue(refusals)
+        for index in refusals:
+            with self.subTest(name=names[index]):
+                self.assertLess(index, write)
+
+    def test_the_store_is_not_checked_while_the_switch_is_off(self) -> None:
+        self.assertEqual(
+            [],
+            self.refusing({PREFIX + "release_record_endpoint": "nbg1"}, switch=False),
+        )
+
+
 class ConfigTests(unittest.TestCase):
     """The controller's configuration, as the role renders it."""
 
@@ -620,6 +776,57 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("customerStack", plain)
         self.assertEqual(plain, with_values)
 
+    def test_switched_on_the_rollout_renders_a_release_record_that_version_0_3_0_accepts(
+        self,
+    ) -> None:
+        config = self.rendered(RELEASE_ON)
+        self.assertLessEqual(set(config), TOP_LEVEL_KEYS)
+        self.assertEqual(
+            config["rollout"], {"enabled": True, "sites": ["alpha-site"], "controllerUid": 1001}
+        )
+        ssh = cast(dict[str, object], config["sshEntry"])
+        self.assertLessEqual(set(ssh), SSH_ENTRY_KEYS)
+        record = cast(dict[str, object], ssh["releaseRecord"])
+        self.assertEqual(set(record), {"store", "trustedKeysFile"})
+        store = cast(dict[str, object], record["store"])
+        self.assertEqual(set(store), {"endpoint", "bucket", "region", "credentialsFile"})
+        # The rules of invalidStoreSettings (offlineProof and sshEntryTransport, 0.3.0).
+        self.assertRegex(str(store["endpoint"]), r"^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$")
+        self.assertRegex(str(store["bucket"]), r"^[a-z0-9][a-z0-9.-]{2,62}$")
+        self.assertRegex(str(store["region"]), r"^[a-z0-9-]{2,32}$")
+        for path in (store["credentialsFile"], record["trustedKeysFile"]):
+            self.assertRegex(str(path), r"^/[A-Za-z0-9._@+/-]+$")
+            self.assertNotIn("..", str(path).split("/"))
+
+    def test_the_offline_attestation_is_not_written_by_default(self) -> None:
+        self.assertFalse(role_vars()[PREFIX + "offline_attestation_enabled"])
+        self.assertNotIn("offlineAttestation", cast(dict[str, object], self.rendered()["sshEntry"]))
+        self.assertNotIn(
+            "offlineAttestation",
+            cast(dict[str, object], self.rendered(RELEASE_ON)["sshEntry"]),
+        )
+
+    def test_switched_on_the_offline_attestation_names_the_release_records_reader(self) -> None:
+        values = role_vars()
+        config = self.rendered({**RELEASE_ON, PREFIX + "offline_attestation_enabled": True})
+        ssh = cast(dict[str, object], config["sshEntry"])
+        self.assertLessEqual(set(ssh), SSH_ENTRY_KEYS)
+        attestation = cast(dict[str, object], ssh["offlineAttestation"])
+        self.assertEqual(
+            attestation,
+            {
+                "endpoint": RELEASE_ON[PREFIX + "release_record_endpoint"],
+                "bucket": RELEASE_ON[PREFIX + "release_record_bucket"],
+                "region": RELEASE_ON[PREFIX + "release_record_region"],
+                "credentialsFile": values[PREFIX + "release_records_reader_file"],
+            },
+        )
+        # The rules of invalidStoreSettings (sshEntryTransport.ts, 0.3.0).
+        self.assertRegex(str(attestation["endpoint"]), r"^https://[a-z0-9.-]{1,253}(:[0-9]{1,5})?$")
+        self.assertRegex(str(attestation["bucket"]), r"^[a-z0-9][a-z0-9.-]{2,62}$")
+        self.assertRegex(str(attestation["region"]), r"^[a-z0-9-]{2,32}$")
+        self.assertRegex(str(attestation["credentialsFile"]), r"^/[A-Za-z0-9._@+/-]+$")
+
     def test_switched_on_the_customer_stack_names_the_required_keys_and_the_db_t1_host(
         self,
     ) -> None:
@@ -658,13 +865,13 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertEqual(on[key], off[key])
 
-    def test_the_edge_entry_is_off_and_absent_from_the_config(self) -> None:
-        self.assertIs(False, role_vars()[PREFIX + "edge_entry_enabled"])
-        self.assertNotIn("edgeEntry", self.rendered())
+    def test_switched_off_the_edge_entry_is_absent_from_the_config(self) -> None:
+        self.assertNotIn("edgeEntry", self.rendered({PREFIX + "edge_entry_enabled": False}))
 
-    def test_switched_on_the_edge_entry_is_reached_through_edge1_only(self) -> None:
+    def test_the_edge_entry_is_on_and_reached_through_edge1_only(self) -> None:
         values = role_vars()
-        config = self.rendered({PREFIX + "edge_entry_enabled": True})
+        self.assertIs(True, values[PREFIX + "edge_entry_enabled"])
+        config = self.rendered()
         self.assertEqual(
             config["edgeEntry"],
             {
@@ -821,6 +1028,10 @@ def refuses(task: dict[str, object], scope: dict[str, object]) -> bool:
     # Ansible's own test: a regular expression matched from the start, as re.match does. It turns a
     # value that is not text into text first, so only an `is string` line refuses the number 5.
     env.tests["match"] = lambda value, pattern: re.match(str(pattern), str(value)) is not None
+    # Ansible's bool and trim filters, as the role's switches and key checks read them
+    # (see role_vars).
+    env.filters["bool"] = lambda v: str(v).strip().lower() in ("true", "yes", "1")
+    env.filters["trim"] = lambda v: str(v).strip()
     when = task.get("when")
     if when is not None and not bool(env.compile_expression(str(when))(**scope)):
         return False
@@ -1289,5 +1500,362 @@ class SshClientFileTests(unittest.TestCase):
         )
 
 
+ROLLOUT_SERVICE = ROLE / "files" / "provisioning-controller-rollout.service"
+ROLLOUT_TIMER = ROLE / "files" / "provisioning-controller-rollout.timer"
+
+
+class RolloutTimerTests(unittest.TestCase):
+    """A periodic `--rollout` pass, so a stopped rollout is re-run and its stop record cleared.
+
+    Without it nothing runs the rollout pass, a stop stays at 1 and the daily stop email never ends.
+    """
+
+    def test_the_rollout_service_runs_the_rollout_pass_alone(self) -> None:
+        text = ROLLOUT_SERVICE.read_text(encoding="utf-8")
+        exec_lines = [line for line in text.splitlines() if line.startswith("ExecStart=")]
+        self.assertEqual(len(exec_lines), 1)
+        exec_line = exec_lines[0]
+        self.assertIn(
+            "/opt/branchleft/provisioning-controller/current/bin/provisioning-controller", exec_line
+        )
+        self.assertIn(
+            "--config /etc/branchleft/provisioning-controller/config-rollout.json --rollout",
+            exec_line,
+        )
+        self.assertNotIn("--approval", exec_line)
+        self.assertNotIn("provisioning-controller-pass", exec_line)
+        self.assertIn("Type=oneshot", text)
+        self.assertIn("User=provisioning-controller", text)
+        self.assertIn(
+            "ConditionPathExists=/opt/branchleft/provisioning-controller/current/bin/provisioning-controller",
+            text,
+        )
+
+    def test_the_rollout_timer_starts_the_rollout_service_periodically(self) -> None:
+        text = ROLLOUT_TIMER.read_text(encoding="utf-8")
+        self.assertIn("Unit=provisioning-controller-rollout.service\n", text)
+        self.assertIn("OnUnitActiveSec=", text)
+        self.assertIn("WantedBy=timers.target", text)
+
+    def test_the_rollout_units_are_in_the_role_lists(self) -> None:
+        values = role_vars()
+        units = cast(list[str], values["provisioning_controller_host_units"])
+        self.assertIn("provisioning-controller-rollout.service", units)
+        self.assertIn("provisioning-controller-rollout.timer", units)
+        hidden = cast(list[str], values["provisioning_controller_host_units_hidden"])
+        self.assertIn("provisioning-controller-rollout.service", hidden)
+
+    def test_a_task_holds_the_rollout_timer_to_the_rollout_switch(self) -> None:
+        holds = [t for t in tasks() if "rollout timer" in str(t.get("name", "")).lower()]
+        self.assertEqual(len(holds), 1, "exactly one task holds the rollout timer")
+        task = holds[0]
+        name = module_of(task)
+        args = cast(dict[str, object], task.get(name) or task[f"ansible.builtin.{name}"])
+        enabled = str(args.get("enabled", ""))
+        state = str(args.get("state", ""))
+        self.assertIn("provisioning_controller_host_rollout_enabled", enabled)
+        self.assertIn("provisioning_controller_host_bundle_sha256", enabled)
+        self.assertIn("provisioning_controller_host_rollout_enabled", state)
+        self.assertIn("stopped", state)
+
+    def test_the_rollout_unit_has_the_database_drop_in_the_service_unit_has(self) -> None:
+        by_name = {str(t["name"]): t for t in tasks()}
+        install = by_name[
+            "Install the drop-in that hands the rollout unit its database login's password file"
+        ]
+        args = cast(dict[str, object], install["ansible.builtin.copy"])
+        self.assertEqual(args["dest"], "{{ provisioning_controller_host_rollout_dropin }}")
+        self.assertEqual(install.get("diff"), False)
+        content = str(args["content"])
+        self.assertEqual(
+            content,
+            "[Service]\nLoadCredential={{ provisioning_controller_host_database_credential_id }}"
+            ":{{ provisioning_controller_host_database_password_file }}\n",
+        )
+        values = role_vars(SWITCH_ON_OUTSIDE)
+        self.assertEqual(
+            values["provisioning_controller_host_rollout_dropin"],
+            f"{values['provisioning_controller_host_unit_dir']}/"
+            f"{values['provisioning_controller_host_rollout_service_unit']}.d/database.conf",
+        )
+        remove = by_name[
+            "Remove the rollout unit's drop-in on a host where the database switch is off"
+        ]
+        self.assertEqual(remove.get("when"), "not provisioning_controller_host_database_enabled")
+
+    def test_the_rollout_unit_reads_a_configuration_that_names_its_own_credentials(self) -> None:
+        values = role_vars()
+        unit = str(values["provisioning_controller_host_rollout_service_unit"])
+        config = str(values["provisioning_controller_host_rollout_config_file"])
+        text = (ROLE / "files" / "provisioning-controller-rollout.service").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(f"--config {config} --rollout", text)
+        self.assertNotIn("/etc/branchleft/provisioning-controller/config.json", text)
+        self.assertEqual(
+            values["provisioning_controller_host_rollout_database_password_runtime_path"],
+            f"/run/credentials/{unit}/{values['provisioning_controller_host_database_credential_id']}",
+        )
+        self.assertEqual(
+            values["provisioning_controller_host_rollout_ssh_key_runtime_path"],
+            f"/run/credentials/{unit}/{values['provisioning_controller_host_ssh_key_id']}",
+        )
+        by_name = {str(t["name"]): t for t in tasks()}
+        write = by_name[
+            "Write the rollout pass's configuration, closed to everyone but the account"
+        ]
+        template = cast(dict[str, object], write["ansible.builtin.template"])
+        self.assertEqual(
+            template["dest"],
+            "{{ provisioning_controller_host_rollout_config_file }}",
+        )
+        override = cast(dict[str, object], write["vars"])
+        self.assertEqual(
+            override["provisioning_controller_host_database_password_runtime_path"],
+            "{{ provisioning_controller_host_rollout_database_password_runtime_path }}",
+        )
+        self.assertEqual(
+            override["provisioning_controller_host_ssh_key_runtime_path"],
+            "{{ provisioning_controller_host_rollout_ssh_key_runtime_path }}",
+        )
+        self.assertEqual(
+            override["provisioning_controller_host_ssh_config_file"],
+            "{{ provisioning_controller_host_rollout_ssh_config_file }}",
+        )
+
+    def test_both_passes_take_the_same_run_state_lock_before_they_run(self) -> None:
+        # The approvals and rollout passes both write the run state, so each waits on one lock.
+        lock = "/var/lib/branchleft/provisioning-controller/run-state.lock"
+        for name in (
+            "provisioning-controller.service",
+            "provisioning-controller-rollout.service",
+        ):
+            text = (ROLE / "files" / name).read_text(encoding="utf-8")
+            exec_lines = [line for line in text.splitlines() if line.startswith("ExecStart=")]
+            self.assertEqual(len(exec_lines), 1, name)
+            self.assertTrue(
+                exec_lines[0].startswith(f"ExecStart=/usr/bin/flock --exclusive {lock} /opt/"),
+                name,
+            )
+            self.assertIn(lock.rsplit("/", 1)[0], text)
+
+
 if __name__ == "__main__":
     unittest.main()
+
+
+_EXPRESSION_ENV = jinja2.Environment(undefined=jinja2.StrictUndefined, autoescape=True)
+
+
+class NotOneTaskError(AssertionError):
+    """The role does not have exactly one task with the name a test asks for."""
+
+    def __init__(self, name: str, found: int) -> None:
+        super().__init__(f"expected one task named {name!r}, found {found}")
+
+
+def named_task(name: str) -> dict[str, object]:
+    """Return the one task with this name.
+
+    Raises:
+        NotOneTaskError: when the role does not have exactly one task with that name.
+
+    """
+    found = [task for task in tasks() if task.get("name") == name]
+    if len(found) != 1:
+        raise NotOneTaskError(name, len(found))
+    return found[0]
+
+
+KEYS_REFUSAL = "Refuse a rollout switched on with no trusted public keys"
+UID_REFUSAL = "Refuse a rollout switched on without the controller account's uid read from the host"
+UID_READ = "Read the service account's uid from the host"
+
+
+class RolloutGuardTests(unittest.TestCase):
+    """The rollout's refusals, uid read and offline attestation block: each red when broken."""
+
+    def test_a_rollout_with_no_trusted_public_keys_is_refused(self) -> None:
+        task = named_task(KEYS_REFUSAL)
+        keyed = {
+            **role_vars(),
+            **RELEASE_ON,
+            PREFIX + "release_record_public_keys": "ssh-ed25519 AAAA",
+        }
+        empty = {**keyed, PREFIX + "release_record_public_keys": "  \n"}
+        self.assertFalse(refuses(task, keyed))
+        self.assertTrue(refuses(task, empty))
+
+    def test_the_rollout_off_needs_no_trusted_public_keys(self) -> None:
+        task = named_task(KEYS_REFUSAL)
+        off = {
+            **role_vars(),
+            PREFIX + "rollout_enabled": False,
+            PREFIX + "release_record_public_keys": "",
+        }
+        self.assertFalse(refuses(task, off))
+
+    def test_a_rollout_with_no_uid_read_from_the_host_is_refused(self) -> None:
+        task = named_task(UID_REFUSAL)
+        read = {**role_vars(), **RELEASE_ON}
+        unread = {**read, PREFIX + "rollout_controller_uid": ""}
+        self.assertFalse(refuses(task, read))
+        self.assertTrue(refuses(task, unread))
+
+    def test_the_rollout_off_needs_no_uid(self) -> None:
+        task = named_task(UID_REFUSAL)
+        off = {
+            **role_vars(),
+            PREFIX + "rollout_enabled": False,
+            PREFIX + "rollout_controller_uid": "",
+        }
+        self.assertFalse(refuses(task, off))
+
+    def test_the_uid_is_read_from_field_one_of_the_account_entry_not_the_gid(self) -> None:
+        fact = cast(dict[str, object], named_task(UID_READ)["ansible.builtin.set_fact"])
+        expression = str(fact[PREFIX + "rollout_controller_uid"])
+        expression = expression.strip().removeprefix("{{").removesuffix("}}").strip()
+        scope = {
+            **role_vars(),
+            "getent_passwd": {"provisioning-controller": ["x", "1001", "2002"]},
+            PREFIX + "account_present": True,
+        }
+        self.assertEqual("1001", _EXPRESSION_ENV.compile_expression(expression)(**scope))
+        absent = {**scope, PREFIX + "account_present": False}
+        self.assertEqual("", _EXPRESSION_ENV.compile_expression(expression)(**absent))
+
+    def test_switched_on_offline_attestation_renders_the_reader_block_and_off_it_is_absent(
+        self,
+    ) -> None:
+        on = ConfigTests.rendered({**RELEASE_ON, PREFIX + "offline_attestation_enabled": True})
+        ssh = cast(dict[str, object], on["sshEntry"])
+        block = cast(dict[str, object], ssh["offlineAttestation"])
+        self.assertEqual(
+            block,
+            {
+                "endpoint": RELEASE_ON[PREFIX + "release_record_endpoint"],
+                "bucket": RELEASE_ON[PREFIX + "release_record_bucket"],
+                "region": RELEASE_ON[PREFIX + "release_record_region"],
+                "credentialsFile": role_vars()[PREFIX + "release_records_reader_file"],
+            },
+        )
+        off = ConfigTests.rendered(RELEASE_ON)
+        self.assertNotIn("offlineAttestation", cast(dict[str, object], off["sshEntry"]))
+
+    def test_offline_attestation_with_the_rollout_off_renders_no_empty_store(self) -> None:
+        config = ConfigTests.rendered(
+            {PREFIX + "rollout_enabled": False, PREFIX + "offline_attestation_enabled": True}
+        )
+        self.assertNotIn("offlineAttestation", cast(dict[str, object], config["sshEntry"]))
+
+    def test_offline_attestation_on_with_the_rollout_off_is_refused_not_skipped(self) -> None:
+        task = named_task(OFFLINE_NEEDS_ROLLOUT)
+        off = {
+            **role_vars(),
+            PREFIX + "rollout_enabled": False,
+            PREFIX + "offline_attestation_enabled": True,
+        }
+        on = {**off, PREFIX + "rollout_enabled": True}
+        self.assertTrue(refuses(task, off))
+        self.assertFalse(refuses(task, on))
+        self.assertFalse(refuses(task, {**off, PREFIX + "offline_attestation_enabled": False}))
+
+
+OFFLINE_NEEDS_ROLLOUT = "Refuse the offline attestation switch on while the rollout is off"
+
+
+class SealedReaderPathTests(unittest.TestCase):
+    """The reader key's destination is the sealed route's path for its name."""
+
+    def test_the_reader_file_is_the_sealed_destination_for_its_name(self) -> None:
+        dest = str(role_vars()[PREFIX + "release_records_reader_file"])
+        self.assertTrue(dest.startswith("/etc/branchleft/sealed/"), dest)
+        name = dest.removeprefix("/etc/branchleft/sealed/")
+        self.assertRegex(name, r"^[a-z][a-z0-9-]{0,62}$")
+
+
+KEYS_WRITE = "Write the release-record trusted public keys, the account's and closed to others"
+READER_SHAPE = (
+    "Refuse a rollout switched on with a release-records reader that is not set "
+    "or has the wrong shape"
+)
+
+
+def runs(task: dict[str, object], scope: dict[str, object]) -> bool:
+    """Return whether the task runs in this scope: every `when` line is true, or there is none."""
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701 - text, not HTML
+    env.filters["bool"] = lambda v: str(v).strip().lower() in ("true", "yes", "1")
+    when = task.get("when")
+    if when is None:
+        return True
+    lines = [str(when)] if isinstance(when, str) else [str(w) for w in cast(list[object], when)]
+    return all(bool(env.compile_expression(line)(**scope)) for line in lines)
+
+
+class TrustedKeysWriteTests(unittest.TestCase):
+    """The release-record trusted keys: one task writes them, rollout on only, mode 0600."""
+
+    def test_the_trusted_keys_are_written_by_exactly_one_task(self) -> None:
+        self.assertEqual("copy", module_of(named_task(KEYS_WRITE)))
+
+    def test_the_trusted_keys_write_runs_only_with_the_rollout_on_and_the_account_present(
+        self,
+    ) -> None:
+        task = named_task(KEYS_WRITE)
+        on = {**role_vars(), **RELEASE_ON, PREFIX + "account_present": True}
+        absent = {**on, PREFIX + "account_present": False}
+        off = {**on, PREFIX + "rollout_enabled": False}
+        self.assertTrue(runs(task, on))
+        self.assertFalse(runs(task, absent))
+        self.assertFalse(runs(task, off))
+
+    def test_the_trusted_keys_file_is_mode_0600_and_the_accounts(self) -> None:
+        copy = cast(dict[str, object], named_task(KEYS_WRITE)["ansible.builtin.copy"])
+        self.assertEqual("0600", copy["mode"])
+        self.assertEqual("{{ provisioning_controller_host_account }}", copy["owner"])
+        self.assertEqual("{{ provisioning_controller_host_account }}", copy["group"])
+
+
+class ReleaseReaderShapeTests(unittest.TestCase):
+    """The reader shape refusal: a rollout on with a badly shaped reader is refused."""
+
+    def test_a_rollout_with_the_reader_in_the_shape_the_controller_reads_is_not_refused(
+        self,
+    ) -> None:
+        task = named_task(READER_SHAPE)
+        self.assertFalse(refuses(task, {**role_vars(), **RELEASE_ON}))
+
+    def test_a_rollout_with_a_badly_shaped_reader_input_is_refused(self) -> None:
+        task = named_task(READER_SHAPE)
+        bad = {
+            "release_record_endpoint": "http://nbg1.your-objectstorage.com",
+            "release_record_bucket": "B",
+            "release_record_region": "",
+            "release_record_credentials_file": "relative/reader",
+        }
+        for key, value in bad.items():
+            with self.subTest(key=key):
+                scope = {**role_vars(), **RELEASE_ON, PREFIX + key: value}
+                self.assertTrue(refuses(task, scope))
+
+    def test_the_rollout_off_needs_no_reader(self) -> None:
+        task = named_task(READER_SHAPE)
+        off = {
+            **role_vars(),
+            PREFIX + "rollout_enabled": False,
+            PREFIX + "release_record_bucket": "B",
+        }
+        self.assertFalse(refuses(task, off))
+
+
+class KeysRefusalOrderTests(unittest.TestCase):
+    """The empty-keys refusal comes before the first task that changes the host."""
+
+    def test_the_empty_keys_refusal_sits_before_any_change(self) -> None:
+        all_tasks = tasks()
+        names = [str(task.get("name", "")) for task in all_tasks]
+        read_only = {"assert", "set_fact", "stat", "debug", "fail"}
+        first_change = min(
+            index for index, task in enumerate(all_tasks) if module_of(task) not in read_only
+        )
+        self.assertLess(names.index(KEYS_REFUSAL), first_change)

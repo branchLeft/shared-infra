@@ -113,6 +113,20 @@ class PendingTests(Case):
         self.assertEqual(self.run_pass(), program.EXIT_OK)
         self.assertEqual([c[-1] for c in self.calls], ["appr-2"])
 
+    def test_an_approval_whose_hosts_report_it_finished_is_never_run_again(self) -> None:
+        """The restore guard: a run record restored to an earlier minute lacks run-complete, so
+        the hosts that report the work finished take the approval out of the pass, and it stops."""
+        self.ledger("appr-1", "appr-2")
+        self.history("")
+        status = program.run_pass(
+            self.settings,
+            self.runner,
+            clock=lambda: self.now,
+            hosts_finished=lambda: {"appr-1"},
+        )
+        self.assertEqual([c[-1] for c in self.calls], ["appr-2"])
+        self.assertEqual(status, program.EXIT_STOPPED)
+
     def test_an_approval_that_only_started_or_halted_is_run_again(self) -> None:
         self.ledger("appr-1", "appr-2")
         self.history(line("appr-1", "run-halted") + line("appr-2", "step-started"))

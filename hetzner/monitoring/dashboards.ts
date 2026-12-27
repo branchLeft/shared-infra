@@ -32,6 +32,7 @@ export interface DashboardPanel {
   id?: number;
   type?: string;
   title?: string;
+  description?: string;
   datasource?: { type?: string; uid?: string };
   targets?: { expr?: string; datasource?: { type?: string; uid?: string } }[];
   panels?: DashboardPanel[];

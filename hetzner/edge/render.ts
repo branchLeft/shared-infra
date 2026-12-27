@@ -459,7 +459,8 @@ export const WIDGET_ASSET_PATH = '/bl-assets/';
 export const WIDGET_ASSET_ROOT = '/srv';
 const WIDGET_ASSET_CACHE_CONTROL = 'public, max-age=3600';
 
-function widgetAssets(): string[] {
+/** The widget route's lines, unindented. The estate and the tenant edge both splice it. */
+export function widgetAssets(): string[] {
   return [
     '@widget_assets {',
     '\tmethod GET HEAD',

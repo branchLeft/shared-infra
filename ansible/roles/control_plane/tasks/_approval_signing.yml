@@ -8,15 +8,17 @@
 # override file an earlier run wrote, so the stack renders as on main.
 
 # Both features share this one file (Compose reads only compose.override.yml when no -f is given), so
-# with the controller's socket on, the file is the controller's and stays; the controller's delivery
-# above has already written it.
+# while ANY socket is on (the controller's or the provisioning API's), the file is the socket
+# delivery's and stays: main.yml has already written it from control_plane_controller_override_source.
+# Only when no socket and no signing is on is it removed here. This is the second writer of the
+# file, so its condition must match the socket delivery's (control_plane_any_socket_enabled).
 - name: Remove the compose override when approval signing is off
   ansible.builtin.file:
     path: '{{ control_plane_project_dir }}/compose.override.yml'
     state: absent
   when:
     - not (control_plane_approval_signing_enabled | bool)
-    - not (control_plane_controller_socket_enabled | bool)
+    - not (control_plane_any_socket_enabled | bool)
 
 - name: Make the folder of the approval-signing key, closed to every other account
   ansible.builtin.file:
@@ -111,15 +113,18 @@
   no_log: true
   diff: false
 
-# The one override file carries both features: the key mount for provisioning, and the controller's socket
-# mount for the database when that switch is on. Built here, so the approval write never drops the socket.
-- name: Work out the compose override with the key mount and, when its switch is on, the controller's socket mount
+# The one override file carries both features: the key mount for provisioning, and the socket mounts for the
+# database when either socket switch is on (control_plane_controller_override_source is the one the socket
+# delivery chose for the switches that are on). Built here, so the approval write never drops a socket.
+# combine(recursive=true) replaces lists unless told otherwise, so a service's volumes from one side would be
+# lost; list_merge='append_rp' keeps every mount and secret of both sides.
+- name: Work out the compose override with the key mount and, while any socket is on, the socket mounts
   ansible.builtin.set_fact:
     control_plane_override_document: >-
       {{ (lookup('ansible.builtin.file', control_plane_controller_override_source) | from_yaml
-          if (control_plane_controller_socket_enabled | bool) else {})
+          if (control_plane_any_socket_enabled | bool) else {})
          | combine(lookup('ansible.builtin.template', 'compose.approval-signing.override.yml.j2') | from_yaml,
-                   recursive=true) }}
+                   recursive=true, list_merge='append_rp') }}
   when: control_plane_approval_signing_enabled | bool
 
 - name: Write the compose override that mounts the key into the provisioning service

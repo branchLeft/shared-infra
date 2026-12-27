@@ -18,6 +18,7 @@ from check_enrolment import (
     _PARSED,
     BROKER_TUNNEL_CONTAINER_BIND_KEY,
     CONTROL_PLANE_BACKUP_TIMER_KEY,
+    CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
     CONTROL_PLANE_PROVISIONING_KEY,
     DEMO_LIFECYCLE_BROKER_URL_KEY,
     DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
@@ -28,6 +29,7 @@ from check_enrolment import (
     HOST_AGE_IDENTITY_SEALED_KEY,
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
+    IDENTITY_SWITCH_KEY,
     JUMP_HOSTS,
     JUMP_VARS,
     MAIL_COLLECTOR_KEYS,
@@ -44,9 +46,11 @@ from check_enrolment import (
     SPOOL_JUMP_HOSTS,
     SPOOL_JUMP_VARS,
     SPOOL_OPS1_KEYS,
+    STORAGE_GATEWAY_REPLACE_KEY,
     _AnyTagLoader,
     _construct_any_tag,
     _load,
+    _owner_key_problems,
     check,
 )
 
@@ -1745,10 +1749,12 @@ class Sabotage(unittest.TestCase):
                     "tenants_paths_enabled",
                     "tenants_paths_micros1_host_key",
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
+                    CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
                     CONTROL_PLANE_PROVISIONING_KEY,
                     DEMO_LIFECYCLE_BROKER_URL_KEY,
                     HEALTH_COLLECTOR_HOSTS_KEY,
                     HOST_AGE_IDENTITY_KEY,
+                    IDENTITY_SWITCH_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
@@ -1797,6 +1803,38 @@ class Sabotage(unittest.TestCase):
         )
         self._assert_one("R10 owner_vars/ops1.yml: demo_lifecycle_image_digest must be text")
 
+    # The identity step's account list is 'listed' on ops1, which the real file holds. The one
+    # value passes; any other value, empty included, is refused by name; the key on another host
+    # is refused as a key that host does not allow.
+    def test_r10_ops1_identity_accounts_listed_passes(self) -> None:
+        self.assertIn(
+            f"{CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY}: listed",
+            (self.ansible / "owner_vars" / "ops1.yml").read_text(encoding="utf-8"),
+        )
+        self.assertEqual(check(self.root), [])
+
+    def test_r10_ops1_identity_accounts_refuses_any_other_value(self) -> None:
+        for bad in ("''", "true", "'Listed'", "'listed '", "['owner@example.test']"):
+            with self.subTest(value=bad):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    f"{CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY}: listed",
+                    f"{CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY}: {bad}",
+                )
+                self._assert_one(
+                    f"R10 owner_vars/ops1.yml: {CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY} "
+                    "must be 'listed'"
+                )
+
+    def test_r10_identity_accounts_on_another_host_is_refused(self) -> None:
+        self._edit(
+            "owner_vars/edge1.yml",
+            "ci_login_keys: []",
+            f"ci_login_keys: []\n{CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY}: listed",
+        )
+        self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
+
     def test_r10_ops1_may_hold_the_tunnel_container_bind_address(self) -> None:
         self.assertEqual(check(self.root), [])
         self._edit(
@@ -1820,6 +1858,26 @@ class Sabotage(unittest.TestCase):
     # The identity hostnames are a mapping of exactly the four names, each text. A fifth name, a
     # missing name or a non-text value is refused by name, so the identity step never gets a
     # configuration the role's pattern check would have to catch.
+    def test_r10_ops1_may_omit_the_identity_switch_and_it_must_be_a_bool(self) -> None:
+        self._edit("owner_vars/ops1.yml", "control_plane_identity_enabled: true\n", "")
+        self.assertEqual(check(self.root), [])
+        self._reset()
+        self._edit(
+            "owner_vars/ops1.yml",
+            "control_plane_identity_enabled: true\n",
+            "control_plane_identity_enabled: 'yes'\n",
+        )
+        self._assert_one("R10 owner_vars/ops1.yml: control_plane_identity_enabled must be a bool")
+
+    def test_r10_the_identity_switch_is_ops1s_alone(self) -> None:
+        for host in ("edge1", "edget"):
+            with self.subTest(host=host):
+                self._reset()
+                path = self.ansible / "owner_vars" / f"{host}.yml"
+                text = path.read_text(encoding="utf-8")
+                path.write_text(text + f"{IDENTITY_SWITCH_KEY}: true\n", encoding="utf-8")
+                self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
+
     def test_r10_ops1_identity_hostnames_must_be_four_text_names(self) -> None:
         self._edit(
             "owner_vars/ops1.yml",
@@ -1941,10 +1999,12 @@ class Sabotage(unittest.TestCase):
                     (
                         "control_plane_app_image",
                         CONTROL_PLANE_BACKUP_TIMER_KEY,
+                        CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
                         "demo_lifecycle_image_digest",
                         "broker_tunnel_client_container_bind_address",
+                        IDENTITY_SWITCH_KEY,
                     )
                 )
                 | HOST_AGE_IDENTITY_KEYS
@@ -1953,6 +2013,7 @@ class Sabotage(unittest.TestCase):
                 | SPOOL_OPS1_KEYS
                 | MAIL_COLLECTOR_KEYS,
                 **{host: HOST_AGE_IDENTITY_KEYS for host in ("app1", "db1", "edge1")},
+                "micros1": HOST_AGE_IDENTITY_KEYS | frozenset((STORAGE_GATEWAY_REPLACE_KEY,)),
                 "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
                 "appt1": SPOOL_APPT1_KEYS,
             },
@@ -2430,6 +2491,39 @@ class Sabotage(unittest.TestCase):
         self._append("edget", "host_age_identity_sealed: []\n")
         self._assert_one("R10 owner_vars/edget.yml: must hold")
 
+    # The storage gateway's replace switch is micros1's alone, and a bool. micros1's owner_vars file
+    # comes in a later change than this rule, so the rule is read from the table and the checker.
+    def test_r10_the_storage_replace_key_is_micros1s_alone(self) -> None:
+        for host, keys in OWNER_VARS_KEYS.items():
+            with self.subTest(host=host):
+                self.assertEqual(STORAGE_GATEWAY_REPLACE_KEY in keys, host == "micros1")
+                optional = OPTIONAL_OWNER_KEYS.get(host, frozenset())
+                self.assertEqual(STORAGE_GATEWAY_REPLACE_KEY in optional, host == "micros1")
+
+    def test_r10_the_storage_replace_key_is_refused_on_any_other_host(self) -> None:
+        # Each host with an owner_vars file in the tree: a host without one cannot be appended to.
+        for host in ("ops1", "edge1", "demo1", "appt1", "edget"):
+            with self.subTest(host=host):
+                self._reset()
+                self._append(host, f"{STORAGE_GATEWAY_REPLACE_KEY}: true\n")
+                self._assert_one(f"R10 owner_vars/{host}.yml: must hold exactly")
+
+    def test_r10_the_storage_replace_key_must_be_a_bool(self) -> None:
+        problem = [f"{STORAGE_GATEWAY_REPLACE_KEY} must be a bool"]
+        for value in ("true", 1, None):
+            with self.subTest(value=value):
+                doc: dict[str, object] = {STORAGE_GATEWAY_REPLACE_KEY: value}
+                self.assertIn(problem[0], _owner_key_problems(doc))
+        self.assertNotIn(problem[0], _owner_key_problems({STORAGE_GATEWAY_REPLACE_KEY: True}))
+        self.assertNotIn(problem[0], _owner_key_problems({STORAGE_GATEWAY_REPLACE_KEY: False}))
+
+    def test_r10_micros1_lists_the_age_identity_role(self) -> None:
+        self.assertIn("micros1", HOST_AGE_IDENTITY_HOSTS)
+        roles_file = ROOT / "ansible" / "checks" / "host_roles" / "micros1.yml"
+        roles = yaml.safe_load(roles_file.read_text(encoding="utf-8"))
+        self.assertIn("host_age_identity", roles)
+        self.assertEqual(check(self.root), [])
+
     def test_r10_the_age_identity_hosts_are_the_hosts_that_list_the_role(self) -> None:
         for host, old, new, problem in (
             ("mx1", "- host_inputs\n", "- host_inputs\n- host_age_identity\n", "lists"),
@@ -2660,6 +2754,140 @@ class Sabotage(unittest.TestCase):
             "- ci_jump\n- deploy_verifier\n",
         )
         self._assert_one("R2 edge1.yml: role deploy_tooling is not on edge1's list")
+
+    # R2, post_tasks: ops1 carries exactly one post task, the include of the file that ends the run
+    # red on the identity problem. Each sabotage below is red on its own finding.
+    ENDING_INCLUDE_LINE = (
+        "      ansible.builtin.include_tasks: includes/fail_on_identity_problem.yml\n"
+    )
+    ENDING_BLOCK = (
+        "  post_tasks:\n"
+        "    - name: End the run red when the identity step did not complete\n"
+        + ENDING_INCLUDE_LINE
+    )
+    ENDING_FINDING = "R2 ops1.yml: post_tasks must be exactly"
+    ENDING_FILE_FINDING = "R2 playbooks/includes/fail_on_identity_problem.yml"
+
+    def _ending_file(self) -> Path:
+        return self.ansible / "playbooks" / "includes" / "fail_on_identity_problem.yml"
+
+    def test_post_tasks_the_real_tree_carries_the_ending_and_the_file_is_one_fail(self) -> None:
+        self.assertEqual(check(ROOT), [])
+        play = yaml.safe_load((ROOT / "ansible" / "playbooks" / "ops1.yml").read_text())[0]
+        self.assertEqual(
+            play["post_tasks"],
+            [
+                {
+                    "name": "End the run red when the identity step did not complete",
+                    "ansible.builtin.include_tasks": "includes/fail_on_identity_problem.yml",
+                }
+            ],
+        )
+        tasks = yaml.safe_load(
+            (
+                ROOT / "ansible" / "playbooks" / "includes" / "fail_on_identity_problem.yml"
+            ).read_text()
+        )
+        self.assertEqual(
+            tasks,
+            [
+                {
+                    "name": "End the run red when the identity step did not complete",
+                    "ansible.builtin.fail": {"msg": "{{ control_plane_identity_problem }}"},
+                    "when": "control_plane_identity_problem | default('') | length > 0",
+                }
+            ],
+        )
+
+    def test_post_tasks_missing_from_ops1_is_refused(self) -> None:
+        self._edit("playbooks/ops1.yml", self.ENDING_BLOCK, "")
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_changed_target_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            self.ENDING_INCLUDE_LINE,
+            "      ansible.builtin.include_tasks: includes/require_signers.yml\n",
+        )
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_extra_task_before_the_ending_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            "  post_tasks:\n",
+            "  post_tasks:\n    - name: Extra\n      ansible.builtin.debug:\n        msg: hi\n",
+        )
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_extra_task_after_the_ending_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            self.ENDING_INCLUDE_LINE,
+            self.ENDING_INCLUDE_LINE
+            + "    - name: Extra\n      ansible.builtin.debug:\n        msg: hi\n",
+        )
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_ending_with_a_when_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            self.ENDING_INCLUDE_LINE,
+            self.ENDING_INCLUDE_LINE + "      when: true\n",
+        )
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_ending_with_tags_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            self.ENDING_INCLUDE_LINE,
+            self.ENDING_INCLUDE_LINE + "      tags: always\n",
+        )
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_ending_with_ignore_errors_is_refused(self) -> None:
+        self._edit(
+            "playbooks/ops1.yml",
+            self.ENDING_INCLUDE_LINE,
+            self.ENDING_INCLUDE_LINE + "      ignore_errors: true\n",
+        )
+        self._assert_one(self.ENDING_FINDING)
+
+    def test_post_tasks_on_another_host_is_refused(self) -> None:
+        for host in ("edge1", "app1", "db1", "demo1"):
+            with self.subTest(host=host):
+                path = self.ansible / "playbooks" / f"{host}.yml"
+                path.write_text(path.read_text(encoding="utf-8") + self.ENDING_BLOCK, "utf-8")
+                self._assert_one(f"R2 {host}.yml: play key post_tasks is not allowed")
+                self.setUp()
+
+    def test_post_tasks_included_file_message_changed_is_refused(self) -> None:
+        self._edit(
+            "playbooks/includes/fail_on_identity_problem.yml",
+            "msg: '{{ control_plane_identity_problem }}'",
+            "msg: 'failed'",
+        )
+        self._assert_one(self.ENDING_FILE_FINDING)
+
+    def test_post_tasks_included_file_when_removed_is_refused(self) -> None:
+        self._edit(
+            "playbooks/includes/fail_on_identity_problem.yml",
+            "  when: control_plane_identity_problem | default('') | length > 0\n",
+            "",
+        )
+        self._assert_one(self.ENDING_FILE_FINDING)
+
+    def test_post_tasks_included_file_second_task_is_refused(self) -> None:
+        path = self._ending_file()
+        path.write_text(
+            path.read_text(encoding="utf-8")
+            + "- name: Extra\n  ansible.builtin.debug:\n    msg: hi\n",
+            encoding="utf-8",
+        )
+        self._assert_one(self.ENDING_FILE_FINDING)
+
+    def test_post_tasks_included_file_missing_is_refused(self) -> None:
+        self._ending_file().unlink()
+        self._assert_one(self.ENDING_FILE_FINDING)
 
 
 class _PurePythonAnyTagLoader(yaml.SafeLoader):  # type: ignore[misc]

@@ -53,6 +53,16 @@
         group: '{{ broker_deploy_user }}'
         mode: '0755'
 
+    # As broker_deploy's tmpfiles entry makes it at boot: root's, 0755. The run directory the role
+    # declares lives under it, and a missing parent would be made by that task at 0700.
+    - name: Create the wrapper's parent directory, root's and 0755, as the tmpfiles entry does
+      ansible.builtin.file:
+        path: /run/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
     - name: Install the sudoers grant from broker_deploy's own template
       ansible.builtin.template:
         src: '{{ broker_deploy_templates }}/branchleft-slot.sudoers.j2'

@@ -63,7 +63,7 @@ LINT_STEPS_THAT_STILL_RUN = (
 # Legs of the full lint, run at once so the job takes as long as the longest: static (cheap
 # checks), checks (harness and most checks), slow (run_check_tests.py's SLOW_MODULES and the
 # tools), units (every role's unit tests).
-LINT_LEGS = ["static", "checks", "slow", "units"]
+LINT_LEGS = ["static", "checks", "slow", "units", "heavy"]
 LINT_LEG_STEPS = {
     "static": (
         "Check the pins and the update route",
@@ -84,6 +84,7 @@ LINT_LEG_STEPS = {
         "Run every role's unit tests",
         "Run the typed_module pattern's unit tests",
     ),
+    "heavy": ("Run the heavy role unit tests",),
 }
 
 # One row per outcome the gate must settle, as (what it shows, the values that differ from a run

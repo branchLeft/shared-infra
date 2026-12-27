@@ -1,0 +1,56 @@
+---
+# One made-up value, sealed to one public key the way the owner's sealing writes it: one line,
+# `branchleft-sealed-v1 access=root`, then the value. The value is never printed: every task is no_log.
+- name: Write the made-up value to a root-only file of its own, for verify to compare
+  ansible.builtin.copy:
+    content: '{{ storage_gateway_one.value }}'
+    dest: '{{ storage_gateway_work_dir }}/{{ storage_gateway_one.name }}.value'
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  diff: false
+
+- name: Write the sealed input, the header line and then the value, root only
+  ansible.builtin.copy:
+    content: "branchleft-sealed-v1 access=root\n{{ storage_gateway_one.value }}"
+    dest: '{{ storage_gateway_work_dir }}/{{ storage_gateway_one.name }}.plain'
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  diff: false
+
+- name: Remove any earlier sealed file, since age does not overwrite one
+  ansible.builtin.file:
+    path: '{{ storage_gateway_work_dir }}/{{ storage_gateway_one.name }}.age'
+    state: absent
+  no_log: true
+  diff: false
+
+- name: Seal the input to the recipient with the real age program
+  ansible.builtin.command:
+    argv:
+      - age
+      - -r
+      - '{{ storage_gateway_one.recipient }}'
+      - -o
+      - '{{ storage_gateway_work_dir }}/{{ storage_gateway_one.name }}.age'
+      - '{{ storage_gateway_work_dir }}/{{ storage_gateway_one.name }}.plain'
+  changed_when: true
+  no_log: true
+  diff: false
+
+# The identity role copies a sealed file from the controller, as it does from its own files/ folder.
+- name: Fetch only the ciphertext to the controller
+  ansible.builtin.fetch:
+    src: '{{ storage_gateway_work_dir }}/{{ storage_gateway_one.name }}.age'
+    dest: '{{ scenario_ephemeral_dir }}/sealed/{{ storage_gateway_one.name }}.age'
+    flat: true
+
+- name: Remove the sealed input's plain file, now that it is sealed
+  ansible.builtin.file:
+    path: '{{ storage_gateway_work_dir }}/{{ storage_gateway_one.name }}.plain'
+    state: absent
+  no_log: true
+  diff: false

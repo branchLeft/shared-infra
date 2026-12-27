@@ -1417,13 +1417,31 @@ Microsoft's own Smart Network Data Services (SNDS) feed, covered below. Gmail's
 equivalent, Google Postmaster Tools, is a separate, deliberately deferred story.
 
 **`MailDeliveryMetricsMissing`** -- the scrape succeeds and publishes no
-`delivery_completed` at all. Nothing is wrong with mail; the two rules above
-have lost their input and have been silently unable to fire. Treat it as a
+`delivery_completed` at all. It does not by itself mean mail is broken: after a
+Stalwart restart with no delivery since, the counter is absent until the next
+delivery, so this can mean no mail has been delivered. Either way the two rules
+above have lost their input and have been silently unable to fire. Treat it as a
 broken monitor, not a mail incident: check whether Stalwart was upgraded or
 its metrics level reconfigured, then correct the metric names in
 `monitoring/render.ts` and re-run the deploy. The rules are covered by
 `monitoring/alert_rules_test.yml`, so a name change should be made there
 first and watched to fail.
+
+**`MailDeliveryFailuresPersist`** -- three or more permanent delivery failures
+(`delivery_dsn_perm_fail`) in six hours. One bounce never fires it: a single
+bounce is one message, and the floor of three is what makes it a pattern. Check
+which messages are bouncing before assuming a recipient-list problem.
+
+**`MailDeliveriesStopped`** -- mx1 completed no delivery in 24 hours
+(`delivery_completed` flat) while its scrape is up. A quiet night does not fire
+it, because the 24-hour window still holds the day's deliveries. A genuinely
+quiet day would fire it, and nothing on main tells that apart from a stop yet.
+Its limits: the counter also counts local deliveries, so inbound mail moving it
+does not show that mail leaves the server (outbound deferral is
+`MailDeliveryDeferred`'s job); one completed delivery clears it, so it can fire
+again a day later; and after a restart with no delivery since, the counter is
+absent and this rule stays silent (`MailDeliveryMetricsMissing` fires instead).
+Check the queue on mx1 and whether Stalwart accepts mail.
 
 **`MailDeliveryDeferred`** -- a remote server deferred mx1 more than 5 times
 in six hours (`queue_rescheduled`), against a baseline of 0-2 a day.

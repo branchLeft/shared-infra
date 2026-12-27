@@ -351,7 +351,7 @@
     that:
       - tenant_entry_lifecycle_docker_asked.argv[:2] == ['exec', '-i']
       - tenant_entry_lifecycle_docker_asked.argv[3:] == ['node', '-e']
-      - tenant_entry_lifecycle_docker_asked.stdin_keys == ['email', 'name', 'siteTitle', 'siteUrl']
+      - tenant_entry_lifecycle_docker_asked.stdin_keys == ['email', 'name', 'siteTitle', 'siteUrl', 'tagline']
       - tenant_entry_lifecycle_docker_asked.address_given == true
       - "'example.invalid' not in (tenant_entry_lifecycle_docker_log.content | b64decode)"
     quiet: true
