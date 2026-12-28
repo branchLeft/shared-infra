@@ -200,6 +200,19 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     dormant: false,
     tenantScoped: false,
   },
+  {
+    id: 'rollout-stopped',
+    name: 'A Ghost site rollout stopped',
+    reason:
+      'A site rollout the provisioning controller stopped: the sites keep their version and ' +
+      'nothing moves, so nobody else would know. RolloutStoppedNew is severity page and fires ' +
+      'only in the 45 minutes after the stop is first seen, so its own route sends one page per ' +
+      'stop; the stop after that is a daily email from the warning RolloutStopped.',
+    alertName: 'RolloutStoppedNew',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
 ] as const;
 
 /** The receiver Alertmanager route-tree tests and CI's `amtool` step verify

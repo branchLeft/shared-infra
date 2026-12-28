@@ -782,7 +782,13 @@ class ConfigTests(unittest.TestCase):
         config = self.rendered(RELEASE_ON)
         self.assertLessEqual(set(config), TOP_LEVEL_KEYS)
         self.assertEqual(
-            config["rollout"], {"enabled": True, "sites": ["alpha-site"], "controllerUid": 1001}
+            config["rollout"],
+            {
+                "enabled": True,
+                "sites": ["alpha-site"],
+                "controllerUid": 1001,
+                "metricsFile": "/var/lib/branchleft/provisioning-controller-exporter/rollout.prom",
+            },
         )
         ssh = cast(dict[str, object], config["sshEntry"])
         self.assertLessEqual(set(ssh), SSH_ENTRY_KEYS)
