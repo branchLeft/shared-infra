@@ -27,7 +27,7 @@ argument_specs:
           together with the files under files/ghost-platform and every checksum
           in demo1_build_release_files. It must be at or after the commit that
           moved the drain flags to /var/lib/branchleft-broker/drain-flags.
-        default: 77f07c625538a3306289596a59e2bfbe193d76ac
+        default: efa10ce0a60ccb6f27c2ca77b2f63749e21bdff2
       demo1_build_release_files:
         type: list
         elements: dict
@@ -48,7 +48,7 @@ argument_specs:
             description: The 64-character lower-case sha256 of the file under files/ghost-platform, which is the file at the pinned commit.
         default:
           - path: demo-host/provision/branchleft_slot.py
-            sha256: e82071909c754e5efaafb00fc7f688f93708162f85ae35cf558d70c697c5e68b
+            sha256: 55ac5b73f27906c2147e4653e7cee51c61d75e366e106663231d5a3259e56bae
           - path: demo-host/provision/demo_go_live.py
             sha256: ef033f14770bb76c3de3759729bf7bd54e97e2b5db930b96a5f237e95c90ffcb
           - path: demo-host/provision/demo_sidecar.py
