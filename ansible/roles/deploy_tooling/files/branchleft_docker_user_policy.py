@@ -42,6 +42,10 @@ ENVIRONMENT_PREFIX = "BRANCHLEFT_DOCKER_USER_POLICY_"
 # accept, written by the deploy_tooling role. Absent, the program takes its own literal, as it did
 # before the file existed.
 DB_HOST_FILE = "/etc/branchleft/policy-db-host"
+# The settings file that tells a host the storage gateway's address and port: one line, the
+# address and the port one space apart. Absent, no gateway accept is written, as on every host
+# that is not told.
+STORAGE_GATEWAY_FILE = "/etc/branchleft/policy-storage-gateway"
 
 # The estate's addresses, restated because this program has no stack state to read
 # them from. They are hetzner-host/addressPlan.ts's HOST_IPS and subnet. The
@@ -460,10 +464,9 @@ def apply(settings: Settings) -> None:
     print(f"{PREFIX}: app-host isolation applied in DOCKER-USER")
 
 
-def read_told_db_host(path: str) -> str | None:
-    """Return the database host the settings file names, or None when there is no file.
+def read_settings_file(path: str) -> str | None:
+    """Return a settings file's text, stripped, or None when there is no file.
 
-    The file is written by the deploy_tooling role on a host of class app, and holds one value.
     It is refused when it is not a plain file that root alone can write: a link, or a file another
     account can write, is a file that runs as root and can be replaced by that account.
     """
@@ -477,6 +480,46 @@ def read_told_db_host(path: str) -> str | None:
         die(f"{PREFIX}: {path} is not owned by root alone, and is refused")
     with open(path, encoding="utf-8") as handle:
         return handle.read().strip()
+
+
+def read_told_db_host(path: str) -> str | None:
+    """Return the database host the settings file names, or None when there is no file.
+
+    The file is written by the deploy_tooling role on a host of class app, and holds one value.
+    """
+    return read_settings_file(path)
+
+
+def read_told_storage_gateway(path: str) -> tuple[str, str] | None:
+    """Return the storage gateway's (address, port) the settings file names, or None.
+
+    None when there is no file, or when the file is blank. A file that does not hold exactly an
+    address and a port is refused, so a half-written gateway never reaches the rules.
+    """
+    text = read_settings_file(path)
+    if not text:
+        return None
+    fields = text.split()
+    if len(fields) != 2:  # noqa: PLR2004
+        die(f"{PREFIX}: {path} must hold the storage gateway's address and port, one space apart")
+    return fields[0], fields[1]
+
+
+def environment_with_told_storage_gateway(
+    environment: Mapping[str, str], path: str
+) -> dict[str, str]:
+    """Return the environment with the settings file's storage gateway, when it has one.
+
+    An environment value wins, as the database host's does, and a host with no file gets the
+    environment as it was, so no gateway accept is written.
+    """
+    result = dict(environment)
+    told = read_told_storage_gateway(path)
+    ip_name = ENVIRONMENT_PREFIX + "STORAGE_GATEWAY_IP"
+    port_name = ENVIRONMENT_PREFIX + "STORAGE_GATEWAY_PORT"
+    if told is not None and ip_name not in result and port_name not in result:
+        result[ip_name], result[port_name] = told
+    return result
 
 
 def environment_with_told_host(environment: Mapping[str, str], path: str) -> dict[str, str]:
@@ -496,7 +539,9 @@ def main() -> None:
     """Apply the policy, or print why not and exit with a status."""
     if len(sys.argv) > 1:
         die(f"usage: {PREFIX} (takes no arguments)", status=2)
-    apply(read_settings(environment_with_told_host(os.environ, DB_HOST_FILE)))
+    environment = environment_with_told_host(os.environ, DB_HOST_FILE)
+    environment = environment_with_told_storage_gateway(environment, STORAGE_GATEWAY_FILE)
+    apply(read_settings(environment))
 
 
 if __name__ == "__main__":

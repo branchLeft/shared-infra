@@ -1244,5 +1244,87 @@ class SettingsFileTests(unittest.TestCase):
                 policy.read_told_db_host(self.path)
 
 
+class StorageGatewayFileTests(unittest.TestCase):
+    """The settings file that tells a host the storage gateway's address and port."""
+
+    def setUp(self) -> None:
+        self._scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(self._scratch.cleanup)
+        self.path = str(Path(self._scratch.name) / "policy-storage-gateway")
+        self.real_lstat = os.lstat
+
+    def _as_root(self, path: str) -> os.stat_result:
+        status = self.real_lstat(path)
+        fields = list(status)
+        fields[stat.ST_UID] = 0
+        fields[stat.ST_GID] = 0
+        return os.stat_result(fields)
+
+    def test_no_file_leaves_the_environment_exactly_as_it_was(self) -> None:
+        environment = {"PATH": "/usr/bin"}
+        got = policy.environment_with_told_storage_gateway(environment, self.path)
+        self.assertEqual(got, environment)
+        result = policy.read_settings(got)
+        self.assertIsNone(result.storage_gateway_ip)
+        self.assertIsNone(result.storage_gateway_port)
+
+    def test_a_file_gives_its_address_and_port(self) -> None:
+        Path(self.path).write_text("10.20.1.202 8443\n", encoding="utf-8")
+        with mock.patch.object(os, "lstat", side_effect=self._as_root):
+            got = policy.environment_with_told_storage_gateway({}, self.path)
+        result = policy.read_settings(got)
+        self.assertEqual(result.storage_gateway_ip, "10.20.1.202")
+        self.assertEqual(result.storage_gateway_port, "8443")
+
+    def test_an_environment_value_wins_over_the_file(self) -> None:
+        Path(self.path).write_text("10.20.1.202 8443\n", encoding="utf-8")
+        with mock.patch.object(os, "lstat", side_effect=self._as_root):
+            kept = policy.environment_with_told_storage_gateway(
+                {policy.ENVIRONMENT_PREFIX + "STORAGE_GATEWAY_IP": "10.20.1.9"}, self.path
+            )
+        self.assertEqual(kept, {policy.ENVIRONMENT_PREFIX + "STORAGE_GATEWAY_IP": "10.20.1.9"})
+
+    def test_a_blank_file_writes_no_gateway_rule(self) -> None:
+        Path(self.path).write_text("\n", encoding="utf-8")
+        with mock.patch.object(os, "lstat", side_effect=self._as_root):
+            got = policy.environment_with_told_storage_gateway({}, self.path)
+        self.assertEqual(got, {})
+
+    def test_a_file_that_is_not_exactly_an_address_and_a_port_is_refused(self) -> None:
+        for text in ("10.20.1.202\n", "10.20.1.202 8443 extra\n"):
+            with self.subTest(text=text):
+                Path(self.path).write_text(text, encoding="utf-8")
+                with mock.patch.object(os, "lstat", side_effect=self._as_root):
+                    with self.assertRaises(SystemExit):
+                        policy.environment_with_told_storage_gateway({}, self.path)
+
+    def test_a_file_value_that_is_not_usable_is_refused_by_the_reader(self) -> None:
+        Path(self.path).write_text("10.20.1.202 99999\n", encoding="utf-8")
+        with mock.patch.object(os, "lstat", side_effect=self._as_root):
+            got = policy.environment_with_told_storage_gateway({}, self.path)
+        with self.assertRaises(SystemExit):
+            policy.read_settings(got)
+
+    def test_a_link_is_refused_and_never_followed(self) -> None:
+        target = Path(self._scratch.name) / "elsewhere"
+        target.write_text("10.20.1.202 8443\n", encoding="utf-8")
+        os.symlink(target, self.path)
+        with self.assertRaises(SystemExit):
+            policy.read_told_storage_gateway(self.path)
+
+    def test_a_file_another_account_can_write_is_refused(self) -> None:
+        Path(self.path).write_text("10.20.1.202 8443\n", encoding="utf-8")
+
+        def group_writable(path: str) -> os.stat_result:
+            status = self._as_root(path)
+            fields = list(status)
+            fields[stat.ST_MODE] = stat.S_IFREG | 0o664
+            return os.stat_result(fields)
+
+        with mock.patch.object(os, "lstat", side_effect=group_writable):
+            with self.assertRaises(SystemExit):
+                policy.read_told_storage_gateway(self.path)
+
+
 if __name__ == "__main__":
     unittest.main()
