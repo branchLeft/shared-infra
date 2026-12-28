@@ -429,7 +429,8 @@ class InterfaceTests(unittest.TestCase):
                 PREFIX + "customer_s3_region",
                 PREFIX + "customer_s3_endpoint",
             },
-            # The switches (false) and the empty lists are off; the release-records inputs are empty text.
+            # The switches (false) and the empty lists are off; the release-records inputs are
+            # empty text.
             {k for k, v in defaults.items() if not (v == "" or v is False or v == [])},
         )
         result = ArgumentSpecValidator(self.spec()).validate(defaults)
@@ -543,16 +544,41 @@ class InterfaceTests(unittest.TestCase):
 # The keys version 0.3.0 reads at each level (runConfig.ts TOP_KEYS; sshEntryConfig.ts REQUIRED_KEYS
 # and OPTIONAL_KEYS). A key outside these is refused by name, so a render with one is refused too.
 TOP_LEVEL_KEYS = {
-    "stateFile", "approvalsFile", "registerFile", "source", "database", "hosts", "sshEntry", "dbEntry",
-    "edgeEntry", "backupEnrolDir", "retry", "reportTimeoutMs", "promotion", "rollout", "customerStack",
+    "stateFile",
+    "approvalsFile",
+    "registerFile",
+    "source",
+    "database",
+    "hosts",
+    "sshEntry",
+    "dbEntry",
+    "edgeEntry",
+    "backupEnrolDir",
+    "retry",
+    "reportTimeoutMs",
+    "promotion",
+    "rollout",
+    "customerStack",
     "storageGateway",
 }
 SSH_ENTRY_KEYS = {
-    "keyFile", "knownHostsFile", "jumpHops", "target", "inputs", "sshConfigFile", "sshProgram",
-    "timeoutMs", "connectTimeoutSeconds", "maxOutputBytes", "maxPayloadBytes", "requireImageBeforeDeploy",
-    "offlineAttestation", "releaseRecord",
+    "keyFile",
+    "knownHostsFile",
+    "jumpHops",
+    "target",
+    "inputs",
+    "sshConfigFile",
+    "sshProgram",
+    "timeoutMs",
+    "connectTimeoutSeconds",
+    "maxOutputBytes",
+    "maxPayloadBytes",
+    "requireImageBeforeDeploy",
+    "offlineAttestation",
+    "releaseRecord",
 }
-# Switched on, the rollout needs the release-records reader and the trusted keys (sshEntry.releaseRecord).
+# Switched on, the rollout needs the release-records reader and the trusted keys
+# (sshEntry.releaseRecord).
 RELEASE_ON = {
     PREFIX + "rollout_enabled": True,
     PREFIX + "rollout_sites": ["alpha-site"],
@@ -648,7 +674,9 @@ class ConfigTests(unittest.TestCase):
         self.assertNotIn("customerStack", plain)
         self.assertEqual(plain, with_values)
 
-    def test_switched_on_the_rollout_renders_a_release_record_that_version_0_3_0_accepts(self) -> None:
+    def test_switched_on_the_rollout_renders_a_release_record_that_version_0_3_0_accepts(
+        self,
+    ) -> None:
         config = self.rendered(RELEASE_ON)
         self.assertLessEqual(set(config), TOP_LEVEL_KEYS)
         self.assertEqual(

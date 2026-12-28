@@ -173,7 +173,8 @@
       - not (provisioning_controller_host_rollout_enabled | bool) or
         (provisioning_controller_host_release_record_trusted_keys_file is match('^/[A-Za-z0-9._@+/-]+$'))
     quiet: true
-    fail_msg: the release-records reader inputs (endpoint, bucket, region, credentials file, trusted keys file)
+    fail_msg:
+      the release-records reader inputs (endpoint, bucket, region, credentials file, trusted keys file)
       must be set in the shape the controller reads when the rollout is on.
 
 # The database switch is a boolean too. Switched on, every connection input must be set, so a half-set
