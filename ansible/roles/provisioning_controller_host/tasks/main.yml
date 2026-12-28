@@ -455,6 +455,85 @@
       Provisioning controller ssh public half (authorized_keys line):
       {{ provisioning_controller_host_ssh_key_result.public_key | default('not yet made', true) }}
 
+# --- The departure key (ws#5984), in the same order as the entry key: made, then its public half
+# printed, then the owner_vars check, all before any configuration, alias or drop-in is written. While
+# the switch is off nothing here runs. A host on which the key is not yet made (a plan) has no public
+# half, so the check is skipped and the departure stays inactive: its plan passes.
+- name: Refuse a departure public half that is set and is not one ssh-ed25519 public key
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_depart_public_key is string
+      - provisioning_controller_host_depart_public_key | length == 0 or provisioning_controller_host_depart_public_key is match(provisioning_controller_host_depart_public_key_pattern)
+    fail_msg: >-
+      provisioning_controller_host_depart_public_key in owner_vars/ops1.yml is not one ssh-ed25519 public key.
+      Nothing was changed for the departure.
+    quiet: true
+  when: provisioning_controller_host_depart_enabled | bool
+
+- name: Make the departure key if it is absent
+  provisioning_controller_host_ssh_key:
+    directory: '{{ provisioning_controller_host_depart_key_directory }}'
+    public_file: '{{ provisioning_controller_host_depart_public_file }}'
+  register: provisioning_controller_host_depart_key_result
+  failed_when: false
+  no_log: true
+  diff: false
+  when: provisioning_controller_host_depart_enabled | bool
+
+# The module's refusal is a fixed code and a path, so it is shown; the public half is not secret.
+- name: Stop if the departure key module refused
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_depart_key_result.msg is not defined
+    fail_msg: >-
+      {{ provisioning_controller_host_depart_key_result.msg | default('the departure key module returned no result') }}
+    quiet: true
+  when: provisioning_controller_host_depart_enabled | bool
+
+- name: Record the public half of the departure key
+  ansible.builtin.debug:
+    msg: >-
+      Departure key public half (authorized_keys line), to copy into owner_vars/ops1.yml as
+      provisioning_controller_host_depart_public_key:
+      {{ provisioning_controller_host_depart_key_result.public_key | default('not yet made', true) }}
+  when: provisioning_controller_host_depart_enabled | bool
+
+# Stop by name, before any configuration, alias or drop-in is written, when the owner has not placed the
+# matching half. The key exists now and its half is printed above, so the owner can copy it and rerun.
+- name: Stop unless owner_vars holds the departure key's public half
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_depart_key_result.public_key | default('', true) | length == 0 or
+        (provisioning_controller_host_depart_key_result.public_key.split(' ')[:2] == provisioning_controller_host_depart_public_key.split(' ')[:2])
+    fail_msg: >-
+      The departure switch is on, but owner_vars/ops1.yml provisioning_controller_host_depart_public_key is
+      empty or is not the public half printed above. Nothing for the departure was written; copy the printed
+      line into owner_vars and run again.
+    quiet: true
+  when:
+    - provisioning_controller_host_depart_enabled | bool
+    - provisioning_controller_host_depart_key_result.public_key | default('', true) | length > 0
+
+# Active only when the switch is on and the public half the module derived is the one owner_vars holds.
+# Every later departure task reads this fact, never the switch alone.
+- name: Note whether the departure is active on this host
+  ansible.builtin.set_fact:
+    provisioning_controller_host_depart_active: >-
+      {{ (provisioning_controller_host_depart_enabled | bool)
+         and (provisioning_controller_host_depart_key_result.public_key | default('', true) | length > 0)
+         and (provisioning_controller_host_depart_key_result.public_key.split(' ')[:2] == provisioning_controller_host_depart_public_key.split(' ')[:2]) }}
+
+- name: Write the public half of the departure key for the owner to read
+  ansible.builtin.copy:
+    content: "{{ provisioning_controller_host_depart_key_result.public_key }}\n"
+    dest: '{{ provisioning_controller_host_depart_public_file }}'
+    owner: root
+    group: root
+    mode: '0444'
+  when:
+    - provisioning_controller_host_depart_enabled | bool
+    - provisioning_controller_host_depart_key_result.public_key | default('', true) | length > 0
+
 # --- The bundle, only when a digest is set. get_url holds the download to the digest, so a
 # wrong one stops the role here, before anything is unpacked and before the link moves. In check
 # mode a directory not yet made cannot take a download, so the fetch is skipped there.
@@ -801,53 +880,8 @@
   notify: Reload systemd manager
   when: not provisioning_controller_host_database_enabled
 
-# --- The departure key (ws#5984), only while its switch is on. Its public half must already be in
-# owner_vars (the same way the entry key's is), and the module's own derived half must equal it, so a
-# wrong value stops the run before any key is made. Nothing is written when the switch is off.
-- name: Refuse the departure switch while its public half is missing or malformed
-  ansible.builtin.assert:
-    that:
-      - provisioning_controller_host_depart_public_key is string
-      - provisioning_controller_host_depart_public_key is match(provisioning_controller_host_depart_public_key_pattern)
-    fail_msg: >-
-      provisioning_controller_host_depart_enabled is true, but provisioning_controller_host_depart_public_key
-      in owner_vars/ops1.yml is empty or not one ssh-ed25519 public key. Nothing was changed.
-    quiet: true
-  when: provisioning_controller_host_depart_enabled | bool
-
-- name: Make the departure key if it is absent
-  provisioning_controller_host_ssh_key:
-    directory: '{{ provisioning_controller_host_depart_key_directory }}'
-    public_file: '{{ provisioning_controller_host_depart_public_file }}'
-  register: provisioning_controller_host_depart_key_result
-  failed_when: false
-  no_log: true
-  diff: false
-  when: provisioning_controller_host_depart_enabled | bool
-
-- name: Stop if the departure key module refused, or its key is not the one owner_vars names
-  ansible.builtin.assert:
-    that:
-      - provisioning_controller_host_depart_key_result.msg is not defined
-      - (provisioning_controller_host_depart_key_result.public_key | default('', true)).split(' ')[:2] == provisioning_controller_host_depart_public_key.split(' ')[:2]
-    fail_msg: >-
-      The departure key was refused or is not the key owner_vars names: {{ provisioning_controller_host_depart_key_result.msg | default('public half differs', true) }}
-    quiet: true
-  when: provisioning_controller_host_depart_enabled | bool
-  no_log: true
-
-# The departure key's public half, world-readable, for the owner to copy into owner_vars (not secret).
-- name: Write the public half of the departure key
-  ansible.builtin.copy:
-    content: "{{ provisioning_controller_host_depart_key_result.public_key }}\n"
-    dest: '{{ provisioning_controller_host_depart_public_file }}'
-    owner: root
-    group: root
-    mode: '0444'
-  when:
-    - provisioning_controller_host_depart_enabled | bool
-    - provisioning_controller_host_depart_key_result.public_key | default('', true) | length > 0
-
+# The departure's one line for the service unit, only while the departure is active (a drop-in, as the
+# database's is). Its diff is not shown: the directive reads as a credential assignment to the plan's scan.
 - name: Install the departure drop-in that hands the controller its departure key
   ansible.builtin.copy:
     content: |
@@ -859,14 +893,14 @@
     mode: '0644'
   diff: false
   notify: Reload systemd manager
-  when: provisioning_controller_host_depart_enabled | bool
+  when: provisioning_controller_host_depart_active | default(false) | bool
 
-- name: Remove the departure drop-in on a host where the departure switch is off
+- name: Remove the departure drop-in unless the departure is active
   ansible.builtin.file:
     path: '{{ provisioning_controller_host_depart_dropin }}'
     state: absent
   notify: Reload systemd manager
-  when: not (provisioning_controller_host_depart_enabled | bool)
+  when: not (provisioning_controller_host_depart_active | default(false) | bool)
 
 # The relay's path unit is copied on its own: a changed watch list is only read when the unit is
 # restarted, so a change restarts it (the handler), after the daemon has reloaded.
