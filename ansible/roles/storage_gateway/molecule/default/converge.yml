@@ -2,6 +2,12 @@
 - name: Converge
   hosts: all
   gather_facts: false
+  # The admin listener is on for every apply of this scenario, so each apply and the idempotence run
+  # reach the same state. The two keys are made-up public values: a base64 of 32 bytes each (44
+  # characters), and different. The off case is held by the unit tests' render of the same files.
+  vars:
+    storage_gateway_admin_controller_public_key: 'QUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUE='
+    storage_gateway_admin_erasure_public_key: 'QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkI='
   tasks:
     - name: Look at the files of other roles before the role runs
       ansible.builtin.stat:
