@@ -45,7 +45,7 @@ The role:
 
 ## Interface
 
-[`meta/argument_specs.yml`](meta/argument_specs.yml) declares nine inputs. Six are public values
+[`meta/argument_specs.yml`](meta/argument_specs.yml) declares eleven inputs. Eight are public values
 that the owner sets in `ansible/owner_vars/ops1.yml`, a file only the owner merges: the bundle
 digest and URL, and the four pinned host keys. All six default to empty.
 
@@ -65,6 +65,7 @@ owner seeds them with `seed_host_inputs.py` (see `ansible/tools/README.md`).
 | `demo_tenant_owner_email`                         | host input of ops1 (private inputs file, optional) | The address of the demo tenant's Ghost owner; never shown        |
 | `edge1_host_key`, `edget_host_key`                | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of each jump host                    |
 | `app_t1_host_key`, `db_t1_host_key`               | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of the tenant app and database hosts |
+| `storage_gateway_url`, `storage_gateway_ca_certificate` | `owner_vars/ops1.yml`                        | The gateway admin origin (https, no path) and its public CA certificate. Both or neither; empty = off |
 
 The six route inputs (the four host keys and the two names) are all set or all empty: some but not
 all stops the run, naming the input and never its value. A digest needs all six (a bundle that could
@@ -76,6 +77,20 @@ then app-t1 (`10.20.1.201`) or db-t1 (`10.20.1.200`), which edge-t's controller 
 `checks/test_ci_jump_hosts.py` fails if any hop is not in the previous hop's permitted destinations.
 Each input has its own check, and the patterns are in `vars/main.yml`. The paths, names, modes and
 addresses are constants in `vars/main.yml`, not inputs.
+
+## The storage gateway's admin key
+
+Off until both `storage_gateway_url` and `storage_gateway_ca_certificate` are set. Set, the role makes
+the controller's Ed25519 admin key on the host (`library/provisioning_controller_host_gateway_key.py`, a
+copy of the ring controller's key module with the owner changed: the key is the controller's account's,
+mode 0400, in `/etc/branchleft/provisioning-controller/storage-gateway`, which root owns and the account
+cannot write). It never leaves the host. The public half is the base64 of its 32 raw bytes, written to
+`/etc/branchleft/provisioning-controller/storage-gateway.pub` (0444) and printed by a debug task. The CA
+certificate is written as the account's file, 0444. The configuration gains a `storageGateway` section
+(`uploadCeilingMib` is 128, a role variable). The section needs the route, so the role refuses it while
+the route inputs are unset. With the inputs empty, the rendered configuration is byte-for-byte what it
+was (`tests/unit/test_provisioning_controller_host_gateway.py` pins it). On a fresh host the key and the
+CA file wait for the next apply, because the account they name is made in the same run.
 
 ## Requirements
 
