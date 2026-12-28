@@ -1278,7 +1278,7 @@ class PrincipalsTests(unittest.TestCase):
         self.assertEqual(
             (module["owner"], module["group"], module["mode"]),
             (
-                "root",
+                '{{ item.credential_owner | default("root") }}',
                 '{{ item.credential_group | default("root") }}',
                 '{{ item.credential_mode | default("0600") }}',
             ),
@@ -1398,7 +1398,7 @@ class PrincipalsTests(unittest.TestCase):
         self.assertEqual(
             (module["owner"], module["group"], module["mode"]),
             (
-                "root",
+                '{{ item.credential_owner | default("root") }}',
                 '{{ item.credential_group | default("root") }}',
                 '{{ item.credential_mode | default("0600") }}',
             ),
