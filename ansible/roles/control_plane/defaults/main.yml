@@ -26,3 +26,11 @@ control_plane_identity_enabled: false
 # drift fails the plan. Set only with the pin that has --check (shared-infra#1515); it changes nothing
 # until control_plane_identity_enabled is also set.
 control_plane_identity_check_supported: false
+# The demo lifecycle worker's three public inputs. All three are empty until the owner sets them in
+# owner_vars/ops1.yml, and the worker's timer stays off until all three are set. The role holds the
+# shapes (vars/main.yml patterns) and refuses a malformed value, naming the input and never its value.
+# The names are the worker's own, as the owner's file spells them, not this role's, so the lint rule
+# that wants the role's prefix is waived on each line.
+demo_lifecycle_broker_url: '' # noqa: var-naming[no-role-prefix]
+demo_lifecycle_owner_email: '' # noqa: var-naming[no-role-prefix]
+demo_lifecycle_estate: {} # noqa: var-naming[no-role-prefix]
