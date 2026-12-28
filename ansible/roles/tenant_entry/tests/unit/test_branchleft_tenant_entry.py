@@ -333,6 +333,7 @@ class FakeHost:
                 self.images.add(args[-1])
             return entry.Outcome(self.pull_returncode, "", "EXAMPLE pull refusal")
         return entry.Outcome(0, self.containers + "\n" if self.containers else "", "")
+
     def age(self, args: list[str], stdin: bytes | None) -> entry.Outcome:
         """A stand-in for age.
 
