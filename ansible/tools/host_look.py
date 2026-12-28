@@ -173,6 +173,9 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-break-glass-textfile.service",
     "branchleft-break-glass-textfile.timer",
     "branchleft-broker-tunnel.service",
+    # ops1: the drop rule in front of the broker tunnel's address on the trial worker's network
+    # (broker_tunnel_client). A oneshot that stays active.
+    "branchleft-trial-broker-rule.service",
     "branchleft-db-binlog-ship.service",
     "branchleft-db-binlog-ship.timer",
     "branchleft-db-dump.service",
