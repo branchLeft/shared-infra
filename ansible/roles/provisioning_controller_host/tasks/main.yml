@@ -661,6 +661,19 @@
     - provisioning_controller_host_promotion_enabled | bool
     - provisioning_controller_host_account_present
 
+# The broker key's directory: root's, the account can traverse and not write, so the key is the account's alone.
+- name: Make the promotion route's broker key directory, root's and not writable by the account
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_promotion_broker_key_directory }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+    follow: false
+  when:
+    - provisioning_controller_host_promotion_enabled | bool
+    - provisioning_controller_host_key_ready
+
 - name: Make the promotion route's broker key if absent
   provisioning_controller_host_broker_key:
     path: '{{ provisioning_controller_host_promotion_broker_key_file }}'
@@ -672,6 +685,22 @@
   when:
     - provisioning_controller_host_promotion_enabled | bool
     - provisioning_controller_host_key_ready
+
+# The key is the account's own, mode 0400: the controller reads it by path as its account.
+- name: Hand the promotion route's broker key to the controller's account, mode 0400
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_promotion_broker_key_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0400'
+    follow: false
+  no_log: true
+  diff: false
+  when:
+    - provisioning_controller_host_promotion_enabled | bool
+    - provisioning_controller_host_key_ready
+    - provisioning_controller_host_account_present
+    - provisioning_controller_host_broker_key_result.msg is not defined
 
 # failed_when: false makes the failed flag false, so a refusal is read from the message: only a
 # failure carries one. The message is a fixed code and a path, so it is safe to show.

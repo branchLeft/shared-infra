@@ -1132,16 +1132,13 @@ class OneSwitchTests(unittest.TestCase):
         text = SERVICE.read_text(encoding="utf-8")
         for word in ("database", "LoadCredential=database", "control-plane"):
             self.assertNotIn(word, text)
-        # Exactly two credentials: the ssh key's, and the promotion route's broker key (a private
-        # copy; a missing source is not passed). Nothing else is loaded: the database is not here.
-        self.assertEqual(2, text.count("LoadCredential="))
+        # Exactly one credential: the ssh key's. The broker key is not loaded here: a static unit may
+        # name only a source the role always makes, and the broker key exists only with the route on.
+        self.assertEqual(1, text.count("LoadCredential="))
         self.assertIn(
             "LoadCredential=ssh-key:/etc/branchleft/provisioning-controller/ssh/id_ed25519", text
         )
-        self.assertIn(
-            "LoadCredential=broker-key:/etc/branchleft/provisioning-controller/ssh/broker-signing-key",
-            text,
-        )
+        self.assertNotIn("broker-key", text)
 
     def test_the_drop_in_is_installed_only_while_on_and_removed_while_off(self) -> None:
         by_name = {str(t["name"]): t for t in tasks()}
@@ -1709,34 +1706,40 @@ class PromotionRouteConfigTests(unittest.TestCase):
         promotion = cast(dict[str, object], self.config(self.ON)["promotion"])
         self.assertEqual(promotion["brokerUrl"], "http://127.0.0.1:18090")
 
-    def test_the_broker_key_is_read_from_its_systemd_credential(self) -> None:
-        # The key file is root's and root-only: the account reads only the copy systemd makes.
+    def test_the_broker_key_is_read_by_path_outside_the_ssh_directory(self) -> None:
+        # The account reads the key by path: it is the account's own (mode 0400, handed over by the
+        # role) in a root-made directory, not under the root-only ssh/ directory.
         promotion = cast(dict[str, object], self.config(self.ON)["promotion"])
         self.assertEqual(
             promotion["brokerKeyFile"],
-            "/run/credentials/provisioning-controller.service/broker-key",
+            "/etc/branchleft/provisioning-controller/promotion-broker/broker-signing-key",
+        )
+        self.assertNotIn("/ssh/", str(promotion["brokerKeyFile"]))
+
+    def test_the_role_hands_the_broker_key_to_the_account_at_mode_0400(self) -> None:
+        tasks = (ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")
+        self.assertIn(
+            "path: '{{ provisioning_controller_host_promotion_broker_key_file }}'\n"
+            "    owner: '{{ provisioning_controller_host_account }}'\n"
+            "    group: '{{ provisioning_controller_host_account }}'\n"
+            "    mode: '0400'",
+            tasks,
         )
 
-    def test_the_service_loads_the_broker_key_and_may_write_the_promotion_dir(self) -> None:
+    def test_the_service_does_not_load_the_broker_key_and_may_write_the_promotion_dir(self) -> None:
         text = SERVICE.read_text(encoding="utf-8")
-        self.assertIn(
-            "LoadCredential=broker-key:/etc/branchleft/provisioning-controller/ssh/broker-signing-key",
-            text,
-        )
+        self.assertNotIn("broker-key", text)
         # The dash lets the unit start where the promotion route is off and the folder is absent.
         self.assertIn("ReadWritePaths=-/var/lib/branchleft/promotion", text)
 
-    def test_the_rollout_pass_loads_the_broker_key_as_its_own_credential(self) -> None:
+    def test_the_rollout_pass_does_not_load_the_broker_key(self) -> None:
         text = (ROLE / "files" / "provisioning-controller-rollout.service").read_text(
             encoding="utf-8"
         )
-        self.assertIn(
-            "LoadCredential=broker-key:/etc/branchleft/provisioning-controller/ssh/broker-signing-key",
-            text,
-        )
+        self.assertNotIn("broker-key", text)
         self.assertEqual(
             role_vars()[PREFIX + "rollout_broker_key_runtime_path"],
-            "/run/credentials/provisioning-controller-rollout.service/broker-key",
+            "/etc/branchleft/provisioning-controller/promotion-broker/broker-signing-key",
         )
 
 
