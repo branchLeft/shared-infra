@@ -231,7 +231,9 @@
     - name: Assert the holder's three volumes are the only volumes, and no refused name holds one
       ansible.builtin.assert:
         that:
-          - (tenant_onboarding_verify_volumes_holder.content | b64decode | from_json) | reject('equalto', 'verdict-hop') | list | sort == tenant_onboarding_verify_holder_volumes | sort
+          - >-
+            (tenant_onboarding_verify_volumes_holder.content | b64decode | from_json)
+            | reject('equalto', 'verdict-hop') | list | sort == tenant_onboarding_verify_holder_volumes | sort
         quiet: true
         fail_msg: A refused program request created a volume, or the holder's volumes are not the only ones.
       vars:
