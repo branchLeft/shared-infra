@@ -348,10 +348,13 @@ services:
       FRONTDOOR_PUBLIC_ORIGIN: https://start.publicpress.co.uk
       FRONTDOOR_OUTPUTS_FILE: /run/secrets/identity-outputs
       FRONTDOOR_DATABASE_URL_FILE: /run/secrets/prospect-database-url
+      FRONTDOOR_ACCOUNTS: listed
+      FRONTDOOR_ACCOUNT_LIST_FILE: /run/secrets/frontdoor-accounts
       NODE_OPTIONS: --max-old-space-size=128
     secrets:
       - identity-outputs
       - prospect-database-url
+      - frontdoor-accounts
     healthcheck:
       test:
         [
@@ -462,6 +465,8 @@ secrets:
     file: /etc/branchleft/control-plane/console-database-url
   prospect-database-url:
     file: /etc/branchleft/control-plane/prospect-database-url
+  frontdoor-accounts:
+    file: /etc/branchleft/control-plane/frontdoor-accounts
 
 volumes:
   db-data:
