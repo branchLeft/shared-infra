@@ -524,7 +524,12 @@ the stack's file): without it Compose prints `name: ${P}` as the project `p`. It
 drops a volume that nothing mounts, which the `--no-interpolate` render keeps.
 
 The interpolated model holds secrets. It is parsed in memory, never logged, and a
-refusal prints only the matched name. A render that fails refuses the deploy.
+refusal prints only the matched name. A render that fails refuses the deploy. Its own
+stderr is withheld, since it can carry env values. Instead the same resolved render runs
+once more with every env-file value replaced by the fixed placeholder (same argv, same
+variables otherwise), and that run's stderr goes through the redaction the unresolved
+render's stderr uses. The refusal then says either that the placeholder render passed,
+so the failure depends on the env-file values, or what its redacted stderr said.
 
 Not covered: systemd's backslash and quote-joining rules in the environment file,
 which `read_env_file` does not reproduce; and a bind mount of a directory above

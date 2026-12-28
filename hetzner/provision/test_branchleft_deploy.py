@@ -2097,8 +2097,8 @@ class NextcloudRefusalTests(unittest.TestCase):
         self.assertEqual(
             seen,
             [
-                (directory, {"env": expected, "interpolate": True, "env_values": {"from-stack"}}),
-                (directory, {"env": expected, "interpolate": False, "env_values": {"from-stack"}}),
+                (directory, {"env": expected, "interpolate": True, "env_values": {"from-stack"}, "env_keys": {"A"}}),
+                (directory, {"env": expected, "interpolate": False, "env_values": {"from-stack"}, "env_keys": {"A"}}),
             ],
         )
 
@@ -2619,10 +2619,55 @@ class RenderComposeTests(unittest.TestCase):
                 self.assertLessEqual(len(piece), 300)
 
     def test_a_failed_render_never_attaches_stderr_from_the_interpolated_render(self):
+        run = FakeRun(
+            [
+                (1, "", "required variable FOO is missing a value\n"),
+                (1, "", "invalid option: placeholder\n"),
+            ]
+        )
         with self.assertRaises(bd.DeployError) as raised:
-            self.render((1, "", "required variable FOO is missing a value\n"), interpolate=True)
-        self.assertNotIn("required variable FOO", str(raised.exception))
-        self.assertIn("exit 1", str(raised.exception))
+            REAL_RENDER("/opt/branchleft/edge", run=run, interpolate=True)
+        message = str(raised.exception)
+        self.assertNotIn("required variable FOO", message)
+        self.assertIn("exit 1", message)
+        self.assertIn("the placeholder render failed too", message)
+        self.assertIn("invalid option: placeholder", message)
+
+    def test_a_placeholder_render_that_passes_is_said_to_pass(self):
+        run = FakeRun([(1, "", "required variable FOO is missing a value\n"), (0, "{}")])
+        with self.assertRaises(bd.DeployError) as raised:
+            REAL_RENDER("/opt/branchleft/edge", run=run, interpolate=True)
+        self.assertIn("the placeholder render passed", str(raised.exception))
+
+    def test_a_failed_resolved_render_never_reveals_an_env_file_value(self):
+        marker = "MarkerSecret4471xyz"
+        env = {**bd.COMPOSE_RENDER_ENV, "DB_PASSWORD": marker}
+        calls = []
+
+        def fake_run(argv, **kwargs):
+            calls.append(kwargs["env"])
+            if len(calls) == 1:
+                stderr = f"invalid value DB_PASSWORD={marker} for service app\n"
+            elif marker in kwargs["env"].values():
+                stderr = f"invalid value {marker} for service app\n"  # what a render with real values would echo
+            else:
+                stderr = "invalid hostPort: placeholder for service app\n"
+            return subprocess.CompletedProcess(argv, 1, stdout="", stderr=stderr)
+
+        with self.assertRaises(bd.DeployError) as raised:
+            REAL_RENDER(
+                "/d",
+                run=fake_run,
+                env=env,
+                interpolate=True,
+                env_values=frozenset({marker}),
+                env_keys=frozenset({"DB_PASSWORD"}),
+            )
+        message = str(raised.exception)
+        self.assertNotIn(marker, message)
+        self.assertEqual(calls[1]["DB_PASSWORD"], bd.COMPOSE_PLACEHOLDER)
+        self.assertNotIn(marker, repr(calls[1]))
+        self.assertIn("invalid hostPort: placeholder", message)
 
     def test_stderr_lines_carrying_an_env_file_value_are_replaced_whole(self):
         # The reviewer's four shapes: none names a key, so only the whole-line rule catches them.

@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Callable
 from pathlib import Path
 
 CONFIG_DIR = "/etc/branchleft"
@@ -683,6 +684,9 @@ COMPOSE_RENDER_TIMEOUT = 60.0
 COMPOSE_REASON_LINES = 10
 COMPOSE_REASON_CHARS = 300
 
+# What every env-file value is replaced with in the placeholder render. Fixed, so it carries no secret.
+COMPOSE_PLACEHOLDER = "placeholder"
+
 # Top-level keys the rendered model may carry. Anything else (e.g. `models`) pulls artifacts we do not inspect.
 MODEL_TOP_LEVEL_KEYS = frozenset({"name", "services", "networks", "volumes", "secrets", "configs"})
 
@@ -698,8 +702,13 @@ def render_compose(
     env=None,
     interpolate=False,
     env_values: frozenset[str] = frozenset(),
+    env_keys: frozenset[str] = frozenset(),
 ) -> dict:
-    """The stack's Compose model, parsed in memory. Its output is never logged: it can hold inline values."""
+    """The stack's Compose model, parsed in memory. Its output is never logged: it can hold inline values.
+
+    `env_keys` names the stack's env-file variables. Only a failed resolved render needs them: its own
+    stderr is withheld, and the placeholder render says why instead.
+    """
     try:
         result = run(
             [docker, *(COMPOSE_RESOLVED_ARGV if interpolate else COMPOSE_RENDER_ARGV)],
@@ -718,7 +727,13 @@ def render_compose(
             "refusing to deploy images it could not list"
         ) from None
     if result.returncode != 0:
-        reason = compose_failure_reason(result.stderr, interpolate=interpolate, env_values=env_values)
+        if interpolate:
+            # The real render's stderr is withheld: it can carry env values. The placeholder render says why.
+            reason = _placeholder_render_reason(
+                directory, run=run, docker=docker, env=env, env_keys=env_keys, env_values=env_values
+            )
+        else:
+            reason = compose_failure_reason(result.stderr, env_values=env_values)
         raise DeployError(
             f"`docker compose config` failed in {directory} (exit {result.returncode}); "
             f"refusing to deploy images it could not list. {reason}"
@@ -739,13 +754,51 @@ def render_compose(
 _FAILED_TO_READ = re.compile(r"^\s*(failed to read .+?): line (\d+):")
 
 
-def compose_failure_reason(stderr: str | None, *, interpolate: bool, env_values: frozenset[str]) -> str:
+def _placeholder_render_reason(
+    directory: str,
+    *,
+    run: Callable[..., subprocess.CompletedProcess[str]],
+    docker: str,
+    env: dict[str, str] | None,
+    env_keys: frozenset[str],
+    env_values: frozenset[str],
+) -> str:
+    """Why the resolved render failed, found by rendering again with every env-file value replaced.
+
+    Same argv and same variables as the real render, except that each env-file key's value is
+    COMPOSE_PLACEHOLDER. Its stderr goes through the same redaction as the no-interpolate render.
+    """
+    base = COMPOSE_RENDER_ENV if env is None else env
+    placeholder_env = {key: (COMPOSE_PLACEHOLDER if key in env_keys else value) for key, value in base.items()}
+    try:
+        result = run(
+            [docker, *COMPOSE_RESOLVED_ARGV],
+            cwd=directory,
+            env=placeholder_env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            timeout=COMPOSE_RENDER_TIMEOUT,
+        )
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return f"the placeholder render could not run ({type(error).__name__})"
+    if result.returncode == 0:
+        return (
+            "the placeholder render passed with every env-file value replaced, so the failure "
+            "depends on those values"
+        )
+    return "the placeholder render failed too; " + compose_failure_reason(
+        result.stderr, env_values=env_values
+    )
+
+
+def compose_failure_reason(stderr: str | None, *, env_values: frozenset[str]) -> str:
     """What a failed render says, safe for the journal. Stdout is never an input.
 
-    Only the no-interpolate render's stderr is shown: the resolved one can carry env values.
+    Lines carrying an env-file value are replaced whole; the rest go through redact_diagnostic_line.
     """
-    if interpolate:
-        return "its stderr is not logged, as the resolved render can carry env values; run it there by hand to read why"
     reasons = []
     for raw in [line for line in (stderr or "").splitlines() if line.strip()][:COMPOSE_REASON_LINES]:
         if any(value in raw for value in env_values):
@@ -1191,7 +1244,11 @@ def refuse_nextcloud_target(
     )
     for interpolate in (True, False):
         model = render_compose(
-            directory, env=unit_env, interpolate=interpolate, env_values=stack_env_values
+            directory,
+            env=unit_env,
+            interpolate=interpolate,
+            env_values=stack_env_values,
+            env_keys=frozenset(stack_env),
         )
         found = nextcloud_reference(model)
         if found:
