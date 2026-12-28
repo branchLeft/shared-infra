@@ -1,10 +1,10 @@
 # The broker tunnel account (ghost-platform demo-host/provision/render_broker_tunnel.md).
-# It may hold one -L forward, to the broker, and run nothing. Do not edit by hand.
+# It may hold -L forwards, to the broker and the drain endpoint, and run nothing. Do not edit by hand.
 Match User {{ demo1_build_tunnel_user }}
     AuthorizedKeysFile {{ demo1_build_tunnel_authorized_keys }}
     AuthenticationMethods publickey
     AllowTcpForwarding local
-    PermitOpen {{ demo1_build_tunnel_broker_open }}
+    PermitOpen {{ demo1_build_tunnel_broker_open }} {{ demo1_build_tunnel_drain_open }}
     PermitListen none
     GatewayPorts no
     AllowAgentForwarding no

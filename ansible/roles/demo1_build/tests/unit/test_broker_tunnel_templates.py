@@ -4,8 +4,9 @@ The role renders the account's authorized key and sshd drop-in from two template
 constants in vars/main.yml. The golden files in molecule/broker_tunnel/files/golden are the
 output of ghost-platform's demo-host/provision/render_broker_tunnel.py for the scenario's test
 key. These tests render the templates the way Ansible does (a trailing newline kept) and
-require the golden bytes, then hold the grant itself: one destination, 127.0.0.1:8090, set on
-the key and in sshd, and the read-back list naming every setting the drop-in writes.
+require the golden bytes, then hold the grant itself: two destinations, 127.0.0.1:8090 and
+127.0.0.1:8095, set on the key and in sshd, and the read-back list naming every setting the
+drop-in writes.
 """
 
 from __future__ import annotations
@@ -25,6 +26,8 @@ TEST_KEY = (
     " ops1-broker-tunnel"
 )
 BROKER = "127.0.0.1:8090"
+DRAIN = "127.0.0.1:8095"
+EGRESS_SPOOL_DEFAULTS = ROLE.parent / "demo1_egress_spool" / "defaults" / "main.yml"
 VARS_NOT_A_MAPPING = "vars/main.yml is not a mapping"
 SELF_REFERENCE = "a tunnel constant refers to itself"
 
@@ -83,23 +86,31 @@ class GoldenTests(unittest.TestCase):
 
 
 class GrantTests(unittest.TestCase):
-    def test_the_key_opens_only_the_broker(self) -> None:
+    def test_the_key_opens_only_the_broker_and_the_drain(self) -> None:
         line = render("broker-tunnel-authorized_keys.j2")
         self.assertEqual(line.count("\n"), 1)
         options, _, key = line.rstrip("\n").partition(" ")
         self.assertEqual(
-            options.split(","), ["restrict", "port-forwarding", f'permitopen="{BROKER}"']
+            options.split(","),
+            ["restrict", "port-forwarding", f'permitopen="{BROKER}"', f'permitopen="{DRAIN}"'],
         )
         self.assertEqual(key, TEST_KEY)
 
-    def test_sshd_opens_only_the_broker_and_forwards_local_only(self) -> None:
+    def test_the_drain_port_is_the_mail_spools_drain_port(self) -> None:
+        spool = yaml.safe_load(EGRESS_SPOOL_DEFAULTS.read_text(encoding="utf-8"))
+        self.assertIsInstance(spool, dict)
+        self.assertEqual(role_vars()["demo1_build_tunnel_drain_open"], DRAIN)
+        self.assertEqual(DRAIN, f"127.0.0.1:{spool['demo1_egress_spool_drain_port']}")
+
+    def test_sshd_opens_only_the_broker_and_the_drain_and_forwards_local_only(self) -> None:
         body = [
             line.strip()
             for line in render("broker-tunnel-sshd.conf.j2").splitlines()
             if line.strip() and not line.startswith("#")
         ]
         self.assertEqual(
-            [line for line in body if line.startswith("PermitOpen")], [f"PermitOpen {BROKER}"]
+            [line for line in body if line.startswith("PermitOpen")],
+            [f"PermitOpen {BROKER} {DRAIN}"],
         )
         self.assertIn("AllowTcpForwarding local", body)
         self.assertIn("PermitListen none", body)

@@ -1,8 +1,8 @@
 ---
-# The broker tunnel account: ops1 dials demo1 over SSH and holds one -L forward to
-# the broker on 127.0.0.1:8090 (owner ruling control=a). The account has no shell,
-# and its one key and an sshd Match block each allow that one forward and nothing
-# else. The grant is ghost-platform's demo-host/provision/render_broker_tunnel.py;
+# The broker tunnel account: ops1 dials demo1 over SSH and holds -L forwards to
+# the broker on 127.0.0.1:8090 and the drain endpoint on 127.0.0.1:8095 (owner ruling
+# control=a). The account has no shell, and its one key and an sshd Match block each
+# allow those two forwards and nothing else. The grant is ghost-platform's demo-host/provision/render_broker_tunnel.py;
 # the templates render what it renders (README, "The broker tunnel").
 #
 # The one input is ops1's public key. The delivery carries it: it is made on ops1, pinned in

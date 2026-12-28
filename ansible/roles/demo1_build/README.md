@@ -176,7 +176,8 @@ Between steps 6 and 7 it also **makes the broker tunnel account**
 
 ### The broker tunnel
 
-ops1's control plane reaches the broker on `127.0.0.1:8090` through an SSH tunnel that
+ops1's control plane reaches the broker on `127.0.0.1:8090`, and the mail spool's drain
+endpoint on `127.0.0.1:8095` (which keeps its own token), through an SSH tunnel that
 ops1 dials (the owner's ruling `control=a`, 28 Sep 2026; port 22 is open to edge1's
 address only, and ops1 leaves through edge1's NAT). This role makes demo1's half; ops1's
 `ssh -L` unit is the `broker_tunnel_client` role. The grant is stated once, in
@@ -201,10 +202,10 @@ scenario's test key, and `tests/unit/test_broker_tunnel_templates.py` and the sc
   `/nonexistent`, password locked. An existing account with a login shell is refused,
   never changed.
 - `/etc/ssh/branchleft-broker-tunnel/authorized_keys` (`root:root` `0644`), one line:
-  `restrict,port-forwarding,permitopen="127.0.0.1:8090" <ops1's key>`.
+  `restrict,port-forwarding,permitopen="127.0.0.1:8090",permitopen="127.0.0.1:8095" <ops1's key>`.
 - `/etc/ssh/sshd_config.d/50-branchleft-broker-tunnel.conf` (`root:root` `0644`): a
   `Match User brokertunnel` block that sets every restriction again
-  (`AllowTcpForwarding local`, `PermitOpen 127.0.0.1:8090`, `PermitListen none`,
+  (`AllowTcpForwarding local`, `PermitOpen 127.0.0.1:8090 127.0.0.1:8095`, `PermitListen none`,
   `ForceCommand /usr/sbin/nologin`, no tty, agent, X11, tunnel or user rc), ended by
   `Match all`.
 - Then `sshd -t` on the whole configuration, a reload of `ssh` when either file changed,

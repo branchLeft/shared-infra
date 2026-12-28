@@ -44,12 +44,12 @@
           - (demo1_build_tunnel_test_files.results[0].content | b64decode) == demo1_build_tunnel_test_golden_keys
           - (demo1_build_tunnel_test_files.results[1].content | b64decode) == demo1_build_tunnel_test_golden_dropin
 
-    - name: Assert the one key opens only the broker
+    - name: Assert the one key opens only the broker and the drain endpoint
       ansible.builtin.assert:
         that:
           - (demo1_build_tunnel_test_files.results[0].content | b64decode).split('\n') | select | list | length == 1
-          - (demo1_build_tunnel_test_files.results[0].content | b64decode).startswith('restrict,port-forwarding,permitopen="127.0.0.1:8090" ssh-ed25519 ')
-          - (demo1_build_tunnel_test_files.results[0].content | b64decode) is not search('permitopen="(?!127\.0\.0\.1:8090")')
+          - (demo1_build_tunnel_test_files.results[0].content | b64decode).startswith('restrict,port-forwarding,permitopen="127.0.0.1:8090",permitopen="127.0.0.1:8095" ssh-ed25519 ')
+          - (demo1_build_tunnel_test_files.results[0].content | b64decode) is not search('permitopen="(?!127\.0\.0\.1:8090")(?!127\.0\.0\.1:8095")')
 
     - name: Look at the installed files' owners and modes
       ansible.builtin.stat:
@@ -79,10 +79,10 @@
       register: demo1_build_tunnel_test_effective
       changed_when: false
 
-    - name: Assert sshd opens only the broker for the account
+    - name: Assert sshd opens only the broker and the drain endpoint for the account
       ansible.builtin.assert:
         that:
-          - "'permitopen 127.0.0.1:8090' in demo1_build_tunnel_test_effective.stdout_lines"
+          - "'permitopen 127.0.0.1:8090 127.0.0.1:8095' in demo1_build_tunnel_test_effective.stdout_lines"
           - "'allowtcpforwarding local' in demo1_build_tunnel_test_effective.stdout_lines"
           - "'permitlisten none' in demo1_build_tunnel_test_effective.stdout_lines"
           - "'forcecommand /usr/sbin/nologin' in demo1_build_tunnel_test_effective.stdout_lines"

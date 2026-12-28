@@ -446,7 +446,7 @@ demo1_build_secret_holders:
   # of molecule/refusals/refused_secret.yml proves it with this row in place).
   - name: Broker tunnel account's authorised key
     path_regex: '/etc/ssh/branchleft-broker-tunnel/authorized_keys'
-    reaches: "the brokertunnel login from ops1, forwarding only to the broker's port here; ops1's public key, private half on ops1 only"
+    reaches: "the brokertunnel login from ops1, forwarding only to the broker's and the drain's ports here; ops1's public key, private half on ops1 only"
     owner: root
     mode: '0644'
     reaches_other_host: false
@@ -646,15 +646,18 @@ demo1_build_secret_config_includes:
   - '--include=*.toml'
 demo1_build_secret_config_name_regex: '\.(yml|yaml|json|env|conf|ini|cfg|toml)$'
 
-# The broker tunnel account (_broker_tunnel.yml). ops1 holds one ssh -L forward to
-# the broker through it (owner ruling control=a). Constants, not inputs: the grant is
+# The broker tunnel account (_broker_tunnel.yml). ops1 holds ssh -L forwards to
+# the broker and the drain endpoint through it (owner ruling control=a). Constants, not inputs: the grant is
 # ghost-platform's demo-host/provision/render_broker_tunnel.py, and the templates
 # render byte for byte what that program renders (molecule/broker_tunnel holds the
 # golden copies). A caller cannot widen the destination.
 demo1_build_tunnel_user: brokertunnel
 demo1_build_tunnel_nologin: /usr/sbin/nologin
 demo1_build_tunnel_broker_open: 127.0.0.1:8090
-demo1_build_tunnel_key_options: 'restrict,port-forwarding,permitopen="{{ demo1_build_tunnel_broker_open }}"'
+# The mail spool's drain endpoint (demo1_egress_spool_drain_port, held equal by a unit test).
+# It keeps its own token; the key may open it and nothing else.
+demo1_build_tunnel_drain_open: 127.0.0.1:8095
+demo1_build_tunnel_key_options: 'restrict,port-forwarding,permitopen="{{ demo1_build_tunnel_broker_open }}",permitopen="{{ demo1_build_tunnel_drain_open }}"'
 demo1_build_tunnel_authorized_keys_dir: /etc/ssh/branchleft-broker-tunnel
 demo1_build_tunnel_authorized_keys: '{{ demo1_build_tunnel_authorized_keys_dir }}/authorized_keys'
 demo1_build_tunnel_sshd_config_dir: /etc/ssh/sshd_config.d
@@ -677,7 +680,7 @@ demo1_build_tunnel_expected_effective:
   authorizedkeysfile: '{{ demo1_build_tunnel_authorized_keys }}'
   authenticationmethods: publickey
   allowtcpforwarding: local
-  permitopen: '{{ demo1_build_tunnel_broker_open }}'
+  permitopen: '{{ demo1_build_tunnel_broker_open }} {{ demo1_build_tunnel_drain_open }}'
   permitlisten: none
   gatewayports: 'no'
   allowagentforwarding: 'no'
