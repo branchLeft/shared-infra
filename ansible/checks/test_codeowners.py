@@ -75,7 +75,6 @@ TRUST_PATHS = [
 # The never-list paths the owner keeps: Hetzner DNS and mail (all of /mail/, with the mx1
 # playbook and variables). The documents beside them are owned with them.
 NEVER_LIST_PATHS = [
-    "hetzner/dns/zone.json",
     "hetzner/dns/zonecheck.py",
     "mail/index.ts",
     "mail/package.json",
@@ -87,8 +86,8 @@ NEVER_LIST_PATHS = [
     "ansible/owner_vars/mx1.yml",
 ]
 
-# The lock-out roles and the data roles, owned whole (kind (h) of CODEOWNERS): a role that can
-# lock the owner out of a host or lose data. Their Markdown is released, as the rule requires.
+# The lock-out and access roles (kind K3 of CODEOWNERS): a role that can lock the owner out of a host
+# or widen what can be reached. Their Markdown and test legs are released, as the rule requires.
 LOCKOUT_PATHS = [
     "ansible/roles/breakglass_mint_host/tasks/main.yml",
     "ansible/roles/ci_jump/tasks/main.yml",
@@ -100,8 +99,6 @@ LOCKOUT_PATHS = [
     "ansible/roles/tunnel_account/tasks/db1.yml",
     "ansible/roles/control_plane_db/tasks/_hba.yml",
     "ansible/roles/db1_grants/tasks/_apply.yml",
-    "ansible/roles/backup_restore/tasks/main.yml",
-    "ansible/roles/backup_worker/defaults/main.yml",
 ]
 
 # The service register and its checker: the register's `live` flag is the owner's declaration.
@@ -199,12 +196,10 @@ STANDS_FOR_MORE = {
     "hetzner/edge/publicpress/index.html",
 }
 
-# The lock-out and data role directories, each owned whole (kind (h)).
+# The lock-out and access role directories, each owned whole (kind K3).
 LOCKOUT_DIRECTORIES = tuple(
     f"ansible/roles/{role}/"
     for role in (
-        "backup_restore",
-        "backup_worker",
         "breakglass_mint_host",
         "ci_jump",
         "control_plane_db",
@@ -212,13 +207,15 @@ LOCKOUT_DIRECTORIES = tuple(
         "deploy_tooling",
         "edge_firewall",
         "egress_nat",
-        "host_baseline",
         "pull_trigger",
         "tunnel_account",
     )
 )
 
-# The release programs in ansible/checks: the whole directory is owned, its Markdown released.
+# The gate programs in ansible/checks (kind K5): owned. Their tests and Markdown are released, except the
+# two tests named in KEPT_CHECK_TESTS.
+KEPT_CHECK_TESTS = {"ansible/checks/test_codeowners.py", "ansible/checks/test_edge_single_home.py"}
+RELEASED_CHECK_FILES = ("daily_red_issue.py", "pip-requirements.txt", "release_record.py")
 CHECKS_PATHS = [
     "ansible/checks/test_codeowners.py",
     "ansible/checks/codeowners_match.py",
@@ -447,22 +444,40 @@ class CodeownersTests(unittest.TestCase):
         # The rest of the role is legible, so it stays with the reviewer App.
         self.assert_unowned(["ansible/roles/host_age_identity/tasks/main.yml"])
 
-    def test_the_checks_directory_is_owned_whole(self) -> None:
-        # Derived from the checkout: every non-Markdown file under ansible/checks/ is the owner's,
-        # including a new one, so removing the directory line turns this red for each file.
+    def test_the_checks_gate_programs_are_owned_and_their_tests_are_not(self) -> None:
+        # Derived from the checkout: every non-Markdown file under ansible/checks/ is the owner's
+        # gate program unless it is a test or a release bookkeeping script, so a new gate is owned.
         self.assert_owned(CHECKS_PATHS)
         files = [
             f
             for f in repository_files()
             if f.startswith("ansible/checks/") and not f.endswith(".md")
         ]
-        self.assertGreaterEqual(len(files), 50)
-        self.assert_owned(files)
+        programs = [
+            f
+            for f in files
+            if not os.path.basename(f).startswith("test_") and os.path.basename(f) not in RELEASED_CHECK_FILES
+        ]
+        tests = [f for f in files if os.path.basename(f).startswith("test_") and f not in KEPT_CHECK_TESTS]
+        self.assertGreaterEqual(len(programs), 40)
+        self.assert_owned(programs)
         self.assert_owned(["ansible/checks/check_a_new_gate.py"])
+        self.assertGreaterEqual(len(tests), 40)
+        self.assert_unowned(tests)
+        self.assert_unowned([f"ansible/checks/{name}" for name in RELEASED_CHECK_FILES])
 
-    def test_the_lockout_and_data_roles_are_owned(self) -> None:
-        # Kind (h): the eight lock-out roles and the four data roles, each owned whole.
+    def test_the_lockout_and_access_roles_are_owned(self) -> None:
+        # Kind K3: the lock-out and access roles are owned; the backup roles and ordinary host
+        # configuration are released, except the keys and the secret reader named here.
         self.assert_owned(LOCKOUT_PATHS)
+        self.assert_owned(["ansible/roles/backup_worker/templates/backup-worker-recipients.j2"])
+        self.assert_unowned(
+            [
+                "ansible/roles/backup_restore/tasks/main.yml",
+                "ansible/roles/backup_worker/defaults/main.yml",
+                "ansible/roles/host_baseline/tasks/_docker.yml",
+            ]
+        )
 
     def test_dns_and_mail_are_owned_whole(self) -> None:
         # Live mail is the owner's: every file under /mail/, the mx1 playbook and variables, and
@@ -527,7 +542,9 @@ class CodeownersTests(unittest.TestCase):
         # A row with no owner un-owns what it matches. Owning a directory must not add a gate to
         # the Markdown there that merged on the reviewer App before, so each release is
         # `/DIRECTORY/**/*.md` for one of RELEASED_DIRECTORIES.
-        released = [pattern for pattern, owners in self.rules if not owners]
+        released = [
+            pattern for pattern, owners in self.rules if not owners and pattern.endswith("**/*.md")
+        ]
         expected = [f"/{d}**/*.md" for d in RELEASED_DIRECTORIES]
         self.assertEqual(sorted(expected), sorted(released))
 
