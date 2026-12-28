@@ -116,6 +116,18 @@ def named(tag: str, host: str = "edge1") -> Callable[[World], Attempt]:
     return lambda world: good(world).asking(tag=tag, host=host)
 
 
+def not_enrolled_micros1(world: World) -> Attempt:
+    """A world in which micros1 is not yet enrolled: out of the routes, in the not-enrolled list."""
+    current = good(world).delivered
+    routes = {host: route for host, route in current.routes.items() if host != "micros1"}
+    delivered = rc.Delivered(
+        routes, dict(current.excluded), {"micros1": "not enrolled for delivery yet"}
+    )
+    return replace(good(world), delivered=delivered).asking(
+        tag="micros1/2026.12.08.1", host="micros1"
+    )
+
+
 def held(hosts: frozenset[str]) -> Callable[[World], Attempt]:
     return lambda world: replace(good(world), hold=lambda: hosts)
 
@@ -190,9 +202,7 @@ NAMES: list[Case] = [
 ]
 HOST_RULES: list[Case] = [
     Case("the mail host", "mx1 is excluded", named("mx1/2026.12.08.1", "mx1")),
-    Case(
-        "a host not enrolled", "micros1 is not enrolled", named("micros1/2026.12.08.1", "micros1")
-    ),
+    Case("a host not enrolled", "micros1 is not enrolled", not_enrolled_micros1),
     Case("a host that is no host", "not a delivered host", named("ghost/2026.12.08.1", "ghost")),
     Case("a prefix of two hosts", "not a delivered host", named("edge/2026.12.08.1", "edge")),
     Case(
@@ -643,7 +653,7 @@ class Rulesets(unittest.TestCase):
 
 
 class DeliveredList(unittest.TestCase):
-    def test_the_real_list_holds_the_eight_hosts_and_two_reasons(self) -> None:
+    def test_the_real_list_holds_the_nine_hosts_and_one_reason(self) -> None:
         found = rc.read_delivered()
         self.assertEqual(
             dict(found.routes),
@@ -655,11 +665,12 @@ class DeliveredList(unittest.TestCase):
                 "demo1": "push",
                 "edge1": "pull",
                 "edget": "pull",
+                "micros1": "pull",
                 "ops1": "pull",
             },
         )
         self.assertEqual(sorted(found.excluded), ["mx1"])
-        self.assertEqual(sorted(found.not_enrolled), ["micros1"])
+        self.assertEqual(dict(found.not_enrolled), {})
 
     def test_every_playbook_is_in_one_section_and_every_host_has_a_playbook(self) -> None:
         self.assertEqual(rc.playbook_problems(ROOT, rc.read_delivered()), [])
@@ -691,7 +702,7 @@ class DeliveredList(unittest.TestCase):
 
     def test_mx1_is_never_a_delivered_host(self) -> None:
         self.assertNotIn("mx1", rc.read_delivered().routes)
-        self.assertNotIn("micros1", rc.read_delivered().routes)
+        self.assertIn("micros1", rc.read_delivered().routes)
 
     def test_a_list_that_is_wrong_is_refused(self) -> None:
         good_text = (ROOT / "ansible/checks/delivered_hosts.json").read_text(encoding="utf-8")
