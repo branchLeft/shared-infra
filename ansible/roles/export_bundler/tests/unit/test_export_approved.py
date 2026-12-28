@@ -23,7 +23,7 @@ DEMO_ID = "demo-uuid-3"
 PORT = 18123
 ATTEMPT = "attempt-0001"
 NOW = datetime.datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC)
-COMMAND = f"export-approved {SLOT} {ATTEMPT} 2027-03-01"
+COMMAND = f"export-approved {SLOT} {ATTEMPT}"
 OTHER_RECIPIENT = "age1" + "p" * 58
 
 
@@ -90,7 +90,7 @@ class Approved(Scratch):
         if isinstance(doc, Mapping) and doc.get("attempt_id") == ATTEMPT:
             doc = {**doc, "attempt_id": attempt}
         if command is None:
-            command = f"export-approved {SLOT} {attempt} 2027-03-01"
+            command = f"export-approved {SLOT} {attempt}"
         return entry.serve_approved(
             {"SSH_ORIGINAL_COMMAND": command},
             self.reader(doc),
@@ -206,10 +206,11 @@ class SlotRecord(Approved):
         self.write_record('{"demo-3": {"demo_id": "a", "demo_id": "b", "port": 18123}}')
         self.refused("no-slot-record", document())
 
-    def test_a_request_cannot_carry_a_port(self) -> None:
+    def test_a_request_cannot_carry_an_erasure_date_or_a_port(self) -> None:
         self.refused(
-            "bad-command", document(), command=f"export-approved {SLOT} {ATTEMPT} 2027-03-01 {PORT}"
+            "bad-command", document(), command=f"export-approved {SLOT} {ATTEMPT} 2027-03-01"
         )
+        self.refused("bad-command", document(), command=f"export-approved {SLOT} {ATTEMPT} {PORT}")
 
 
 class WrongDemo(Approved):
@@ -289,8 +290,14 @@ class Shape(Approved):
 
     def test_a_bad_command_or_attempt_is_refused(self) -> None:
         self.refused("no-command", document(), command="")
-        self.refused("bad-command", document(), command=f"export-approved {SLOT} x 2027-03-01")
-        self.refused("bad-date", document(), command=f"export-approved {SLOT} {ATTEMPT} 2027-02-30")
+        self.refused("bad-command", document(), command=f"export-approved {SLOT} x")
+
+
+class Erasure(Approved):
+    def test_the_erasure_date_is_seven_days_from_the_attempt_and_is_not_an_operand(self) -> None:
+        self.send(document(), attempt=ATTEMPT)
+        argv = self.runner.calls[0][0]
+        self.assertEqual(argv[argv.index("--erasure-date") + 1], "2026-12-27")
 
 
 class Ready(Approved):
