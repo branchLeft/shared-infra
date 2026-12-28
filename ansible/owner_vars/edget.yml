@@ -45,7 +45,8 @@ ci_jump_destinations:
   - '10.20.1.202'
 ci_jump_keys:
   - key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOXEOya/JF6dWqkYRMusenbM7/5Qzah8JNUs/qtdCCVl'
-  # The ops1 provisioning controller: app-t1, db-t1 and micros1 (the storage gateway's admin port), the three tenants hosts it reaches.
+  # The ops1 provisioning controller: app-t1, db-t1 and micros1. On micros1 the key reaches the SSH service;
+# micros1's own key line then limits it to the storage gateway's admin port (10.20.1.202:8444), nothing else.
   - key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH4BMWTrLt4jaXNkHrNI6ELNNRRBbUzK5TpuWOSinHMU'
     destinations:
       - '10.20.1.201'
