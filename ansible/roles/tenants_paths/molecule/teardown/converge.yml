@@ -56,6 +56,19 @@
             quiet: true
             fail_msg: The check run of the removal changed the enabled host.
 
+# The same key and the same forward that verify.yml requires to be turned away after the removal, so the
+# refusal there is the removal's work.
+- name: Use the row's key before the removal
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Carry the one allowed forward with the key the removal takes out
+      ansible.builtin.include_tasks: ../default/tasks/ssh_attempt.yml
+      vars:
+        attempt_key: '{{ tenants_paths_test_key_root }}/tenants-db/id_ed25519'
+        attempt_target: '{{ tenants_paths_test_row_a.address }}:{{ tenants_paths_test_row_a.port }}'
+        attempt_expect: allowed
+
 - name: Remove the tunnel from both halves
   ansible.builtin.import_playbook: remove.yml
 
