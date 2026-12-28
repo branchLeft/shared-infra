@@ -97,6 +97,7 @@
       Restart the portal and the console on the identifiers, only when the file changed: restart
       Refuse a plan that finds drift or an object the reconciler would create: drift
       Refuse a plan whose identity check did not run clean: failed
+      Refuse an apply whose identity pre-check does not read clean: failed
     control_plane_identity_status_lines: >-
       {{ (control_plane_identity_run.stdout_lines | default([]))
          | select('match', control_plane_identity_status_pattern)
@@ -246,8 +247,9 @@
     # no password file and changes nothing in the instance).
     - name: Check the identity configuration against the sign-in service, read-only, on a supported image
       when: >-
-        control_plane_identity_check_supported | ansible.builtin.bool
-        and (ansible_check_mode or not control_plane_identity_enabled | ansible.builtin.bool)
+        (control_plane_identity_check_supported | ansible.builtin.bool
+         and (ansible_check_mode or not control_plane_identity_enabled | ansible.builtin.bool))
+        or (control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode)
       block:
         # A host whose image is not on it yet is not a failed plan: the check is skipped and the plan says
         # so. docker image inspect reads the local store only, and makes no change.
@@ -312,7 +314,7 @@
             # Exit 3 is drift: an object the reconciler would create, or one that differs. The plan reports it
             # and fails, so nobody approves a plan the check did not read as clean.
             - name: Refuse a plan that finds drift or an object the reconciler would create
-              when: control_plane_identity_enabled | ansible.builtin.bool
+              when: control_plane_identity_enabled | ansible.builtin.bool and ansible_check_mode
               ansible.builtin.assert:
                 that:
                   - control_plane_identity_check.rc | default(-1) != 3
@@ -323,7 +325,7 @@
                   {{ control_plane_identity_check_lines }}
 
             - name: Refuse a plan whose identity check did not run clean
-              when: control_plane_identity_enabled | ansible.builtin.bool
+              when: control_plane_identity_enabled | ansible.builtin.bool and ansible_check_mode
               ansible.builtin.assert:
                 that:
                   - control_plane_identity_check.rc | default(-1) == 0
@@ -332,6 +334,23 @@
                   control_plane[identity-check]: the identity check ended with exit
                   {{ control_plane_identity_check.rc | default('none') }}, not 0. Its text is withheld because it may
                   quote a request. The lines it printed: {{ control_plane_identity_check_lines }}
+
+        # The apply's pre-check, run before the reconciler is started. Exit 0, or exit 3 with no object that
+        # differs (only objects the reconciler would create), reads clean, and the reconciler then creates what
+        # is missing. Any other exit, a differing object, or an image not on the host refuses here, so nothing
+        # is written to the sign-in service.
+        - name: Refuse an apply whose identity pre-check does not read clean
+          when: control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode
+          ansible.builtin.assert:
+            that:
+              - (control_plane_identity_check | default({})).rc | default(-1) in [0, 3]
+              - control_plane_identity_check_differs | length == 0
+            quiet: true
+            fail_msg: >-
+              control_plane[identity-precheck]: the identity pre-check did not read clean, so the reconciler was not
+              started and nothing was changed in the sign-in service. Exit
+              {{ (control_plane_identity_check | default({})).rc | default('none') }}; or an object differs from the
+              committed configuration, or its image is not on this host.
 
     - name: Leave what the identity check found for host-look, as kinds alone
       ansible.builtin.copy:

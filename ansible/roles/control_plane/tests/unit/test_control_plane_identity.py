@@ -70,9 +70,12 @@ PAT_CLOSE = "Close the service account's token to every account but the image us
 CHECK_FORGET = "Remove what an earlier run's identity check found"
 CHECK_LEAVE = "Leave what the identity check found for host-look, as kinds alone"
 CHECK_WHEN = (
-    "control_plane_identity_check_supported | ansible.builtin.bool"
-    " and (ansible_check_mode or not control_plane_identity_enabled | ansible.builtin.bool)"
+    "(control_plane_identity_check_supported | ansible.builtin.bool"
+    " and (ansible_check_mode or not control_plane_identity_enabled | ansible.builtin.bool))"
+    " or (control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode)"
 )
+PLAN_ON = "control_plane_identity_enabled | ansible.builtin.bool and ansible_check_mode"
+CHECK_PRE = "Refuse an apply whose identity pre-check does not read clean"
 APPLY_WHEN = "not ansible_check_mode and control_plane_identity_enabled | ansible.builtin.bool"
 PRE_CHECKS_WHEN = (
     "not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool"
@@ -493,9 +496,12 @@ class CheckPlanTests(unittest.TestCase):
         self.assertEqual(option["type"], "bool")
         self.assertNotIn("default", option)
 
-    def test_the_check_block_runs_in_a_plan_or_with_the_reconciler_off(self) -> None:
+    def test_the_check_block_runs_in_a_plan_with_the_reconciler_off_or_before_an_apply(
+        self,
+    ) -> None:
         block = next(task for task in _flat(_tasks(IDENTITY)) if task.get("name") == CHECK_BLOCK)
-        self.assertEqual(block["when"], CHECK_WHEN)
+        # The folded YAML scalar keeps its line breaks; Jinja reads them as spaces.
+        self.assertEqual(" ".join(str(block["when"]).split()), CHECK_WHEN)
         self.assertEqual(
             _block_names(CHECK_BLOCK),
             [
@@ -507,6 +513,7 @@ class CheckPlanTests(unittest.TestCase):
                 CHECK_CODE,
                 CHECK_DRIFT,
                 CHECK_FAILED,
+                CHECK_PRE,
             ],
         )
         names = list(_by_name())
@@ -565,8 +572,8 @@ class CheckPlanTests(unittest.TestCase):
         self.assertIn("control_plane[identity-drift]", str(drift["fail_msg"]))
         self.assertIn("control_plane[identity-check]", str(failed["fail_msg"]))
         self.assertNotIn("no_log", by_name[CHECK_DRIFT])
-        self.assertEqual(by_name[CHECK_DRIFT]["when"], ENABLED)
-        self.assertEqual(by_name[CHECK_FAILED]["when"], ENABLED)
+        self.assertEqual(by_name[CHECK_DRIFT]["when"], PLAN_ON)
+        self.assertEqual(by_name[CHECK_FAILED]["when"], PLAN_ON)
 
     def test_the_check_lines_are_the_three_words_and_the_summary(self) -> None:
         pattern = _pattern("control_plane_identity_check_pattern")
@@ -612,8 +619,8 @@ class CheckInAnApplyTests(unittest.TestCase):
             (True, True, False): (False, False),
             (True, False, True): (True, False),
             (True, False, False): (False, False),
-            (False, True, True): (False, True),
-            (False, True, False): (False, True),
+            (False, True, True): (True, True),
+            (False, True, False): (True, True),
             (False, False, True): (True, False),
             (False, False, False): (False, False),
         }
@@ -679,6 +686,68 @@ class CheckInAnApplyTests(unittest.TestCase):
                 "(control_plane_identity_check | default({})).rc is defined",
             ],
         )
+
+
+def _ctx(rc: int | None, differs: list[str]) -> dict[str, object]:
+    check: dict[str, object] = {} if rc is None else {"rc": rc}
+    return {"control_plane_identity_check": check, "control_plane_identity_check_differs": differs}
+
+
+class PreCheckApplyTests(unittest.TestCase):
+    """An apply with the switch on runs the read-only check first, and the reconciler only after a
+    clean reading. Each test here fails if the pre-check is taken out of the file."""
+
+    @staticmethod
+    def _passes(context: Mapping[str, object]) -> bool:
+        assertion = _section(_by_name()[CHECK_PRE], "ansible.builtin.assert")
+        that = assertion["that"]
+        assert isinstance(that, list)  # noqa: S101
+        return all(
+            bool(_ENV.compile_expression(str(item))(**context)) for item in that
+        )
+
+    def test_a_dirty_check_refuses_and_the_reconciler_never_runs(self) -> None:
+        dirty = [
+            _ctx(3, ["differs grant t"]),
+            _ctx(0, ["differs grant t"]),
+            _ctx(1, []),
+            _ctx(4, []),
+            _ctx(2, []),
+            # The image is not on the host: no check ran, so there is no exit code to read.
+            _ctx(None, []),
+        ]
+        for context in dirty:
+            with self.subTest(context=context):
+                self.assertFalse(self._passes(context))
+        names = list(_by_name())
+        # The refusal sits before the apply block, and nothing between them can swallow it.
+        self.assertLess(names.index(CHECK_PRE), names.index(APPLY_BLOCK))
+        self.assertLess(names.index(CHECK_PRE), names.index(RUN))
+        pre = _by_name()[CHECK_PRE]
+        self.assertNotIn("ignore_errors", pre)
+        self.assertNotIn("failed_when", pre)
+
+    def test_a_clean_check_runs_the_reconciler(self) -> None:
+        clean = [
+            _ctx(0, []),
+            # Exit 3 with only objects the reconciler would create is clean: it creates them.
+            _ctx(3, []),
+        ]
+        for context in clean:
+            with self.subTest(context=context):
+                self.assertTrue(self._passes(context))
+        self.assertIn(RUN, self._running_apply(enabled=True))
+        self.assertIn(CHECK_PRE, self._running_apply(enabled=True))
+
+    def test_a_switch_off_apply_runs_neither_the_pre_check_nor_the_reconciler(self) -> None:
+        running = _leaves(_tasks(IDENTITY), _context(False, False, True)) & KEY_TASKS
+        self.assertNotIn(CHECK_PRE, running)
+        self.assertNotIn(RUN, running)
+
+    @staticmethod
+    def _running_apply(*, enabled: bool) -> set[str]:
+        found = _leaves(_tasks(IDENTITY), _context(False, enabled, True))
+        return found & KEY_TASKS
 
 
 class OrderingAndImageTests(unittest.TestCase):
@@ -961,6 +1030,7 @@ KEY_TASKS = frozenset(
         CHECK_CODE,
         CHECK_DRIFT,
         CHECK_FAILED,
+        CHECK_PRE,
         RUN,
         DRIFT,
         FAILED,
@@ -1057,7 +1127,21 @@ class SwitchTableTests(unittest.TestCase):
         self.assertEqual(self._running(True, True, False), {HOST_REFUSAL, SAY_PLAN})
 
     def test_an_apply_with_the_switch_on_runs_the_reconciler_whatever_the_check_says(self) -> None:
-        expected = {HOST_REFUSAL, STAT, PAT_REFUSAL, RUN, DRIFT, FAILED, TENANTS, INSTALL, RESTART}
+        expected = {
+            HOST_REFUSAL,
+            STAT,
+            PAT_REFUSAL,
+            CHECK_IMAGE,
+            CHECK_RUN,
+            CHECK_SHOW,
+            CHECK_PRE,
+            RUN,
+            DRIFT,
+            FAILED,
+            TENANTS,
+            INSTALL,
+            RESTART,
+        }
         self.assertEqual(self._running(False, True, False), expected)
         self.assertEqual(self._running(False, True, True), expected)
 
