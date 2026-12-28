@@ -81,7 +81,9 @@ the old file stays in git history). The card is one line:
     python3 ansible/tools/seal_host_value.py HOST NAME ACCESS
 
 where ACCESS is `root` or `provisioning-controller` (ops1 only). Then the owner commits the new `.age` file
-under `files/sealed/<host>/` and adds its entry to `host_age_identity_sealed`.
+under `files/sealed/<host>/` and adds its entry to `host_age_identity_sealed`. Entries go only in that host's `ansible/owner_vars/<host>.yml`, never in a play's or a role's vars,
+a group file or a trust file. A host's playbook must load that file through `vars_files` before it can
+hold an entry: `db1` and `app1` do not load theirs yet, so neither can hold one until they do.
 
 **The access word.** What is sealed is one line, `branchleft-sealed-v1 access=<word>`, then the value. The
 word is the entry's group, so a file sealed as `root` and listed with the controller's group (or the other
