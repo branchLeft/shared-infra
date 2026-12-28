@@ -219,6 +219,11 @@ class WrongDemo(Approved):
         # The slug is the new site's, named by the signatures; the demo is the slot's demo id.
         self.assertEqual(self.send(document(slug="example-tenant")), 0)
 
+    def test_the_gate_gets_the_slot_not_the_site_slug(self) -> None:
+        self.assertEqual(self.send(document(slug="example-tenant")), 0)
+        argv, _ = self.runner.calls[0]
+        self.assertEqual(argv[argv.index("--approval-slug") + 1], SLOT)
+
     def test_a_site_slug_of_the_wrong_shape_is_refused(self) -> None:
         self.refused("bad-document", document(slug="Demo 4"))
 

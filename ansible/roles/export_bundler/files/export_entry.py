@@ -131,7 +131,14 @@ SLOT_RECORDS_NAME: Final = "slot-records.json"
 APPROVAL_SIGNATURE_ENABLED: Final = False
 PORTAL_NAMESPACE: Final = "branchleft-promotion-approval"
 PORTAL_PRINCIPAL: Final = "portal-approval"
-PORTAL_FIELDS: Final = ("approval_id", "demo_id", "expires_at", "promotion_id", "slug")
+PORTAL_FIELDS: Final = (
+    "approval_id",
+    "approved_at",
+    "demo_id",
+    "expires_at",
+    "promotion_id",
+    "slug",
+)
 TENANT_NAMESPACE: Final = "branchleft-tenant-import"
 TENANT_FIELDS: Final = (
     "approval_id",
@@ -672,11 +679,13 @@ def _sync_directory(path: str) -> None:
 
 def build_approved_argv(paths: Paths, request: Request, document: ApprovalDocument) -> list[str]:
     """The bundler's argument list for an approved export: the existing list, plus the values the
-    approval gate checks (demo, demo id, attempt, promotion, recipient). Nothing else is added."""
+    approval gate checks (slot, demo id, attempt, promotion, recipient). Nothing else is added.
+    The gate takes the slot (`demo-N`), which the host's own record checks; the site slug is for
+    the signatures only."""
     return [
         *build_argv(paths, request),
         "--approval-slug",
-        document.slug,
+        request.slot,
         "--approval-demo-id",
         document.demo_id,
         "--approval-attempt",
@@ -744,6 +753,7 @@ def canonical_payload(document: ApprovalDocument, names: tuple[str, ...]) -> byt
     """The bytes a signer signed: the named fields, sorted by name, compact, ASCII."""
     values = {
         "approval_id": document.approval_id,
+        "approved_at": _stamp(document.approved_at),
         "attempt_id": document.attempt_id,
         "demo_id": document.demo_id,
         "expires_at": _stamp(document.expires_at),
