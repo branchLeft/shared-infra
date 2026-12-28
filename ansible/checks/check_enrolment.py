@@ -98,8 +98,14 @@ CONTROL_PLANE_PROVISIONING_KEY = "control_plane_provisioning_enabled"
 # The owner's switch for the control-plane backup's nightly timer on ops1. A bool the
 # control_plane_backup role reads; absent keeps the timer off (the role's default). Optional.
 CONTROL_PLANE_BACKUP_TIMER_KEY = "control_plane_backup_timer_enabled"
-# The owner's switch for the host's age identity (host_age_identity role): ops1 only.
+# The host_age_identity role's two owner values: the switch that makes the host's own key pair, and
+# the list of values sealed to that key. Both are optional, since the role's defaults are off and
+# empty. HOST_AGE_IDENTITY_HOSTS is held equal to the hosts that list the role.
 HOST_AGE_IDENTITY_KEY = "host_age_identity_enabled"
+HOST_AGE_IDENTITY_SEALED_KEY = "host_age_identity_sealed"
+HOST_AGE_IDENTITY_KEYS = frozenset((HOST_AGE_IDENTITY_KEY, HOST_AGE_IDENTITY_SEALED_KEY))
+HOST_AGE_IDENTITY_ROLE = "host_age_identity"
+HOST_AGE_IDENTITY_HOSTS = frozenset(("app1", "db1", "edge1", "ops1"))
 # The two inputs of the ring_controller_host role. Each is public text that is empty until the
 # owner sets it, and an empty digest keeps the controller's timer off. The role holds the shapes
 # (its vars/main.yml patterns), so only the type is read here, as for APPS_IMAGE_KEY.
@@ -158,12 +164,10 @@ IDENTITY_HOSTNAME_NAMES = frozenset(("console", "portal", "frontdoor", "identity
 # forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
 # type is read here.
 DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
-# Keys a host's file may omit, by host. Every other allowed key is required.
-OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
+_BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
         (
             CONTROL_PLANE_BACKUP_TIMER_KEY,
-            HOST_AGE_IDENTITY_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
@@ -180,6 +184,12 @@ OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
         )
         for host in SPOOL_JUMP_HOSTS
     },
+}
+# Keys a host's file may omit, by host. Every other allowed key is required.
+OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
+    host: _BASE_OPTIONAL_OWNER_KEYS.get(host, frozenset())
+    | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
+    for host in (*_BASE_OPTIONAL_OWNER_KEYS, *HOST_AGE_IDENTITY_HOSTS)
 }
 # The eight inputs of the provisioning_controller_host role. Each is public text that is empty
 # until the owner sets it; the role holds the shapes (its vars/main.yml patterns), so only the type
@@ -221,7 +231,6 @@ _BASE_OWNER_KEYS = {
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             CONTROL_PLANE_BACKUP_TIMER_KEY,
-            HOST_AGE_IDENTITY_KEY,
         )
     )
     | STEP_LOGIN_VARS
@@ -239,7 +248,8 @@ OWNER_VARS_KEYS = {
     | (JUMP_VARS if host in JUMP_HOSTS else frozenset())
     | (SPOOL_JUMP_VARS if host in SPOOL_JUMP_HOSTS else frozenset())
     | (frozenset((HOST_TLS_KEY,)) if host in HOST_TLS_HOSTS else frozenset())
-    for host in (*_BASE_OWNER_KEYS, *JUMP_HOSTS, *HOST_TLS_HOSTS)
+    | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
+    for host in (*_BASE_OWNER_KEYS, *JUMP_HOSTS, *HOST_TLS_HOSTS, *HOST_AGE_IDENTITY_HOSTS)
 }
 STEPS_KEY = "pull_trigger_steps"
 # Only the shape of an allow-list entry. Which ids, tags and words are valid is the program's
@@ -1119,6 +1129,21 @@ def _mail_collector_problems(doc: dict[str, object]) -> list[str]:
     return problems
 
 
+def _age_identity_problems(doc: dict[str, object]) -> list[str]:
+    """The age identity's two keys: a bool, and a list that needs the bool to be true. The role
+    skips the list while the switch is off, so the values would be missing with nothing said."""
+    problems: list[str] = []
+    switch = doc.get(HOST_AGE_IDENTITY_KEY, False)
+    if not isinstance(switch, bool):
+        problems.append(f"{HOST_AGE_IDENTITY_KEY} must be a bool")
+    sealed = doc.get(HOST_AGE_IDENTITY_SEALED_KEY, [])
+    if not isinstance(sealed, list):
+        problems.append(f"{HOST_AGE_IDENTITY_SEALED_KEY} must be a list")
+    elif sealed and switch is not True:
+        problems.append(f"{HOST_AGE_IDENTITY_SEALED_KEY} needs {HOST_AGE_IDENTITY_KEY}: true")
+    return problems
+
+
 def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     """What is wrong with the values of an owner_vars file, by key. A missing key is reported
     by the caller, which compares the key set."""
@@ -1170,6 +1195,7 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     ):
         problems.append(f"{DEMO_LIFECYCLE_BROKER_URL_KEY} must be text")
     problems.extend(_mail_collector_problems(doc))
+    problems.extend(_age_identity_problems(doc))
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
     if IDENTITY_HOSTNAMES_KEY in doc:
@@ -1259,6 +1285,22 @@ def _check_host_tls_hosts(host_roles: dict[str, list[str]], findings: list[str])
     )
 
 
+def _check_age_identity_hosts(host_roles: dict[str, list[str]], findings: list[str]) -> None:
+    """R10: the hosts that list the host_age_identity role are exactly HOST_AGE_IDENTITY_HOSTS, the
+    hosts whose owner_vars file may switch it on and list values sealed to it."""
+    applying = {host for host, roles in host_roles.items() if HOST_AGE_IDENTITY_ROLE in roles}
+    findings.extend(
+        f"R10 {HOST_ROLES_DIR}/{host}.yml: {host} lists {HOST_AGE_IDENTITY_ROLE} "
+        "but is not in HOST_AGE_IDENTITY_HOSTS"
+        for host in sorted(applying - HOST_AGE_IDENTITY_HOSTS)
+    )
+    findings.extend(
+        f"R10 {HOST_ROLES_DIR}/{host}.yml: {host} is in HOST_AGE_IDENTITY_HOSTS "
+        f"but does not list {HOST_AGE_IDENTITY_ROLE}"
+        for host in sorted(HOST_AGE_IDENTITY_HOSTS - applying)
+    )
+
+
 def check(root: Path) -> list[str]:
     """Return one finding per broken rule, or an empty list when the tree passes."""
     findings: list[str] = []
@@ -1301,6 +1343,7 @@ def check(root: Path) -> list[str]:
     _check_owner_vars(owner_vars, set(enrolled), findings)
     _check_jump_hosts(host_roles, findings)
     _check_host_tls_hosts(host_roles, findings)
+    _check_age_identity_hosts(host_roles, findings)
 
     trust_files = _yml_files(trust)
     trust_stems = {path.stem for path in trust_files}
