@@ -143,6 +143,8 @@ DRIFT_DNS_JOB = "dns"
 REVIEWER_APP_ID = 5090756
 
 GATE_NAME = "Refuse to apply through an ungated environment"
+# The deploy-order step runs before the gate, so the gate is the second step of each apply job.
+DEPLOY_ORDER_NAME = "Refuse to deploy over a newer commit"
 CANCEL_NAME = "Cancel older runs that are still waiting for approval"
 
 # A stand-in for `gh api`: logs every call, answers from fixture files named
@@ -502,7 +504,7 @@ class StructureTests(unittest.TestCase):
         for job in APPLY_JOBS:
             with self.subTest(job=job):
                 steps = step_blocks(job_block(self.text, job))
-                self.assertEqual(steps[0][0], GATE_NAME)
+                self.assertEqual([steps[0][0], steps[1][0]], [DEPLOY_ORDER_NAME, GATE_NAME])
 
     def test_gate_names_the_job_s_own_environment(self):
         mail = run_script(step(job_block(self.text, "mail-apply"), GATE_NAME))
@@ -2151,6 +2153,7 @@ def tenants_violations(text: str) -> list[str]:
     # neither skippable.
     names = [n for n, _ in step_blocks(apply)]
     expected = [
+        DEPLOY_ORDER_NAME,
         GATE_NAME,
         "Verify the deploy secrets are present",
         SALT_STEP,
@@ -2162,8 +2165,8 @@ def tenants_violations(text: str) -> list[str]:
         found.append(f"{TENANTS_APPLY}: a guard step is missing: {[n for n in expected if n not in names]}")
     else:
         positions = [names.index(n) for n in expected]
-        if names[0] != GATE_NAME:
-            found.append(f"{TENANTS_APPLY}: the environment gate must be the first step")
+        if names[:2] != [DEPLOY_ORDER_NAME, GATE_NAME]:
+            found.append(f"{TENANTS_APPLY}: the environment gate must follow deploy-order as the first two steps")
         if positions != sorted(positions) or positions[4] + 1 != positions[5]:
             found.append(f"{TENANTS_APPLY}: guard steps are out of order or something sits before Apply")
         guard = step(apply, TENANTS_DELETE_GUARD_APPLY)
@@ -2642,6 +2645,7 @@ def release_records_violations(text: str) -> list[str]:
     # read-back straight after it, and none of them skippable.
     names = [n for n, _ in step_blocks(apply)]
     expected = [
+        DEPLOY_ORDER_NAME,
         GATE_NAME,
         "Verify the deploy secrets are present",
         SALT_STEP,
@@ -2655,8 +2659,8 @@ def release_records_violations(text: str) -> list[str]:
         found.append(f"{RR_APPLY}: a guard step is missing: {[n for n in expected if n not in names]}")
     else:
         positions = [names.index(n) for n in expected]
-        if names[0] != GATE_NAME:
-            found.append(f"{RR_APPLY}: the environment gate must be the first step")
+        if names[:2] != [DEPLOY_ORDER_NAME, GATE_NAME]:
+            found.append(f"{RR_APPLY}: the environment gate must follow deploy-order as the first two steps")
         if positions != sorted(positions) or positions[5] + 1 != positions[6]:
             found.append(f"{RR_APPLY}: guard steps are out of order or something sits before Apply")
         if positions[6] + 1 != positions[7]:
@@ -3343,6 +3347,7 @@ def promotion_ledger_violations(text: str) -> list[str]:
     # read-back straight after it, and none of them skippable.
     names = [n for n, _ in step_blocks(apply)]
     expected = [
+        DEPLOY_ORDER_NAME,
         GATE_NAME,
         "Verify the deploy secrets are present",
         SALT_STEP,
@@ -3356,8 +3361,8 @@ def promotion_ledger_violations(text: str) -> list[str]:
         found.append(f"{PL_APPLY}: a guard step is missing: {[n for n in expected if n not in names]}")
     else:
         positions = [names.index(n) for n in expected]
-        if names[0] != GATE_NAME:
-            found.append(f"{PL_APPLY}: the environment gate must be the first step")
+        if names[:2] != [DEPLOY_ORDER_NAME, GATE_NAME]:
+            found.append(f"{PL_APPLY}: the environment gate must follow deploy-order as the first two steps")
         if positions != sorted(positions) or positions[5] + 1 != positions[6]:
             found.append(f"{PL_APPLY}: guard steps are out of order or something sits before Apply")
         if positions[6] + 1 != positions[7]:

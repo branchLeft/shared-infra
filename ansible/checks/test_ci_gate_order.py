@@ -401,7 +401,20 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
     def test_discover_publishes_the_choice(self) -> None:
         outputs = keys(get(self.job("discover"), "outputs"))
         self.assertEqual(
-            {"ansible", "matrix", "shards", "blocking", "blocking_matrix"}, set(outputs)
+            {"ansible", "matrix", "shards", "blocking", "blocking_matrix", "slots"}, set(outputs)
+        )
+
+    def test_each_shard_takes_its_runner_slot_from_the_slots_discover_printed(self) -> None:
+        self.assertEqual(
+            "${{ steps.slots.outputs.slots }}", get(self.job("discover"), "outputs", "slots")
+        )
+        self.assertEqual(
+            {
+                "group": "molecule-slot-"
+                "${{ fromJSON(needs.discover.outputs.slots)[strategy.job-index] }}",
+                "queue": "max",
+            },
+            get(self.job("shard"), "concurrency"),
         )
 
     def test_the_entry_that_stands_for_no_shard_is_refused(self) -> None:

@@ -103,7 +103,7 @@ control_plane_frontdoor_outputs_file: /etc/branchleft/control-plane/identity-out
 control_plane_frontdoor_outputs_pattern: '(?s)\A(?=.*"prospectOrgId"\s*:\s*"[^"]+")(?=.*"prospect"\s*:\s*"[^"]+")'
 # The front door's switch. Off: the front door is held whatever its inputs say, so it runs no container and the
 # stack starts without it. On: the held rule above applies. Held after the failed start; a reviewed change turns it back on.
-# compose.yml pins the front door to a literal zero scale as well, so this switch alone starts nothing.
+# This switch picks frontdoor.switch.yml's scale (held 0, on 1): compose.yml reads that file, so the switch alone sets it.
 control_plane_frontdoor_switch_on: false
 # The one secret file only the front door mounts. While the front door is held, the secret-file refusal does
 # not count it. identity-outputs is not listed: portal and console mount it too, so it stays a refusal.
@@ -168,10 +168,10 @@ control_plane_project_env_enabled: |
 control_plane_project_env_disabled: |
   # Written by the control_plane role. The provisioning API is not enabled on this host.
   PROVISIONING_SCALE=0
-# The front door's line, appended to whichever of the two above applies. The front door runs only when both of
-# its inputs are there. Its newline is added by the copy task, not here: Jinja drops the trailing newline of a
-# templated value, which would join this line to the one before it.
-control_plane_project_env_frontdoor: "FRONTDOOR_SCALE={{ '0' if (control_plane_frontdoor_held | ansible.builtin.bool) else '1' }}"
+# The front door's replica count is not in the interpolation file: tasks/main.yml copies one of two stack files to
+# frontdoor.switch.yml, which compose.yml's `frontdoor` service takes its `scale` from. The file is held (0) while
+# control_plane_frontdoor_held is true, and on (1) otherwise.
+control_plane_frontdoor_switch_file: frontdoor.switch.yml
 
 # The Compose project of the stack: the `name:` of compose.yml, which the unit and
 # the deploy wrapper also use. The labels Compose puts on a container are read with it.
@@ -320,7 +320,9 @@ control_plane_stack_files_hidden:
 control_plane_kept_stack_copies: >-
   {{ ((control_plane_compose_delivery | default({})).results | default([])
       + (control_plane_other_delivery | default({})).results | default([])
-      + [control_plane_env_delivery | default({}), control_plane_override_delivery | default({})])
+      + [control_plane_env_delivery | default({}), control_plane_override_delivery | default({}),
+         control_plane_frontdoor_switch_held_delivery | default({}),
+         control_plane_frontdoor_switch_on_delivery | default({})])
      | selectattr('backup_file', 'defined') | list }}
 
 # True unless the deploy wrapper ran and exited 0: the start did not go through. The rescue puts the
@@ -599,6 +601,16 @@ control_plane_lifecycle_env_text: |
   LIFECYCLE_SMTP_USER=collector@trypublicpress.co.uk
   LIFECYCLE_SMTP_PASSWORD_FILE=/run/lifecycle/smtp-password
   LIFECYCLE_SMTP_SENDER=hello@trypublicpress.co.uk
+
+# The promotion controller's bindings file: which demo holds which slot. Off by default: until the
+# owner sets this switch the worker writes no file, so an apply that lands the program changes nothing.
+# The file sits in the worker's own state directory, which the host keeps at
+# /var/lib/branchleft/demo-lifecycle, so the controller reads it there. The switch itself is in
+# defaults/main.yml (its one home), where the owner's file can set it.
+control_plane_lifecycle_bindings_env_text: |
+  {% if control_plane_lifecycle_demo_bindings_enabled | bool -%}
+  LIFECYCLE_DEMO_BINDINGS_FILE=/var/lib/demo-lifecycle/demo-bindings.json
+  {% endif -%}
 
 # The worker's service and timer, delivered as static files from files/. Neither has a line the
 # plan's secret scan reads as an assignment, so both show their diff; the plan-diff test fails if one

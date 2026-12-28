@@ -1936,12 +1936,29 @@ def _parse_slot_compose(text: str) -> object:
         raise RefusedSlotFile("refused: the slot's compose.yml is not YAML this wrapper reads") from exc
 
 
-def _expected_compose(slot: str, url: str, content_slug: str, *, capped: bool = True) -> dict[str, object]:
+def _render_core_0_13_keys(slug: str) -> dict[str, object]:
+    """The five environment keys render-core 0.13.0 adds to every demo, with
+    the values it writes: both code-injection overrides empty, the demo's own
+    slug, and Gravatar and the welcome email off. Accepted only as a whole set
+    beside the pre-0.13 shape, so the old and new slot files both start."""
+    return {
+        "hostSettings__settingsOverrides__codeinjection_head": "",
+        "hostSettings__settingsOverrides__codeinjection_foot": "",
+        "BRANCHLEFT_DEMO_SLUG": slug,
+        "privacy__useGravatar": False,
+        "sendWelcomeEmail": False,
+    }
+
+
+def _expected_compose(
+    slot: str, url: str, content_slug: str, *, capped: bool = True, render_core_0_13: bool = False
+) -> dict[str, object]:
     """The document render-core writes for demo `slot`, with the two per-lease
     values (`url`, the content slug) passed in. Every other field is derived
     from the slot exactly as render-core derives it. `capped=False` is the
     estate with no member or staff cap: `hostLimitsEnvironment` then writes
-    neither key, so both are absent. No other shape is accepted."""
+    neither key, so both are absent. `render_core_0_13=True` adds exactly the
+    five keys of `_render_core_0_13_keys`. No other shape is accepted."""
     uid = _slot_uid(slot)
     name = f"demo-{slot}"
     data_dir = f"/data/{name}"
@@ -1989,6 +2006,8 @@ def _expected_compose(slot: str, url: str, content_slug: str, *, capped: bool = 
         "bulkEmail__mailgun__apiKey": pass_ref,
     }
 
+    if render_core_0_13:
+        environment.update(_render_core_0_13_keys(name))
     if capped:
         environment["hostSettings__limits__members__max"] = 50
         environment["hostSettings__limits__staff__max"] = 1
@@ -2045,7 +2064,7 @@ def _expected_compose(slot: str, url: str, content_slug: str, *, capped: bool = 
 SLOT_ZERO = "0"
 
 
-def _expected_slot_zero_compose(url: str, content_slug: str) -> dict[str, object]:
+def _expected_slot_zero_compose(url: str, content_slug: str, *, render_core_0_13: bool = False) -> dict[str, object]:
     """The one document render-core writes for the owner's first lease
     (`renderSlot0Descriptor`): mail is off, so there is no mail-spool network,
     no credential and no mail transport. The stack is named `slot-0`, its
@@ -2081,6 +2100,8 @@ def _expected_slot_zero_compose(url: str, content_slug: str) -> dict[str, object
         "privacy__useUpdateCheck": False,
         "logging__transports": '["stdout"]',
     }
+    if render_core_0_13:
+        environment.update(_render_core_0_13_keys(name))
 
     def service(colour_index: int) -> dict[str, object]:
         port = 9300 + 2 * int(SLOT_ZERO) + colour_index
@@ -2158,12 +2179,14 @@ def check_slot_compose(text: str, slot: str) -> str:
     if len(slugs) != 1:
         raise RefusedSlotFile("refused: the slot's compose.yml does not name exactly one content volume")
     slug = next(iter(slugs))
-    accepted: list[dict[str, object]] = [
-        _expected_compose(slot, url, slug, capped=True),
-        _expected_compose(slot, url, slug, capped=False),
-    ]
-    if slot == SLOT_ZERO:
-        accepted.append(_expected_slot_zero_compose(url, slug))
+    # Two shapes per slot: the pre-0.13 document and the one render-core 0.13.0
+    # writes with exactly the five new keys. Nothing else is widened.
+    accepted: list[dict[str, object]] = []
+    for new_keys in (False, True):
+        accepted.append(_expected_compose(slot, url, slug, capped=True, render_core_0_13=new_keys))
+        accepted.append(_expected_compose(slot, url, slug, capped=False, render_core_0_13=new_keys))
+        if slot == SLOT_ZERO:
+            accepted.append(_expected_slot_zero_compose(url, slug, render_core_0_13=new_keys))
     for expected in accepted:
         if doc == expected:
             return yaml.safe_dump(expected, default_flow_style=False, sort_keys=True)

@@ -39,6 +39,8 @@ RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ReadWritePaths=/var/lib/branchleft/provisioning-controller
 # The node_exporter textfile directory the pass writes its stopped-run sample to; the role makes it.
 ReadWritePaths=/var/lib/branchleft/provisioning-controller-exporter
+# The promotion route's ledger folder. The dash lets the unit start while the route is off and it is absent.
+ReadWritePaths=-/var/lib/branchleft/promotion
 # The backup enrolment's requests directory: root's program (tenant_backup_enrol) made it, with this
 # account as its owner, outside this state directory. The leading dash lets the unit start on a host
 # where that role is off and the directory does not exist. Only `requests/` is writable; the results

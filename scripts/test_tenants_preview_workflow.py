@@ -116,7 +116,9 @@ class ApplyGateTests(unittest.TestCase):
         self.assertEqual(self.apply["concurrency"], {"group": GROUP, "cancel-in-progress": False})
 
     def test_the_ungated_environment_check_is_the_first_step_and_reads_no_secret(self) -> None:
-        first = steps(self.apply)[0]
+        # The deploy-order step is first; the gate is the second step.
+        self.assertEqual(steps(self.apply)[0]["name"], "Refuse to deploy over a newer commit")
+        first = steps(self.apply)[1]
         self.assertEqual(first["name"], "Refuse to apply through an ungated environment")
         self.assertNotIn("secrets.", yaml.safe_dump(first).replace("github.token", ""))
 

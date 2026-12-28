@@ -13,6 +13,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import socketserver
 import stat
 import tempfile
@@ -100,10 +101,12 @@ class FakeCaddy:
                 pass
 
             def reply(self, status: int, body: bytes = b"") -> None:
-                self.send_response(status)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                # The client may stop reading before the whole answer is written.
+                with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                    self.send_response(status)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
 
             def do_GET(self) -> None:
                 if self.path != "/config/":
@@ -1032,6 +1035,20 @@ class UsageTests(Base):
 
 FOLDER = "Qx7_kLm9pRt2vWzY4bNc8h"  # 22 characters, the shape the portal mints
 OTHER_FOLDER = "Zq3_pLm8rTv5wXyA7cNd2g"
+
+
+class FakeCaddyTests(Base):
+    def test_a_client_that_hangs_up_first_prints_nothing(self) -> None:
+        # Another test reads stderr, so a traceback from a server thread would fail that one.
+        self.caddy.delay = 0.05
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            with socket.socket(socket.AF_UNIX) as client:
+                client.connect(self.caddy.path)
+                client.sendall(b"POST /load HTTP/1.0\r\nContent-Type: text/caddyfile\r\nContent-Length: 0\r\n\r\n")
+            time.sleep(0.3)
+        self.assertEqual(self.caddy.loads, 1)
+        self.assertEqual(err.getvalue(), "")
 
 
 class MediaTests(Base):

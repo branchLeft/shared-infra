@@ -1,0 +1,7 @@
+# The front door's replica count while it is held: no container. The control_plane role copies this file to
+# frontdoor.switch.yml beside compose.yml while control_plane_frontdoor_switch_on is off, or one of the front
+# door's inputs is missing. compose.yml's `frontdoor` service takes its `scale` from there through `extends`.
+# A literal, by design: no ${...} is interpolated into a scale.
+services:
+  frontdoor:
+    scale: 0

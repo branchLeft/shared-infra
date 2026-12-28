@@ -52,6 +52,11 @@ workflow's own group, so the job would wait on its own run. A job literal that
 equals another workflow's top-level group queues behind that workflow's runs.
 ```
 
+The one accepted exception is the Molecule shard job of ansible.yml, as one exact value: a
+numbered slot group with `queue: max`. The slots are shared by every run on purpose, to cap how
+many runners the shards take together. It never cancels: `queue: max` keeps every waiting shard,
+where the default would cancel a waiting one when the next arrives.
+
 ## Block 6 (source lines 313-317)
 
 ```text

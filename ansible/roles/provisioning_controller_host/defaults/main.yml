@@ -56,3 +56,11 @@ provisioning_controller_host_release_record_region: ''
 provisioning_controller_host_release_record_credentials_file: ''
 # The trusted public keys' text, written to the trusted keys file with the rollout on. Public, not a secret.
 provisioning_controller_host_release_record_public_keys: ''
+
+# --- The promotion route (off by default). The controller moves a promoted trial's export to demo1
+# when this switch is on. Nothing here changes the run's config until the owner's switch is set, and
+# the switch is read only from the host inputs or the owner's file, never from a default.
+provisioning_controller_host_promotion_enabled: false
+# demo1 is the demo host the export runs on: its address and its pinned host key are host inputs.
+provisioning_controller_host_demo1_address: ''
+provisioning_controller_host_demo1_host_key: ''

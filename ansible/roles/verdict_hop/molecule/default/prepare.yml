@@ -1,0 +1,65 @@
+# Test scaffolding, not role tasks. The container has no Docker daemon, so a stand-in `docker`
+# command keeps the volume state in a file. It answers the three calls the role makes (volume
+# ls, volume create, volume inspect) and nothing else. It proves wiring only.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Install the docker stand-in
+      ansible.builtin.copy:
+        dest: /usr/local/bin/docker
+        mode: '0755'
+        owner: root
+        group: root
+        content: |
+          #!/usr/bin/env python3
+          """Stand-in for the docker CLI: volume ls, create and inspect, with state in a file."""
+          import json
+          import os
+          import sys
+
+          STATE = "/var/lib/verdict-hop-standin/volumes.json"
+          MOUNT_ROOT = "/var/lib/docker/volumes"
+
+
+          def load() -> dict[str, str]:
+              if not os.path.exists(STATE):
+                  return {}
+              with open(STATE, encoding="utf-8") as handle:
+                  return json.load(handle)
+
+
+          def main(argv: list[str]) -> int:
+              if argv[:2] == ["volume", "ls"]:
+                  names = [n for n in load()]
+                  for arg in argv:
+                      if arg.startswith("name=^") and arg.endswith("$"):
+                          wanted = arg[len("name=^"):-1]
+                          names = [n for n in names if n == wanted]
+                  print("\n".join(names))
+                  return 0
+              if argv[:2] == ["volume", "create"]:
+                  volumes = load()
+                  name = argv[2]
+                  mount = os.path.join(MOUNT_ROOT, name, "_data")
+                  os.makedirs(mount, exist_ok=True)
+                  volumes[name] = mount
+                  os.makedirs(os.path.dirname(STATE), exist_ok=True)
+                  with open(STATE, "w", encoding="utf-8") as handle:
+                      json.dump(volumes, handle)
+                  print(name)
+                  return 0
+              if argv[:2] == ["volume", "inspect"]:
+                  volumes = load()
+                  name = argv[2]
+                  if name not in volumes:
+                      print(f"Error: No such volume: {name}", file=sys.stderr)
+                      return 1
+                  print(json.dumps(volumes[name]))
+                  return 0
+              print(f"stand-in docker: unsupported call {argv}", file=sys.stderr)
+              return 2
+
+
+          if __name__ == "__main__":
+              sys.exit(main(sys.argv[1:]))
