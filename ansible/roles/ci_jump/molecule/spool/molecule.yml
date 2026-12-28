@@ -68,11 +68,11 @@ provisioner:
         scenario_log_path: "{{ lookup('ansible.builtin.env', 'MOLECULE_EPHEMERAL_DIRECTORY') }}/ansible.log"
         # The jump account the role is told about, and the accounts other roles own.
         scenario_jump_user: gate-hopper
-        # The second account, for ops1's spool tunnels, and its two keys. It is a nologin account
-        # of a realistic name, made by this scenario's own prepare. The spool host is the address
-        # the default scenario calls unlisted: here it is the one address the second account's list
-        # holds, and the first account's list holds the other two.
-        scenario_spool_user: spool-hopper
+        # The second account, for ops1's spool tunnels, and its two keys. Its name is the role's
+        # constant (vars/main.yml, ci_jump_spool_account) and the role makes the account itself. The
+        # spool host is the address the default scenario calls unlisted: here it is the one address
+        # the second account's list holds, and the first account's list holds the other two.
+        scenario_spool_user: spool-jump
         # Loopback addresses stand for the hosts, and the test sshd listens on all of them (port 22)
         # and on 127.0.0.1:2222, where the jump connections arrive. The first account's list is the
         # listed address and the jump host's own; the second account's list is the spool host, which

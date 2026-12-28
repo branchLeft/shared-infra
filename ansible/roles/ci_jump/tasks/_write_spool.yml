@@ -8,9 +8,10 @@
 # check, the reload and the read-back are skipped there because nothing was written (ANS-10: the
 # reason is that sshd -t and sshd -T read the files on disk, which a plan has not changed).
 #
-# The account's name is held out of this public repository and every public log. It is in the text
-# of the drop-in, so every task that handles it hides its result and its diff. The paths are made
-# without the name and may be printed.
+# The account's name is the role's constant ci_jump_spool_account and is public. The results here
+# stay hidden all the same: the key file holds the public keys and the drop-in holds their
+# destinations, so every task that writes or reads them hides its result and its diff. The paths are
+# made without the name and may be printed.
 - name: Look at the directory of the sshd drop-ins for the spool account
   ansible.builtin.stat:
     path: '{{ ci_jump_sshd_config_dir }}'

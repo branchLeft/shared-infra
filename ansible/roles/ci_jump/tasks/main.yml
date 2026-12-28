@@ -39,6 +39,13 @@
   ansible.builtin.import_tasks: _guards_spool.yml
   when: ci_jump_spool_manage_keys | bool
 
+# The second account is made here, or its settings put back, once every guard above has passed and
+# before the first write. It is the one step that makes an account, and it is behind the second
+# account's own flag only.
+- name: Make the spool account, or put its settings back
+  ansible.builtin.import_tasks: _account_spool.yml
+  when: ci_jump_spool_manage_keys | bool
+
 # What an earlier release delivered and this one does not is taken away here, before the writes and
 # after every guard, whatever the flags say: a flag turned off declares nothing, so the files its
 # release placed go (_retire.yml, and README, "What it removes when a release stops managing the

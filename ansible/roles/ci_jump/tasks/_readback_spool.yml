@@ -7,7 +7,7 @@
     action: verify
     profile: spool
     port: '{{ ci_jump_spool_port }}'
-    user: '{{ ci_jump_spool_user }}'
+    user: '{{ ci_jump_spool_account }}'
     own_address: '{{ ci_jump_own_address }}'
     destinations: '{{ ci_jump_spool_destinations }}'
     keys: '{{ ci_jump_spool_keys }}'

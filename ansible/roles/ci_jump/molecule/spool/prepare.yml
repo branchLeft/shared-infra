@@ -1,26 +1,16 @@
 ---
 # The host the default scenario starts from (the first account with its hand-made layout, the
 # test sshd, the keys and the pushed target account), imported so the scaffolding has one home,
-# then the second account: a nologin system account as the runbook makes the first, and two keys
-# of its own. The second account has no earlier layout: the role makes its two files fresh.
+# then two keys for the second account. The second account is made by the role itself, and it has
+# no earlier layout: the role makes its two files fresh.
 - name: Prepare the host as the default scenario does
   ansible.builtin.import_playbook: ../default/prepare.yml
 
-- name: Prepare the second account
+- name: Prepare the second account's keys
   hosts: all
   gather_facts: false
   tasks:
-    - name: Make the second account as the runbook makes the first
-      ansible.builtin.user:
-        name: '{{ scenario_spool_user }}'
-        comment: Spool jump account
-        system: true
-        shell: /usr/sbin/nologin
-        home: /nonexistent
-        create_home: false
-        password: '*'
-      no_log: true
-
+    # The second account is not made here: the role makes it (tasks/_account_spool.yml).
     # No module in the pinned collections makes an SSH key pair, so the command is used (ANS-9).
     # spool and spool2 are the two keys the second account takes; the default scenario's keys jump
     # (the first account's) and intruder (in no file) are used against it.
