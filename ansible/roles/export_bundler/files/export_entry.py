@@ -27,6 +27,7 @@ import signal
 import subprocess
 import sys
 import syslog
+import tempfile
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from types import FrameType
@@ -121,6 +122,29 @@ ATTEMPTS_DIR: Final = "attempts"
 # The host's own slot records, root-only: each slot's demo id and loopback port.
 SLOT_RECORDS_NAME: Final = "slot-records.json"
 
+# The approval signature. Off until the portal signs approvals (ghost-platform, workspace#5359):
+# on, the document carries `signature` (OpenSSH SSHSIG) over the SIGNED_FIELDS, checked with
+# `ssh-keygen -Y verify` against the allowed-signers file. The switch on without that file refuses.
+APPROVAL_SIGNATURE_ENABLED: Final = False
+SIGNING_NAMESPACE: Final = "branchleft-promotion-approval"
+SIGNING_PRINCIPAL: Final = "portal-approval"
+SIGNED_FIELDS: Final = (
+    "slug",
+    "demo_id",
+    "promotion_id",
+    "consent_record_id",
+    "consent_recorded_at",
+    "approval_id",
+    "approved_at",
+    "recipient",
+    "expires_at",
+)
+ALLOWED_SIGNERS_PATH: Final = "/etc/branchleft/approval-allowed-signers"
+SSH_KEYGEN_PATH: Final = "/usr/bin/ssh-keygen"
+SIGNATURE_TIMEOUT_SECONDS: Final = 10.0
+# One file per promotion: the newest approval the host has accepted, so an older one is replaced.
+APPROVALS_DIR: Final = "approvals"
+
 # datetime.UTC is 3.11 and later; the host's Python is 3.9, so the zone is named here once.
 UTC: Final = datetime.timezone.utc  # noqa: UP017 - 3.9 host, datetime.UTC is 3.11
 
@@ -169,6 +193,10 @@ class Paths:
     approved_enabled: bool = APPROVED_ENABLED
     # Whether a slot's demo is drained, read from the demo host. A failure to read is "not drained".
     drained_check: Callable[[str], bool] = unread_is_not_drained
+    # Whether the approval must carry the portal's signature, and the signers it is checked against.
+    approval_signature_enabled: bool = APPROVAL_SIGNATURE_ENABLED
+    allowed_signers: str = ALLOWED_SIGNERS_PATH
+    ssh_keygen: str = SSH_KEYGEN_PATH
 
 
 @dataclass(frozen=True)
@@ -420,6 +448,8 @@ class ApprovalDocument:
     approved_at: datetime.datetime
     recipient: str
     expires_at: datetime.datetime
+    # The portal's SSHSIG text, when the signature check is on; None when it is off.
+    signature: str | None = None
 
 
 @dataclass(frozen=True)
@@ -519,7 +549,11 @@ def _instant(value: object) -> datetime.datetime:
 
 
 def parse_document(
-    raw: bytes, request: ApprovedRequest, record: SlotRecord, now: datetime.datetime
+    raw: bytes,
+    request: ApprovedRequest,
+    record: SlotRecord,
+    now: datetime.datetime,
+    signed: bool = False,
 ) -> ApprovalDocument:
     """The approval document, checked whole. Called only after the attempt is recorded.
 
@@ -534,7 +568,11 @@ def parse_document(
         decoded = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
     except (UnicodeDecodeError, ValueError):
         raise RefusalError("bad-document", EXIT_REFUSED) from None
-    if not isinstance(decoded, dict) or set(decoded) != DOCUMENT_KEYS:
+    expected_keys = DOCUMENT_KEYS | {"signature"} if signed else DOCUMENT_KEYS
+    if not isinstance(decoded, dict) or set(decoded) != expected_keys:
+        raise RefusalError("bad-document", EXIT_REFUSED)
+    signature = decoded.get("signature")
+    if signed and (not isinstance(signature, str) or signature == ""):
         raise RefusalError("bad-document", EXIT_REFUSED)
     if decoded["slug"] != request.slot or decoded["demo_id"] != record.demo_id:
         raise RefusalError("wrong-demo", EXIT_REFUSED)
@@ -571,6 +609,7 @@ def parse_document(
         approved_at=approved_at,
         recipient=recipient,
         expires_at=expires_at,
+        signature=signature if signed else None,
     )
 
 
@@ -658,7 +697,9 @@ def serve_approved(
     raw = stdin(MAX_DOCUMENT_BYTES + 1)
     # The clock is read once the document has arrived: a document that expired in the wait fails.
     current = now()
-    document = parse_document(raw, approved, record, current)
+    document = parse_document(
+        raw, approved, record, current, signed=paths.approval_signature_enabled
+    )
     request = Request(
         slot=approved.slot,
         recipient=document.recipient,
@@ -669,6 +710,9 @@ def serve_approved(
     check_ready(paths, request)
     if not _drained(paths, approved.slot):
         raise RefusalError("not-drained", EXIT_REFUSED)
+    if paths.approval_signature_enabled:
+        verify_approval_signature(paths, document)
+        record_approval(paths, document)
     descriptor = take_lock(paths.lock)
     try:
         argv = build_approved_argv(paths, request, document)
@@ -678,6 +722,106 @@ def serve_approved(
         return status
     finally:
         os.close(descriptor)
+
+
+def signed_payload(document: ApprovalDocument) -> bytes:
+    """The bytes the portal signed: the SIGNED_FIELDS, sorted, compact, ASCII. Not the attempt."""
+    fields = {
+        "slug": document.slug,
+        "demo_id": document.demo_id,
+        "promotion_id": document.promotion_id,
+        "consent_record_id": document.consent_record_id,
+        "consent_recorded_at": _stamp(document.consent_recorded_at),
+        "approval_id": document.approval_id,
+        "approved_at": _stamp(document.approved_at),
+        "recipient": document.recipient,
+        "expires_at": _stamp(document.expires_at),
+    }
+    return json.dumps(
+        {name: fields[name] for name in sorted(SIGNED_FIELDS)},
+        separators=(",", ":"),
+        ensure_ascii=True,
+    ).encode("ascii")
+
+
+def _stamp(moment: datetime.datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def verify_approval_signature(paths: Paths, document: ApprovalDocument) -> None:
+    """Check the portal's signature on the approval with the allowed signers. Nothing is logged.
+
+    Raises:
+        RefusalError: no allowed-signers file (`approval-key-missing`), or the signature does not
+            verify for the portal principal and the approval's namespace (`bad-signature`).
+    """
+    if not os.path.isfile(paths.allowed_signers):
+        raise RefusalError("approval-key-missing", EXIT_NOT_READY)
+    if document.signature is None:
+        raise RefusalError("bad-document", EXIT_REFUSED)
+    with tempfile.TemporaryDirectory(prefix="approval-verify-") as directory:
+        signature_path = os.path.join(directory, "approval.sig")
+        descriptor = os.open(
+            signature_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
+        )
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(document.signature)
+        try:
+            result = subprocess.run(
+                [
+                    paths.ssh_keygen,
+                    "-Y", "verify",
+                    "-f", paths.allowed_signers,
+                    "-I", SIGNING_PRINCIPAL,
+                    "-n", SIGNING_NAMESPACE,
+                    "-s", signature_path,
+                ],
+                input=signed_payload(document),
+                capture_output=True,
+                timeout=SIGNATURE_TIMEOUT_SECONDS,
+                env=dict(CHILD_ENVIRONMENT),
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError):
+            raise RefusalError("bad-signature", EXIT_REFUSED) from None
+    if result.returncode != 0:
+        raise RefusalError("bad-signature", EXIT_REFUSED)
+
+
+def record_approval(paths: Paths, document: ApprovalDocument) -> None:
+    """Keep the newest approval the host has accepted for this promotion, and refuse an older one.
+
+    Raises:
+        RefusalError: an older approval, or another approval given at the same instant (`replaced`),
+            or the record cannot be written (`no-record`).
+    """
+    directory = os.path.join(paths.state_dir, APPROVALS_DIR)
+    name = f"{document.slug}--{document.promotion_id}"
+    path = os.path.join(directory, name)
+    newest = _stamp(document.approved_at)
+    try:
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        if os.path.exists(path):
+            with open(path, encoding="utf-8") as handle:
+                held_at, _, held_id = handle.read().strip().partition(" ")
+            if held_at > newest or (held_at == newest and held_id != document.approval_id):
+                raise RefusalError("replaced", EXIT_REFUSED)
+            if held_at == newest:
+                return
+        temporary = f"{path}.tmp"
+        descriptor = os.open(
+            temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600
+        )
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            handle.write(f"{newest} {document.approval_id}\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+        _sync_directory(directory)
+    except RefusalError:
+        raise
+    except OSError:
+        raise RefusalError("no-record", EXIT_NOT_READY) from None
 
 
 def _drained(paths: Paths, slot: str) -> bool:
