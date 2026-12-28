@@ -1,8 +1,8 @@
 ---
-# Makes the second account when it is absent, or puts its settings back when it exists, after every
-# guard has passed (main.yml imports this
-# after _guards_spool.yml, so a refusal of the second account's inputs or of the host changes
-# nothing) and before any file is written. It runs only while ci_jump_spool_manage_keys is true.
+# Makes the second account when it is absent, or puts its settings back when it exists. main.yml
+# imports it after _guards_spool.yml and after the sweep of _retire.yml, so a refusal of the second
+# account's inputs or of the host, or a failed sweep, changes nothing, and it runs before any file is
+# written. It runs only while ci_jump_spool_manage_keys is true.
 #
 # The account is a system account with no home directory, /usr/sbin/nologin as its shell and '*' as
 # its password field. A '*' matches no password, so nobody can log in with one. The password field is

@@ -8,7 +8,8 @@
 # second account that is the first (E-USER-FORBIDDEN) before either account is written. The second
 # account's name is the role's constant ci_jump_spool_account (vars/main.yml), so there is no name to
 # seed and nothing to refuse for want of one. The account may be absent: the role makes it after
-# this guard (_account_spool.yml), and account_made_by_role tells the module so.
+# this guard and the sweep (_account_spool.yml, which main.yml imports after _retire.yml), and
+# account_made_by_role tells the module so.
 #
 # The first guard of this file is the module's plan. It is the one place the second account's inputs
 # are judged, and it runs before the account is made, so a refusal here changes nothing on the host.

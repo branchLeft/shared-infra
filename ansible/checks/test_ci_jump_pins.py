@@ -827,14 +827,14 @@ def _task_findings(role: Path) -> list[str]:
         "_report.yml",
         "_guards.yml",
         "_guards_spool.yml",
-        "_account_spool.yml",
         "_retire.yml",
+        "_account_spool.yml",
         "_write.yml",
         "_write_spool.yml",
         "_record.yml",
     ]:
         found.append(
-            "tasks/main.yml must import _report, _guards, _guards_spool, _account_spool, _retire,"
+            "tasks/main.yml must import _report, _guards, _guards_spool, _retire, _account_spool,"
             " _write, _write_spool and _record, in that order"
         )
     else:

@@ -258,8 +258,8 @@ return to an older release, or the owner turning the flag off) keeps no login gr
 The role keeps a record of its own paths with the shared `owned_paths` module
 (`ansible/patterns/owned_paths/README.md`, the one home of the rules) and removes, on a run whose
 release no longer declares them, what the record lists. `tasks/_retire.yml` is the removal and
-`tasks/_record.yml` the record; the order of the whole role is: report, guards, **removal**,
-writes, **record**.
+`tasks/_record.yml` the record; the order of the whole role is: report, guards (both accounts),
+**removal**, the second account made if absent, writes, **record**.
 
 - **What is recorded.** The two files of each account whose flag is true: the key file and the sshd
   drop-in (and the spool account's two, with its flag). `ci_jump_declared` in `vars/main.yml` is the
@@ -469,7 +469,8 @@ else.
   address on its list that is the jump host's own, a key the module refuses, or an account of the
   name that already has a shell that can run a command (`E-USER-SHELL`) stops the run with nothing
   written. The module plans with `account_made_by_role`, so a host without the account passes the
-  judging. `tasks/_account_spool.yml` then makes the account, after every guard and before any
+  judging. `tasks/_account_spool.yml` then makes the account, after every guard and the sweep of what
+  an earlier release delivered (`_retire.yml`), and before any
   write, as a system account with no home directory (`/nonexistent`), `/usr/sbin/nologin` as its
   shell and `'*'` as its password field. A `'*'` matches no password, and unlike the `'!'` a locked
   field gets, some sshd builds on a host without PAM refuse a key for an account whose password is
