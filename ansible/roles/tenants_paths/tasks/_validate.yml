@@ -7,9 +7,11 @@
     that:
       - tenants_paths_targets | map(attribute='name') | list | unique | list | length == tenants_paths_targets | length
       - tenants_paths_targets | map(attribute='listen') | list | unique | list | length == tenants_paths_targets | length
-      - tenants_paths_targets | rejectattr('public_key', 'equalto', '') | map(attribute='public_key') | list | unique | list | length == tenants_paths_targets | rejectattr('public_key', 'equalto', '') | list | length
+      - tenants_paths_targets | rejectattr('public_key', 'equalto', '') | map(attribute='public_key') | list | unique | list | length
+        == tenants_paths_targets | rejectattr('public_key', 'equalto', '') | list | length
       - tenants_paths_targets | map(attribute='private_key_file') | list | unique | list | length == tenants_paths_targets | length
-      - tenants_paths_targets | map(attribute='private_key_file') | select('match', '^/etc/branchleft/[A-Za-z0-9/_.-]+\Z') | list | length == tenants_paths_targets | length
+      - tenants_paths_targets | map(attribute='private_key_file') | select('match', '^/etc/branchleft/[A-Za-z0-9/_.-]+\Z') | list | length
+        == tenants_paths_targets | length
       - tenants_paths_targets | map(attribute='name') | select('match', tenants_paths_name_pattern) | list | length == tenants_paths_targets | length
       - tenants_paths_targets | map(attribute='listen') | select('match', tenants_paths_listen_pattern) | list | length == tenants_paths_targets | length
       - tenants_paths_targets | map(attribute='far_host') | reject('equalto', tenants_paths_ops_host) | list | length == tenants_paths_targets | length
@@ -33,9 +35,12 @@
 - name: Refuse a table whose rows have an address, port or pair of either that the forward cannot use
   ansible.builtin.assert:
     that:
-      - tenants_paths_targets | map(attribute='address') | select('match', tenants_paths_address_pattern) | list | length == tenants_paths_targets | length
-      - tenants_paths_targets | map(attribute='port') | select('integer') | select('ge', 1) | select('le', 65535) | reject('equalto', 22) | list | length == tenants_paths_targets | length
-      - tenants_paths_targets | map(attribute='address') | zip(tenants_paths_targets | map(attribute='port')) | map('join', ':') | list | unique | list | length == tenants_paths_targets | length
+      - tenants_paths_targets | map(attribute='address') | select('match', tenants_paths_address_pattern) | list | length
+        == tenants_paths_targets | length
+      - tenants_paths_targets | map(attribute='port') | select('integer') | select('ge', 1) | select('le', 65535) | reject('equalto', 22) | list | length
+        == tenants_paths_targets | length
+      - tenants_paths_targets | map(attribute='address') | zip(tenants_paths_targets | map(attribute='port')) | map('join', ':') | list | unique | list | length
+        == tenants_paths_targets | length
     quiet: true
     fail_msg: >-
       TENANTS_PATHS_BAD_ENDPOINT: a row's address is not one of 10.20.1.0 to 10.20.1.255, its port is not a whole
