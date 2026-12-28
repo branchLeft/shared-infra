@@ -1,0 +1,35 @@
+# One pass of the site rollout: the controller's `--rollout` mode, with no approval, run by the
+# rollout timer. It prints one `rollout state=` line and exits 0 for every state the pass can end in;
+# a stop record it leaves is cleared by the next pass that does not stop (ghost-platform
+# services/provisioning-controller, rolloutWiring.ts countResult). Installed by the
+# provisioning_controller_host role as a static file, never templated, and never started by the
+# role: the rollout timer starts it, and the timer is held off until the rollout switch is on.
+#
+# The ssh key is loaded the same way as the approvals pass's unit (see that unit's comments): root
+# reads it and hands the account a private copy for this run only.
+[Unit]
+Description=Provisioning controller, one site rollout pass
+After=network-online.target
+Wants=network-online.target
+# A start with no bundle installed does nothing.
+ConditionPathExists=/opt/branchleft/provisioning-controller/current/bin/provisioning-controller
+
+[Service]
+Type=oneshot
+User=provisioning-controller
+Group=provisioning-controller
+LoadCredential=ssh-key:/etc/branchleft/provisioning-controller/ssh/id_ed25519
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+ExecStart=/opt/branchleft/provisioning-controller/current/bin/provisioning-controller --config /etc/branchleft/provisioning-controller/config.json --rollout
+TimeoutStartSec=1800
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ReadWritePaths=/var/lib/branchleft/provisioning-controller

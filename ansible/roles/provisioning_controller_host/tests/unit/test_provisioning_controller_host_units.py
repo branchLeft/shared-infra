@@ -94,6 +94,8 @@ ALLOWED_PREFIXES = (
     "/var/lib/branchleft/provisioning-controller",
     "/opt/branchleft/provisioning-controller",
     "/etc/systemd/system/provisioning-controller.",
+    # The site rollout's periodic service and timer (RolloutTimerTests).
+    "/etc/systemd/system/provisioning-controller-rollout.",
     # The approvals relay's own units (test_provisioning_controller_relay_units.py).
     "/etc/systemd/system/provisioning-controller-relay.",
     # The placement recorder's program, installed where its own header documents it (see
@@ -1363,6 +1365,64 @@ class SshClientFileTests(unittest.TestCase):
                 "10.20.1.200 ssh-ed25519 AAAA4",
             ],
         )
+
+
+ROLLOUT_SERVICE = ROLE / "files" / "provisioning-controller-rollout.service"
+ROLLOUT_TIMER = ROLE / "files" / "provisioning-controller-rollout.timer"
+
+
+class RolloutTimerTests(unittest.TestCase):
+    """A periodic `--rollout` pass, so a stopped rollout is re-run and its stop record cleared.
+
+    Without it nothing runs the rollout pass, a stop stays at 1 and the daily stop email never ends.
+    """
+
+    def test_the_rollout_service_runs_the_rollout_pass_alone(self) -> None:
+        text = ROLLOUT_SERVICE.read_text(encoding="utf-8")
+        exec_lines = [line for line in text.splitlines() if line.startswith("ExecStart=")]
+        self.assertEqual(len(exec_lines), 1)
+        exec_line = exec_lines[0]
+        self.assertIn(
+            "/opt/branchleft/provisioning-controller/current/bin/provisioning-controller", exec_line
+        )
+        self.assertIn(
+            "--config /etc/branchleft/provisioning-controller/config.json --rollout", exec_line
+        )
+        self.assertNotIn("--approval", exec_line)
+        self.assertNotIn("provisioning-controller-pass", exec_line)
+        self.assertIn("Type=oneshot", text)
+        self.assertIn("User=provisioning-controller", text)
+        self.assertIn(
+            "ConditionPathExists=/opt/branchleft/provisioning-controller/current/bin/provisioning-controller",
+            text,
+        )
+
+    def test_the_rollout_timer_starts_the_rollout_service_periodically(self) -> None:
+        text = ROLLOUT_TIMER.read_text(encoding="utf-8")
+        self.assertIn("Unit=provisioning-controller-rollout.service\n", text)
+        self.assertIn("OnUnitActiveSec=", text)
+        self.assertIn("WantedBy=timers.target", text)
+
+    def test_the_rollout_units_are_in_the_role_lists(self) -> None:
+        values = role_vars()
+        units = cast(list[str], values["provisioning_controller_host_units"])
+        self.assertIn("provisioning-controller-rollout.service", units)
+        self.assertIn("provisioning-controller-rollout.timer", units)
+        hidden = cast(list[str], values["provisioning_controller_host_units_hidden"])
+        self.assertIn("provisioning-controller-rollout.service", hidden)
+
+    def test_a_task_holds_the_rollout_timer_to_the_rollout_switch(self) -> None:
+        holds = [t for t in tasks() if "rollout timer" in str(t.get("name", "")).lower()]
+        self.assertEqual(len(holds), 1, "exactly one task holds the rollout timer")
+        task = holds[0]
+        name = module_of(task)
+        args = cast(dict[str, object], task.get(name) or task[f"ansible.builtin.{name}"])
+        enabled = str(args.get("enabled", ""))
+        state = str(args.get("state", ""))
+        self.assertIn("provisioning_controller_host_rollout_enabled", enabled)
+        self.assertIn("provisioning_controller_host_bundle_sha256", enabled)
+        self.assertIn("provisioning_controller_host_rollout_enabled", state)
+        self.assertIn("stopped", state)
 
 
 if __name__ == "__main__":
