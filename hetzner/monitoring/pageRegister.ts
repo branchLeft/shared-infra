@@ -152,6 +152,18 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     dormant: false,
     tenantScoped: false,
   },
+  {
+    id: 'mail-undeliverable',
+    name: 'mx1 bounced a message',
+    reason:
+      'A bounce is the one mail fault a sender has already seen, and nothing else reports it. ' +
+      'The rule MailUndeliverableMessage pages on the first permanent delivery failure in 30 ' +
+      'minutes, because the 6-hour ratio rule cannot see a single message.',
+    alertName: 'MailUndeliverableMessage',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
 ] as const;
 
 /** The receiver Alertmanager route-tree tests and CI's `amtool` step verify

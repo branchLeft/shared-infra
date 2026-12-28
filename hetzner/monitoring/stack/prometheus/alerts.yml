@@ -1113,6 +1113,19 @@ groups:
             rather than one greylist. Never resend into a deferral -- the
             queue's backoff is the right pacing. See RUNBOOK-monitoring.md.
 
+      - alert: MailUndeliverableMessage
+        expr: sum(increase(delivery_dsn_perm_fail[30m])) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "mx1 could not deliver a message and bounced it to its sender."
+          description: >-
+            delivery_dsn_perm_fail counts bounces mx1 has sent for a message
+            it cannot deliver. One is enough to page, because a sender has
+            already been told and nothing else will say so. The 6h ratio
+            rule (MailDeliveryFailureRatioHigh) needs 20 deliveries and a 10%
+            share, so it cannot see one bounce. See RUNBOOK-monitoring.md.
+
       - alert: MailDelayNotified
         expr: >-
           sum(increase(delivery_dsn_temp_fail[1h])) > 0

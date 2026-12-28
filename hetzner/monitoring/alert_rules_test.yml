@@ -1455,6 +1455,34 @@ tests:
         alertname: MailDeliveryDeferred
         exp_alerts: []
 
+  # One permanent failure (a bounce to the sender) pages on its own, at the
+  # first evaluation after it. The 6h ratio rule needs 20 deliveries and a
+  # 10% share, so one undeliverable message is invisible to it.
+  - interval: 1m
+    input_series:
+      - series: 'delivery_dsn_perm_fail{job="stalwart", instance="mx1.branchleft.co.uk:443", host="mx1", expected_up="true"}'
+        values: '0 0 0 1x40'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: MailUndeliverableMessage
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: MailUndeliverableMessage
+        exp_alerts:
+          - exp_labels:
+              severity: page
+            exp_annotations:
+              summary: "mx1 could not deliver a message and bounced it to its sender."
+              description: >-
+                delivery_dsn_perm_fail counts bounces mx1 has sent for a message
+                it cannot deliver. One is enough to page, because a sender has
+                already been told and nothing else will say so. The 6h ratio
+                rule (MailDeliveryFailureRatioHigh) needs 20 deliveries and a 10%
+                share, so it cannot see one bounce. See RUNBOOK-monitoring.md.
+      - eval_time: 40m
+        alertname: MailUndeliverableMessage
+        exp_alerts: []
+
   # A delay DSN fires on the first one: a sender has already been told.
   - interval: 5m
     input_series:
