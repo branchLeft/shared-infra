@@ -7,6 +7,7 @@ as the forced command receives it from the controller's pinned connection.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import os
 import stat
@@ -23,6 +24,7 @@ SLOT = "demo-3"
 DEMO_ID = "demo-uuid-3"
 PORT = 18123
 HOSTNAME = "slot3.example.test"
+PINNED_GOLDEN_SHA256 = "ac931337ad078f160963f6d5ca97009f606a866b21d7ad109d05f63622de38dd"
 ATTEMPT = "attempt-0001"
 NOW = datetime.datetime(2026, 12, 20, 12, 0, 0, tzinfo=UTC)
 COMMAND = f"export-approved {SLOT} {ATTEMPT}"
@@ -559,5 +561,8 @@ class CommandLine(Approved):
             hostname=HOSTNAME,
         )
         argv = entry.build_approved_argv(entry.Paths(), request, document)
+        # The same hash the demo host's test pins (ghost-platform#1561): a change on either side fails both.
+        pinned = hashlib.sha256((json.dumps(argv[2:], indent=2) + "\n").encode()).hexdigest()
+        self.assertEqual(pinned, PINNED_GOLDEN_SHA256)
         self.assertEqual(" ".join(argv[2:]), self.GOLDEN)
 
