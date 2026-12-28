@@ -46,6 +46,25 @@ argument_specs:
           controller's secrets file that no program can make. A host input of ops1 (the private
           inputs file, optional) with no default, set once for the estate and never per tenant. While
           it is unset the role writes the stack file and not the secrets file, and says so.
+      provisioning_controller_host_promotion_enabled:
+        type: bool
+        default: false
+        description: >-
+          The promotion route's switch: the controller moves a promoted trial's export to demo1
+          when on. Off by default; on only with demo_lifecycle_broker_url, demo1_address and
+          demo1_host_key all set.
+      provisioning_controller_host_demo1_address:
+        type: str
+        default: ''
+        description: >-
+          The address of demo1, the demo host the export runs on. A host input of ops1 with no
+          default; empty keeps the promotion route off.
+      provisioning_controller_host_demo1_host_key:
+        type: str
+        default: ''
+        description: >-
+          demo1's pinned ssh host key, one line as known_hosts holds it. A host input of ops1 with
+          no default; empty keeps the promotion route off.
       provisioning_controller_host_edge1_host_key:
         type: str
         default: ''

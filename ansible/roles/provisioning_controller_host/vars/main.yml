@@ -299,3 +299,31 @@ provisioning_controller_host_storage_gateway_supported: false
 # around it.
 provisioning_controller_host_storage_gateway_url_pattern: '^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?\Z'
 provisioning_controller_host_storage_gateway_ca_pattern: '^-----BEGIN CERTIFICATE-----\n([A-Za-z0-9+/=]+\n)+-----END CERTIFICATE-----\n?\Z'
+
+# --- The promotion route's fixed paths and names (the switch and the demo1 inputs are defaults).
+# The controller's directory for the promotion's ledger, spooled bundles and failed marks.
+provisioning_controller_host_promotion_dir: /var/lib/branchleft/promotion
+# The promotion route's support flag. Code, not an owner input: true only with a controller release whose
+# entry point (bin.ts) passes promotionRequests to runCli. On main and in provisioning-controller-v0.3.0 it
+# does not, and every pass then exits on a usage error, so the switch stays refused until the bundle moves.
+provisioning_controller_host_promotion_route_supported: false
+# The broker as the controller reaches it. The controller is a host program, so its packets arrive on lo;
+# broker_tunnel_client drops packets to the trial network's gateway unless they come from the trial bridge.
+# The tunnel's host end, 127.0.0.1:18090, is the address that works.
+provisioning_controller_host_promotion_broker_url: http://127.0.0.1:18090
+# The controller's broker key: 32 raw bytes, made once by the role and never reused for another
+# purpose (the lifecycle worker keeps its own key). Owned by the controller's account, mode 0400, in
+# its own root-made directory the account can traverse and not write, outside the root-only ssh/
+# directory. The controller reads it by this path; no LoadCredential line names it, so a host with
+# the route off needs no copy and the units start.
+provisioning_controller_host_promotion_broker_key_directory: /etc/branchleft/provisioning-controller/promotion-broker
+provisioning_controller_host_promotion_broker_key_file: /etc/branchleft/provisioning-controller/promotion-broker/broker-signing-key
+provisioning_controller_host_promotion_broker_key_runtime_path: '{{ provisioning_controller_host_promotion_broker_key_file }}'
+provisioning_controller_host_rollout_broker_key_runtime_path: '{{ provisioning_controller_host_promotion_broker_key_file }}'
+# Its public half, one base64 line, for the owner's file (owner_vars/demo1.yml). Not a secret.
+provisioning_controller_host_promotion_broker_public_file: /etc/branchleft/provisioning-controller/promotion-broker.pub
+# The demo bindings file the lifecycle worker writes into its state directory, which the host keeps
+# at /var/lib/branchleft/demo-lifecycle. The controller only reads it.
+provisioning_controller_host_promotion_bindings_file: /var/lib/branchleft/demo-lifecycle/demo-bindings.json
+# The restricted account the export runs as on demo1 (the export bundler's entry account).
+provisioning_controller_host_demo1_export_user: promoexport
