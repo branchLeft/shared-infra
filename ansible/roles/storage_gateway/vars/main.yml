@@ -112,6 +112,10 @@ storage_gateway_admin_key_pattern: '^[A-Za-z0-9+/]{43}=\Z'
 # file and its digest sit in the keys directory the container already mounts read-only, so no
 # mount is added. The gateway reads the file and refuses one that is not root's or is writable by
 # group or others, and it refuses a file whose SHA-256 differs from the digest beside it.
+# Whether the pinned image reads the setting that says there is no erasure caller. An image that
+# does not read it still demands both keys and fails to start, the tenant port with it. It turns
+# true in the change that pins an image built with the setting.
+storage_gateway_image_reads_erasure_absent: false
 storage_gateway_admin_port: 8444
 storage_gateway_admin_source: 10.20.1.50
 storage_gateway_admin_keys_file: /etc/branchleft/storage-gateway-keys/admin-callers.json

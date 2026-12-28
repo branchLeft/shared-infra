@@ -685,6 +685,25 @@ N_BOTH = "Refuse the erasure key given together with the caller-absent switch"
 N_EQUAL = "Refuse the two admin callers' keys being equal"
 
 
+N_IMAGE = "Refuse the caller-absent switch while the pinned image cannot read it"
+
+
+class PinnedImageTest(unittest.TestCase):
+    def holds(self, absent: bool, image_reads_it: bool) -> bool:
+        that = named(N_IMAGE)["ansible.builtin.assert"]["that"]
+        overrides = {
+            "storage_gateway_admin_erasure_caller_absent": absent,
+            "storage_gateway_image_reads_erasure_absent": image_reads_it,
+        }
+        return all(evaluate("{{ " + c + " }}", overrides).strip() == "True" for c in that)
+
+    def test_the_switch_is_refused_until_the_pinned_image_reads_it(self) -> None:
+        self.assertFalse(self.holds(absent=True, image_reads_it=False))
+        self.assertTrue(self.holds(absent=False, image_reads_it=False))
+        self.assertTrue(self.holds(absent=True, image_reads_it=True))
+        self.assertIs(role_vars()["storage_gateway_image_reads_erasure_absent"], False)
+
+
 def admin_overrides(controller: str, erasure: str, absent: object) -> dict[str, object]:
     """The three admin inputs as a host would be given them."""
     return {
