@@ -1771,7 +1771,8 @@ class Sabotage(unittest.TestCase):
         self._edit(
             "owner_vars/ops1.yml",
             "demo_lifecycle_broker_url: 'http",
-            "broker_tunnel_client_container_bind_address: '172.17.0.1'\ndemo_lifecycle_broker_url: 'http",
+            "broker_tunnel_client_container_bind_address: '172.17.0.1'\n"
+            "demo_lifecycle_broker_url: 'http",
         )
         self.assertEqual(check(self.root), [])
 
