@@ -558,7 +558,7 @@ class HbaDeliveryTests(unittest.TestCase):
     def test_the_rules_are_delivered_into_a_subdirectory_the_role_makes_first(self) -> None:
         variables = _vars()
         self.assertIn("postgres/pg_hba.conf", _vars_list("control_plane_stack_files"))
-        self.assertEqual(variables["control_plane_stack_dirs"], ["postgres"])
+        self.assertEqual(variables["control_plane_stack_dirs"], ["placement", "postgres"])
         self.assertLess(self._position(MAKE_SUBDIRECTORIES), self._position(DELIVER_OTHER))
         self.assertLess(self._position(MAKE_SUBDIRECTORIES), self._position(DELIVER_COMPOSE))
         for relative in _vars_list("control_plane_stack_files"):

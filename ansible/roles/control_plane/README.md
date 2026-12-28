@@ -34,12 +34,13 @@ It does these, in order:
    and mode of both files back to the values in `control_plane_secret_files`
    (`vars/main.yml`), so a file widened by hand is corrected. It never changes
    the content of either file.
-3. Makes the `postgres` subdirectory of `/opt/branchleft/control-plane`, then copies
-   `compose.yml`, `compose.init.yml` and `postgres/pg_hba.conf` from
+3. Makes the `placement` and `postgres` subdirectories of `/opt/branchleft/control-plane`, then copies
+   `compose.yml`, `compose.init.yml`, `placement/estate.json` and `postgres/pg_hba.conf` from
    `hetzner/control-plane/stack/` into `/opt/branchleft/control-plane`, as
    `root:root` mode `0644` in `0755` directories. The database's access rules sit alone
    in `postgres/` because the compose file mounts that directory (not the single file)
-   into the `db` container.
+   into the `db` container. The placement settings are mounted into the console the same way; see
+   "The placement settings" below.
    3a. Writes `/opt/branchleft/control-plane/.env`, the file Compose reads for the
    `${VAR:-}` references in `compose.yml`, from the one switch
    `control_plane_provisioning_enabled`: five lines that turn the provisioning API on and point the
@@ -75,6 +76,17 @@ removes one file only: the access rules at their old place, once the stack runs 
 new one. The sign-in service's data lives in a Docker volume, and `docker compose down -v`
 is not run by any task (a unit test fails on `down`, `rm`, `-v`, `--volumes` and
 `--force-recreate` in any command of the role).
+
+### The placement settings
+
+`placement/estate.json` tells the owner console where an approved customer's site goes: the hosts
+that take sites, in the order they are filled, how many sites one host may hold (our own test site
+counts), the media bucket, and the image a new site starts on. It holds no secret. The console
+refuses to start on a file it cannot accept, so the stack test holds the file to the console's rules.
+
+To change it, edit the file and the checksum `CONSOLE_PLACEMENT_SHA256` in `compose.yml` together; the
+stack test prints the right value. The console reads the file only at start, and Compose recreates a
+service only when its configuration changed, so the checksum is what makes a change take effect.
 
 ### How a changed pg_hba.conf reaches the running database
 
@@ -580,8 +592,8 @@ keeps the running image unless `control_plane_app_image` is given. On ops1 that 
   `/etc/branchleft/control-plane/zitadel-masterkey` (`0400`, `1000:1000`), each
   created once, with their content written once. On every run their owner, group
   and mode are set back to these values, and their content is not changed.
-- `/opt/branchleft/control-plane` (`0755`), its `postgres` subdirectory (`0755`) and its
-  three files (`0644`), one of them `postgres/pg_hba.conf`. The old
+- `/opt/branchleft/control-plane` (`0755`), its `placement` and `postgres` subdirectories (`0755`) and its
+  four files (`0644`), among them `placement/estate.json` and `postgres/pg_hba.conf`. The old
   `/opt/branchleft/control-plane/pg_hba.conf` is removed after the deploy wrapper.
 - The running database's configuration is reloaded on every apply (no restart, no
   dropped connection).

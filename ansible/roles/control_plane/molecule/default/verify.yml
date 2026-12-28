@@ -21,6 +21,7 @@
     verify_stack_files:
       - compose.yml
       - compose.init.yml
+      - placement/estate.json
       - postgres/pg_hba.conf
   tasks:
     # rstrip=False: the lookup strips trailing whitespace by default, and slurp on
@@ -35,6 +36,8 @@
           value: '{{ verify_stack_source }}/compose.yml'
         - key: compose.init.yml
           value: '{{ verify_stack_source }}/compose.init.yml'
+        - key: placement/estate.json
+          value: '{{ verify_stack_source }}/placement/estate.json'
         - key: postgres/pg_hba.conf
           value: '{{ verify_stack_source }}/postgres/pg_hba.conf'
         - key: branchleft_docker_user_policy.py
@@ -71,7 +74,7 @@
     - name: Read the mode and owner of the project directory and each stack file
       ansible.builtin.stat:
         path: '{{ verify_project_dir }}/{{ item }}'
-      loop: '{{ [".", "postgres"] + verify_stack_files }}'
+      loop: '{{ [".", "placement", "postgres"] + verify_stack_files }}'
       register: control_plane_verify_stats
       loop_control:
         label: '{{ item }}'
