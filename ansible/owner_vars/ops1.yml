@@ -156,3 +156,6 @@ health_collector_host_hosts:
 # them together. The host key is the delivery look demo1-ssh-host-key.
 broker_tunnel_client_demo1_address: '2.28.114.186'
 broker_tunnel_client_demo1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYvp0Y4zUS8B8npr/KbVmhiC0DGziZt3NK0CsKyhx'
+# The forward's second address, on Docker's default bridge: what demo_lifecycle_broker_url above
+# names, so that a container on ops1 reaches the demo broker. No outside side routes to it.
+broker_tunnel_client_container_bind_address: '172.17.0.1'
