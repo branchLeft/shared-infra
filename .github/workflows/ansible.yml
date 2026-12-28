@@ -101,6 +101,7 @@ jobs:
       matrix: ${{ steps.shards.outputs.matrix }}
       blocking: ${{ steps.split.outputs.blocking }}
       blocking_matrix: ${{ steps.split.outputs.blocking_matrix }}
+      slots: ${{ steps.slots.outputs.slots }}
     steps:
       # Full history, so the base commit of the diff below exists on the runner.
       - name: Checkout
@@ -266,6 +267,11 @@ jobs:
           --event "$EVENT_NAME"
           --all-file "$RUNNER_TEMP/all-shards.json"
           --selection-file "$RUNNER_TEMP/selection.txt" >> "$GITHUB_OUTPUT"
+
+      # The runner slot of each shard, by its place in the matrix (see the shard job's concurrency).
+      - name: Give each shard a runner slot
+        id: slots
+        run: python3 scripts/molecule_slots.py >> "$GITHUB_OUTPUT"
 
   # The quick gate: the two checks that are cheap and that a malformed change breaks first,
   # yamllint over ansible/ and the tests of the shard selection. The shards wait for this job
@@ -636,6 +642,13 @@ jobs:
       # or manual run at most 10: every shard still runs, but in batches, and the run is slower.
       max-parallel: ${{ github.event_name == 'pull_request' && 6 || 10 }}
       matrix: ${{ fromJSON(needs.discover.outputs.blocking_matrix) }}
+    # max-parallel caps one run; this caps all runs together. A shard holds one of the slots of
+    # scripts/molecule_slots.py while it runs, so the shards never take every runner and a deploy
+    # does not wait behind them. `queue: max` keeps every waiting shard: without it GitHub cancels
+    # a waiting one when the next arrives, and its run's gate would go red.
+    concurrency:
+      group: molecule-slot-${{ fromJSON(needs.discover.outputs.slots)[strategy.job-index] }}
+      queue: max
     # Pinned until the harness is verified on the next Ubuntu LTS image.
     runs-on: ubuntu-24.04
     # The longest shard, ansible/roles/db1_grants, runs about 3,000 tasks, each a docker
