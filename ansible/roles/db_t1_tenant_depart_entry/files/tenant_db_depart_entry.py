@@ -174,6 +174,11 @@ def counts_query(database: str) -> str:
     )
 
 
+def connections_query(database: str) -> str:
+    """How many sessions the tenant's account has open now. `database` is a validated tenant name."""
+    return f"SELECT COUNT(*) FROM information_schema.PROCESSLIST WHERE USER = '{database}';\n"  # noqa: S608
+
+
 def drop_statements(database: str) -> str:
     """The statements that remove the account (and with it its grant) and the database."""
     account = f"'{database}'@'{TENANT_USER_HOST}'"
@@ -184,6 +189,18 @@ def drop_statements(database: str) -> str:
         f"DROP USER IF EXISTS {account};\n"
         "FLUSH PRIVILEGES;\n"
     )
+
+
+def _open_sessions(output: str) -> int:
+    """The one number the connections query printed.
+
+    Raises:
+        RefusalError: the output is not exactly one whole number.
+    """
+    lines = output.splitlines()
+    if len(lines) != 1 or not lines[0].isdigit():
+        raise RefusalError("sql-failed", EXIT_FAILED)
+    return int(lines[0])
 
 
 def parse_counts(output: str) -> Counts:
@@ -315,6 +332,10 @@ def drop_tenant_database(tenant_name: str, *, run: Runner = run_command) -> Serv
         raise RefusalError("orphan-database", EXIT_FOREIGN)
     if before.accounts == 0 and before.databases == 0:
         return Served((f"database={database}", "result=absent"))
+    # A session still open on the account refuses the drop and changes nothing. It is busy, not done:
+    # the caller retries, after the application host has stopped the site (exit 4, as for the lock).
+    if _open_sessions(run_sql(run, container, connections_query(database))) > 0:
+        raise RefusalError("connected", EXIT_BUSY)
     run_sql(run, container, drop_statements(database))
     after = read_counts(run, container, database)
     if after != Counts(0, 0, 0):

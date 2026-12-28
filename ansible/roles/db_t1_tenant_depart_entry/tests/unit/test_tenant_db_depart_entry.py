@@ -46,6 +46,8 @@ class FakeRuntime:
         self.fail_sql = False
         # A server that accepts the drop and keeps the rows, to prove the read back is read.
         self.ignore_drops = False
+        # Open sessions of each account, by account name.
+        self.connections: dict[str, int] = {}
 
     def add_tenant(self, database: str) -> None:
         self.users.add((database, entry.TENANT_USER_HOST))
@@ -64,6 +66,9 @@ class FakeRuntime:
     def _exec(self, statements: str) -> subprocess.CompletedProcess[str]:
         if self.fail_sql:
             return _process(returncode=1, stderr=SERVER_TEXT)
+        sessions = re.search(r"information_schema.PROCESSLIST WHERE USER = '([a-z0-9_]+)';", statements)
+        if sessions is not None:
+            return _process(f"{self.connections.get(sessions.group(1), 0)}\n")
         query = re.search(r"WHERE User = '([a-z0-9_]+)' AND Host = '[0-9.]+'\), .*", statements)
         if query is not None:
             name = query.group(1)
@@ -309,6 +314,29 @@ class StatementTests(unittest.TestCase):
 
 
 class DropTests(unittest.TestCase):
+    def test_a_tenant_with_an_open_session_is_refused_as_busy_and_nothing_is_dropped(self) -> None:
+        runtime = FakeRuntime()
+        runtime.add_tenant("ghost_blog")
+        runtime.connections["ghost_blog"] = 1
+        result = serve("drop-tenant-db blog", runtime)
+        self.assertEqual(result.status, entry.EXIT_BUSY)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(
+            result.stderr, "branchleft-tenant-db-depart-entry: refused reason=connected\n"
+        )
+        self.assertEqual(runtime.drops(), [])
+        self.assertEqual(runtime.databases, {"ghost_blog"})
+
+    def test_once_the_sessions_have_closed_the_drop_goes_ahead(self) -> None:
+        runtime = FakeRuntime()
+        runtime.add_tenant("ghost_blog")
+        runtime.connections["ghost_blog"] = 1
+        self.assertEqual(serve("drop-tenant-db blog", runtime).status, entry.EXIT_BUSY)
+        runtime.connections["ghost_blog"] = 0
+        result = serve("drop-tenant-db blog", runtime)
+        self.assertEqual(result.status, entry.EXIT_SERVED)
+        self.assertEqual(result.stdout.splitlines(), ["database=ghost_blog", "result=dropped"])
+
     def test_a_tenant_that_is_there_is_dropped_and_read_back(self) -> None:
         runtime = FakeRuntime()
         runtime.add_tenant("ghost_my_blog")
@@ -317,8 +345,8 @@ class DropTests(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines(), ["database=ghost_my_blog", "result=dropped"])
         self.assertEqual(result.stderr, "")
         self.assertEqual((runtime.users, runtime.databases), (set(), set()))
-        # Counted before, dropped, counted after.
-        self.assertEqual(len(runtime.sql_sent()), 3)
+        # Counted before, sessions checked, dropped, counted after.
+        self.assertEqual(len(runtime.sql_sent()), 4)
 
     def test_a_second_request_changes_nothing_and_says_so(self) -> None:
         runtime = FakeRuntime()
