@@ -1,1 +1,1 @@
-{{ {'kind': item.kind, 'slug': item.slug, 'appHostIp': item.app_host_ip, 'expiresAt': none} | to_nice_json(indent=2, sort_keys=true) }}
+{{ {'kind': item.kind, 'slug': item.slug, 'appHostIp': item.app_host_ip, 'expiresAt': none} | combine({'mail': {'identity': {'kind': mail_collector_identity_kind, 'parent': mail_collector_sites_parent}}} if item.kind == 'tenant' else {}) | to_nice_json(indent=2, sort_keys=true) }}

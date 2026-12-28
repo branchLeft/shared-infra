@@ -52,11 +52,14 @@ TASK_STARTS = (
     "Forget each record",
 )
 DEMO = {"slug": "demo1", "kind": "demo", "app_host_ip": "10.20.1.100"}
-APP = {"slug": "app1", "kind": "tenant", "app_host_ip": "10.20.1.101"}
-THIRD = {"slug": "tenant3", "kind": "tenant", "app_host_ip": "10.20.1.103"}
+APP = {"slug": "app1", "kind": "tenant", "app_host_ip": "10.20.1.101", "identity": "sites"}
+THIRD = {"slug": "tenant3", "kind": "tenant", "app_host_ip": "10.20.1.103", "identity": "sites"}
 DEMO_DOMAIN = "demo.example"
 # The keys the collector's reader needs of a descriptor, and the only keys the role writes.
 DESCRIPTOR_KEYS = ["appHostIp", "expiresAt", "kind", "slug"]
+# A tenant descriptor also holds the mail object, and nothing else new.
+TENANT_DESCRIPTOR_KEYS = sorted([*DESCRIPTOR_KEYS, "mail"])
+PARENT = "sites.publicpress.co.uk"
 RUN_SECONDS = 120
 CRASH = "simulated crash"
 
@@ -455,22 +458,59 @@ class DrainListTests(unittest.TestCase):
         self.assertEqual(self.scratch.files(), ["app1.json", "demo1.json"])
         self.assertEqual(self.scratch.recorded(), ["app1.json", "demo1.json"])
 
-    def test_each_descriptor_holds_exactly_the_four_public_keys(self) -> None:
+    def test_each_descriptor_holds_exactly_the_public_keys_its_kind_needs(self) -> None:
         self.start_from([DEMO, APP], DEMO_DOMAIN)
-        for name, entry in (("demo1.json", DEMO), ("app1.json", APP)):
+        for name, entry, keys in (
+            ("demo1.json", DEMO, DESCRIPTOR_KEYS),
+            ("app1.json", APP, TENANT_DESCRIPTOR_KEYS),
+        ):
             with self.subTest(name=name):
                 text = (self.scratch.directory / name).read_text(encoding="utf-8")
                 value = json.loads(text)
-                self.assertEqual(sorted(value), DESCRIPTOR_KEYS)
-                self.assertEqual(
-                    value,
-                    {
-                        "slug": entry["slug"],
-                        "kind": entry["kind"],
-                        "appHostIp": entry["app_host_ip"],
-                        "expiresAt": None,
-                    },
-                )
+                self.assertEqual(sorted(value), keys)
+                expected: dict[str, object] = {
+                    "slug": entry["slug"],
+                    "kind": entry["kind"],
+                    "appHostIp": entry["app_host_ip"],
+                    "expiresAt": None,
+                }
+                if entry["kind"] == "tenant":
+                    expected["mail"] = {"identity": {"kind": "sites", "parent": PARENT}}
+                self.assertEqual(value, expected)
+
+    def test_a_demo_descriptor_is_byte_for_byte_what_it_was(self) -> None:
+        # A demo host has no parent and no mail object: its file is the same bytes as before the
+        # tenant change. Red if the template ever adds a key to a demo host.
+        self.start_from([DEMO, APP], DEMO_DOMAIN)
+        text = (self.scratch.directory / "demo1.json").read_text(encoding="utf-8")
+        self.assertEqual(
+            text,
+            '{\n  "appHostIp": "10.20.1.100",\n  "expiresAt": null,\n'
+            '  "kind": "demo",\n  "slug": "demo1"\n}\n',
+        )
+
+    def test_a_tenant_without_identity_is_refused_and_nothing_is_written(self) -> None:
+        # Red if the identity rule is taken out: the run would then write a tenant descriptor
+        # with no mail object, which the collector skips without a word.
+        result = self.scratch.run([{k: v for k, v in APP.items() if k != "identity"}])
+        self.assertTrue(result.failed, result.output)
+        self.assertIn("identity", result.output)
+        self.assertEqual(self.scratch.files(), [])
+
+    def test_a_tenant_with_another_identity_is_refused(self) -> None:
+        self.assertTrue(self.scratch.run([{**APP, "identity": "single"}]).failed)
+        self.assertEqual(self.scratch.files(), [])
+
+    def test_a_demo_with_identity_is_refused(self) -> None:
+        result = self.scratch.run([{**DEMO, "identity": "sites"}], DEMO_DOMAIN)
+        self.assertTrue(result.failed, result.output)
+        self.assertEqual(self.scratch.files(), [])
+
+    def test_an_entry_that_states_parent_or_mail_is_refused(self) -> None:
+        for extra in ({"parent": PARENT}, {"mail": {}}):
+            with self.subTest(extra=sorted(extra)):
+                self.assertTrue(self.scratch.run([{**APP, **extra}]).failed)
+                self.assertEqual(self.scratch.files(), [])
 
     def test_a_refused_list_leaves_the_directory_as_it_was(self) -> None:
         # Refused before anything is written or removed: the stale file survives the refusal.
@@ -554,25 +594,55 @@ class InterfaceTests(unittest.TestCase):
             "dict[str, object]",
             YAML(typ="safe").load((ROLE / "vars" / "main.yml").read_text("utf-8")),
         )
-        self.assertEqual(sorted(suboptions), constants["mail_collector_host_keys"])
-        self.assertEqual(sorted(suboptions), ["app_host_ip", "kind", "slug"])
+        self.assertEqual(
+            sorted(suboptions), sorted([*constants["mail_collector_host_keys"], "identity"])
+        )
+        self.assertEqual(sorted(suboptions), ["app_host_ip", "identity", "kind", "slug"])
         for name, option in suboptions.items():
             with self.subTest(name=name):
-                self.assertIs(option["required"], True)
+                self.assertIs(option["required"], name != "identity")
                 self.assertNotIn("no_log", option)
         self.assertEqual(suboptions["kind"]["choices"], ["demo", "tenant"])
+        self.assertEqual(suboptions["identity"]["choices"], ["sites"])
 
-    def test_the_template_names_the_four_fields_and_nothing_else(self) -> None:
+    def test_the_parent_constant_is_the_zone_the_customer_sites_are_named_from(self) -> None:
+        # The sites are named from the provisioning controller's zone. The collector refuses a
+        # site whose parent differs, so the two must be the same text. Red if either is edited.
+        constants = cast(
+            "dict[str, object]",
+            YAML(typ="safe").load((ROLE / "vars" / "main.yml").read_text("utf-8")),
+        )
+        zone_source = ROLE.parent / "provisioning_controller_host" / "vars" / "main.yml"
+        zone = cast(
+            "dict[str, object]",
+            YAML(typ="safe").load(zone_source.read_text("utf-8")),
+        )["provisioning_controller_host_platform_zone"]
+        self.assertEqual(constants["mail_collector_sites_parent"], zone)
+        self.assertEqual(constants["mail_collector_sites_parent"], PARENT)
+
+    def test_the_template_names_the_public_fields_and_nothing_else(self) -> None:
         environment = jinja2.Environment(  # noqa: S701 - JSON text, never HTML
             undefined=jinja2.StrictUndefined, keep_trailing_newline=True
         )
         environment.filters.update(FilterModule().filters())
-        text = environment.from_string(TEMPLATE.read_text(encoding="utf-8")).render(item=APP)
-        self.assertEqual(sorted(json.loads(text)), DESCRIPTOR_KEYS)
-        # An entry that carried more would still render these four and no more: the template reads
+        constants = cast(
+            "dict[str, object]",
+            YAML(typ="safe").load((ROLE / "vars" / "main.yml").read_text("utf-8")),
+        )
+        values = {
+            "mail_collector_sites_parent": constants["mail_collector_sites_parent"],
+            "mail_collector_identity_kind": constants["mail_collector_identity_kind"],
+        }
+        text = environment.from_string(TEMPLATE.read_text(encoding="utf-8")).render(
+            item=APP, **values
+        )
+        self.assertEqual(sorted(json.loads(text)), TENANT_DESCRIPTOR_KEYS)
+        # An entry that carried more would still render these fields and no more: the template reads
         # each field by name and never iterates the entry.
         wider = {**APP, "token": "sentinel-value"}
-        text = environment.from_string(TEMPLATE.read_text(encoding="utf-8")).render(item=wider)
+        text = environment.from_string(TEMPLATE.read_text(encoding="utf-8")).render(
+            item=wider, **values
+        )
         self.assertNotIn("sentinel-value", text)
         self.assertNotIn("token", text)
 
