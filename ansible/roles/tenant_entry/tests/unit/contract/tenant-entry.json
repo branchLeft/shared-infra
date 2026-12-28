@@ -1,7 +1,8 @@
 {
-  "description": "Contract between render-core and its consumers. environmentNames: every environment name tenantEnvironment() produces (test/helpers/environmentMatrix.ts), sorted. resourceCaps: the three size tiers, each a cpus/cpuShares/pidsLimit/nofile set that render-core test fixtures use. Read by test/contract.test.ts, which fails on any drift. Other repos vendor this file as a copy; they must not edit it in place.",
+  "description": "Contract between render-core and its consumers. environmentNames: every environment name tenantEnvironment() produces (test/helpers/environmentMatrix.ts), sorted. resourceCaps: the three size tiers, each a cpus/cpuShares/pidsLimit/nofile set that render-core test fixtures use. entryVerbs: the verbs the provisioning controller sends to the tenant entry host program, sorted. entryExitCodes: the exit codes the controller reads from that program. entryStatusKeys: the keys the controller reads from a status reply, sorted. The controller's test/unit/tenantEntryContract.test.ts holds it to these three; the host program must accept at least these verbs, use exactly these exit codes and print at least these keys. Read by test/contract.test.ts, which fails on any drift. Other repos vendor this file as a copy; they must not edit it in place.",
   "environmentNames": [
     "BRANCHLEFT_ALLOW_LOCAL_STORAGE",
+    "BRANCHLEFT_DEMO_SLUG",
     "VERDICT_HOST_INBOUND_PORT",
     "VERDICT_HOST_INBOUND_TLS",
     "adapters__sso__BreakGlassSSO__publicKey",
@@ -44,6 +45,7 @@
     "privacy__useGravatar",
     "privacy__useUpdateCheck",
     "security__allowWebhookInternalIPs",
+    "sendWelcomeEmail",
     "signupForm__url",
     "sodoSearch__styles",
     "sodoSearch__url",
@@ -158,5 +160,25 @@
       "pidsLimit": 512,
       "nofile": 8192
     }
-  }
+  },
+  "entryVerbs": ["await-import", "claim", "enable", "key", "owner", "secrets", "stack", "status"],
+  "entryExitCodes": {
+    "done": 0,
+    "refused": 1,
+    "usage": 2,
+    "busy": 3,
+    "failed": 4
+  },
+  "entryStatusKeys": [
+    "claimed-here",
+    "enabled",
+    "port_a",
+    "port_b",
+    "port_health",
+    "secrets",
+    "slot",
+    "stack",
+    "uid",
+    "volumes"
+  ]
 }

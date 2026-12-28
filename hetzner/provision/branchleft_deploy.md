@@ -182,13 +182,24 @@ without needing to parse the compose file for which service name owns
 it -- the same reference this script already validated and wrote is what
 Compose reports back verbatim as that container's image.
 
+The check then reads each container's machine fields with one
+`docker inspect` (state status and health), rather than matching the
+human status text from `docker ps`. A good state is accepted, not a bad
+word listed: up means every container is `running` and its health is
+`none`, `starting` or `healthy`. Any other state (`paused`, `dead`,
+`restarting`, `exited`, `created`, `removing`) and any health word not
+on that list, including `unhealthy`, is not up, so a state the check
+does not name cannot keep a failed pin in place.
+
 `--all` is required, not cosmetic: a container whose image never came up
 at all -- the case that should still trigger a rollback -- exited before
 this runs and would otherwise not appear, reading as "no evidence against
 the image" instead of the evidence it actually is.
 
 Returns `None`, not `False`, when the check itself could not be run --
-`docker` missing, the daemon unreachable, an unexpected filter error.
+`docker` missing, the daemon unreachable, an unexpected filter error, a
+container that vanished between the `docker ps` and the `docker inspect`,
+or an inspect reply that does not match the containers listed.
 Callers must not treat the two the same: `False` is positive evidence the
 image is at fault, grounds to roll back a pin nothing else can safely
 undo; `None` is no evidence at all, and guessing "at fault" from an
