@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import subprocess
 import tempfile
 import unittest
 from collections.abc import Sequence
@@ -279,6 +280,86 @@ class CommandLineTests(Case):
             "--state", "/s", "--metrics", "steps.prom",
         ]  # fmt: skip
         self.assertEqual(program.main(argv), program.EXIT_REFUSED)
+
+
+class TimeoutAndKillTests(Case):
+    """A hung run is named; a pass killed part way keeps the lines it has written."""
+
+    def test_a_timed_out_run_names_its_tenant_and_step(self) -> None:
+        self.ledger("appr-1")
+
+        def hung(argv: Sequence[str], env: dict[str, str]) -> int:
+            with self.state.open("a", encoding="utf-8") as handle:
+                handle.write(line("appr-1", "step-failed", key="t1/drop-database", at=stamp(1)))
+            raise subprocess.TimeoutExpired(list(argv), program.RUN_TIMEOUT_SECONDS)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            status = program.run_pass(
+                self.settings, hung, clock=lambda: self.now, metrics=str(self.metrics)
+            )
+        self.assertEqual(status, program.EXIT_STOPPED)
+        self.assertEqual(
+            self.gauge(),
+            HEADER + 'provisioning_step_stopped{tenant="t1",step="drop-database"} 1\n',
+        )
+
+    def test_a_pass_killed_after_the_second_of_three_runs_keeps_their_lines(self) -> None:
+        self.ledger("appr-1", "appr-2", "appr-3")
+        # The third run was stopped on an earlier pass: its line and its record are both there.
+        self.history(line("appr-3", "step-failed", key="t3/take-final-export", at=stamp(0)))
+        self.metrics.write_text(
+            HEADER + 'provisioning_step_stopped{tenant="t3",step="take-final-export"} 1\n',
+            encoding="utf-8",
+        )
+        self.codes = {"appr-1": 1, "appr-2": 1}
+        self.appends = {
+            "appr-1": line("appr-1", "step-failed", key="t1/drop-database", at=stamp(1)),
+            "appr-2": line("appr-2", "step-failed", key="t2/drop-database", at=stamp(1)),
+        }
+
+        def killed_third(argv: Sequence[str], env: dict[str, str]) -> int:
+            if argv[-1] == "appr-3":
+                raise KeyboardInterrupt
+            return self.runner(argv, env)
+
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(KeyboardInterrupt):
+            program.run_pass(
+                self.settings, killed_third, clock=lambda: self.now, metrics=str(self.metrics)
+            )
+        self.assertEqual(
+            self.gauge(),
+            HEADER
+            + 'provisioning_step_stopped{tenant="t1",step="drop-database"} 1\n'
+            + 'provisioning_step_stopped{tenant="t2",step="drop-database"} 1\n'
+            + 'provisioning_step_stopped{tenant="t3",step="take-final-export"} 1\n',
+        )
+
+    def test_a_run_that_got_past_its_step_loses_its_line(self) -> None:
+        self.ledger("appr-1")
+        self.history(line("appr-1", "step-failed", key="t1/drop-database", at=stamp(0)))
+        self.metrics.write_text(
+            HEADER + 'provisioning_step_stopped{tenant="t1",step="drop-database"} 1\n',
+            encoding="utf-8",
+        )
+        self.codes["appr-1"] = 0
+        self.appends["appr-1"] = line("appr-1", "run-complete", at=stamp(1))
+        self.run_pass()
+        self.assertEqual(self.gauge(), HEADER)
+
+    def test_a_malformed_old_file_gives_no_line_and_no_crash(self) -> None:
+        self.ledger("appr-1")
+        self.metrics.write_bytes(
+            b"\xff\xfe garbage\n"
+            b'provisioning_step_stopped{tenant="t1",step="x"} 1 extra\n'
+            b'provisioning_step_stopped{tenant="t 1",step="drop-database"} 1\n'
+        )
+        self.codes["appr-1"] = 0
+        self.appends["appr-1"] = line("appr-1", "run-complete", at=stamp(1))
+        status, _ = self.run_pass()
+        self.assertEqual(status, program.EXIT_OK)
+        self.assertEqual(self.gauge(), HEADER)
 
 
 if __name__ == "__main__":

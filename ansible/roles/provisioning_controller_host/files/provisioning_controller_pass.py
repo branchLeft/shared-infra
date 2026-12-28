@@ -56,6 +56,10 @@ RUN_TIMEOUT_SECONDS = 1500
 FIXED_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
 METRICS_MODE = 0o644
 UNKNOWN_LABEL = "unknown"
+# One gauge line as `write_metrics` writes it; its two labels are the printable key's parts.
+GAUGE_LINE = re.compile(
+    r'provisioning_step_stopped\{tenant="([A-Za-z0-9._-]{1,128})",step="([a-z0-9-]{1,64})"\} 1\Z'
+)
 
 
 class RefusalError(Exception):
@@ -299,6 +303,52 @@ def write_metrics(path: str, stopped: set[tuple[str, str]]) -> None:
         raise
 
 
+def _judged_key(state: str, approval_id: str, before: int, now: datetime) -> str | None:
+    """Return the printable step key a run left in the state, or None when it cannot be read.
+
+    Read the same way a stopped run is judged (see `_verdict`): the last record the run wrote.
+    """
+    try:
+        records = read_records(state)
+    except RefusalError:
+        return None
+    _, last = _verdict(records, approval_id, before, now)
+    return _printable_key(last)
+
+
+def _last_key(records: list[dict[str, object]], approval_id: str) -> str | None:
+    """Return the printable step key of an approval's last record, or None when it has none."""
+    mine = [r for r in records if r.get("approvalId") == approval_id]
+    return _printable_key(mine[-1]) if mine else None
+
+
+def read_gauge_lines(path: str) -> set[tuple[str, str]]:
+    """Return the (tenant, step) pairs of the gauge lines, in the shape `write_metrics` writes.
+
+    Only a line of exactly that shape counts. Every other line, the HELP and TYPE lines included,
+    is dropped, and so is a line that is not UTF-8. A file that is missing, is not a regular file
+    or is larger than MAX_FILE_BYTES gives none. Nothing here raises.
+    """
+    try:
+        with open(path, "rb") as handle:
+            if not stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+                return set()
+            data = handle.read(MAX_FILE_BYTES + 1)
+    except OSError:
+        return set()
+    if len(data) > MAX_FILE_BYTES:
+        return set()
+    pairs: set[tuple[str, str]] = set()
+    for raw in data.split(b"\n"):
+        try:
+            match = GAUGE_LINE.match(raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            continue
+        if match is not None:
+            pairs.add((match.group(1), match.group(2)))
+    return pairs
+
+
 def run_pass(
     settings: Settings,
     runner: Runner = _run_executor,
@@ -308,12 +358,17 @@ def run_pass(
     """Run the executor for each pending approval and return the exit status of the pass.
 
     A run that exits 1 is judged by the records it wrote (see `_verdict`); a waiting run ends the
-    pass with 0, and a stopped one with 1. The journal line names the step key when it is
-    printable, and the word waiting or stopped; the record's reason is never printed.
+    pass with 0, and a stopped one with 1. A run that times out is stopped, and it is named by the
+    step its records give. The journal line names the step key when it is printable, and the word
+    waiting or stopped; the record's reason is never printed.
 
-    When `metrics` names a file, a pass that gets as far as running rewrites it (see
-    `write_metrics`). A pass refused before it runs leaves the file as it was. A failure to write
-    it is printed and never changes the status.
+    When `metrics` names a file, a pass that gets as far as running rewrites it. It is rewritten
+    after each run that was reached, with the runs judged stopped so far plus the lines the file
+    held before the pass for the runs not reached yet. A line the file held for a reached run is
+    dropped, because that run has moved on or finished. The last rewrite holds only the runs
+    judged stopped, plus the old lines of any pending run that could not be started. A pass refused
+    before it runs leaves the file as it was. A failure to write it is printed and never changes
+    the status.
     """
     try:
         records = read_records(settings.state)
@@ -325,7 +380,22 @@ def run_pass(
     print(f"pass: {len(todo)} approval(s) pending")
     env = {"PATH": FIXED_PATH}
     status = EXIT_OK
-    stopped: set[tuple[str, str]] = set()
+    kept = read_gauge_lines(metrics) if metrics is not None else set()
+    start_keys = {i: k for i in todo if (k := _last_key(records, i)) is not None}
+    judged: dict[str, tuple[str, str]] = {}
+    reached: set[str] = set()
+
+    def publish(approval_id: str, label: tuple[str, str] | None) -> None:
+        reached.add(approval_id)
+        if label is None:
+            judged.pop(approval_id, None)
+        else:
+            judged[approval_id] = label
+        if metrics is None:
+            return
+        moved_on = {_labels(start_keys[i]) for i in reached if i in start_keys}
+        _write_gauge(metrics, set(judged.values()) | (kept - moved_on))
+
     for approval_id in todo:
         before = sum(1 for r in records if r.get("approvalId") == approval_id)
         argv = [settings.program, "--config", settings.config, "--approval-id", approval_id]
@@ -337,11 +407,13 @@ def run_pass(
             continue
         except subprocess.TimeoutExpired as error:
             print(f"pass: approval {approval_id} stopped ({type(error).__name__})")
-            stopped.add(_labels(None))
+            key = _judged_key(settings.state, approval_id, before, clock())
             status = max(status, EXIT_STOPPED)
+            publish(approval_id, _labels(key))
             continue
         if code == 0:
             print(f"pass: approval {approval_id} executor exit 0")
+            publish(approval_id, None)
             continue
         try:
             records = read_records(settings.state)
@@ -354,15 +426,23 @@ def run_pass(
         key = _printable_key(last)
         suffix = f" {word}" + (f" step {key}" if key is not None else "")
         print(f"pass: approval {approval_id} executor exit {code}{suffix}")
-        if not waiting:
-            stopped.add(_labels(key))
+        if waiting:
+            publish(approval_id, None)
+        else:
             status = max(status, EXIT_STOPPED)
+            publish(approval_id, _labels(key))
     if metrics is not None:
-        try:
-            write_metrics(metrics, stopped)
-        except OSError as error:
-            print(f"pass: metrics not written ({type(error).__name__})")
+        unreached = {_labels(start_keys[i]) for i in todo if i not in reached and i in start_keys}
+        _write_gauge(metrics, set(judged.values()) | (kept & unreached))
     return status
+
+
+def _write_gauge(path: str, stopped: set[tuple[str, str]]) -> None:
+    """Write the gauge with `write_metrics`; a failure is printed and never changes the status."""
+    try:
+        write_metrics(path, stopped)
+    except OSError as error:
+        print(f"pass: metrics not written ({type(error).__name__})")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
