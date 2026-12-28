@@ -106,6 +106,9 @@ CONTROL_PLANE_PROVISIONING_KEY = "control_plane_provisioning_enabled"
 # The owner's switch for the control-plane backup's nightly timer on ops1. A bool the
 # control_plane_backup role reads; absent keeps the timer off (the role's default). Optional.
 CONTROL_PLANE_BACKUP_TIMER_KEY = "control_plane_backup_timer_enabled"
+# The owner's switch for the control_plane identity reconciler on ops1: a bool the control_plane role
+# reads; absent keeps the reconciler off (the role's default). Optional, and ops1 only.
+CONTROL_PLANE_IDENTITY_KEY = "control_plane_identity_enabled"
 # The host_age_identity role's two owner values: the switch that makes the host's own key pair, and
 # the list of values sealed to that key. Both are optional, since the role's defaults are off and
 # empty. HOST_AGE_IDENTITY_HOSTS is held equal to the hosts that list the role.
@@ -216,6 +219,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
             BROKER_TUNNEL_CONTAINER_BIND_KEY,
             CONTROL_PLANE_BACKUP_TIMER_KEY,
+            CONTROL_PLANE_IDENTITY_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
@@ -297,6 +301,7 @@ _BASE_OWNER_KEYS = {
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             CONTROL_PLANE_BACKUP_TIMER_KEY,
+            CONTROL_PLANE_IDENTITY_KEY,
         )
     )
     | STEP_LOGIN_VARS
@@ -1269,6 +1274,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         doc[CONTROL_PLANE_PROVISIONING_KEY], bool
     ):
         problems.append(f"{CONTROL_PLANE_PROVISIONING_KEY} must be a bool")
+    if CONTROL_PLANE_IDENTITY_KEY in doc and not isinstance(doc[CONTROL_PLANE_IDENTITY_KEY], bool):
+        problems.append(f"{CONTROL_PLANE_IDENTITY_KEY} must be a bool")
     problems.extend(
         f"{key} must be text"
         for key in sorted(

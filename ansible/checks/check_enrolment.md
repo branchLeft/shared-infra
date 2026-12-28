@@ -213,6 +213,8 @@ is not loaded there.
   have no file. The check does not judge a key's text; the `ci_login` and `ci_jump` roles do. CODEOWNERS lists only
   `ansible/owner_vars/mx1.yml` there, so filling in another host's keys merges on the reviewer
   App's approval and this check.
+  ops1 may hold `control_plane_identity_enabled`, optional and ops1 only: a bool (the string `'true'`
+  is refused), and absent keeps the identity reconciler off.
   mx1 holds exactly three switches, `mail_reconcilers_sites_key_enabled`,
   `mail_reconcilers_collector_enabled` and `mail_reconcilers_return_path_enabled`, each a bool (the string `'true'` and the number `1` are
   refused); no other host's file may hold them.
