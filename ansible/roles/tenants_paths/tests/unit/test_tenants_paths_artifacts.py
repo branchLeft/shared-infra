@@ -30,12 +30,32 @@ JUMP_USER = "example-jump"
 OWN_KEY_FILE = "/etc/branchleft/provisioning-controller/ssh/id_ed25519"
 NON_MODULE_KEYS = frozenset(
     {
-        "name", "when", "loop", "loop_control", "vars", "register", "no_log", "diff", "become",
-        "check_mode", "changed_when", "failed_when", "tags", "ignore_errors", "block", "rescue", "always",
+        "name",
+        "when",
+        "loop",
+        "loop_control",
+        "vars",
+        "register",
+        "no_log",
+        "diff",
+        "become",
+        "check_mode",
+        "changed_when",
+        "failed_when",
+        "tags",
+        "ignore_errors",
+        "block",
+        "rescue",
+        "always",
     }
 )
 WRITE_MODULES = frozenset(
-    {"ansible.builtin.file", "ansible.builtin.copy", "ansible.builtin.template", "community.crypto.openssh_keypair"}
+    {
+        "ansible.builtin.file",
+        "ansible.builtin.copy",
+        "ansible.builtin.template",
+        "community.crypto.openssh_keypair",
+    }
 )
 FORWARD_FLAGS = frozenset({"-L", "-R", "-D", "-W", "-J", "-g"})
 
@@ -80,11 +100,17 @@ def two_rows() -> list[dict[str, object]]:
 
 
 def environment() -> jinja2.Environment:
-    return jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True)
+    return jinja2.Environment(
+        undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True
+    )
 
 
 def render(template: str, context: dict[str, object]) -> str:
-    return environment().from_string((TEMPLATES / template).read_text(encoding="utf-8")).render(context)
+    return (
+        environment()
+        .from_string((TEMPLATES / template).read_text(encoding="utf-8"))
+        .render(context)
+    )
 
 
 def far_rows(rows: list[dict[str, object]], host: str) -> list[dict[str, object]]:
@@ -94,7 +120,11 @@ def far_rows(rows: list[dict[str, object]], host: str) -> list[dict[str, object]
 def key_line(rows: list[dict[str, object]], host: str) -> str:
     return render(
         "authorized_keys.j2",
-        {"tenants_paths_far_rows": far_rows(rows, host), "tenants_paths_hop_source": HOP_SOURCE, "tenants_paths_nologin": NOLOGIN},
+        {
+            "tenants_paths_far_rows": far_rows(rows, host),
+            "tenants_paths_hop_source": HOP_SOURCE,
+            "tenants_paths_nologin": NOLOGIN,
+        },
     )
 
 
@@ -195,7 +225,9 @@ class RenderedArtifacts(unittest.TestCase):
     def test_the_config_has_two_stanzas_and_one_forward_for_the_row(self) -> None:
         stanzas = ssh_stanzas(ssh_config(self.rows[0]))
         self.assertEqual(["tenants-jump", "tenants-target"], list(stanzas))
-        forwards = [line for lines in stanzas.values() for line in lines if line.startswith("LocalForward ")]
+        forwards = [
+            line for lines in stanzas.values() for line in lines if line.startswith("LocalForward ")
+        ]
         self.assertEqual(["LocalForward 127.0.3.200:3306 10.20.1.200:3306"], forwards)
         self.assertIn("ProxyJump tenants-jump", stanzas["tenants-target"])
         self.assertIn("ControlPath none", stanzas["tenants-target"])
@@ -232,7 +264,10 @@ class RenderedArtifacts(unittest.TestCase):
         text = UNIT.read_text(encoding="utf-8")
         exec_line = [line for line in text.splitlines() if line.startswith("ExecStart=")]
         self.assertEqual(
-            ["ExecStart=/usr/bin/ssh -F /etc/branchleft/tenants-paths/%i.ssh_config -N -T tenants-target"], exec_line
+            [
+                "ExecStart=/usr/bin/ssh -F /etc/branchleft/tenants-paths/%i.ssh_config -N -T tenants-target"
+            ],
+            exec_line,
         )
         flags = {word for word in exec_line[0].split() if word.startswith("-")}
         self.assertFalse(flags & FORWARD_FLAGS)
@@ -252,11 +287,15 @@ class KeyLineFindings(unittest.TestCase):
 
     def test_a_second_permitopen_on_a_key_line_is_refused(self) -> None:
         broken = self.good.replace(",command=", ',permitopen="10.20.1.200:22",command=')
-        self.assertTrue(any("permitopen" in finding for finding in key_line_findings(broken, self.rows, "dbt1")))
+        self.assertTrue(
+            any("permitopen" in finding for finding in key_line_findings(broken, self.rows, "dbt1"))
+        )
 
     def test_a_key_line_without_from_is_refused(self) -> None:
         broken = self.good.replace(f',from="{HOP_SOURCE}"', "")
-        self.assertIn("a key line lacks from= the hop's address", key_line_findings(broken, self.rows, "dbt1"))
+        self.assertIn(
+            "a key line lacks from= the hop's address", key_line_findings(broken, self.rows, "dbt1")
+        )
 
 
 class TaskShape(unittest.TestCase):
@@ -271,16 +310,31 @@ class TaskShape(unittest.TestCase):
             if module not in WRITE_MODULES:
                 continue
             args = task[module]
-            text = repr(args.get("path", "") if isinstance(args, dict) else "") + repr(args.get("dest", "") if isinstance(args, dict) else "")
-            self.assertNotIn("private_key_file", text, f"{task.get('name')} writes a path made from private_key_file")
+            text = repr(args.get("path", "") if isinstance(args, dict) else "") + repr(
+                args.get("dest", "") if isinstance(args, dict) else ""
+            )
+            self.assertNotIn(
+                "private_key_file",
+                text,
+                f"{task.get('name')} writes a path made from private_key_file",
+            )
 
     def test_no_task_makes_a_key(self) -> None:
         for task in self.all_tasks():
-            self.assertNotEqual("community.crypto.openssh_keypair", module_of(task), f"{task.get('name')} makes a key")
+            self.assertNotEqual(
+                "community.crypto.openssh_keypair",
+                module_of(task),
+                f"{task.get('name')} makes a key",
+            )
 
     def test_the_instance_starts_only_for_a_row_named_in_the_switch(self) -> None:
         tasks = load_tasks(TASKS / "_ops1_row.yml")
-        starts = [task for task in tasks if module_of(task) == "ansible.builtin.systemd_service" and "enabled" in task[module_of(task)]]
+        starts = [
+            task
+            for task in tasks
+            if module_of(task) == "ansible.builtin.systemd_service"
+            and "enabled" in task[module_of(task)]
+        ]
         self.assertEqual(1, len(starts))
         self.assertIn("tenants_paths_enabled", str(starts[0]["when"]))
 
@@ -295,13 +349,21 @@ class TaskShape(unittest.TestCase):
     def test_no_task_reads_a_key_file(self) -> None:
         for task in self.all_tasks():
             if module_of(task) == "ansible.builtin.slurp":
-                self.assertNotIn("private_key", repr(task["ansible.builtin.slurp"]), f"{task.get('name')} reads a key file")
+                self.assertNotIn(
+                    "private_key",
+                    repr(task["ansible.builtin.slurp"]),
+                    f"{task.get('name')} reads a key file",
+                )
 
     def test_no_debug_task_prints_a_key_variable(self) -> None:
         for task in self.all_tasks():
             if module_of(task) == "ansible.builtin.debug":
                 message = str(task["ansible.builtin.debug"])
-                self.assertEqual([], re.findall(r"\{\{[^}]*key[^}]*\}\}", message), f"{task.get('name')} prints a key")
+                self.assertEqual(
+                    [],
+                    re.findall(r"\{\{[^}]*key[^}]*\}\}", message),
+                    f"{task.get('name')} prints a key",
+                )
 
 
 class TheRowDropIn(unittest.TestCase):
@@ -309,7 +371,8 @@ class TheRowDropIn(unittest.TestCase):
 
     def test_the_only_credential_line_is_the_rows_key(self) -> None:
         text = (TASKS / "_ops1_row.yml").read_text(encoding="utf-8")
-        lines = [line.strip() for line in text.splitlines() if "LoadCredential" in line]
+        written = [line.strip() for line in text.splitlines() if not line.startswith("#")]
+        lines = [line for line in written if "LoadCredential" in line]
         self.assertEqual(["LoadCredential=ssh-key:{{ tenants_paths_row.private_key_file }}"], lines)
 
 
@@ -317,11 +380,18 @@ class DropInDirectives(unittest.TestCase):
     """The sshd drop-in holds each directive of the role's read-back table, with the same value."""
 
     def test_each_table_entry_is_written_in_the_drop_in(self) -> None:
-        variables = {"tenants_paths_user": "tenantspath", "tenants_paths_authorized_keys_file": "/etc/ssh/branchleft-tenants-path/authorized_keys", "tenants_paths_far_rows": two_rows(), "tenants_paths_nologin": NOLOGIN}
+        variables = {
+            "tenants_paths_user": "tenantspath",
+            "tenants_paths_authorized_keys_file": "/etc/ssh/branchleft-tenants-path/authorized_keys",
+            "tenants_paths_far_rows": two_rows(),
+            "tenants_paths_nologin": NOLOGIN,
+        }
         text = render("sshd-drop-in.conf.j2", variables)
         written = {
             keyword.lower(): value.strip()
-            for keyword, _, value in (line.strip().partition(" ") for line in text.splitlines() if line.startswith("    "))
+            for keyword, _, value in (
+                line.strip().partition(" ") for line in text.splitlines() if line.startswith("    ")
+            )
         }
         table = {
             "authenticationmethods": "publickey",
@@ -343,7 +413,9 @@ class DropInDirectives(unittest.TestCase):
 
 class TheUnitPin(unittest.TestCase):
     def test_the_unit_matches_its_pin(self) -> None:
-        pin = yaml.safe_load((ROLE / "vars" / "main.yml").read_text(encoding="utf-8"))["tenants_paths_unit_sha256"]
+        pin = yaml.safe_load((ROLE / "vars" / "main.yml").read_text(encoding="utf-8"))[
+            "tenants_paths_unit_sha256"
+        ]
         self.assertEqual(pin, hashlib.sha256(UNIT.read_bytes()).hexdigest())
 
 

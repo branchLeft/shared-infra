@@ -23,9 +23,9 @@
 - name: Note the installed rows that the switch does not name
   ansible.builtin.set_fact:
     tenants_paths_stale_rows: >-
-      {{ ((tenants_paths_found_configs.files | map(attribute='path') | map('basename') | map('replace', '.ssh_config', ''))
+      {{ ((tenants_paths_found_configs.files | map(attribute='path') | map('basename') | map('replace', '.ssh_config', '') | list)
          + (tenants_paths_found_dropins.files | map(attribute='path') | map('basename')
-            | map('replace', 'branchleft-tenants-path@', '') | map('replace', '.service.d', '')))
+            | map('replace', 'branchleft-tenants-path@', '') | map('replace', '.service.d', '') | list))
          | select('match', tenants_paths_name_pattern) | unique | reject('in', tenants_paths_enabled) | list }}
 
 - name: Stop the instance of each installed row that the switch does not name

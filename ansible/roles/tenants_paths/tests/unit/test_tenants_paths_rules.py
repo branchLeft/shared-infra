@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import unittest
+from pathlib import Path
 from typing import cast
 
 import tenants_paths_expressions as expressions
@@ -21,7 +22,9 @@ NOLOGIN = "/usr/sbin/nologin"
 
 
 def shipped_row(public_key: str) -> dict[str, Value]:
-    row = dict(cast(list[dict[str, Value]], expressions.role_variables()["tenants_paths_targets"])[0])
+    row = dict(
+        cast(list[dict[str, Value]], expressions.role_variables()["tenants_paths_targets"])[0]
+    )
     row["public_key"] = public_key
     return row
 
@@ -40,7 +43,10 @@ def micros_row(public_key: str) -> dict[str, Value]:
 
 
 def far_rows() -> list[dict[str, Value]]:
-    return [shipped_row(expressions.made_up_key("dbt1")), micros_row(expressions.made_up_key("micros"))]
+    return [
+        shipped_row(expressions.made_up_key("dbt1")),
+        micros_row(expressions.made_up_key("micros")),
+    ]
 
 
 def far_task(fragment: str) -> dict[str, Value]:
@@ -59,7 +65,10 @@ class PermitOpenIsOneLine(unittest.TestCase):
         self.context: Context = expressions.role_variables({"tenants_paths_far_rows": far_rows()})
 
     def _passes(self, line: str) -> bool:
-        context = {**self.context, "tenants_paths_effective": {"stdout_lines": ["authenticationmethods publickey", line]}}
+        context = {
+            **self.context,
+            "tenants_paths_effective": {"stdout_lines": ["authenticationmethods publickey", line]},
+        }
         return expressions.passes(self.task, context)
 
     def test_one_line_with_both_destinations_holds(self) -> None:
@@ -69,7 +78,9 @@ class PermitOpenIsOneLine(unittest.TestCase):
         self.assertTrue(self._passes("permitopen 10.20.1.202:8444 10.20.1.200:3306"))
 
     def test_an_extra_destination_on_the_line_is_refused(self) -> None:
-        self.assertFalse(self._passes("permitopen 10.20.1.200:3306 10.20.1.202:8444 10.20.1.200:22"))
+        self.assertFalse(
+            self._passes("permitopen 10.20.1.200:3306 10.20.1.202:8444 10.20.1.200:22")
+        )
 
     def test_a_missing_destination_is_refused(self) -> None:
         self.assertFalse(self._passes("permitopen 10.20.1.200:3306"))
@@ -83,7 +94,9 @@ class TheReadBackTableIsHeldWhole(unittest.TestCase):
 
     def setUp(self) -> None:
         self.task = far_task("Assert sshd applies the settings the role wrote")
-        self.table = cast(dict[str, str], expressions.role_variables()["tenants_paths_expected_effective"])
+        self.table = cast(
+            dict[str, str], expressions.role_variables()["tenants_paths_expected_effective"]
+        )
         self.lines = [f"{key} {value}" for key, value in self.table.items()]
 
     def _passes(self, lines: list[str]) -> bool:
@@ -98,13 +111,19 @@ class TheReadBackTableIsHeldWhole(unittest.TestCase):
         self.assertFalse(self._passes(loosened))
 
     def test_a_setting_the_table_holds_but_sshd_does_not_print_is_refused(self) -> None:
-        self.assertFalse(self._passes([line for line in self.lines if not line.startswith("permituserrc ")]))
+        self.assertFalse(
+            self._passes([line for line in self.lines if not line.startswith("permituserrc ")])
+        )
 
 
 def key_line_text(rows: list[dict[str, Value]]) -> str:
     return expressions.render_template(
         "authorized_keys.j2",
-        {"tenants_paths_far_rows": rows, "tenants_paths_hop_source": HOP_SOURCE, "tenants_paths_nologin": NOLOGIN},
+        {
+            "tenants_paths_far_rows": rows,
+            "tenants_paths_hop_source": HOP_SOURCE,
+            "tenants_paths_nologin": NOLOGIN,
+        },
     )
 
 
@@ -112,7 +131,9 @@ class KeyLinesHeldToTheirRows(unittest.TestCase):
     """The authorized keys on disk are one comment and one exact line per row, and nothing else."""
 
     def setUp(self) -> None:
-        self.count_task = far_task("Assert the authorized keys on disk hold the comment and one line per row")
+        self.count_task = far_task(
+            "Assert the authorized keys on disk hold the one comment and one line per row"
+        )
         self.row_task = far_task("Assert each row's key line is on disk")
         self.rows = far_rows()
         self.good = key_line_text(self.rows)
@@ -120,12 +141,17 @@ class KeyLinesHeldToTheirRows(unittest.TestCase):
     def _context(self, text: str) -> Context:
         encoded = base64.b64encode(text.encode("utf-8")).decode("ascii")
         return expressions.role_variables(
-            {"tenants_paths_far_rows": self.rows, "tenants_paths_keys_on_disk": {"content": encoded}}
+            {
+                "tenants_paths_far_rows": self.rows,
+                "tenants_paths_keys_on_disk": {"content": encoded},
+            }
         )
 
     def _passes(self, text: str) -> bool:
         context = self._context(text)
-        return expressions.passes(self.count_task, context) and expressions.passes(self.row_task, context)
+        return expressions.passes(self.count_task, context) and expressions.passes(
+            self.row_task, context
+        )
 
     def test_the_text_the_role_writes_holds(self) -> None:
         self.assertTrue(self._passes(self.good))
@@ -138,7 +164,11 @@ class KeyLinesHeldToTheirRows(unittest.TestCase):
         self.assertFalse(self._passes(self.good.replace(f',from="{HOP_SOURCE}"', "", 1)))
 
     def test_a_line_with_another_key_is_refused(self) -> None:
-        self.assertFalse(self._passes(self.good.replace(self.rows[0]["public_key"].split(" ")[1], "AAAAother", 1)))
+        self.assertFalse(
+            self._passes(
+                self.good.replace(self.rows[0]["public_key"].split(" ")[1], "AAAAother", 1)
+            )
+        )
 
     def test_a_line_with_a_comment_field_is_refused(self) -> None:
         lines = self.good.splitlines()
@@ -156,12 +186,16 @@ class TableRowAddressesAndPorts(unittest.TestCase):
     """A row's address is on 10.20.1.0/24, its port a whole number from 1 to 65535 other than 22, and no two rows share both."""
 
     def setUp(self) -> None:
-        self.task = expressions.find_task(expressions.load_yaml_list(TASKS / "_validate.yml"), "address, port or pair")
+        self.task = expressions.find_task(
+            expressions.load_yaml_list(TASKS / "_validate.yml"), "address, port or pair"
+        )
         self.good = expressions.role_variables()["tenants_paths_targets"]
         self.first = cast(dict[str, Value], cast(list[dict[str, Value]], self.good)[0])
 
     def _passes(self, rows: list[dict[str, Value]]) -> bool:
-        return expressions.passes(self.task, expressions.role_variables({"tenants_paths_targets": rows}))
+        return expressions.passes(
+            self.task, expressions.role_variables({"tenants_paths_targets": rows})
+        )
 
     def _row(self, **changes: Value) -> list[dict[str, Value]]:
         row = dict(self.first)
@@ -254,7 +288,9 @@ class TheConfigDirectoryIsMadeFirst(unittest.TestCase):
     """The ssh config directory exists before any row writes into it, and only the path account can enter it."""
 
     def test_it_is_made_after_the_account_and_before_the_rows(self) -> None:
-        names = [str(task.get("name", "")) for task in expressions.load_yaml_list(TASKS / "_ops1.yml")]
+        names = [
+            str(task.get("name", "")) for task in expressions.load_yaml_list(TASKS / "_ops1.yml")
+        ]
         account = names.index("Create the path account on ops1")
         directory = names.index("Create the directory of the ssh configs")
         rows = names.index("Write each enabled row's ssh config and start its instance")
@@ -263,7 +299,9 @@ class TheConfigDirectoryIsMadeFirst(unittest.TestCase):
 
     def test_its_owner_group_and_mode(self) -> None:
         task = ops1_task("Create the directory of the ssh configs")
-        self.assertEqual("ansible.builtin.file", next(key for key in task if key.startswith("ansible.builtin")))
+        self.assertEqual(
+            "ansible.builtin.file", next(key for key in task if key.startswith("ansible.builtin"))
+        )
         args = cast(dict[str, Value], task["ansible.builtin.file"])
         self.assertEqual("{{ tenants_paths_config_dir }}", args["path"])
         self.assertEqual("directory", args["state"])
@@ -276,7 +314,9 @@ class TheFarHalfKeepsItsFilesAndRollsBack(unittest.TestCase):
     """The far half reads the files it replaces before it writes, and puts them back when sshd refuses the new ones."""
 
     def test_the_previous_files_are_kept_before_the_block_writes_anything(self) -> None:
-        names = [str(task.get("name", "")) for task in expressions.load_yaml_list(TASKS / "_far.yml")]
+        names = [
+            str(task.get("name", "")) for task in expressions.load_yaml_list(TASKS / "_far.yml")
+        ]
         kept = names.index("Keep the current sshd drop-in and authorized keys for a rollback")
         install = names.index("Install the far host's half")
         self.assertLess(kept, install)
@@ -286,7 +326,11 @@ class TheFarHalfKeepsItsFilesAndRollsBack(unittest.TestCase):
         rescue = cast(list[dict[str, Value]], task["rescue"])
         includes = [str(item.get("ansible.builtin.include_tasks", "")) for item in rescue]
         self.assertIn("_far_rollback.yml", includes)
-        failures = [str(item.get("ansible.builtin.fail", {}).get("msg", "")) for item in rescue if "ansible.builtin.fail" in item]
+        failures = [
+            str(item.get("ansible.builtin.fail", {}).get("msg", ""))
+            for item in rescue
+            if "ansible.builtin.fail" in item
+        ]
         self.assertTrue(any("TENANTS_PATHS_SSHD_REFUSED" in message for message in failures))
 
     def test_the_rollback_file_puts_back_both_files(self) -> None:
@@ -300,7 +344,11 @@ class TheUnitHoldsItsHardening(unittest.TestCase):
     """The unit carries each hardening setting of the role's list, with the same value."""
 
     def test_each_setting_is_in_the_unit(self) -> None:
-        unit = (ROLE / "files" / "branchleft-tenants-path@.service").read_text(encoding="utf-8").splitlines()
+        unit = (
+            (ROLE / "files" / "branchleft-tenants-path@.service")
+            .read_text(encoding="utf-8")
+            .splitlines()
+        )
         hardening = cast(dict[str, object], expressions.role_variables()["tenants_paths_hardening"])
         for key, value in hardening.items():
             wanted = f"{key}={value}" if value != "" else f"{key}="
@@ -316,7 +364,9 @@ class TheStaleRowsAreFoundByFileName(unittest.TestCase):
     """The installed rows the switch does not name are taken from the files on the host, not the table."""
 
     def setUp(self) -> None:
-        self.task = expressions.find_task(expressions.load_yaml_list(TASKS / "_ops1_remove.yml"), "Note the installed rows")
+        self.task = expressions.find_task(
+            expressions.load_yaml_list(TASKS / "_ops1_remove.yml"), "Note the installed rows"
+        )
         self.configs = [
             {"path": "/etc/branchleft/tenants-paths/tenants-db.ssh_config"},
             {"path": "/etc/branchleft/tenants-paths/old-row.ssh_config"},
@@ -370,7 +420,10 @@ class TheTurnOffOrder(unittest.TestCase):
             "Remove the ssh config of each installed row",
             "Remove the pinned known_hosts of each installed row",
         ]
-        positions = [next(index for index, name in enumerate(names) if name.startswith(item)) for item in order]
+        positions = [
+            next(index for index, name in enumerate(names) if name.startswith(item))
+            for item in order
+        ]
         self.assertEqual(sorted(positions), positions)
 
     def test_the_far_teardown_order_is_the_pattern_order(self) -> None:
@@ -386,19 +439,29 @@ class TheTurnOffOrder(unittest.TestCase):
             "Remove the directory of the authorized keys",
             "Remove the path account",
         ]
-        positions = [next(index for index, name in enumerate(names) if name.startswith(item)) for item in order]
+        positions = [
+            next(index for index, name in enumerate(names) if name.startswith(item))
+            for item in order
+        ]
         self.assertEqual(sorted(positions), positions)
 
     def test_the_far_half_takes_down_only_when_no_row_holds_a_key(self) -> None:
-        task = expressions.find_task(expressions.load_yaml_list(TASKS / "_far.yml"), "Take down the far host's half")
-        self.assertEqual("tenants_paths_far_rows | length == 0 and tenants_paths_far_installed | bool", task["when"])
+        task = expressions.find_task(
+            expressions.load_yaml_list(TASKS / "_far.yml"), "Take down the far host's half"
+        )
+        self.assertEqual(
+            "tenants_paths_far_rows | length == 0 and tenants_paths_far_installed | bool",
+            task["when"],
+        )
 
 
 class FarTeardownRemovesEverything(unittest.TestCase):
     """The teardown's read-back fails while any of the path's settings remain for this host."""
 
     def setUp(self) -> None:
-        self.task = expressions.find_task(expressions.load_yaml_list(TASKS / "_far_teardown.yml"), "Assert sshd no longer applies")
+        self.task = expressions.find_task(
+            expressions.load_yaml_list(TASKS / "_far_teardown.yml"), "Assert sshd no longer applies"
+        )
         self.clean = [
             "authenticationmethods any",
             "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2",
@@ -406,7 +469,9 @@ class FarTeardownRemovesEverything(unittest.TestCase):
         ]
 
     def _passes(self, lines: list[str]) -> bool:
-        context = expressions.role_variables({"enrolled_host": "dbt1", "tenants_paths_effective": {"stdout_lines": lines}})
+        context = expressions.role_variables(
+            {"enrolled_host": "dbt1", "tenants_paths_effective": {"stdout_lines": lines}}
+        )
         return expressions.passes(self.task, context)
 
     def test_a_clean_account_passes(self) -> None:
@@ -419,7 +484,9 @@ class FarTeardownRemovesEverything(unittest.TestCase):
         self.assertFalse(self._passes(["permitopen 10.20.1.200:3306"]))
 
     def test_the_path_keys_file_left_behind_is_refused(self) -> None:
-        self.assertFalse(self._passes(["authorizedkeysfile /etc/ssh/branchleft-tenants-path/authorized_keys"]))
+        self.assertFalse(
+            self._passes(["authorizedkeysfile /etc/ssh/branchleft-tenants-path/authorized_keys"])
+        )
 
 
 class TheRemovalsNeverTouchAKeyOrTheUnit(unittest.TestCase):
@@ -436,9 +503,15 @@ class TheRemovalsNeverTouchAKeyOrTheUnit(unittest.TestCase):
                         self.assertNotIn(word, text, f"{path.name} removes {word}")
 
     def test_the_path_account_is_removed_only_by_the_teardown(self) -> None:
-        users = [path.name for path in sorted(TASKS.glob("*.yml")) if "ansible.builtin.user" in path.read_text(encoding="utf-8")]
+        users = [
+            path.name
+            for path in sorted(TASKS.glob("*.yml"))
+            if "ansible.builtin.user" in path.read_text(encoding="utf-8")
+        ]
         self.assertEqual(["_account.yml", "_account_remove.yml"], users)
-        self.assertIn("_account_remove.yml", (TASKS / "_far_teardown.yml").read_text(encoding="utf-8"))
+        self.assertIn(
+            "_account_remove.yml", (TASKS / "_far_teardown.yml").read_text(encoding="utf-8")
+        )
 
 
 if __name__ == "__main__":
