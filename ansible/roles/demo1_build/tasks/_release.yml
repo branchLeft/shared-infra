@@ -31,34 +31,29 @@
     follow: false
   register: demo1_build_release_dir_stat
 
-# The diff is not shown (ANS-16): two vendored
-# programs name a system file path and a sudoers tag the plan's secret scan reads as a
-# secret, and a vendored file is not reworded here. They hold no secret value. The other
-# programs go by the next task, which shows its diff.
-- name: Copy the vendored programs whose diff is not shown into the release
+# The programs are carried from ghost-platform and pinned by sha256. The plan shows each by its
+# size and sha256 in place of its diff, because a vendored file is not read in a plan and its diff
+# would be its size twice over. The pin check in _vendored.yml has already registered each file's
+# size and digest, so the line below reuses those results and nothing is hashed twice.
+- name: Show each vendored program by its size and sha256, in place of its diff
+  ansible.builtin.debug:
+    msg: '{{ item.item.path }} {{ item.stat.size }} bytes sha256 {{ item.item.sha256 }}'
+  loop: '{{ demo1_build_vendored_stats.results }}'
+  loop_control:
+    label: '{{ item.item.path }}'
+
+- name: Copy the vendored programs into the release, their diff not shown
   ansible.builtin.copy:
     src: '{{ demo1_build_vendored_root }}/{{ item.path }}'
     dest: '{{ demo1_build_release_dir }}/{{ item.path }}'
     owner: root
     group: root
     mode: '0644'
-  loop: "{{ demo1_build_release_files | selectattr('path', 'in', demo1_build_release_paths_hidden) | list }}"
+  loop: '{{ demo1_build_release_files }}'
   loop_control:
     label: '{{ item.path }}'
   when: demo1_build_release_dir_stat.stat.exists
   diff: false
-
-- name: Copy each other vendored program into the release
-  ansible.builtin.copy:
-    src: '{{ demo1_build_vendored_root }}/{{ item.path }}'
-    dest: '{{ demo1_build_release_dir }}/{{ item.path }}'
-    owner: root
-    group: root
-    mode: '0644'
-  loop: "{{ demo1_build_release_files | rejectattr('path', 'in', demo1_build_release_paths_hidden) | list }}"
-  loop_control:
-    label: '{{ item.path }}'
-  when: demo1_build_release_dir_stat.stat.exists
 
 - name: Point current at this release
   ansible.builtin.file:

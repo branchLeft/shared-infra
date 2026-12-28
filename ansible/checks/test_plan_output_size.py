@@ -66,7 +66,10 @@ BOUNDED_HOST_LOOPS: dict[tuple[str, str], str] = {
 # role's copy tasks must carry exactly this condition, or the role is counted as if it were not
 # guarded. The condition is the existence of the directory the copies write into, which check mode
 # does not make.
-PRESENCE_GUARDS: dict[str, str] = {"export_bundler": "export_bundler_dist_stat.stat.exists"}
+PRESENCE_GUARDS: dict[str, str] = {
+    "export_bundler": "export_bundler_dist_stat.stat.exists",
+    "demo1_build": "demo1_build_release_dir_stat.stat.exists",
+}
 # The vendored files are the ones a guard covers; the role's other copies (its own scripts and
 # templates) are written on a fresh host too and are counted as new.
 VENDORED_TREE = "/files/ghost-platform/"

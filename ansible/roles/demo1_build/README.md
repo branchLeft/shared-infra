@@ -605,7 +605,11 @@ and the Molecule scenarios run the role itself.
 The twelve programs are carried in `files/ghost-platform/demo-host/provision/`, at
 the paths they have in ghost-platform. They arrive on the demo host in the signed
 commit it checks out, so the host needs no route to GitHub, and its egress
-allowlist holds the package mirrors only. To bump them, in one change:
+allowlist holds the package mirrors only. The plan shows each one by its size and
+sha256 instead of its diff: these are vendored, built programs that nobody reads in a
+plan, and a diff of them would be their size twice over and could push the plan past its
+cap. Each file's line is printed from the pin check's results, and the copy is skipped on
+a host that does not yet have the release. To bump them, in one change:
 
 1. In ghost-platform, at the new commit, compute each checksum with
    `git show <commit>:<path> | shasum -a 256`.
