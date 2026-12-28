@@ -171,6 +171,6 @@
         fail_msg: A private key, or its header, reached the log of this scenario.
       no_log: true
       vars:
-        tenants_paths_test_verify_key_lines:
-          "{{ (tenants_paths_test_verify_private.content | b64decode).splitlines()\
-          | reject('match', '^-----') | reject('equalto', '') | list }}"
+        tenants_paths_test_verify_key_lines: >-
+          {{ (tenants_paths_test_verify_private.content | b64decode).splitlines()
+          | reject('match', '^-----') | reject('equalto', '') | list }}
