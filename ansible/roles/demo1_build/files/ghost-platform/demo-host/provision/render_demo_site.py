@@ -21,7 +21,7 @@ import argparse
 import json
 import re
 import sys
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, NamedTuple, Sequence
 
 import render_demo_edge as rde
 from render_slot_sudoers import SLOT_NAMES
@@ -83,6 +83,94 @@ THEME_INSTALL_PATH_GLOBS = (
     "/ghost/api/*/admin/themes/install/",
 )
 
+# Ghost Admin API addresses the demo edge refuses, one row each:
+# (name, methods, path). The path is the route below /ghost/api/admin, as the
+# Ghost route file writes it; `*` stands for any text in one id segment. Each
+# row refuses those methods on that path, whatever its letter case, its version
+# prefix (/ghost/api/<v>/admin) and a trailing slash. Why a demo must never reach
+# these, and why some listed pairs are not Ghost routes, is in render_demo_site.md.
+class AdminRefusal(NamedTuple):
+    name: str
+    methods: tuple[str, ...]
+    path: str
+
+
+ADMIN_API_ROOT = "/ghost/api/admin"
+ADMIN_API_VERSIONED_ROOT = "/ghost/api/*/admin"
+
+DEMO_ADMIN_REFUSALS: tuple[AdminRefusal, ...] = (
+    # Import, export and whole-site content: the demo's content is the demo's own.
+    AdminRefusal("db-content", ("GET", "POST"), "/db"),
+    AdminRefusal("posts-csv-import", ("POST",), "/posts/upload"),
+    AdminRefusal("routes-file-upload", ("POST",), "/settings/routes/yaml"),
+    AdminRefusal("redirects-file-upload", ("POST",), "/redirects/upload"),
+    # Custom integrations, with the API keys they mint.
+    AdminRefusal("integrations", ("POST", "PUT", "DELETE"), "/integrations"),
+    AdminRefusal("integration", ("POST", "PUT", "DELETE"), "/integrations/*"),
+    AdminRefusal("integration-api-key-refresh", ("POST",), "/integrations/*/api_key/*/refresh"),
+    # Webhooks: each one sends the demo's content to an address a visitor chose.
+    AdminRefusal("webhooks", ("POST", "PUT", "DELETE"), "/webhooks"),
+    AdminRefusal("webhook", ("POST", "PUT", "DELETE"), "/webhooks/*"),
+    # Ghost fetches an outside address into the site.
+    AdminRefusal("db-media-inline", ("POST",), "/db/media/inline"),
+    # Destructive or outward: a visitor could wipe the demo, back it up, or send a message.
+    AdminRefusal("db-delete-all", ("DELETE",), "/db"),
+    AdminRefusal("db-backup", ("POST",), "/db/backup"),
+    AdminRefusal("exports", ("POST", "GET"), "/exports"),
+    AdminRefusal("exports-download", ("POST", "GET"), "/exports/download"),
+    AdminRefusal("slack-test", ("POST",), "/slack/test"),
+    AdminRefusal("members-stripe-connect", ("GET",), "/members/stripe_connect"),
+)
+
+def admin_refusal_globs(path: str) -> tuple[str, ...]:
+    """The Caddy `path` globs for one row: with and without a trailing slash,
+    under the plain admin root and under any version prefix. Caddy's `path`
+    matches the whole path, so `/integrations-foo` is not `/integrations`."""
+    return tuple(
+        f"{root}{base}"
+        for root in (ADMIN_API_ROOT, ADMIN_API_VERSIONED_ROOT)
+        for base in (path, f"{path}/")
+    )
+
+
+def admin_refusal_regexp(path: str) -> str:
+    """The `path_regexp` for one row, over the path as received, anchored at
+    both ends. Its version prefix is v<digits> or canary, as Ghost's own
+    legacy-path matcher accepts; the glob above covers any other."""
+    body = ".*".join(re.escape(part) for part in path.split("*"))
+    return r"(?i)^/ghost/api/(?:(?:v[0-9]+|canary)/)?admin" + body + "/?$"
+
+
+def admin_refused_methods(refusal: AdminRefusal) -> tuple[str, ...]:
+    """The methods one row refuses: those it lists, and HEAD wherever it lists
+    GET, because Ghost answers a HEAD with the GET route's handler."""
+    extra = ("HEAD",) if "GET" in refusal.methods else ()
+    return refusal.methods + extra
+
+
+def render_admin_refusals() -> list[str]:
+    """One matcher pair per row of DEMO_ADMIN_REFUSALS, each followed by a 403,
+    indented for the slot's `route` block. A refused request is answered here,
+    after forward_auth and before the slot's upstream, so Ghost never sees it."""
+    lines = ["\t\t\t# Ghost Admin API addresses the demo never serves (DEMO_ADMIN_REFUSALS)."]
+    for index, refusal in enumerate(DEMO_ADMIN_REFUSALS, start=1):
+        methods = " ".join(admin_refused_methods(refusal))
+        lines += [
+            f"\t\t\t# {refusal.name}",
+            f"\t\t\t@adminRefusal{index}ByPath {{",
+            f"\t\t\t\tmethod {methods}",
+            f"\t\t\t\tpath {' '.join(admin_refusal_globs(refusal.path))}",
+            "\t\t\t}",
+            f"\t\t\t@adminRefusal{index}ByPattern {{",
+            f"\t\t\t\tmethod {methods}",
+            f"\t\t\t\tpath_regexp {admin_refusal_regexp(refusal.path)}",
+            "\t\t\t}",
+            f"\t\t\trespond @adminRefusal{index}ByPath 403",
+            f"\t\t\trespond @adminRefusal{index}ByPattern 403",
+        ]
+    return lines
+
+
 # Why uploads of active content are refused, not served as a download:
 # render_demo_site.md. Ghost serves what a tenant uploads from the tenant's
 # own origin under these three prefixes (render-core's STATIC_FILE_URL_PREFIX),
@@ -107,6 +195,11 @@ NOINDEX = "noindex, nofollow"
 
 HOSTNAME_PATTERN = re.compile(r"\A[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+\Z")
 BODY_SIZE_PATTERN = re.compile(r"\A[0-9]{1,6}(KiB|MiB|GiB|KB|MB|GB)?\Z")
+# The largest upload a demo takes at its own edge, for every slot: 10 MiB (the
+# owner's "10 MB", in binary units). A descriptor's smaller limit is kept.
+DEMO_BODY_LIMIT = "10MiB"
+_BODY_UNIT_BYTES = {"": 1, "KB": 10**3, "MB": 10**6, "GB": 10**9,
+                    "KiB": 2**10, "MiB": 2**20, "GiB": 2**30}
 # Characters a header value may carry into a quoted Caddyfile string.
 CSP_FORBIDDEN = re.compile(r'["\\\r\n{}`]')
 # The wildcard covers one label, so the base and each slot host are one dot apart.
@@ -211,6 +304,13 @@ def render_federation_refusal() -> list[str]:
     ]
 
 
+def body_limit_bytes(size: str) -> int:
+    """The byte count of a Caddy size that BODY_SIZE_PATTERN has accepted."""
+    digits = re.match(r"[0-9]+", size)
+    assert digits is not None
+    return int(digits.group(0)) * _BODY_UNIT_BYTES[size[digits.end():]]
+
+
 def render_slot_body(slot: str, edge: Mapping[str, Any]) -> list[str]:
     """One slot's gated directives, indented one tab. Every path goes through
     `forward_auth`; the only routes that do not are the gate's own login and
@@ -222,6 +322,10 @@ def render_slot_body(slot: str, edge: Mapping[str, Any]) -> list[str]:
     max_size = edge.get("requestBodyMaxSize")
     _require(isinstance(max_size, str) and BODY_SIZE_PATTERN.match(max_size) is not None,
              f"requestBodyMaxSize {max_size!r} is not a Caddy size")
+    _require(body_limit_bytes(max_size) > 0,
+             f"requestBodyMaxSize {max_size!r} is zero, which Caddy reads as no limit")
+    if body_limit_bytes(max_size) > body_limit_bytes(DEMO_BODY_LIMIT):
+        max_size = DEMO_BODY_LIMIT
     csp = edge.get("contentSecurityPolicy")
     _require(isinstance(csp, str) and csp != "" and CSP_FORBIDDEN.search(csp) is None,
              "contentSecurityPolicy is empty or carries a character that escapes a quoted header")
@@ -304,6 +408,7 @@ def routing_lines(slot: str) -> list[str]:
         f"\t\t\t\tpath {' '.join(THEME_INSTALL_PATH_GLOBS)}",
         "\t\t\t}",
         "\t\t\trespond @themeInstall 403",
+        *render_admin_refusals(),
         *render_upload_guard(),
         f"\t\t\timport {rde.snippet_name(slot)}",
         "\t\t}",
