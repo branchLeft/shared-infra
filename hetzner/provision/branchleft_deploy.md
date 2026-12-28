@@ -592,3 +592,251 @@ fails is not diagnosed a second time; its lines follow the first in the same jou
 The redaction is a deny list on a log that is read by strangers, so a new kind of secret-shaped line
 is added to `RedactionTests.SECRET_LINES`, which fails on a leak and, in
 `test_the_redaction_test_is_sensitive_to_the_redactor`, on a redactor that does nothing.
+
+## Comments moved from the program
+
+Each was a comment above the line its heading names. They live here because a fresh host's plan shows the
+program whole, and that plan has a size limit (`ansible/checks/test_plan_output_size.py`).
+
+### STACK_NAME
+
+Deliberately narrower than the character set systemd would accept in an
+instance name: this value is interpolated into a unit name and a filesystem
+path, and every character outside this set is one that would have to be
+reasoned about twice.
+
+### VERIFIER
+
+The host's copy of ghost-platform's scripts/verify-image-attestation.sh,
+installed by the deploy_verifier role. A pinned digest in test_branchleft_deploy.py
+holds the copy to this repo's file; ghost-platform's script carries the same change.
+
+### control-plane sidecars
+
+The control-plane stack's database and identity provider are third-party sidecars beside its
+registered portal-apps image. No workflow here signs either.
+
+### mail-spool exemption
+
+The spool stack pins mailgun-shim, which no workflow attests yet. Remove this row
+when the image is registered in ATTESTED_IMAGES (a signing workflow for it exists).
+
+### VERIFIER_GH_DIR
+
+The directory the pinned gh binary is installed into, by the deploy_verifier
+role, and the empty root-only directory the verifier's gh reads its config from.
+Neither is on the general PATH, and the home is empty so that root's own
+~/.config/gh cannot become an ambient credential for the check.
+
+### OFFLINE_TRUSTED_ROOT
+
+Offline verification for a host with no outbound access. The trusted root is placed from a reviewed
+file, never delivered with an image; where it exists there is no registry fallback. See branchleft_deploy.md.
+
+### _NEEDS_LOGIN
+
+gh's own words when it holds no credential: its refusal always names the login command. The
+verifier passes gh's stderr on, so this is read from there.
+
+### REGISTRY_DOCKER_CONFIG
+
+The registry read key's docker config directory, placed by the owner and checked by the
+deploy_verifier role. branchleft-compose@.service sets DOCKER_CONFIG to the same path for its
+pull. An absent directory is anonymous access. See branchleft_deploy.md, "The registry read key".
+
+### _REGISTRY_REFUSED
+
+What a registry says to a client it will not serve, in the wording gh passes on (UNAUTHORIZED,
+DENIED, "unauthorised"). Whole words only, so a digest or a status number cannot match.
+
+### Registry port in a name
+
+A port is a spelling only on a registry host (a dotted name or localhost). On a
+Docker Hub namespace such as `prom`, `prom:5000/x` is another registry named
+`prom`, so the port stays in the name and matches no table entry.
+
+### THIRD_PARTY_IMAGES
+
+The third-party images this host is delivered by push and checks by digest. The deploy_tooling
+role renders them on the host from ansible/checks/third_party_images.yml: this host's rows with
+route push and check digest, as {"images": [{"image": "<name>@sha256:<digest>"}, ...]}.
+
+### An empty assignment
+
+An empty assignment is not a pin. Returning "" would make the
+rollback below restore a file the unit then refuses to start
+from, while reporting that it had recovered.
+
+### IMAGE_FALLBACK_REFERENCE
+
+The fail-open forms, matched so a caller can name them rather than reporting
+the far more confusing "does not resolve its image from ${IMAGE}" about a file
+that visibly mentions IMAGE on the `image:` line.
+
+### ABSENT, DECLARED, DISABLED
+
+The three states a service can be in, kept apart because "no healthcheck key"
+and "healthcheck key that turns the probe off" mean opposite things for a
+service whose image ships its own.
+
+### _TOP_LEVEL_KEY
+
+A top-level mapping key: column 0, so `services:` is told from a key nested
+under it. Quoted and space-before-colon spellings are matched because YAML
+accepts them and a `services:` this missed would end the section early,
+leaving the rest of the file unread.
+
+### _SERVICE_INDENT
+
+A service name under `services:`, at Compose's two-space nesting. Matched at
+a fixed indent rather than by name so a service added at the wrong depth --
+which Compose would not read as a service at all -- is not silently counted
+as one that has a healthcheck.
+
+### _HEALTHCHECK_INDENT
+
+The healthcheck key of a service, with whatever follows it on the same line:
+`healthcheck: {disable: true}` is a declaration that switches the check off,
+and reads as one that turns it on unless the inline value is looked at.
+
+### _HEALTHCHECK_DISABLED
+
+The two ways Compose switches a healthcheck off. Both leave the `healthcheck:`
+key in place, so a check for the key alone reads either as a declared probe --
+and for a service whose image supplies one, `disable: true` is what removes
+the only probe it has.
+
+### Rendered images
+
+Every image a stack runs is checked, not only the one passed on the command
+line. The images are read from Docker Compose's own rendering of the stack, not
+from a reader of this program's own. See branchleft_deploy.md,
+"verify_compose_images".
+
+### COMPOSE_RENDER_ARGV
+
+As the unit runs it, asking for the model as JSON. `--profile '*'` keeps profiled services;
+`--no-interpolate` leaves `${IMAGE}` unsubstituted, so no secret is read or printed.
+
+### MODEL_TOP_LEVEL_KEYS
+
+What the rendered model may carry at its top level. `models` and anything new
+pull artifacts this program does not know to look at, so they refuse.
+
+### DIAGNOSIS_MIN_SECRET_VALUE
+
+Shorter values are not matched as text: a one-character value would blank most of the log.
+Those are still caught when their line names the key, by the assignment rule below.
+
+### NEXTCLOUD_PROJECTS
+
+Nextcloud shares ops1 and is not a deploy target. These are its compose project
+and volume names as hetzner/nextcloud1/stack/compose.yml declares them, and
+test_branchleft_deploy.py holds them to that file. Docker prefixes a named
+volume with its project, so both forms are refused.
+
+### NEXTCLOUD_REFERENCE
+
+A whole Nextcloud name, or a `container:` reference to one of its containers, which
+mounts its volumes (`volumes_from`) or joins its namespaces without naming them.
+
+### Both renders
+
+Both renders: only the resolved one has the names the unit will use, and only
+the unresolved one keeps a volume that is declared and not yet mounted.
+
+### The Compose file must read the pin
+
+A validated digest that the Compose file never reads is a pin in name
+only: the stack would run whatever tag it hardcodes while this reports
+success. The digest-pinning property only exists if the substitution is
+actually wired up, so it is checked rather than assumed.
+
+### Healthcheck before any change
+
+`up --wait` rolls back only a service with a healthcheck; without one a crash loop reports success.
+Checked before any filesystem or systemd change, so a refusal leaves the stack running.
+
+### A Compose file this program cannot classify
+
+A parser limitation is not a property of the stack: the regex reads
+a narrower shape than Compose's own YAML grammar, so a file this
+cannot classify may still start cleanly. Refusing the deploy over
+that would be an outage the stack itself never had.
+
+### Nothing to roll back to
+
+Nothing to roll back to, and a restart would fail by construction (no leading dash on the pin file).
+The unit has no ExecStop, so earlier containers may still be up: do not assert the stack is down.
+
+### The rollback's own outcome
+
+The rollback's own outcome decides what this reports. Asserting a
+recovery that did not happen is worse than reporting the original
+failure: it tells the caller the host is serving on last-known-good
+while it is down, which is the state nobody investigates.
+
+### No ExecStop
+
+The unit carries no ExecStop, so `docker compose down` never fires
+here regardless of this restart's exit code -- whatever the most
+recent `up -d --wait` attempt started is still running, healthy or
+not.
+
+### SLOT_STDIN_LIMIT
+
+Generous next to a reference that cannot exceed a few hundred bytes, and
+small enough that a caller piping something else entirely is refused rather
+than read into memory. The read asks for one byte more so "at the limit" and
+"truncated at the limit" are distinguishable.
+
+### ATTESTED_IMAGES
+
+Each image this host verifies, mapped to the one workflow whose attestation it must carry on
+refs/heads/main. An absent image is refused unless UNATTESTED_STACK_IMAGES names it. Adding one is a reviewed diff.
+
+### _SIGNER
+
+A register signer is `owner/repo/.github/workflows/<file>`; the first two parts are
+the repository the attestation must come from.
+
+### The name given to the verifier
+
+The verifier takes registry/name@digest only, so it is given the register
+name and the digest, however the image was spelled.
+
+### COMPOSE_RENDER_ENV
+
+Nothing is inherited. No COMPOSE_* variable of the caller can change which file
+is read, and Compose needs neither the daemon nor the network to render.
+
+### _MESSAGE_KEYS
+
+logfmt fields of docker's own errors: the message is the diagnosis, so its inner assignments
+are redacted rather than the whole value.
+
+### Verified first
+
+Before the lock, the compose read, the pin write and any restart: a
+refusal here leaves the pin file and the running stack exactly as they were.
+
+### The other images
+
+The pin was verified above; every other image the stack runs is verified
+here, still before the lock, the pin write and any restart.
+
+### IMAGE_REF
+
+Registry host and path, an optional tag, and a mandatory sha256 digest.
+`\A`/`\Z` not `^`/`$`: `$` also matches before a trailing newline.
+
+### Diagnosis before the rollback
+
+Before the rollback restarts the unit and the status moves on.
+Any failure here, a closed stderr (BrokenPipeError) included, must not stop the rollback.
+
+### The name before the read
+
+Ahead of the read, which blocks until the caller closes the
+channel: a rejected stack name should not first wait on input it
+is never going to use.
