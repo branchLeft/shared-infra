@@ -279,12 +279,13 @@ class ParseTests(unittest.TestCase):
         repository = Path(__file__).resolve().parents[5]
         stack = repository / "hetzner" / "monitoring" / "stack"
         rendered = {"alertmanager.yml", "server.yml", "mx1-metrics-password", "demo_tls_probe.yml"}
-        for root, names in trigger.LOOK_PUBLIC_FILES.items():
-            for name in names:
-                with self.subTest(name=name):
-                    relative = name.removeprefix(root)
-                    self.assertTrue((stack / relative).is_file())
-                    self.assertNotIn(Path(relative).name, rendered)
+        # The drain token's folder is held by its own test below, not by the monitoring stack.
+        root = "/opt/branchleft/monitoring/"
+        for name in trigger.LOOK_PUBLIC_FILES[root]:
+            with self.subTest(name=name):
+                relative = name.removeprefix(root)
+                self.assertTrue((stack / relative).is_file())
+                self.assertNotIn(Path(relative).name, rendered)
 
     def test_a_port_or_path_or_host_that_is_not_loopback_http_is_refused(self) -> None:
         cases = [
@@ -1273,20 +1274,64 @@ class SshPublicKeyTests(unittest.TestCase):
                     lines = self.looker().lines(parsed, PLAY)
                 self.assertIn(f"result={word}", lines[0])
 
-    def test_the_list_of_readable_key_files_is_closed_to_three_public_keys(self) -> None:
-        """The controller's key, ops1's broker tunnel key and the host's ed25519 key, all `.pub`."""
+    def test_the_list_of_readable_key_files_is_closed_to_four_public_keys(self) -> None:
+        """The controller's key, ops1's broker tunnel key, the host's ed25519 key and the spool
+        path account's public key on app-t1, all `.pub`."""
         self.assertEqual(
             frozenset(
                 {
                     "/etc/branchleft/provisioning-controller/ssh.pub",
                     "/etc/branchleft/broker-tunnel/id_ed25519.pub",
                     "/etc/ssh/ssh_host_ed25519_key.pub",
+                    "/etc/branchleft/spool-paths/appt1.key.pub",
                 }
             ),
             trigger.LOOK_SSH_PUBLIC_KEY_PATHS,
         )
         for path in trigger.LOOK_SSH_PUBLIC_KEY_PATHS:
             self.assertTrue(path.endswith(".pub"), path)
+
+    def test_the_spool_path_key_is_accepted_and_its_neighbours_are_refused(self) -> None:
+        spool = "/etc/branchleft/spool-paths/appt1.key.pub"
+        self.assertEqual([], refusals_of(declaration(with_fact(SSH_FACT, path=spool))))
+        for path in (
+            "/etc/branchleft/spool-paths/appt1.key",
+            "/etc/branchleft/spool-paths/appt1.key.pub.bak",
+            "/etc/branchleft/spool-paths/other.pub",
+            "/etc/branchleft/spool-paths/*",
+        ):
+            with self.subTest(refused=path):
+                self.assertEqual(
+                    ["path-not-allowed"], refusals_of(declaration(with_fact(SSH_FACT, path=path)))
+                )
+
+    def test_a_link_at_the_spool_path_key_is_not_followed(self) -> None:
+        target = self.root / "elsewhere.pub"
+        target.write_text(f"ssh-ed25519 {KEY_BLOB} ci-comment\n", encoding="utf-8")
+        link = self.root / "appt1.key.pub"
+        link.symlink_to(target)
+        with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(link)})):
+            parsed = trigger.parse_look(
+                declaration(with_fact(SSH_FACT, path=str(link))), self.roots
+            )
+            lines = self.looker().lines(parsed, PLAY)
+        self.assertIn("result=unreadable", "".join(lines))
+        self.assertNotIn(KEY_BLOB, "".join(lines))
+
+    def test_the_drain_token_is_hashed_and_nothing_beside_it_is(self) -> None:
+        drain_file = "/etc/branchleft/mail-collector/drain-tokens/appt1"
+        self.assertEqual([], refusals_of(declaration(with_fact(FILE_FACT, path=drain_file))))
+        for path in (
+            "/etc/branchleft/mail-collector/drain-tokens/appt2",
+            "/etc/branchleft/mail-collector/drain-tokens/appt1.bak",
+            "/etc/branchleft/mail-collector/drain-tokens/",
+            "/etc/branchleft/mail-collector/credentials.env",
+            "/etc/branchleft/mail-collector/drain-tokens/../credentials.env",
+        ):
+            with self.subTest(refused=path):
+                self.assertEqual(
+                    ["path-not-allowed"], refusals_of(declaration(with_fact(FILE_FACT, path=path)))
+                )
 
     def test_the_host_key_path_is_accepted_and_no_private_key_path_is(self) -> None:
         host_key = "/etc/ssh/ssh_host_ed25519_key.pub"

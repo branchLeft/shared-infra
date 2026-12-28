@@ -1,0 +1,4 @@
+# The owner's values for the roles app-t1 applies. check_enrolment.py (R10) allows exactly the keys
+# below and no others. The switch is false until the mail spool is set up on this host: the tenant
+# mail spool role does nothing while it is off.
+tenant_mail_spool_enabled: false

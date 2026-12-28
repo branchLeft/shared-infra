@@ -27,4 +27,5 @@
 # tenant_health_router follows tenant_entry: it reads the bind address and the claim markers that
 # tenant_entry writes. Off unless the play's switch is on (HOST_PLAY_VARS).
 - tenant_health_router
+- spool_path_account
 - node_exporter

@@ -239,13 +239,17 @@ LOOK_MAX_FILE_BYTES: Final = 64 * 1024 * 1024
 LOOK_READ_CHUNK: Final = 1024 * 1024
 # Where a file fact may read: the places the roles put programs and unit files, and the monitoring
 # stack's directory (below, narrowed to its public copies). Never a place that holds a secret,
-# because a digest of a short secret can be guessed.
+# because a digest of a short secret can be guessed; the one exception is named beside its root in
+# LOOK_PUBLIC_FILES, with the reason.
 LOOK_FILE_ROOTS: Final = (
     "/etc/systemd/system/",
     "/usr/local/bin/",
     "/usr/local/lib/",
     "/usr/local/sbin/",
     "/opt/branchleft/monitoring/",
+    # The one place below /etc/branchleft that a file fact may reach: the drain token folder. Only
+    # one exact name in it is readable (LOOK_PUBLIC_FILES), and that comment says why.
+    "/etc/branchleft/mail-collector/drain-tokens/",
 )
 # A root that holds secrets beside public files reads only the exact files named here: the
 # repository's own files, copied to the host byte for byte. The monitoring stack's directory also
@@ -260,6 +264,13 @@ LOOK_PUBLIC_FILES: Final = {
             "/opt/branchleft/monitoring/prometheus/alerts.yml",
             "/opt/branchleft/monitoring/prometheus/prometheus.yml",
         }
+    ),
+    # Unlike the names above, this file is a secret: the drain token of app-t1's mail spool. Only
+    # its SHA-256 is printed, and that digest is made to be public: the spool holds the digest in
+    # place of the token. The token is 32 random bytes, so the digest does not give it away.
+    # Nothing else in this folder is readable, so the file's own exact name is the only one here.
+    "/etc/branchleft/mail-collector/drain-tokens/": frozenset(
+        {"/etc/branchleft/mail-collector/drain-tokens/appt1"}
     ),
 }
 LOOK_LOOPBACK: Final = "127.0.0.1"
@@ -289,19 +300,22 @@ LOOK_MAX_ISSUE: Final = 99_999_999
 LOOK_UNIT_STATES: Final = frozenset(
     {"active", "inactive", "failed", "activating", "deactivating", "reloading", "maintenance"}
 )
-# The public key files an ssh_public_key fact may read: exactly these three paths, no glob and no
+# The public key files an ssh_public_key fact may read: exactly these four paths, no glob and no
 # directory. One is the provisioning controller's public key, which shared-infra delivers (mode
 # 0444). The second is the public half of ops1's broker tunnel key, which ops1 makes on the host.
 # The third is the host's own ed25519 host key, `.pub` only, which is how the delivery's strictly
 # checked connection brings a host's key into the plan log so it can be committed to
-# ansible/tools/look_known_hosts. All are public by design, not secrets, and a private key's path
-# is never on this list. Adding a path is a change to this program, reviewed by the owner. Only the
-# key type and the key of the first line are printed; the comment is dropped.
+# ansible/tools/look_known_hosts. The fourth is the public half of the key the mail spool's path
+# account on app-t1 accepts. All are public by design, not secrets, and a private key's path is
+# never on this list; a file beside one of these paths is not readable either. Adding a path is a
+# change to this program, reviewed by the owner. Only the key type and the key of the first line
+# are printed; the comment is dropped.
 LOOK_SSH_PUBLIC_KEY_PATHS: Final = frozenset(
     {
         "/etc/branchleft/provisioning-controller/ssh.pub",
         "/etc/branchleft/broker-tunnel/id_ed25519.pub",
         "/etc/ssh/ssh_host_ed25519_key.pub",
+        "/etc/branchleft/spool-paths/appt1.key.pub",
     }
 )
 LOOK_SSH_KEY_TYPES: Final = (
