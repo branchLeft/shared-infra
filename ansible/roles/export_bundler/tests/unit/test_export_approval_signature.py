@@ -26,6 +26,8 @@ from test_export_entry import RECIPIENT
 FIXTURE = Path(__file__).parent / "fixtures" / "portal_approval_signature.json"
 TENANT_PRINCIPAL = "tenant-host"
 PORTAL_GOLDEN_SHA256 = "b13a4ade32ed655578ece082fa8be3224a2c99b5a2a060d75a09776c259a49a2"
+GOLDEN = Path(__file__).parent / "fixtures" / "approved_argv.golden.json"
+GOLDEN_SHA256 = "b5ca715287a4ce750274e0af697f0ed9c5c5edc88e7ccbad6695b5754d2508da"
 FIXTURE_TENANT = Path(__file__).parent / "fixtures" / "tenant_import_sign.json"
 
 
@@ -204,6 +206,13 @@ class Valid(Signed):
         doc["tenant_signature"] = tenant["signature"]
         command = f"export-approved {SLOT} {tenant['attempt_id']}"
         self.assertEqual(self.send(doc, attempt=tenant["attempt_id"], command=command), 0)
+        # The command line the demo check built is the golden one (ghost-platform's parseArgs reads
+        # the same file). Only the temporary root differs between runs, so it is written as ROOT.
+        self.assertEqual(hashlib.sha256(GOLDEN.read_bytes()).hexdigest(), GOLDEN_SHA256)
+        argv, _env = self.runner.calls[0]
+        root = os.path.dirname(self.paths.state_dir)
+        built = [arg.replace(root, "ROOT") for arg in argv[2:]]
+        self.assertEqual(built, json.loads(GOLDEN.read_text(encoding="utf-8")))
 
 
 class EveryPortalField(Signed):
