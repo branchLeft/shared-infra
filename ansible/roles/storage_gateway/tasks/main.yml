@@ -59,14 +59,19 @@
 - name: Refuse the erasure key or the caller-absent switch without the controller key
   ansible.builtin.assert:
     that:
-      - storage_gateway_admin_controller_public_key | length > 0 or (storage_gateway_admin_erasure_public_key | length == 0 and not storage_gateway_admin_erasure_caller_absent | bool)
+      - >-
+        storage_gateway_admin_controller_public_key | length > 0
+        or (storage_gateway_admin_erasure_public_key | length == 0
+        and not storage_gateway_admin_erasure_caller_absent | bool)
     quiet: true
     fail_msg: The admin listener needs the controller's public key; the erasure key or the caller-absent switch is given without it.
 
 - name: Refuse a controller key given with neither the erasure key nor the caller-absent switch
   ansible.builtin.assert:
     that:
-      - storage_gateway_admin_controller_public_key | length == 0 or storage_gateway_admin_erasure_public_key | length > 0 or storage_gateway_admin_erasure_caller_absent | bool
+      - >-
+        storage_gateway_admin_controller_public_key | length == 0
+        or storage_gateway_admin_erasure_public_key | length > 0 or storage_gateway_admin_erasure_caller_absent | bool
     quiet: true
     fail_msg: The controller's public key is given without the erasure job's key or the caller-absent switch; the admin listener needs exactly one of them.
 
@@ -89,7 +94,10 @@
 - name: Refuse the two admin callers' keys being equal
   ansible.builtin.assert:
     that:
-      - storage_gateway_admin_controller_public_key | length == 0 or storage_gateway_admin_erasure_public_key | length == 0 or storage_gateway_admin_controller_public_key != storage_gateway_admin_erasure_public_key
+      - >-
+        storage_gateway_admin_controller_public_key | length == 0
+        or storage_gateway_admin_erasure_public_key | length == 0
+        or storage_gateway_admin_controller_public_key != storage_gateway_admin_erasure_public_key
     quiet: true
     fail_msg: The controller's and the erasure job's public keys are equal; each caller holds its own key.
 
@@ -325,7 +333,11 @@
 # break is added to either). Both are public keys, and the file is root's and read-only to all.
 - name: Build the admin callers' keys file text from the public keys given
   ansible.builtin.set_fact:
-    storage_gateway_admin_callers_text: "{{ ({'provisioning-controller': storage_gateway_admin_controller_public_key} | combine({'erasure-job': storage_gateway_admin_erasure_public_key}) if not (storage_gateway_admin_erasure_caller_absent | bool) else {'provisioning-controller': storage_gateway_admin_controller_public_key}) | to_json(sort_keys=true) }}"
+    storage_gateway_admin_callers_text: >-
+      {{ ({'provisioning-controller': storage_gateway_admin_controller_public_key}
+      | combine({'erasure-job': storage_gateway_admin_erasure_public_key})
+      if not (storage_gateway_admin_erasure_caller_absent | bool)
+      else {'provisioning-controller': storage_gateway_admin_controller_public_key}) | to_json(sort_keys=true) }}
 
 - name: Take the digest of the admin callers' keys file text
   ansible.builtin.set_fact:

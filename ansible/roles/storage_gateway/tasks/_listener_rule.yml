@@ -22,7 +22,11 @@
 # listener is on, so the same command reads the same chain the unit loads.
 - name: Build the rule program's arguments
   ansible.builtin.set_fact:
-    storage_gateway_rule_args: "{{ [storage_gateway_rule_program_dest, '--allow-source', storage_gateway_client_address, '--self-address', storage_gateway_private_address, '--port', storage_gateway_port | string] + (['--admin-source', storage_gateway_admin_source, '--admin-port', storage_gateway_admin_port | string] if storage_gateway_admin_on | bool else []) }}"
+    storage_gateway_rule_args: >-
+      {{ [storage_gateway_rule_program_dest, '--allow-source', storage_gateway_client_address,
+      '--self-address', storage_gateway_private_address, '--port', storage_gateway_port | string]
+      + (['--admin-source', storage_gateway_admin_source, '--admin-port', storage_gateway_admin_port | string]
+      if storage_gateway_admin_on | bool else []) }}
 
 # Mode 0755 and root ownership are load-bearing: systemd runs this file as root at every boot,
 # so a group- or world-writable copy is a root shell for whoever can write it. The program is on
