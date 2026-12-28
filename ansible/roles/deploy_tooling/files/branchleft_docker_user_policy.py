@@ -99,6 +99,10 @@ class Settings:
     protected_ports: tuple[str, ...]
     mail_spool_bridge: str
     mail_range: str
+    # The storage gateway's address and port, when the host is told both. Absent (the default,
+    # and every host but one told them), no rule is written for it.
+    storage_gateway_ip: str | None
+    storage_gateway_port: str | None
 
 
 def is_address(value: str) -> bool:
@@ -159,6 +163,13 @@ def read_settings(environment: Mapping[str, str]) -> Settings:
     no_db = tuple(value("NO_DB_EXCEPTION_ADDRESSES", DEFAULT_NO_DB_EXCEPTION_ADDRESSES).split())
     ports = tuple(value("PROTECTED_PORTS", DEFAULT_PROTECTED_PORTS).split())
     db_host = environment.get(ENVIRONMENT_PREFIX + "DB_HOST")
+    storage_ip = environment.get(ENVIRONMENT_PREFIX + "STORAGE_GATEWAY_IP") or None
+    storage_port = environment.get(ENVIRONMENT_PREFIX + "STORAGE_GATEWAY_PORT") or None
+    if (storage_ip is None) != (storage_port is None):
+        die(
+            f"{PREFIX}: {ENVIRONMENT_PREFIX}STORAGE_GATEWAY_IP and "
+            f"{ENVIRONMENT_PREFIX}STORAGE_GATEWAY_PORT are set together or not at all"
+        )
 
     checks = (
         ("SUBNET", subnet, is_subnet(subnet)),
@@ -168,6 +179,14 @@ def read_settings(environment: Mapping[str, str]) -> Settings:
         ("MAIL_SPOOL_BRIDGE", bridge, BRIDGE_NAME.fullmatch(bridge) is not None),
         ("MAIL_RANGE", mail_range, is_mail_range(mail_range, subnet)),
         ("DB_HOST", db_host or "", db_host is None or db_host == "" or is_address(db_host)),
+        *(
+            (
+                ("STORAGE_GATEWAY_IP", storage_ip, is_address(storage_ip)),
+                ("STORAGE_GATEWAY_PORT", storage_port, is_port(storage_port)),
+            )
+            if storage_ip is not None and storage_port is not None
+            else ()
+        ),
         *(("NO_DB_EXCEPTION_ADDRESSES", address, is_address(address)) for address in no_db),
         *(("PROTECTED_PORTS", port, is_port(port)) for port in ports),
     )
@@ -184,6 +203,8 @@ def read_settings(environment: Mapping[str, str]) -> Settings:
         protected_ports=ports,
         mail_spool_bridge=bridge,
         mail_range=mail_range,
+        storage_gateway_ip=storage_ip,
+        storage_gateway_port=storage_port,
     )
 
 
@@ -393,6 +414,24 @@ def apply(settings: Settings) -> None:
     if db_host:
         insert(1, "-d", db_host, "-p", "tcp", "--dport", settings.db_port, "-j", "ACCEPT")
 
+    # The storage gateway, when this host is told its address and port: one destination, one
+    # TCP port, accepted above the subnet drop because the gateway sits inside the subnet. Only
+    # the host that holds a tenant's upload path is told it; every other host writes nothing here.
+    storage_accepts = 0
+    if settings.storage_gateway_ip is not None and settings.storage_gateway_port is not None:
+        insert(
+            1,
+            "-d",
+            settings.storage_gateway_ip,
+            "-p",
+            "tcp",
+            "--dport",
+            settings.storage_gateway_port,
+            "-j",
+            "ACCEPT",
+        )
+        storage_accepts = 1
+
     # Has to be the first rule DOCKER-USER evaluates. A published port is a DNAT, so an
     # inbound flow's reply leaves the container with a destination inside the subnet,
     # exactly what the drop above matches, and conntrack state is the only thing that tells
@@ -400,8 +439,9 @@ def apply(settings: Settings) -> None:
     insert(1, *CONNTRACK_REPLIES)
 
     # The drops, under the accepts: the subnet drop ends above the metadata drop, as the
-    # decided order needs. Position 2 with no database accept, 3 with one.
-    under_accepts = 3 if db_host else 2
+    # decided order needs. The drops start under every accept: conntrack, then the database and
+    # storage accepts that are written.
+    under_accepts = 2 + (1 if db_host else 0) + storage_accepts
     insert(under_accepts, "-d", METADATA_ADDRESS, "-j", "DROP")
     insert(under_accepts, "-d", settings.subnet, "-j", "DROP")
 
