@@ -1583,3 +1583,79 @@ class RolloutGuardTests(unittest.TestCase):
         )
         off = ConfigTests.rendered(RELEASE_ON)
         self.assertNotIn("offlineAttestation", cast(dict[str, object], off["sshEntry"]))
+
+
+KEYS_WRITE = "Write the release-record trusted public keys, the account's and closed to others"
+READER_SHAPE = "Refuse a rollout switched on with a release-records reader that is not set or has the wrong shape"
+
+
+def runs(task: dict[str, object], scope: dict[str, object]) -> bool:
+    """Return whether the task runs in this scope: every `when` line reads true, or there is none."""
+    env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701 - text, not HTML
+    env.filters["bool"] = lambda v: str(v).strip().lower() in ("true", "yes", "1")
+    when = task.get("when")
+    if when is None:
+        return True
+    lines = [str(when)] if isinstance(when, str) else [str(w) for w in cast(list[object], when)]
+    return all(bool(env.compile_expression(line)(**scope)) for line in lines)
+
+
+class TrustedKeysWriteTests(unittest.TestCase):
+    """The release-record trusted keys are written by one task, only with the rollout on, mode 0600."""
+
+    def test_the_trusted_keys_are_written_by_exactly_one_task(self) -> None:
+        self.assertEqual("copy", module_of(named_task(KEYS_WRITE)))
+
+    def test_the_trusted_keys_write_runs_only_with_the_rollout_on_and_the_account_present(self) -> None:
+        task = named_task(KEYS_WRITE)
+        on = {**role_vars(), **RELEASE_ON, PREFIX + "account_present": True}
+        absent = {**on, PREFIX + "account_present": False}
+        off = {**on, PREFIX + "rollout_enabled": False}
+        self.assertTrue(runs(task, on))
+        self.assertFalse(runs(task, absent))
+        self.assertFalse(runs(task, off))
+
+    def test_the_trusted_keys_file_is_mode_0600_and_the_accounts(self) -> None:
+        copy = cast(dict[str, object], named_task(KEYS_WRITE)["ansible.builtin.copy"])
+        self.assertEqual("0600", copy["mode"])
+        self.assertEqual("{{ provisioning_controller_host_account }}", copy["owner"])
+        self.assertEqual("{{ provisioning_controller_host_account }}", copy["group"])
+
+
+class ReleaseReaderShapeTests(unittest.TestCase):
+    """The release-records reader shape refusal: a rollout on with a badly shaped reader is refused."""
+
+    def test_a_rollout_with_the_reader_in_the_shape_the_controller_reads_is_not_refused(self) -> None:
+        task = named_task(READER_SHAPE)
+        self.assertFalse(refuses(task, {**role_vars(), **RELEASE_ON}))
+
+    def test_a_rollout_with_a_badly_shaped_reader_input_is_refused(self) -> None:
+        task = named_task(READER_SHAPE)
+        bad = {
+            "release_record_endpoint": "http://nbg1.your-objectstorage.com",
+            "release_record_bucket": "B",
+            "release_record_region": "",
+            "release_record_credentials_file": "relative/reader",
+        }
+        for key, value in bad.items():
+            with self.subTest(key=key):
+                scope = {**role_vars(), **RELEASE_ON, PREFIX + key: value}
+                self.assertTrue(refuses(task, scope))
+
+    def test_the_rollout_off_needs_no_reader(self) -> None:
+        task = named_task(READER_SHAPE)
+        off = {**role_vars(), PREFIX + "rollout_enabled": False, PREFIX + "release_record_bucket": "B"}
+        self.assertFalse(refuses(task, off))
+
+
+class KeysRefusalOrderTests(unittest.TestCase):
+    """The empty-keys refusal comes before the first task that changes the host."""
+
+    def test_the_empty_keys_refusal_sits_before_any_change(self) -> None:
+        all_tasks = tasks()
+        names = [str(task.get("name", "")) for task in all_tasks]
+        read_only = {"assert", "set_fact", "stat", "debug", "fail"}
+        first_change = min(
+            index for index, task in enumerate(all_tasks) if module_of(task) not in read_only
+        )
+        self.assertLess(names.index(KEYS_REFUSAL), first_change)
