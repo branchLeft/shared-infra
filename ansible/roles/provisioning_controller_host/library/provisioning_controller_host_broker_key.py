@@ -227,9 +227,7 @@ def main(argv: Sequence[str] | None = None) -> None:
         supports_check_mode=True,
     )
     try:
-        outcome = ensure_key(
-            module.params["path"], module.params["public_file"], module.check_mode
-        )
+        outcome = ensure_key(module.params["path"], module.params["public_file"], module.check_mode)
     except RefusalError as refused:
         module.fail_json(msg=f"{refused.code}: a path the module will not touch; {refused.path}")
     except OSError as error:

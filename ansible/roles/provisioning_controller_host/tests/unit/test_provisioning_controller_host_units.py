@@ -1689,13 +1689,8 @@ class PromotionRouteConfigTests(unittest.TestCase):
         self.assertIs(True, promotion["enabled"])
         self.assertEqual(promotion["brokerUrl"], "http://172.31.250.1:18090")
         demo_ssh = cast(dict[str, object], promotion["demoSsh"])
-        self.assertEqual(
-            demo_ssh["target"], {"user": "promoexport", "host": "10.20.5.5"}
-        )
-        self.assertEqual(
-            demo_ssh["keyFile"], role_vars()[PREFIX + "ssh_key_runtime_path"]
-        )
-
+        self.assertEqual(demo_ssh["target"], {"user": "promoexport", "host": "10.20.5.5"})
+        self.assertEqual(demo_ssh["keyFile"], role_vars()[PREFIX + "ssh_key_runtime_path"])
 
 
 if __name__ == "__main__":
