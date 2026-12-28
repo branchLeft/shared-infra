@@ -91,8 +91,7 @@ def _recover_x(y: int, sign: int) -> int | None:
 def _base_point() -> Point:
     g_y = 4 * pow(5, P - 2, P) % P
     g_x = _recover_x(g_y, 0)
-    if g_x is None:
-        raise RuntimeError("the base point has no x")
+    assert g_x is not None  # noqa: S101 - the base point's y is a fixed constant with an x
     return (g_x, g_y, 1, g_x * g_y % P)
 
 
@@ -165,7 +164,11 @@ def _write_new(path: str, data: bytes, mode: int) -> None:
 
 
 def _read_key(path: str) -> bytes | None:
-    """Return the seed bytes of an existing key file, or None when there is no file."""
+    """Return the seed bytes of an existing key file, or None when there is no file.
+
+    Raises:
+        RefusalError: E-KEY-FORM when the path is not a regular file of 32 bytes.
+    """
     try:
         info = os.lstat(path)
     except FileNotFoundError:
@@ -180,7 +183,12 @@ def _read_key(path: str) -> bytes | None:
 
 
 def ensure_key(path: str, public_file: str, check_mode: bool) -> Outcome:
-    """Make the key if absent, mend its mode, and write the public half. Never replace a key."""
+    """Make the key if absent, mend its mode, and write the public half. Never replace a key.
+
+    Raises:
+        RefusalError: E-NOT-ABSOLUTE for a relative path; E-KEY-LOST when the key has gone
+            while its public file remains; E-KEY-FORM for a key that is not 32 bytes.
+    """
     for name in (path, public_file):
         if not os.path.isabs(name):
             raise RefusalError(E_NOT_ABSOLUTE, name)

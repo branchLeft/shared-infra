@@ -1659,8 +1659,8 @@ class RolloutTimerTests(unittest.TestCase):
 class PromotionRouteConfigTests(unittest.TestCase):
     """The promotion block of the controller's config: absent while the switch is off.
 
-    Sabotage: remove the switch's `if` in templates/config.json.j2; test_the_block_is_absent_while_off
-    then goes red.
+    Sabotage: remove the switch's `if` in templates/config.json.j2; then
+    test_the_block_is_absent_while_off goes red.
     """
 
     ON: dict[str, object] = {
