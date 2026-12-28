@@ -447,8 +447,8 @@ text is staged:
    text is refused if it holds `{$`, an `{env.` placeholder, a `{file.` placeholder other
    than the DNS token reference, which may occur once (a handler with a second one serves
    the token), or an
-   `import` that is not `import <name>` of a snippet the text defines (Caddy reads any
-   other name as a file). It is also refused if it names `file_server`, `templates` or
+   `import`, as a whole word, that is not `import <name>` of a snippet the text defines
+   (Caddy reads any other name as a file). It is also refused if it names `file_server`, `templates` or
    `root` as a whole word (not one run into a host name such as `root.example`, so
    neither side may be a letter, digit, underscore, dot or hyphen): a file handler, or the
    directory it reads from, can serve the DNS token wherever it sits. It is also refused if

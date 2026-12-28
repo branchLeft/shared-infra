@@ -66,7 +66,9 @@ REFUSALS = {
 # The headers the renderer's error block sets, as Caddy adapts them.
 ERROR_HEADERS = {"X-Content-Type-Options": ["nosniff"]}
 PLACEHOLDER = re.compile(r"\{(?:file|env)\.")
-IMPORT_WORD = re.compile(r"\bimport\b")
+# Caddy's directive is the whole word import. A name that only ends or starts with it
+# (posts-csv-import) is another word, so no word character, dot or hyphen may touch it.
+IMPORT_WORD = re.compile(r"(?<![\w.-])import(?![\w.-])")
 # An import of a snippet defined in the text: one bare name and nothing else on the line.
 IMPORT_LINE = re.compile(r"import[ \t]+([A-Za-z0-9_-]+)[ \t]*(?:\r?\n|\Z)")
 # The directives that read a file off the edge's disk, as a whole word. A name run into a

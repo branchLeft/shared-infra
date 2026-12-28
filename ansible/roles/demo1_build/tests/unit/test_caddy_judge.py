@@ -316,6 +316,10 @@ TEXT_CASES: dict[str, tuple[Callable[[str], str], str]] = {
         "text-import",
     ),
     "import_quoted": (lambda good: good + '\n"import" /srv/extra/*.caddy\n', "text-import"),
+    "import_under_a_name_that_holds_the_word": (
+        lambda good: good + "\n# posts-csv-import\nimport /srv/extra/*.caddy\n",
+        "text-import",
+    ),
     "import_name_no_snippet_defines": (lambda good: good + "\nimport extra\n", "text-import"),
     "import_snippet_with_a_path_argument": (
         lambda good: good + "\nimport slot0-upstream /srv/extra/x\n",
@@ -379,9 +383,11 @@ TEXT_ACCEPTED: dict[str, Callable[[str], str]] = {
         "\thandle {\n\t\tabort",
         "\t@r host root.site-fixture.invalid templates.site-fixture.invalid"
         " file_server.site-fixture.invalid root-a.site-fixture.invalid"
-        " expression.site-fixture.invalid\n\thandle {\n\t\tabort",
+        " expression.site-fixture.invalid import-desk.site-fixture.invalid"
+        " news-import.site-fixture.invalid\n\thandle {\n\t\tabort",
         1,
     ),
+    "comment_that_ends_in_the_word": lambda good: good + "\n# posts-csv-import\n",
     "placeholder_path_is_not_a_directive": last_handle('\t\trespond "{http.vars.root}"\n'),
 }
 
