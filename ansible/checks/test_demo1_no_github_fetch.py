@@ -549,6 +549,7 @@ class NoGithubFetchTest(unittest.TestCase):
                 "broker_deploy",
                 "demo1_build",
                 "demo1_egress_spool",
+                "demo1_gate",
                 "spool_path_account",
                 "host_look",
                 "owner_login_keys",
