@@ -232,7 +232,8 @@ class UnitTests(unittest.TestCase):
             f" --program {values['provisioning_controller_host_program']}"
             f" --config {values['provisioning_controller_host_config_file']}"
             f" --approvals {values['provisioning_controller_host_approvals_file']}"
-            f" --state {values['provisioning_controller_host_run_state_file']}\n"
+            f" --state {values['provisioning_controller_host_run_state_file']}"
+            f" --textfile {values['provisioning_controller_host_metrics_file']}\n"
         )
         self.assertIn(expected, text)
         self.assertIn(

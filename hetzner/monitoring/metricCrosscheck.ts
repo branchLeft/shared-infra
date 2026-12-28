@@ -266,6 +266,9 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'the mail_collector_metrics Ansible role collector on ops1, a textfile gauge written by its timer',
   branchleft_mail_collector_reader_timestamp_seconds:
     'the mail_collector_metrics Ansible role collector on ops1, a textfile gauge written by its timer',
+  // The provisioning controller's stopped-run sample: one textfile gauge the pass writes on ops1 on every run.
+  provisioning_controller_run_stopped:
+    'the provisioning_controller_host role, its pass program (files/provisioning_controller_pass.py), a textfile gauge on ops1, rewritten on every pass',
   // See metricCrosscheck.comments.md, block 11.
   // The content-safety service's hash-source gauge, written by the service on ops1 as a node_exporter textfile.
   safety_hash_source_up:
