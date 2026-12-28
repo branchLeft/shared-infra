@@ -25,6 +25,7 @@ SERVICE = ROLE / "files" / "provisioning-controller.service"
 PATH_UNIT = ROLE / "files" / "provisioning-controller.path"
 TIMER = ROLE / "files" / "provisioning-controller.timer"
 REGISTER = ROLE / "files" / "register.json"
+DEFAULTS = ROLE / "defaults" / "main.yml"
 CONFIG_TEMPLATE = ROLE / "templates" / "config.json.j2"
 SSH_CONFIG_TEMPLATE = ROLE / "templates" / "ssh_config.j2"
 KNOWN_HOSTS_TEMPLATE = ROLE / "templates" / "known_hosts.j2"
@@ -416,12 +417,15 @@ class InterfaceTests(unittest.TestCase):
 
     def test_the_defaults_pass_the_spec_and_only_the_customer_stack_has_a_value(self) -> None:
         defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
-        # The customer stack's size, database host and port are set; every other default is empty.
+        # The customer stack's size, database host and port, and storage region and endpoint are
+        # set; every other default is empty.
         self.assertEqual(
             {
                 PREFIX + "customer_size",
                 PREFIX + "customer_database_host",
                 PREFIX + "customer_database_port",
+                PREFIX + "customer_s3_region",
+                PREFIX + "customer_s3_endpoint",
             },
             {k for k, v in defaults.items() if v != ""},
         )
@@ -1068,6 +1072,21 @@ class CustomerStackRefusalTests(unittest.TestCase):
 
     def test_switched_on_with_every_customer_input_set_nothing_refuses(self) -> None:
         self.assertEqual([], self.refusing(self.scope()))
+
+    def test_the_storage_defaults_are_the_media_buckets_and_are_accepted(self) -> None:
+        defaults = YAML(typ="safe").load(DEFAULTS.read_text(encoding="utf-8"))
+        shipped = {name: defaults[name] for name in CUSTOMER_ON}
+        source = (ROOT.parent / "hetzner" / "mediaBuckets.ts").read_text(encoding="utf-8")
+        location = re.search(r"^export const MEDIA_LOCATION = '([^']+)';$", source, re.MULTILINE)
+        address = re.search(r"^export const MEDIA_ENDPOINT = `([^`]+)`;$", source, re.MULTILINE)
+        self.assertTrue(location and address, "hetzner/mediaBuckets.ts no longer states them")
+        location, address = cast(re.Match[str], location), cast(re.Match[str], address)
+        self.assertEqual(location.group(1), shipped[PREFIX + "customer_s3_region"])
+        self.assertEqual(
+            address.group(1).replace("${MEDIA_LOCATION}", location.group(1)),
+            shipped[PREFIX + "customer_s3_endpoint"],
+        )
+        self.assertEqual([], self.refusing(self.scope(shipped)))
 
     def test_switched_on_with_the_optional_inputs_unset_nothing_refuses(self) -> None:
         unset: dict[str, object] = {

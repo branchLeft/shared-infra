@@ -85,16 +85,16 @@ argument_specs:
           The tenants' database port, from 1 to 65535.
       provisioning_controller_host_customer_s3_region:
         type: str
-        default: ''
+        default: nbg1
         description: >-
-          The object storage region for the customer stack. Empty until the owner sets it, and
-          refused by name while the database switch is on.
+          The object storage region of the media buckets. Refused by name when empty or of the wrong
+          shape while the database switch is on.
       provisioning_controller_host_customer_s3_endpoint:
         type: str
-        default: ''
+        default: https://nbg1.your-objectstorage.com
         description: >-
-          The object storage https address, with no trailing slash. Empty until set, and refused by
-          name while the database switch is on.
+          The object storage https address of the media buckets, with no trailing slash. Refused by
+          name when empty or of the wrong shape while the database switch is on.
       provisioning_controller_host_customer_gateway_address:
         type: str
         default: ''
