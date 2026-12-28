@@ -48,11 +48,13 @@ provisioning_controller_host_rollout_enabled: false
 provisioning_controller_host_rollout_sites: []
 
 # The release-records reader the controller needs with the rollout on (sshEntry.releaseRecord, read only
-# when the switch above is on). Owner-set with the rollout, in the same change. The store is the object
-# storage the release records sit in; the trusted keys file is the public keys the records are checked against.
-provisioning_controller_host_release_record_endpoint: ''
-provisioning_controller_host_release_record_bucket: ''
-provisioning_controller_host_release_record_region: ''
+# when the switch above is on). The store is the object storage the release records sit in. Public values,
+# held equal to hetzner/mediaBuckets.ts (MEDIA_LOCATION, MEDIA_ENDPOINT) and hetzner/releaseRecordsBucket.ts
+# (RELEASE_RECORDS_BUCKET) by a unit test, so the bucket's location cannot move without this. The trusted
+# keys file is the public keys the records are checked against.
+provisioning_controller_host_release_record_endpoint: https://nbg1.your-objectstorage.com
+provisioning_controller_host_release_record_bucket: branchleft-release-records
+provisioning_controller_host_release_record_region: nbg1
 provisioning_controller_host_release_record_credentials_file: ''
 # The trusted public keys' text, written to the trusted keys file with the rollout on. Public, not a secret.
 provisioning_controller_host_release_record_public_keys: ''

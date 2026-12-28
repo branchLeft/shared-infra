@@ -424,7 +424,8 @@ class InterfaceTests(unittest.TestCase):
     def test_the_defaults_pass_the_spec_and_only_the_customer_stack_has_a_value(self) -> None:
         defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
         # The customer stack's size, database host and port, and storage region and endpoint are
-        # set; every other default is empty, or off.
+        # set, and so are the release-records store's endpoint, bucket and region (read from the IaC
+        # by ReleaseRecordInputsTests). Every other default is empty, or off.
         self.assertEqual(
             {
                 PREFIX + "customer_size",
@@ -432,8 +433,11 @@ class InterfaceTests(unittest.TestCase):
                 PREFIX + "customer_database_port",
                 PREFIX + "customer_s3_region",
                 PREFIX + "customer_s3_endpoint",
+                PREFIX + "release_record_endpoint",
+                PREFIX + "release_record_bucket",
+                PREFIX + "release_record_region",
             },
-            # The switches (false) and the empty lists are off; the release-records inputs are
+            # The switches (false) and the empty lists are off; the other release-records inputs are
             # empty text.
             {k for k, v in defaults.items() if not (v == "" or v is False or v == [])},
         )
@@ -1659,3 +1663,44 @@ class KeysRefusalOrderTests(unittest.TestCase):
             index for index, task in enumerate(all_tasks) if module_of(task) not in read_only
         )
         self.assertLess(names.index(KEYS_REFUSAL), first_change)
+
+
+class ReleaseRecordInputsTests(unittest.TestCase):
+    """The release-records reader's endpoint, bucket and region are the IaC's, not a second copy."""
+
+    @staticmethod
+    def _iac_value(path: Path, pattern: str) -> str:
+        match = re.search(pattern, path.read_text(encoding="utf-8"), re.MULTILINE)
+        if match is None:
+            raise AssertionError(f"{path} no longer states the value matched by {pattern!r}")
+        return match.group(1)
+
+    def _iac(self) -> dict[str, str]:
+        media = ROOT.parent / "hetzner" / "mediaBuckets.ts"
+        records = ROOT.parent / "hetzner" / "releaseRecordsBucket.ts"
+        location = self._iac_value(media, r"^export const MEDIA_LOCATION = '([^']+)';$")
+        template = self._iac_value(media, r"^export const MEDIA_ENDPOINT = `([^`]+)`;$")
+        return {
+            "endpoint": template.replace("${MEDIA_LOCATION}", location),
+            "bucket": self._iac_value(records, r"^export const RELEASE_RECORDS_BUCKET = '([^']+)';$"),
+            "region": location,
+        }
+
+    def test_defaults_match_the_iac(self) -> None:
+        iac = self._iac()
+        defaults = cast(dict[str, object], YAML(typ="safe").load(DEFAULTS.read_text(encoding="utf-8")))
+        for key, value in iac.items():
+            with self.subTest(key=key):
+                self.assertEqual(value, defaults[PREFIX + "release_record_" + key])
+
+    def test_argument_spec_defaults_match_the_iac(self) -> None:
+        iac = self._iac()
+        specs = cast(dict[str, object], load_yaml(ROLE / "meta" / "argument_specs.yml"))
+        options = cast(
+            dict[str, object],
+            cast(dict[str, object], cast(dict[str, object], specs["argument_specs"])["main"])["options"],
+        )
+        for key, value in iac.items():
+            with self.subTest(key=key):
+                option = cast(dict[str, object], options[PREFIX + "release_record_" + key])
+                self.assertEqual(value, option["default"])

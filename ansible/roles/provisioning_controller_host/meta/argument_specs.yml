@@ -90,17 +90,17 @@ argument_specs:
           rule; this role checks each is a slug. Read only when the switch above is on.
       provisioning_controller_host_release_record_endpoint:
         type: str
-        default: ''
+        default: https://nbg1.your-objectstorage.com
         description: >-
           The https origin of the object storage the release records sit in. Required when the rollout is on.
       provisioning_controller_host_release_record_bucket:
         type: str
-        default: ''
+        default: branchleft-release-records
         description: >-
           The release-records bucket name. Required when the rollout is on.
       provisioning_controller_host_release_record_region:
         type: str
-        default: ''
+        default: nbg1
         description: >-
           The region the storage endpoint signs for. Required when the rollout is on.
       provisioning_controller_host_release_record_credentials_file:
