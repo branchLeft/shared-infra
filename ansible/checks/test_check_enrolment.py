@@ -22,6 +22,7 @@ from check_enrolment import (
     CONTROL_PLANE_PROVISIONING_KEY,
     DEMO_LIFECYCLE_BROKER_URL_KEY,
     DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
+    FRONTDOOR_SWITCH_KEY,
     HEALTH_COLLECTOR_HOSTS_KEY,
     HOST_AGE_IDENTITY_HOSTS,
     HOST_AGE_IDENTITY_KEY,
@@ -1769,6 +1770,7 @@ class Sabotage(unittest.TestCase):
                     CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
                     CONTROL_PLANE_PROVISIONING_KEY,
                     DEMO_LIFECYCLE_BROKER_URL_KEY,
+                    FRONTDOOR_SWITCH_KEY,
                     HEALTH_COLLECTOR_HOSTS_KEY,
                     HOST_AGE_IDENTITY_KEY,
                     IDENTITY_SWITCH_KEY,
@@ -2037,6 +2039,7 @@ class Sabotage(unittest.TestCase):
                         CONTROL_PLANE_BACKUP_TIMER_KEY,
                         CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
+                        FRONTDOOR_SWITCH_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
                         "demo_lifecycle_image_digest",
                         "broker_tunnel_client_container_bind_address",
@@ -2258,6 +2261,46 @@ class Sabotage(unittest.TestCase):
                 self._assert_one(
                     f"R10 owner_vars/ops1.yml: {CONTROL_PLANE_PROVISIONING_KEY} must be a bool"
                 )
+
+    # The front door's switch is an optional bool on ops1 alone: the control_plane role starts the
+    # front door from it, and an absent key keeps it held. The positive controls come first, so a
+    # check that refused the key would not pass for a strict one.
+    def test_r10_ops1_frontdoor_switch_is_an_optional_bool_on_ops1_alone(self) -> None:
+        self.assertEqual(check(self.root), [])
+        self.assertIn(FRONTDOOR_SWITCH_KEY, self._ops1_keys())
+        for value in ("true", "false"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    f"{FRONTDOOR_SWITCH_KEY}: true\n",
+                    f"{FRONTDOOR_SWITCH_KEY}: {value}\n",
+                )
+                self.assertEqual(check(self.root), [])
+        with self.subTest(absent=True):
+            self._reset()
+            self._edit("owner_vars/ops1.yml", f"{FRONTDOOR_SWITCH_KEY}: true\n", "")
+            self.assertEqual(check(self.root), [])
+        for host in ("edge1", "edget"):
+            with self.subTest(host=host):
+                self._reset()
+                path = self.ansible / "owner_vars" / f"{host}.yml"
+                path.write_text(
+                    path.read_text(encoding="utf-8") + f"{FRONTDOOR_SWITCH_KEY}: true\n",
+                    encoding="utf-8",
+                )
+                self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
+
+    def test_r10_ops1_frontdoor_switch_must_be_a_bool(self) -> None:
+        for value in ("'true'", "1", "'no'", "[true]"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    f"{FRONTDOOR_SWITCH_KEY}: true\n",
+                    f"{FRONTDOOR_SWITCH_KEY}: {value}\n",
+                )
+                self._assert_one(f"R10 owner_vars/ops1.yml: {FRONTDOOR_SWITCH_KEY} must be a bool")
 
     def test_r10_ops1_other_unknown_keys_are_still_refused(self) -> None:
         for key in ("control_plane_provisioning_scale", "control_plane_provisioning_enable"):
