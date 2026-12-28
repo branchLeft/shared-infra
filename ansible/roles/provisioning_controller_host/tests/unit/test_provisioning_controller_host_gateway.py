@@ -15,6 +15,7 @@ import unittest
 from pathlib import Path
 from typing import cast
 
+import jinja2
 import test_provisioning_controller_host_units as units
 
 ROLE = units.ROLE
@@ -211,7 +212,8 @@ class PinnedBundle(unittest.TestCase):
             t for t in units.tasks() if str(t.get("name", "")).startswith(REFUSE_UNSUPPORTED)
         ]
         that = str(cast(dict[str, object], task["ansible.builtin.assert"])["that"])
-        env = units.jinja2.Environment(undefined=units.jinja2.StrictUndefined)  # noqa: S701
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701
+        env.filters["bool"] = bool  # the values given here are already booleans
         values = {URL: url, CA: CERT if url else "", PREFIX + "storage_gateway_supported": supported}
         return env.from_string("{{ " + that + " }}").render(**values) == "True"
 
