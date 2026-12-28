@@ -31,3 +31,7 @@ provisioning_controller_host_customer_gateway_region: ''
 provisioning_controller_host_customer_media_address: ''
 # The departure switch (ws#5984). false: no departure key, no departEntry section, no ssh aliases.
 provisioning_controller_host_depart_enabled: false
+# The departure key's public half (ws#5984), an owner_vars value like the entry key's. Empty while the
+# switch is on is refused by name; it is set in owner_vars/ops1.yml only after the first apply has
+# printed the key.
+provisioning_controller_host_depart_public_key: ''

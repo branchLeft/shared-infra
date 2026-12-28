@@ -252,9 +252,17 @@ provisioning_controller_host_recorder_sha256: e0c4df429d25da61ce361dabe66700015f
 provisioning_controller_host_offline_attestation_enabled: false
 provisioning_controller_host_release_records_reader_file: '{{ provisioning_controller_host_inputs_dir }}/release-records-reader.credentials'
 
-# --- Departure key (ws#5984). Constants, not inputs: the accounts the departure key logs in as on
-# the two targets, and the path systemd hands the key to the service. The accounts are the ones the
-# target roles make (tenant_depart_entry, db_t1_tenant_depart_entry).
+
+# --- Departure key (ws#5984). A second key the module makes, only while the departure switch is on, in
+# its own directory, with its own drop-in for the service unit. The accounts are the ones the target
+# roles make (tenant_depart_entry, db_t1_tenant_depart_entry). Held equal to the ssh config and the
+# controller configuration by tests/unit/test_provisioning_controller_depart_entry.py.
+provisioning_controller_host_depart_key_directory: /etc/branchleft/provisioning-controller/ssh-depart
+provisioning_controller_host_depart_key_file: /etc/branchleft/provisioning-controller/ssh-depart/id_ed25519
+provisioning_controller_host_depart_public_file: /etc/branchleft/provisioning-controller/depart.pub
+provisioning_controller_host_depart_credential_id: depart-key
 provisioning_controller_host_depart_key_runtime_path: /run/credentials/provisioning-controller.service/depart-key
+provisioning_controller_host_depart_dropin: /etc/systemd/system/provisioning-controller.service.d/depart.conf
 provisioning_controller_host_depart_app_user: tenant-depart
 provisioning_controller_host_depart_db_user: tenantdbdepart
+provisioning_controller_host_depart_public_key_pattern: '^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}( [ -~]*)?\Z'
