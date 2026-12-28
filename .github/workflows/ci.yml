@@ -1115,6 +1115,10 @@ jobs:
 
   mail-apply:
     name: Apply (mail, pulumi up)
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [mail-plan]
@@ -1144,6 +1148,10 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      - name: Refuse to deploy over a newer commit
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        with:
+          job-name: 'Apply (mail, pulumi up)'
       # If the job is running and no required-reviewer rule exists, nothing
       # paused it — the environment key is silently inert without one. Fail
       # here, before any credential is touched, rather than apply unattended.
@@ -1524,6 +1532,10 @@ jobs:
 
   hetzner-network-apply:
     name: Apply (hetzner network, pulumi up)
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [hetzner-network-plan]
@@ -1554,6 +1566,10 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      - name: Refuse to deploy over a newer commit
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        with:
+          job-name: 'Apply (hetzner network, pulumi up)'
       # If the job is running and nothing paused it — no required-reviewer
       # rule and no enabled custom deployment protection rule of the reviewer
       # App (integration id 5090756) — the environment key is silently
@@ -1992,6 +2008,10 @@ jobs:
 
   hetzner-estate-apply:
     name: Apply (hetzner estate, pulumi up)
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [hetzner-estate-plan]
@@ -2024,6 +2044,10 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      - name: Refuse to deploy over a newer commit
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        with:
+          job-name: 'Apply (hetzner estate, pulumi up)'
       # The environment must pause this job: a required-reviewer rule, or an
       # enabled custom deployment protection rule of the reviewer App
       # (integration id 5090756), either of which holds the job until
@@ -2412,6 +2436,10 @@ jobs:
 
   hetzner-dns-apply:
     name: Apply (hetzner dns, pulumi up)
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [hetzner-dns-plan]
@@ -2441,6 +2469,10 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      - name: Refuse to deploy over a newer commit
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        with:
+          job-name: 'Apply (hetzner dns, pulumi up)'
       # If the job is running and no required-reviewer rule exists, nothing
       # paused it — the environment key is silently inert without one. Fail
       # here, before any credential is touched, rather than apply unattended.
@@ -2809,6 +2841,10 @@ jobs:
 
   hetzner-tenants-apply:
     name: Apply (hetzner tenants, pulumi up)
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [hetzner-tenants-plan]
@@ -2843,6 +2879,13 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      - name: Refuse to deploy over a newer commit
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        with:
+          workflows: |
+            ci.yml
+            tenants-preview.yml
+          job-name: 'Apply (hetzner tenants, pulumi up)'
       # The environment must pause this job: a required-reviewer rule, or an
       # enabled custom deployment protection rule of the reviewer App
       # (integration id 5090756), either of which holds the job until
@@ -3278,6 +3321,10 @@ jobs:
 
   hetzner-release-records-apply:
     name: Apply (hetzner release-records, pulumi up)
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [hetzner-release-records-plan]
@@ -3312,6 +3359,10 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      - name: Refuse to deploy over a newer commit
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        with:
+          job-name: 'Apply (hetzner release-records, pulumi up)'
       # The environment must pause this job: a required-reviewer rule, or an
       # enabled custom deployment protection rule of the reviewer App
       # (integration id 5090756), either of which holds the job until
@@ -3831,6 +3882,10 @@ jobs:
 
   hetzner-media-apply:
     name: Apply (hetzner media, pulumi up)
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [hetzner-media-plan]
@@ -3858,6 +3913,10 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      - name: Refuse to deploy over a newer commit
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        with:
+          job-name: 'Apply (hetzner media, pulumi up)'
       # The environment must pause this job: a required-reviewer rule, or an
       # enabled custom deployment protection rule of the reviewer App
       # (integration id 5090756). Any failure to read it counts as no rule.
@@ -4391,6 +4450,10 @@ jobs:
 
   hetzner-promotion-ledger-apply:
     name: Apply (hetzner promotion-ledger, pulumi up)
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [hetzner-promotion-ledger-plan]
@@ -4420,6 +4483,10 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      - name: Refuse to deploy over a newer commit
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        with:
+          job-name: 'Apply (hetzner promotion-ledger, pulumi up)'
       # The environment must pause this job: a required-reviewer rule, or an
       # enabled custom deployment protection rule of the reviewer App
       # (integration id 5090756), either of which holds the job until

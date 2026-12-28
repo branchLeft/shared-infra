@@ -48,6 +48,10 @@ unchanged for them.
 5. The apply job re-runs preview and the guard immediately before `pulumi up`:
    what was approved and what is applied can diverge only inside one run's window,
    and never past the guard.
+5a. Every `pulumi up` job runs the deploy-order action first: it fails the job when a
+   newer commit's run of the same deploy has already begun, so a job that queued late
+   cannot put an older commit back. Going back to an older commit on purpose is a
+   revert on main.
 6. The two Hetzner applies are routed by the spend gate (github-workflows'
    `spend-gate` action). A plan whose every change is a free resource type runs
    its apply in `production-free`, which only the reviewer App's protection rule
