@@ -1149,7 +1149,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
         with:
           job-name: 'Apply (mail, pulumi up)'
       # If the job is running and no required-reviewer rule exists, nothing
@@ -1567,7 +1567,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
         with:
           job-name: 'Apply (hetzner network, pulumi up)'
       # If the job is running and nothing paused it — no required-reviewer
@@ -2045,7 +2045,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
         with:
           job-name: 'Apply (hetzner estate, pulumi up)'
       # The environment must pause this job: a required-reviewer rule, or an
@@ -2470,7 +2470,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
         with:
           job-name: 'Apply (hetzner dns, pulumi up)'
       # If the job is running and no required-reviewer rule exists, nothing
@@ -2880,7 +2880,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
         with:
           workflows: |
             ci.yml
@@ -3360,7 +3360,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
         with:
           job-name: 'Apply (hetzner release-records, pulumi up)'
       # The environment must pause this job: a required-reviewer rule, or an
@@ -3914,7 +3914,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
         with:
           job-name: 'Apply (hetzner media, pulumi up)'
       # The environment must pause this job: a required-reviewer rule, or an
@@ -4484,7 +4484,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@10aac6854fc004c2da9699eefa801ceca4259887 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
         with:
           job-name: 'Apply (hetzner promotion-ledger, pulumi up)'
       # The environment must pause this job: a required-reviewer rule, or an
