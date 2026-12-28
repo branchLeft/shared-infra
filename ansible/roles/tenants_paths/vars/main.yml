@@ -22,9 +22,11 @@ tenants_paths_jump_host_key_var: provisioning_controller_host_edget_host_key
 # enrolled host name of the far end. address and port: what the key may open there. listen: the
 # loopback address ops1 listens on, which no other row uses. host_key_var: the variable holding the
 # far host's public host key. public_key: the row's own public key, empty while the far end is off.
-# private_key_file: required. The path of the row's key on ops1, made by the tunnel_keys role. This role makes
-# no key, and never reads, writes, moves or re-modes that file: the row's drop-in names it for LoadCredential. The switch
-# that starts a row's unit is tenants_paths_enabled (defaults/main.yml), not a field here.
+# private_key_file: required. The path of the row's key on ops1. The key is made by the tunnel_keys role
+# for a row like tenants-db; the tenants-gateway row's key is the provisioning controller's own key, which
+# that controller's role makes. This role makes no key, and never reads, writes, moves or re-modes that
+# file: the row's drop-in names it for LoadCredential. The switch that starts a row's unit is
+# tenants_paths_enabled (defaults/main.yml), not a field here.
 tenants_paths_targets:
   - name: tenants-db
     far_host: dbt1
@@ -34,6 +36,14 @@ tenants_paths_targets:
     host_key_var: provisioning_controller_host_db_t1_host_key
     public_key: ''
     private_key_file: /etc/branchleft/tunnel-keys/tenants-db/id_ed25519
+  - name: tenants-gateway
+    far_host: micros1
+    address: 10.20.1.202
+    port: 8444
+    listen: 127.0.3.202
+    host_key_var: tenants_paths_micros1_host_key
+    public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH4BMWTrLt4jaXNkHrNI6ELNNRRBbUzK5TpuWOSinHMU'
+    private_key_file: /etc/branchleft/provisioning-controller/ssh/id_ed25519
 
 tenants_paths_config_dir: /etc/branchleft/tenants-paths
 tenants_paths_unit_name: branchleft-tenants-path@.service

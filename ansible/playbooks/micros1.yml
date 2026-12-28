@@ -1,10 +1,11 @@
 ---
 # micros1: the private storage gateway host, under the gated pull. Its logical name and its
-# server's name are both micros1 (HOST_NAME allows [a-z][a-z0-9]*). Eleven roles, in the order of
+# server's name are both micros1 (HOST_NAME allows [a-z][a-z0-9]*). Twelve roles, in the order of
 # checks/host_roles/micros1.yml: the Ansible toolchain the host runs this playbook with, the
 # trigger that runs it, the host baseline (Docker and the registry key the image is pulled with),
 # the read-only look, the owner's login key (owner_login_keys, additive), the NAT switch left unset (this host is no gateway; its way out is edge-t's
-# NAT), ci_login, the deploy verifier and the deploy tooling (class internal: no policy program),
+# NAT), ci_login, tenants_paths (the far half: the restricted key line and sshd drop-in for ops1's
+# tenants-gateway row), the deploy verifier and the deploy tooling (class internal: no policy program),
 # node_exporter, which binds the private address and makes the textfile directory the gateway's
 # probe writes to, and storage_gateway last, which asserts both. The host has no host_inputs: the
 # gateway's inputs are fixed paths the owner places files at, and the role reads none of them.
@@ -38,6 +39,7 @@
     - role: ../roles/owner_login_keys # noqa: role-name[path]
     - role: ../roles/egress_nat # noqa: role-name[path]
     - role: ../roles/ci_login # noqa: role-name[path]
+    - role: ../roles/tenants_paths # noqa: role-name[path]
     - role: ../roles/deploy_verifier # noqa: role-name[path]
     - role: ../roles/deploy_tooling # noqa: role-name[path]
     - role: ../roles/node_exporter # noqa: role-name[path]

@@ -25,3 +25,8 @@ argument_specs:
         required: false
         default: []
         description: The names of the rows whose unit ops1 runs. Empty means none runs. A name that is no row is refused.
+      tenants_paths_micros1_host_key:
+        type: str
+        required: false
+        default: ''
+        description: The micros1 far host's public host key, one ssh-ed25519 line. Pinned by ops1 for the tenants-gateway row.

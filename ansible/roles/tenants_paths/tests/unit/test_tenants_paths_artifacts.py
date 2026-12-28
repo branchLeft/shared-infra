@@ -80,8 +80,8 @@ def shipped_row() -> dict[str, object]:
     """
     document = yaml.safe_load((ROLE / "vars" / "main.yml").read_text(encoding="utf-8"))
     rows = document["tenants_paths_targets"]
-    if not (isinstance(rows, list) and len(rows) == 1):
-        raise ValueError("table-not-one-row")
+    if not (isinstance(rows, list) and len(rows) == 2):
+        raise ValueError("table-not-two-rows")
     row = rows[0]
     if not isinstance(row, dict):
         raise TypeError("row-not-mapping")
