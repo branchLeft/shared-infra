@@ -1059,6 +1059,20 @@ class ListenerRuleContract(unittest.TestCase):
         )
         self.assertNotIn("**Loopback only.**", readme)
 
+    def test_systemd_reads_the_files_again_when_an_earlier_run_died_before_it_did(self) -> None:
+        names = [str(task.get("name")) for task in task_files()["_listener_rule.yml"]]
+        asked = names.index("Ask systemd whether it holds an older copy of the unit or the drop-in")
+        reload = names.index("Make systemd read the unit and the drop-in")
+        self.assertLess(names.index("Install the database port rule unit"), asked)
+        self.assertEqual(asked + 1, reload)
+        self.assertEqual(
+            sequence(task_files()["_listener_rule.yml"][asked]["loop"]),
+            ["{{ db_t1_rule_unit_name }}", "{{ db_t1_rule_docker_unit_name }}"],
+        )
+        when = str(task_files()["_listener_rule.yml"][reload]["when"])
+        self.assertIn("db_t1_rule_units_held.results", when)
+        self.assertIn("NeedDaemonReload", when)
+
     def test_the_probe_is_skipped_in_a_plan_that_would_replace_the_program(self) -> None:
         # In a plan the program is not replaced, so the installed one is the old program, which
         # does not know --self-address. The probe must not ask it; the next task reports the

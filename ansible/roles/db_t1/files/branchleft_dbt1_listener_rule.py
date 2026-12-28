@@ -102,17 +102,27 @@ def normal(line: str) -> tuple[str, ...]:
     return tuple(out)
 
 
-def wanted_rules(source: str, host: str, port: str) -> tuple[tuple[str, ...], ...]:
-    """The chain's three rules, in order, in their normal form."""
-    return (
-        normal(f"-A {CHAIN} -s {source} -p tcp --dport {port} -j ACCEPT"),
-        normal(f"-A {CHAIN} -s {host} -i lo -p tcp --dport {port} -j ACCEPT"),
-        normal(f"-A {CHAIN} -p tcp --dport {port} -j DROP"),
-    )
+def rule_lines(source: str, host: str | None, port: str) -> list[str]:
+    """The chain's rules, in order: the accepts first, the drop last.
+
+    Without the host's own address the chain is the application host's accept and the drop. That
+    is what a unit written before `--self-address` asks for, and it admits less, never more.
+    """
+    own = [] if host is None else [f"-A {CHAIN} -s {host} -i lo -p tcp --dport {port} -j ACCEPT"]
+    return [
+        f"-A {CHAIN} -s {source} -p tcp --dport {port} -j ACCEPT",
+        *own,
+        f"-A {CHAIN} -p tcp --dport {port} -j DROP",
+    ]
 
 
-def restore_text(source: str, host: str, port: str) -> str:
-    """The `iptables-restore --noflush` input that makes the chain exactly the three rules.
+def wanted_rules(source: str, host: str | None, port: str) -> tuple[tuple[str, ...], ...]:
+    """The chain's rules, in order, in their normal form."""
+    return tuple(normal(line) for line in rule_lines(source, host, port))
+
+
+def restore_text(source: str, host: str | None, port: str) -> str:
+    """The `iptables-restore --noflush` input that makes the chain exactly the wanted rules.
 
     The chain is declared (so it exists whether or not it did), emptied and refilled inside
     one transaction, and no other chain of the table is named.
@@ -121,9 +131,7 @@ def restore_text(source: str, host: str, port: str) -> str:
         "*filter",
         f":{CHAIN} - [0:0]",
         f"-F {CHAIN}",
-        f"-A {CHAIN} -s {source} -p tcp --dport {port} -j ACCEPT",
-        f"-A {CHAIN} -s {host} -i lo -p tcp --dport {port} -j ACCEPT",
-        f"-A {CHAIN} -p tcp --dport {port} -j DROP",
+        *rule_lines(source, host, port),
         # standards-allow-next-line DB-1 COMMIT ends an iptables-restore transaction and is not SQL
         "COMMIT",
     ]
@@ -218,12 +226,12 @@ def jump_place(live: Live) -> int | None:
     return place
 
 
-def chain_is_right(live: Live, source: str, host: str, port: str) -> bool:
-    """Whether the chain exists and holds exactly the three rules, in order."""
+def chain_is_right(live: Live, source: str, host: str | None, port: str) -> bool:
+    """Whether the chain exists and holds exactly the wanted rules, in order."""
     return live.chain_declared and live.chain_rules == wanted_rules(source, host, port)
 
 
-def differences(live: Live, source: str, host: str, port: str) -> list[str]:
+def differences(live: Live, source: str, host: str | None, port: str) -> list[str]:
     """Lines that say what a run would change; empty when everything is in place."""
     wanted = wanted_rules(source, host, port)
     found: list[str] = []
@@ -232,15 +240,15 @@ def differences(live: Live, source: str, host: str, port: str) -> list[str]:
     found.extend(f"- {' '.join(rule)}" for rule in live.chain_rules if rule not in wanted)
     found.extend(f"+ {' '.join(rule)}" for rule in wanted if rule not in live.chain_rules)
     if not found and not chain_is_right(live, source, host, port):
-        # The same three rules in the wrong order: the drop would sit above an accept.
+        # The same rules in the wrong order: the drop would sit above an accept.
         found.append(f"~ the rules of {CHAIN} are not in order: accepts first, drop last")
     if jump_place(live) is None:
         found.append(f"+ {jump_line()}")
     return found
 
 
-def load_chain(source: str, host: str, port: str) -> None:
-    """Make the chain exactly the three rules, in one transaction.
+def load_chain(source: str, host: str | None, port: str) -> None:
+    """Make the chain exactly the wanted rules, in one transaction.
 
     Raises:
         Transient: the restore did not run to completion or exited non-zero.
@@ -276,7 +284,7 @@ def insert_jump() -> None:
         )
 
 
-def apply_once(source: str, host: str, port: str) -> None:
+def apply_once(source: str, host: str | None, port: str) -> None:
     """Make the chain and the jump what they should be, once.
 
     Raises:
@@ -295,7 +303,7 @@ def apply_once(source: str, host: str, port: str) -> None:
         )
 
 
-def ensure(source: str, host: str, port: str, *, check_only: bool, retry_delay: int) -> int:
+def ensure(source: str, host: str | None, port: str, *, check_only: bool, retry_delay: int) -> int:
     """Make the chain and the jump what they should be, or only say what would change."""
     for tool in ("iptables", "iptables-restore"):
         if shutil.which(tool) is None:
@@ -329,7 +337,7 @@ def ensure(source: str, host: str, port: str, *, check_only: bool, retry_delay: 
             )
             time.sleep(wait)
         else:
-            print(f"{PREFIX}: {CHAIN} holds the three rules and {PARENT} jumps to it")
+            print(f"{PREFIX}: {CHAIN} holds the wanted rules and {PARENT} jumps to it")
             return 0
     return 1  # unreachable: the last attempt returns or dies
 
@@ -340,8 +348,7 @@ def main() -> None:
     parser.add_argument("--allow-source", required=True, help="the application host's address")
     parser.add_argument(
         "--self-address",
-        required=True,
-        help="the host's own private address, admitted after the application host",
+        help="the host's own private address, admitted on the loopback only",
     )
     parser.add_argument("--port", required=True, help="the database's TCP port")
     parser.add_argument(
@@ -356,7 +363,11 @@ def main() -> None:
     )
     arguments = parser.parse_args()
     source = single_address(arguments.allow_source, "--allow-source")
-    host = single_address(arguments.self_address, "--self-address")
+    host = (
+        None
+        if arguments.self_address is None
+        else single_address(arguments.self_address, "--self-address")
+    )
     if host == source:
         die(
             f"{PREFIX}: --self-address and --allow-source are both {host}, "

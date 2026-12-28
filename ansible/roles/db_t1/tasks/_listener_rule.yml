@@ -20,7 +20,8 @@
 
 # Mode 0755 and root ownership are load-bearing: systemd runs this file as root at every boot,
 # so a group- or world-writable copy is a root shell for whoever can write it. The program is on
-# disk before the unit that names it.
+# disk before the unit that names it, and it takes the arguments of the unit before this one too: a
+# host that restarts between the two tasks must still load a rule, because Docker requires the unit.
 - name: Install the database port rule program
   ansible.builtin.copy:
     src: '{{ db_t1_rule_program_src }}'
@@ -67,14 +68,32 @@
   when: db_t1_rule_dropin_dir_stat.stat.exists
   register: db_t1_rule_dropin_file
 
-# Only when a unit file changed (ANS-11), and not in check mode, which wrote none.
+# A run that died after it wrote a unit file and before the reload left systemd with the old text, and
+# this run finds the file unchanged. systemd says so itself: NeedDaemonReload.
+- name: Ask systemd whether it holds an older copy of the unit or the drop-in
+  ansible.builtin.systemd_service:
+    name: '{{ item }}'
+  loop:
+    - '{{ db_t1_rule_unit_name }}'
+    - '{{ db_t1_rule_docker_unit_name }}'
+  loop_control:
+    label: '{{ item }}'
+  register: db_t1_rule_units_held
+  when:
+    - db_t1_rule_systemd_running.stat.isdir | default(false)
+    - not ansible_check_mode
+
+# Only when a unit file changed or systemd holds an older copy (ANS-11), and not in check mode,
+# which wrote none.
 - name: Make systemd read the unit and the drop-in
   ansible.builtin.systemd_service:
     daemon_reload: true
   when:
     - db_t1_rule_systemd_running.stat.isdir | default(false)
     - not ansible_check_mode
-    - db_t1_rule_unit_file.changed or (db_t1_rule_dropin_file.changed | default(false))
+    - >-
+      db_t1_rule_unit_file.changed or (db_t1_rule_dropin_file.changed | default(false))
+      or 'yes' in (db_t1_rule_units_held.results | map(attribute='status.NeedDaemonReload', default='no') | list)
 
 - name: Enable the database port rule unit for boot
   ansible.builtin.systemd_service:

@@ -235,6 +235,10 @@ How the program behaves:
 - Every address and port is checked first (one IPv4 host address, not loopback or a wildcard;
   the host's own address and the application host's must differ; a port from 1024 to 65535) and
   every command runs from an argument list under a timeout.
+- Without `--self-address` the chain is the application host's accept and the drop. The role always
+  passes the address; the unit written before this one does not. So a host that restarts between
+  the new program and the new unit still loads a rule and starts Docker, and the plan of a revert
+  reports the accept it would remove.
 - An older rule with only the application host's accept is seen as different and rewritten in
   the same single transaction, so the port is never open to other sources during the change.
 
@@ -250,6 +254,9 @@ Boot order, which is the part a firewall proof most often misses:
   because a restart of a required unit restarts the unit that requires it, which here is
   Docker and with it the database. The unit has no `ExecStop`: stopping it leaves the rule in
   place, but it does stop Docker, as any stop of a required unit does.
+- Before the load the role asks systemd whether it holds an older copy of the unit or the drop-in
+  (`NeedDaemonReload`) and makes it read them again if so. That brings back the reload a run that
+  died after writing the files did not make.
 - The read-back task asks systemd, after the load, that the unit is active and enabled and
   that `docker.service` lists it under `Requires` and `After`.
 
