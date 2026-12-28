@@ -105,6 +105,23 @@ export async function collectComments(deps) {
     catch (err) {
         return failure('comments', err);
     }
+    if (deps.commentsAsCount === true) {
+        // Count only: the bundle says how many comments the demo held, and no text, status or author.
+        const complete = comments.items.length === comments.total;
+        return {
+            report: {
+                name: 'comments',
+                status: complete ? 'complete' : 'partial',
+                expected: comments.total,
+                present: comments.items.length,
+                notes: complete
+                    ? []
+                    : [`read ${comments.items.length} comments, Ghost counts ${comments.total}`],
+                info: ['carried as a count only: comment text and authors are not in this bundle'],
+            },
+            files: [{ name: COMMENTS_ENTRY, data: json({ comments: [], count: comments.total }) }],
+        };
+    }
     const notes = [];
     const { distinct, unidentified } = distinctIds(comments.items);
     if (comments.items.length !== comments.total) {

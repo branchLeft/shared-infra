@@ -86,8 +86,8 @@
          | select('in', export_bundler_dist_subdir_paths)
          | list }}
 
-# The pinned files are vendored, built output that nobody reads in a plan, and 28 of them
-# are 130,866 bytes between them: shown whole, a rewrite of them takes a plan over the
+# The pinned files are vendored, built output that nobody reads in a plan, and 49 of them
+# are 282,766 bytes between them: shown whole, a rewrite of them takes a plan over the
 # cap the gated apply holds each host to, and a plan over it is withheld from the approver.
 # So none of them shows its diff (ANS-16: diff: false), and the task after this one shows
 # each by its size and sha256 in place of the diff, which is what an approver can check
@@ -96,7 +96,7 @@
 # secret scan does not read a file named operatorToken.js as an assignment.
 - name: Show each pinned file by its size and sha256, in place of its diff
   ansible.builtin.debug:
-    msg: '{{ item.item.path }} {{ item.stat.size }} bytes sha256 {{ item.item.sha256 }}'
+    msg: '{{ item.stat.size }} bytes sha256 {{ item.item.sha256 }}'
   loop: '{{ export_bundler_vendored_stats.results }}'
   loop_control:
     label: '{{ item.item.path }}'

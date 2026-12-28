@@ -112,7 +112,7 @@
     - name: Assert the case is real, that the changed copy differs from the pinned file
       ansible.builtin.assert:
         that:
-          - export_bundler_converge_cli.results[0].stat.checksum == 'b19d49078a1e32796a63c3d5a01fb2bb5b45896ea2c7db3032149942815e082e'
+          - export_bundler_converge_cli.results[0].stat.checksum == 'e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c'
           - export_bundler_converge_cli.results[1].stat.checksum != export_bundler_converge_cli.results[0].stat.checksum
         quiet: true
         fail_msg: The changed copy was not changed, or the pristine copy is not the pinned one.
@@ -172,7 +172,7 @@
       subdir_file: dist/containerExport/probe.js
       release_files: &folder_release
         - {path: package.json, sha256: 1a29600ba3984910e8d1ee34d7310e63ae0525898723cca6a24812ea71755711}
-        - {path: dist/cli.js, sha256: b19d49078a1e32796a63c3d5a01fb2bb5b45896ea2c7db3032149942815e082e}
+        - {path: dist/cli.js, sha256: e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c}
         - {path: dist/containerExport/probe.js, sha256: 2f4bd0ca4b884fb8e191d83b8e837d8c419923b40a7495b9b2b7fdab32458e45}
 
 - name: Refuse a file two folders below dist
@@ -185,8 +185,8 @@
       state_dir: /root/export-bundler-state-case-f
       release_files:
         - {path: package.json, sha256: 1a29600ba3984910e8d1ee34d7310e63ae0525898723cca6a24812ea71755711}
-        - {path: dist/cli.js, sha256: b19d49078a1e32796a63c3d5a01fb2bb5b45896ea2c7db3032149942815e082e}
-        - {path: dist/a/b/c.js, sha256: 0000000000000000000000000000000000000000000000000000000000000000}
+        - {path: dist/cli.js, sha256: e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c}
+        - {path: dist/a/b/c.js, sha256: '0000000000000000000000000000000000000000000000000000000000000000'}
       expect: 'dist/FOLDER/NAME.js'
 
 - name: Refuse a path that climbs out of dist
@@ -199,8 +199,8 @@
       state_dir: /root/export-bundler-state-case-g
       release_files:
         - {path: package.json, sha256: 1a29600ba3984910e8d1ee34d7310e63ae0525898723cca6a24812ea71755711}
-        - {path: dist/cli.js, sha256: b19d49078a1e32796a63c3d5a01fb2bb5b45896ea2c7db3032149942815e082e}
-        - {path: dist/../x.js, sha256: 0000000000000000000000000000000000000000000000000000000000000000}
+        - {path: dist/cli.js, sha256: e2f94213edb1a11e15b5f4ad434a3eb0985d556d9e658d9f9622cb41fecad77c}
+        - {path: dist/../x.js, sha256: '0000000000000000000000000000000000000000000000000000000000000000'}
       expect: 'dist/FOLDER/NAME.js'
 
 - name: Refuse an unpinned file in a folder that holds a pinned file

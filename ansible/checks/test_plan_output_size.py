@@ -47,7 +47,7 @@ STRESS_OTHER_ROLES = 2
 REWRITE_FACTOR = 2
 # One line of the plan's report of a vendored file by its size and sha256 (tasks/_bundler.yml), in
 # bytes, as the plan prints it: the host and the label, then the message with the path, the size and
-# the 64-digit digest. Counted by hand at about 230 for the longest path; held at this.
+# the 64-digit digest. No line may be longer; the plans count each line as it prints.
 DIGEST_LINE_BYTES = 300
 # A loop over a list a command or a find makes on the host. Each is a task file and a task name, and
 # why the list has a few items at most. None is added for a scan: a list that grows with the host
@@ -195,7 +195,12 @@ def plan_models(
     See test_plan_output_size.comments.md, block 4.
     """
     sources = shown_diff_sources(root, names, guards)
-    report = DIGEST_LINE_BYTES * digest_lines(root, names, guards)
+    report = sum(
+        len(printed) + 1
+        for name in dict.fromkeys(names)
+        if name in guards
+        for _file, _line, printed in digest_report_lines(root, name)
+    )
     fresh = [(size, where) for size, where, guarded in sources if not guarded]
     guarded = [(size, where) for size, where, is_guarded in sources if is_guarded]
     per_role: dict[str, int] = {}
@@ -251,11 +256,8 @@ def vendored_diffed_in_full(root: Path, names: list[str], guards: dict[str, str]
     )
 
 
-def digest_report_problems(root: Path, role: str) -> list[str]:
-    """Return what is wrong with the role's report of its vendored files by size and sha256.
-
-    See test_plan_output_size.comments.md, block 5.
-    """
+def digest_report_lines(root: Path, role: str) -> list[tuple[str, str, str]]:
+    """Return (file, message, printed line) of each vendored file the role reports."""
     role_dir = root / "ansible" / "roles" / role
     messages = [
         args.get("msg")
@@ -265,9 +267,7 @@ def digest_report_problems(root: Path, role: str) -> list[str]:
         if isinstance(args, dict)
     ]
     reports = [m for m in messages if isinstance(m, str) and ".stat.size" in m and ".sha256" in m]
-    if not reports:
-        return [f"{role}: no debug task shows a vendored file by its size and sha256"]
-    problems: list[str] = []
+    lines: list[tuple[str, str, str]] = []
     for report in reports:
         tree = role_dir / "files" / "ghost-platform"
         for file in sorted(f for f in tree.rglob("*") if f.is_file()):
@@ -280,12 +280,26 @@ def digest_report_problems(root: Path, role: str) -> list[str]:
             }
             line = render(report, env)
             printed = f'ok: [demo1] => (item={name}) => {{\n    "msg": "{line}"\n}}'
-            if "{{" in line:
-                problems.append(f"{role}: the report line of {name} is not made: {line}")
-            elif CREDENTIAL_ASSIGNMENT.search(printed):
-                problems.append(f"{role}: the report line of {name} matches the secret scan")
-            elif len(printed) > DIGEST_LINE_BYTES:
-                problems.append(f"{role}: the report line of {name} is {len(printed)} bytes")
+            lines.append((name, line, printed))
+    return lines
+
+
+def digest_report_problems(root: Path, role: str) -> list[str]:
+    """Return what is wrong with the role's report of its vendored files by size and sha256.
+
+    See test_plan_output_size.comments.md, block 5.
+    """
+    lines = digest_report_lines(root, role)
+    if not lines:
+        return [f"{role}: no debug task shows a vendored file by its size and sha256"]
+    problems: list[str] = []
+    for name, line, printed in lines:
+        if "{{" in line:
+            problems.append(f"{role}: the report line of {name} is not made: {line}")
+        elif CREDENTIAL_ASSIGNMENT.search(printed):
+            problems.append(f"{role}: the report line of {name} matches the secret scan")
+        elif len(printed) > DIGEST_LINE_BYTES:
+            problems.append(f"{role}: the report line of {name} is {len(printed)} bytes")
     return problems
 
 
@@ -441,6 +455,15 @@ class PlanOutputSizeCase(unittest.TestCase):
                         root / name.replace(" ", "_"), "", msg, "operatorToken.js"
                     )
                     self.assertEqual(count, len(digest_report_problems(role, "kept")))
+
+    def test_the_report_of_the_vendored_files_is_counted_as_it_prints(self) -> None:
+        with tempfile.TemporaryDirectory() as raw:
+            msg = "'{{ item.stat.size }} bytes sha256 {{ item.item.sha256 }}'"
+            root = _vendored_role(Path(raw).resolve(), "  diff: false\n", msg)
+            printed = [text for _file, _line, text in digest_report_lines(root, "kept")]
+            self.assertEqual(1, len(printed))
+            held, _stress, _sized = plan_models(root, ["kept"], {"kept": "x"})
+            self.assertEqual([len(printed[0]) + 1] * 2, [size for size, _which in held])
 
     def test_the_held_plans_and_the_stress_plans_are_counted_by_their_own_rules(self) -> None:
         # guarded 20,000; other roles 60,000 and 40,000. Held: first plan 100,000, bump with the

@@ -2050,7 +2050,7 @@ class ExportDigestTests(unittest.TestCase):
         expected.add(f"{bundler}/COMMIT")
         expected.add(str(vars_["export_bundler_entry_program_path"]))
         self.assertEqual(set(look.EXPORT_DIGEST_FIELDS), expected - look.EXPORT_NOT_DIGESTED)
-        self.assertEqual(len(look.EXPORT_DIGEST_FIELDS), 30)
+        self.assertEqual(len(look.EXPORT_DIGEST_FIELDS), 51)
 
     def test_the_one_file_left_out_is_the_one_the_guard_refuses_by_name(self) -> None:
         for path in look.EXPORT_NOT_DIGESTED:
@@ -2068,7 +2068,7 @@ class ExportDigestTests(unittest.TestCase):
         self.assertEqual(len(set(names)), len(names))
         self.assertFalse(set(names) & set(look.DIGEST_FIELDS.values()))
 
-    COMMIT_ID = "664ef25ffa3c4dbc5b5d727e8113ce5d110c923f"
+    COMMIT_ID = "36862c8e7df6b824650b5b3e9a496fbc580fe5d2"
 
     def test_the_commit_is_printed_as_its_id_when_the_file_holds_one(self) -> None:
         commit_id = self.COMMIT_ID
