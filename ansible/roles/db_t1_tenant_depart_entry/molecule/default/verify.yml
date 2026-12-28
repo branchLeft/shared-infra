@@ -219,6 +219,35 @@
           - database-present=yes
           - account-present=yes
 
+    # One session open on the departing tenant's account: the drop is refused as busy (exit 4, which
+    # the controller reads as retry), and nothing is dropped. The stand-in holds the count in its
+    # state file; the session is closed again before the drop that is meant to go ahead.
+    - name: Look at the stand-in database before a session is held open
+      ansible.builtin.slurp:
+        src: '{{ scenario_record_dir }}/db.json'
+      register: db_t1_tenant_depart_entry_scenario_db_sessions
+
+    - name: Hold one session open on the departing tenant's account
+      ansible.builtin.copy:
+        dest: '{{ scenario_record_dir }}/db.json'
+        content: '{{ (db_t1_tenant_depart_entry_scenario_db_sessions.content | b64decode | from_json | combine({"sessions": 1})) | to_json }}'
+        mode: '0644'
+
+    - name: Ask for the departing tenant to be dropped while a session is open
+      ansible.builtin.include_tasks: tasks/ssh_attempt.yml
+      vars:
+        attempt_key: controller
+        attempt_command: 'drop-tenant-db {{ scenario_departing_tenant }}'
+        attempt_expect: refused
+        attempt_status: 4
+        attempt_reason: connected
+
+    - name: Close the session on the departing tenant's account
+      ansible.builtin.copy:
+        dest: '{{ scenario_record_dir }}/db.json'
+        content: '{{ (db_t1_tenant_depart_entry_scenario_db_sessions.content | b64decode | from_json | combine({"sessions": 0})) | to_json }}'
+        mode: '0644'
+
     - name: Ask for the departing tenant to be dropped
       ansible.builtin.include_tasks: tasks/ssh_attempt.yml
       vars:

@@ -11,6 +11,10 @@ query the way the real server would, applies the drop statements (a missing acco
 not an error, as with IF EXISTS), and records every argument list and every statement it was sent,
 so the scenario can say what reached the container and what did not. Any other call is an error,
 which is how a program that runs something it should not is caught.
+
+The open sessions of the tenant accounts are the one count of information_schema.PROCESSLIST. The
+state file's "sessions" holds that count and is 0 when it is absent, so a scenario that wants one
+session open sets it there, as it sets the accounts.
 """
 
 from __future__ import annotations
@@ -19,15 +23,19 @@ import json
 import re
 import sys
 from pathlib import Path
+from typing import Any
 
 RECORD = Path("/var/lib/entry-test")
 STATE = RECORD / "db.json"
-CONTAINER = (RECORD / "container-id").read_text(encoding="utf-8").strip()
 LOCAL_HOST = "10.20.1.201"
 
 
-def load() -> dict[str, list[str]]:
-    state: dict[str, list[str]] = json.loads(STATE.read_text(encoding="utf-8"))
+def container_id() -> str:
+    return (RECORD / "container-id").read_text(encoding="utf-8").strip()
+
+
+def load() -> dict[str, Any]:
+    state: dict[str, Any] = json.loads(STATE.read_text(encoding="utf-8"))
     return state
 
 
@@ -41,12 +49,18 @@ def main(argv: list[str]) -> int:
     if argv[:2] == ["ps", "--quiet"]:
         if (RECORD / "no-container").exists():
             return 0
-        sys.stdout.write(CONTAINER + "\n")
+        sys.stdout.write(container_id() + "\n")
         return 0
-    if argv[:3] == ["exec", "--interactive", CONTAINER] and argv[3:5] == ["sh", "-c"]:
+    if argv[:3] == ["exec", "--interactive", container_id()] and argv[3:5] == ["sh", "-c"]:
         statements = sys.stdin.read()
         record("sql.log", statements + "\n--\n")
         state = load()
+        sessions = re.search(
+            r"information_schema\.PROCESSLIST WHERE USER = '([a-z0-9_]+)';", statements
+        )
+        if sessions is not None:
+            sys.stdout.write(f"{int(state.get('sessions', 0))}\n")
+            return 0
         query = re.search(
             r"WHERE User = '([a-z0-9_]+)' AND Host = '([0-9.]+)'\).*"
             r"SCHEMA_NAME = '([a-z0-9_]+)'",
