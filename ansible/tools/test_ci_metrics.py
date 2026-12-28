@@ -975,6 +975,90 @@ class ReleaseByTagTest(unittest.TestCase):
         self.assertEqual(ci_metrics.window_figures({DAY: record}, DAY, 7).release_by_tag, 2)
 
 
+# The step names of the reusable apply job, as GitHub lists them in a release.yml delivery.
+APPLY_STEP = "Apply on each host, then run it again to prove nothing is left to change"
+REQUIRE_STEP = "Require every job to have ended as expected"
+
+
+def step(name: str, conclusion: str, minute: int) -> ci_metrics.JobStep:
+    return ci_metrics.JobStep(name, conclusion, at(minute))
+
+
+def apply_job(conclusion: str | None, steps: list[ci_metrics.JobStep]) -> ci_metrics.Job:
+    """A routine apply job created at 0 and completed at 40, with the given steps."""
+    return ci_metrics.Job(
+        run_id=1,
+        name=ci_metrics.ROUTINE_APPLY_JOB,
+        attempt=1,
+        conclusion=conclusion,
+        created=at(0),
+        started=at(0),
+        completed=at(40),
+        steps=tuple(steps),
+    )
+
+
+class ApplyLandedTest(unittest.TestCase):
+    def release_counts(self, apply: ci_metrics.Job) -> ci_metrics.Contribution:
+        return ci_metrics.contribution([run(ci_metrics.RELEASE_WORKFLOW, "schedule")], {1: [apply]})
+
+    def test_today_shape_apply_green_gate_red_counts_as_applied(self) -> None:
+        apply = apply_job(
+            "success",
+            [step("Set up job", "success", 0), step(APPLY_STEP, "success", 35)],
+        )
+        self.assertEqual(self.release_counts(apply).release, (40.0,))
+        self.assertEqual(ci_metrics.applied_end(ci_metrics.RELEASE_WORKFLOW, [apply]), at(40))
+
+    def test_new_shape_apply_red_only_at_the_final_step_counts_as_applied(self) -> None:
+        apply = apply_job(
+            "failure",
+            [
+                step("Set up job", "success", 0),
+                step(APPLY_STEP, "success", 35),
+                step(REQUIRE_STEP, "failure", 40),
+                step("Complete job", "success", 40),
+            ],
+        )
+        counts = self.release_counts(apply)
+        self.assertEqual(counts.release, (35.0,))
+        self.assertEqual(counts.release_failed, ())
+        self.assertEqual(ci_metrics.applied_end(ci_metrics.RELEASE_WORKFLOW, [apply]), at(35))
+
+    def test_an_apply_step_that_failed_does_not_count(self) -> None:
+        apply = apply_job(
+            "failure",
+            [step(APPLY_STEP, "failure", 35), step(REQUIRE_STEP, "failure", 40)],
+        )
+        counts = self.release_counts(apply)
+        self.assertEqual(counts.release, ())
+        self.assertEqual(counts.release_failed, (40.0,))
+        self.assertIsNone(ci_metrics.applied_end(ci_metrics.RELEASE_WORKFLOW, [apply]))
+
+    def test_a_failed_step_other_than_the_final_check_does_not_count(self) -> None:
+        apply = apply_job(
+            "failure",
+            [
+                step(APPLY_STEP, "success", 35),
+                step("Stop the SSH agent", "failure", 36),
+                step(REQUIRE_STEP, "failure", 40),
+            ],
+        )
+        self.assertEqual(self.release_counts(apply).release, ())
+        self.assertIsNone(ci_metrics.applied_end(ci_metrics.RELEASE_WORKFLOW, [apply]))
+
+    def test_no_apply_step_in_the_data_does_not_count(self) -> None:
+        apply = apply_job("failure", [step(REQUIRE_STEP, "failure", 40)])
+        self.assertEqual(self.release_counts(apply).release, ())
+
+    def test_data_with_no_steps_is_judged_by_the_job_conclusion(self) -> None:
+        green = self.release_counts(apply_job("success", []))
+        self.assertEqual(green.release, (40.0,))
+        red = self.release_counts(apply_job("failure", []))
+        self.assertEqual(red.release, ())
+        self.assertEqual(red.release_failed, (40.0,))
+
+
 def under_ansible(paths: tuple[str, ...]) -> bool:
     """A stand-in for the real reach test: a change under ansible/ reaches a host."""
     return any(path.startswith("ansible/") for path in paths)
