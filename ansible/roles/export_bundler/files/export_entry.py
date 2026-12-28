@@ -17,6 +17,7 @@ finished but its clean-up did not. The role's README ("The export route") has th
 
 from __future__ import annotations
 
+import base64
 import datetime
 import fcntl
 import json
@@ -44,6 +45,8 @@ MAX_REQUEST_LENGTH: Final = 512
 # \A and \Z, never ^ and $, because $ also matches before a trailing line break. [0-9], never \d,
 # because \d also matches digits of other scripts.
 SLOT_PATTERN: Final = r"demo-[0-9]{1,2}"
+# The new site's slug: the tenant host's own slug, as the portal and tenant host sign it.
+SITE_SLUG_PATTERN: Final = r"[a-z0-9][a-z0-9-]{0,62}"
 # An age X25519 recipient: `age1` and 58 characters of the bech32 alphabet (no 1, b, i or o).
 RECIPIENT_PATTERN: Final = r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}"
 DATE_PATTERN: Final = r"[0-9]{4}-[0-9]{2}-[0-9]{2}"
@@ -122,24 +125,25 @@ ATTEMPTS_DIR: Final = "attempts"
 # The host's own slot records, root-only: each slot's demo id and loopback port.
 SLOT_RECORDS_NAME: Final = "slot-records.json"
 
-# The approval signature. Off until the portal signs approvals (ghost-platform, workspace#5359):
-# on, the document carries `signature` (OpenSSH SSHSIG) over the SIGNED_FIELDS, checked with
-# `ssh-keygen -Y verify` against the allowed-signers file. The switch on without that file refuses.
+# The two signatures (workspace#5359, "Who signs what"). Off until both signers are live.
+# The portal signs the approval; the tenant host signs its import-key answer. Each has its own
+# namespace, in one signing format (OpenSSH SSHSIG, checked with `ssh-keygen -Y verify`).
 APPROVAL_SIGNATURE_ENABLED: Final = False
-SIGNING_NAMESPACE: Final = "branchleft-promotion-approval"
-SIGNING_PRINCIPAL: Final = "portal-approval"
-SIGNED_FIELDS: Final = (
-    "slug",
-    "demo_id",
-    "promotion_id",
-    "consent_record_id",
-    "consent_recorded_at",
+PORTAL_NAMESPACE: Final = "branchleft-promotion-approval"
+PORTAL_PRINCIPAL: Final = "portal-approval"
+PORTAL_FIELDS: Final = ("approval_id", "demo_id", "expires_at", "promotion_id", "slug")
+TENANT_NAMESPACE: Final = "branchleft-tenant-import"
+TENANT_FIELDS: Final = (
     "approval_id",
-    "approved_at",
-    "recipient",
+    "attempt_id",
     "expires_at",
+    "promotion_id",
+    "recipient",
+    "slug",
 )
+SIGNED_KEYS: Final = frozenset({"approval_signature", "tenant_signer", "tenant_signature"})
 ALLOWED_SIGNERS_PATH: Final = "/etc/branchleft/approval-allowed-signers"
+TENANT_ALLOWED_SIGNERS_PATH: Final = "/etc/branchleft/tenant-allowed-signers"
 SSH_KEYGEN_PATH: Final = "/usr/bin/ssh-keygen"
 SIGNATURE_TIMEOUT_SECONDS: Final = 10.0
 # One file per promotion: the newest approval the host has accepted, so an older one is replaced.
@@ -196,6 +200,7 @@ class Paths:
     # Whether the approval must carry the portal's signature, and the signers it is checked against.
     approval_signature_enabled: bool = APPROVAL_SIGNATURE_ENABLED
     allowed_signers: str = ALLOWED_SIGNERS_PATH
+    tenant_allowed_signers: str = TENANT_ALLOWED_SIGNERS_PATH
     ssh_keygen: str = SSH_KEYGEN_PATH
 
 
@@ -448,8 +453,10 @@ class ApprovalDocument:
     approved_at: datetime.datetime
     recipient: str
     expires_at: datetime.datetime
-    # The portal's SSHSIG text, when the signature check is on; None when it is off.
-    signature: str | None = None
+    # The two signatures and the tenant host that made the second; None when the check is off.
+    approval_signature: str | None = None
+    tenant_signer: str | None = None
+    tenant_signature: str | None = None
 
 
 @dataclass(frozen=True)
@@ -568,14 +575,21 @@ def parse_document(
         decoded = json.loads(raw.decode("utf-8"), object_pairs_hook=_reject_duplicate_keys)
     except (UnicodeDecodeError, ValueError):
         raise RefusalError("bad-document", EXIT_REFUSED) from None
-    expected_keys = DOCUMENT_KEYS | {"signature"} if signed else DOCUMENT_KEYS
+    expected_keys = DOCUMENT_KEYS | SIGNED_KEYS if signed else DOCUMENT_KEYS
     if not isinstance(decoded, dict) or set(decoded) != expected_keys:
         raise RefusalError("bad-document", EXIT_REFUSED)
-    signature = decoded.get("signature")
-    if signed and (not isinstance(signature, str) or signature == ""):
-        raise RefusalError("bad-document", EXIT_REFUSED)
-    if decoded["slug"] != request.slot or decoded["demo_id"] != record.demo_id:
+    signed_values: dict[str, str | None] = {}
+    for name in sorted(SIGNED_KEYS):
+        value = decoded.get(name)
+        if signed and (not isinstance(value, str) or value == ""):
+            raise RefusalError("bad-document", EXIT_REFUSED)
+        signed_values[name] = value if signed else None
+    # The demo is the slot's own demo id. The slug is the new site's, named by both signatures.
+    if decoded["demo_id"] != record.demo_id:
         raise RefusalError("wrong-demo", EXIT_REFUSED)
+    slug = decoded["slug"]
+    if not isinstance(slug, str) or re.fullmatch(SITE_SLUG_PATTERN, slug) is None:
+        raise RefusalError("bad-document", EXIT_REFUSED)
     if decoded["attempt_id"] != request.attempt:
         raise RefusalError("wrong-attempt", EXIT_REFUSED)
     recipient = decoded["recipient"]
@@ -609,7 +623,9 @@ def parse_document(
         approved_at=approved_at,
         recipient=recipient,
         expires_at=expires_at,
-        signature=signature if signed else None,
+        approval_signature=signed_values["approval_signature"],
+        tenant_signer=signed_values["tenant_signer"],
+        tenant_signature=signed_values["tenant_signature"],
     )
 
 
@@ -711,7 +727,7 @@ def serve_approved(
     if not _drained(paths, approved.slot):
         raise RefusalError("not-drained", EXIT_REFUSED)
     if paths.approval_signature_enabled:
-        verify_approval_signature(paths, document)
+        verify_signatures(paths, document)
         record_approval(paths, document)
     descriptor = take_lock(paths.lock)
     try:
@@ -724,23 +740,19 @@ def serve_approved(
         os.close(descriptor)
 
 
-def signed_payload(document: ApprovalDocument) -> bytes:
-    """The bytes the portal signed: the SIGNED_FIELDS, sorted, compact, ASCII. Not the attempt."""
-    fields = {
-        "slug": document.slug,
-        "demo_id": document.demo_id,
-        "promotion_id": document.promotion_id,
-        "consent_record_id": document.consent_record_id,
-        "consent_recorded_at": _stamp(document.consent_recorded_at),
+def canonical_payload(document: ApprovalDocument, names: tuple[str, ...]) -> bytes:
+    """The bytes a signer signed: the named fields, sorted by name, compact, ASCII."""
+    values = {
         "approval_id": document.approval_id,
-        "approved_at": _stamp(document.approved_at),
-        "recipient": document.recipient,
+        "attempt_id": document.attempt_id,
+        "demo_id": document.demo_id,
         "expires_at": _stamp(document.expires_at),
+        "promotion_id": document.promotion_id,
+        "recipient": document.recipient,
+        "slug": document.slug,
     }
     return json.dumps(
-        {name: fields[name] for name in sorted(SIGNED_FIELDS)},
-        separators=(",", ":"),
-        ensure_ascii=True,
+        {name: values[name] for name in sorted(names)}, separators=(",", ":"), ensure_ascii=True
     ).encode("ascii")
 
 
@@ -748,43 +760,92 @@ def _stamp(moment: datetime.datetime) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def verify_approval_signature(paths: Paths, document: ApprovalDocument) -> None:
-    """Check the portal's signature on the approval with the allowed signers. Nothing is logged.
+def _principals(path: str) -> set[str]:
+    """The principals on an allowed-signers file: the first word of each line.
 
     Raises:
-        RefusalError: no allowed-signers file (`approval-key-missing`), or the signature does not
-            verify for the portal principal and the approval's namespace (`bad-signature`).
+        RefusalError: the file cannot be read (`approval-key-missing`).
     """
-    if not os.path.isfile(paths.allowed_signers):
-        raise RefusalError("approval-key-missing", EXIT_NOT_READY)
-    if document.signature is None:
-        raise RefusalError("bad-document", EXIT_REFUSED)
+    try:
+        with open(path, encoding="utf-8") as handle:
+            return {line.split()[0] for line in handle if line.strip() and not line.startswith("#")}
+    except OSError:
+        raise RefusalError("approval-key-missing", EXIT_NOT_READY) from None
+
+
+def _verifies(
+    paths: Paths, signers: str, principal: str, namespace: str, signature: str, payload: bytes
+) -> bool:
+    """Whether `ssh-keygen -Y verify` accepts the signature for the principal and namespace."""
     with tempfile.TemporaryDirectory(prefix="approval-verify-") as directory:
-        signature_path = os.path.join(directory, "approval.sig")
+        signature_path = os.path.join(directory, "signature.sig")
         descriptor = os.open(
             signature_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600
         )
         with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-            handle.write(document.signature)
+            handle.write(signature)
         try:
             result = subprocess.run(
                 [
                     paths.ssh_keygen,
                     "-Y", "verify",
-                    "-f", paths.allowed_signers,
-                    "-I", SIGNING_PRINCIPAL,
-                    "-n", SIGNING_NAMESPACE,
+                    "-f", signers,
+                    "-I", principal,
+                    "-n", namespace,
                     "-s", signature_path,
                 ],
-                input=signed_payload(document),
+                input=payload,
                 capture_output=True,
                 timeout=SIGNATURE_TIMEOUT_SECONDS,
                 env=dict(CHILD_ENVIRONMENT),
                 check=False,
             )
         except (OSError, subprocess.SubprocessError):
-            raise RefusalError("bad-signature", EXIT_REFUSED) from None
-    if result.returncode != 0:
+            return False
+    return result.returncode == 0
+
+
+def verify_signatures(paths: Paths, document: ApprovalDocument) -> None:
+    """Check both signatures: the portal's over the approval, and the tenant host's over its answer
+    (base64 of its SSHSIG text, as the tenant host's import-sign prints it).
+    The answering tenant host must be on its list, and the two must name the same request,
+    approval and slug (each payload is built from the document's own fields). Nothing is logged.
+
+    Raises:
+        RefusalError: a list is missing (`approval-key-missing`), a field is absent
+            (`bad-document`),
+            the tenant host is not listed (`signer-not-listed`), or a signature does not verify
+            (`bad-signature`).
+    """
+    if document.approval_signature is None or document.tenant_signer is None:
+        raise RefusalError("bad-document", EXIT_REFUSED)
+    if document.tenant_signature is None:
+        raise RefusalError("bad-document", EXIT_REFUSED)
+    if not os.path.isfile(paths.allowed_signers):
+        raise RefusalError("approval-key-missing", EXIT_NOT_READY)
+    if document.tenant_signer not in _principals(paths.tenant_allowed_signers):
+        raise RefusalError("signer-not-listed", EXIT_REFUSED)
+    if not _verifies(
+        paths,
+        paths.allowed_signers,
+        PORTAL_PRINCIPAL,
+        PORTAL_NAMESPACE,
+        document.approval_signature,
+        canonical_payload(document, PORTAL_FIELDS),
+    ):
+        raise RefusalError("bad-signature", EXIT_REFUSED)
+    try:
+        tenant_armor = base64.b64decode(document.tenant_signature, validate=True).decode("ascii")
+    except (ValueError, UnicodeDecodeError):
+        raise RefusalError("bad-signature", EXIT_REFUSED) from None
+    if not _verifies(
+        paths,
+        paths.tenant_allowed_signers,
+        document.tenant_signer,
+        TENANT_NAMESPACE,
+        tenant_armor,
+        canonical_payload(document, TENANT_FIELDS),
+    ):
         raise RefusalError("bad-signature", EXIT_REFUSED)
 
 

@@ -1,16 +1,12 @@
 {
   "fields": {
-    "slug": "demo-3",
-    "demo_id": "demo-uuid-3",
-    "promotion_id": "promo-2026-12-20a",
-    "consent_record_id": "consent/2026-12-19#4",
-    "consent_recorded_at": "2026-12-20T09:00:00Z",
     "approval_id": "approval-88",
-    "approved_at": "2026-12-20T11:00:00Z",
-    "recipient": "age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq",
-    "expires_at": "2026-12-21T11:00:00Z"
+    "demo_id": "demo-uuid-3",
+    "expires_at": "2026-12-21T11:00:00Z",
+    "promotion_id": "promo-2026",
+    "slug": "example-tenant"
   },
-  "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgGG0EbLEC2EXspa6hwvExP8FG89\nMbb9AH3cQQyPvA5m8AAAAdYnJhbmNobGVmdC1wcm9tb3Rpb24tYXBwcm92YWwAAAAAAAAA\nBnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABA5kIM6v1mk2NLZzCQK54eskpUMCqYOj\nEu57OKxVbkv2SF7vHlObPSxcmuCxVjSKCRgqAJaFvymhAdtbzTUEBzCg==\n-----END SSH SIGNATURE-----\n",
-  "public_line": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBhtBGyxAthF7KWuocLxMT/BRvPTG2/QB93EEMj7wOZv",
-  "canonical": "{\"approval_id\":\"approval-88\",\"approved_at\":\"2026-12-20T11:00:00Z\",\"consent_record_id\":\"consent/2026-12-19#4\",\"consent_recorded_at\":\"2026-12-20T09:00:00Z\",\"demo_id\":\"demo-uuid-3\",\"expires_at\":\"2026-12-21T11:00:00Z\",\"promotion_id\":\"promo-2026-12-20a\",\"recipient\":\"age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq\",\"slug\":\"demo-3\"}"
+  "signature": "-----BEGIN SSH SIGNATURE-----\nU1NIU0lHAAAAAQAAADMAAAALc3NoLWVkMjU1MTkAAAAgSkWWaWoa3KvgzlNVy2+5n9ns8S\n4pcdQutU4wRKaqGigAAAAdYnJhbmNobGVmdC1wcm9tb3Rpb24tYXBwcm92YWwAAAAAAAAA\nBnNoYTUxMgAAAFMAAAALc3NoLWVkMjU1MTkAAABAnnt44hjOND98my7bkMbyBWn9vEekb+\nOU0wTyJla/nFOuXXwpNQPVzyze+6jDEFhfXnwOSPiZ5Ocz++t43O9+BQ==\n-----END SSH SIGNATURE-----\n",
+  "public_line": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEpFlmlqGtyr4M5TVctvuZ/Z7PEuKXHULrVOMESmqhoo",
+  "canonical": "{\"approval_id\":\"approval-88\",\"demo_id\":\"demo-uuid-3\",\"expires_at\":\"2026-12-21T11:00:00Z\",\"promotion_id\":\"promo-2026\",\"slug\":\"example-tenant\"}"
 }
