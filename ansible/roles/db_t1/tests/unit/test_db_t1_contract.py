@@ -937,7 +937,7 @@ class ListenerRuleContract(unittest.TestCase):
         unit = render("branchleft-dbt1-listener-rule.service.j2")
         command = (
             f"{VARS['db_t1_rule_program_dest']} --allow-source {VARS['db_t1_client_address']}"
-            f" --port {VARS['db_t1_port']}"
+            f" --self-address {VARS['db_t1_private_address']} --port {VARS['db_t1_port']}"
         )
         self.assertIn(f"\nExecStart={command}\n", unit)
         self.assertIn(f"\nExecReload={command}\n", unit)
@@ -1042,7 +1042,7 @@ class ListenerRuleContract(unittest.TestCase):
             self.assertIn(needle, that)
 
     def test_the_program_never_touches_a_policy_another_chain_or_another_port(self) -> None:
-        text = program.restore_text("10.20.1.201", "3306")
+        text = program.restore_text("10.20.1.201", "10.20.1.200", "3306")
         self.assertNotIn("INPUT", text)
         self.assertNotIn("-P ", text)
         self.assertNotIn("-X", text)

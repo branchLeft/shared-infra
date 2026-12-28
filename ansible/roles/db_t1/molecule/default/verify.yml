@@ -175,6 +175,7 @@
         expected_rules:
           - '-A INPUT -j {{ db_t1_rule_chain }}'
           - '-A {{ db_t1_rule_chain }} -s {{ db_t1_client_address }}/32 -p tcp -m tcp --dport {{ db_t1_port }} -j ACCEPT'
+          - '-A {{ db_t1_rule_chain }} -s {{ db_t1_private_address }}/32 -i lo -p tcp -m tcp --dport {{ db_t1_port }} -j ACCEPT'
           - '-A {{ db_t1_rule_chain }} -p tcp -m tcp --dport {{ db_t1_port }} -j DROP'
 
     - name: Read the rule unit, the drop-in and Docker's unit back from systemd
@@ -199,7 +200,8 @@
     # The behavioural proof. Two listeners on the database address, 3306 (the database's) and
     # 3307 (any other port), then a connection to each from the application host's address,
     # from an address that is neither, and from the database host's own address. An accepted
-    # connection completes against the listener's backlog; a dropped one times out.
+    # connection completes against the listener's backlog; a dropped one times out. The host's
+    # own address is admitted on the loopback, so its connection completes.
     - name: Place the connection probe
       ansible.builtin.copy:
         content: |
@@ -250,7 +252,7 @@
       register: db_t1_verify_probe
       changed_when: false
 
-    - name: Assert only the application host reaches the database port and no other port is limited
+    - name: Assert only the application host and this host reach the database port and no other port is limited
       ansible.builtin.assert:
         that:
           - db_t1_verify_probe.stdout | from_json == expected
@@ -261,7 +263,7 @@
         expected:
           app_database_port: connected
           other_database_port: timeout
-          self_database_port: timeout
+          self_database_port: connected
           app_other_port: connected
           other_other_port: connected
 

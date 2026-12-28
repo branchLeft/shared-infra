@@ -87,9 +87,10 @@ db_t1_container_uid: 1001
 
 # ----- The listener: where the database binds, and who may reach it -----
 
-# This host's private address, where mysqld binds, and the application host's, the one source
-# the host firewall rule admits. Both are hetzner-host/addressPlan.ts TENANTS_HOST_IPS (dbT1 and
-# appT1); a test reads that file and holds these to it. The role never writes a wildcard address.
+# This host's private address, where mysqld binds, and the application host's. The host firewall
+# rule admits the application host and this host's own address, and drops every other source.
+# Both are hetzner-host/addressPlan.ts TENANTS_HOST_IPS (dbT1 and appT1); a test reads that file
+# and holds these to it. The role never writes a wildcard address.
 db_t1_private_address: 10.20.1.200
 db_t1_client_address: 10.20.1.201
 # The database's TCP port: the server's `port`, the health check, and the rule's one port. The

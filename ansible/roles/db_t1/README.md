@@ -103,8 +103,8 @@ Decisions a reviewer should know the reasons for:
   from `hetzner-host/addressPlan.ts`), `port = 3306`, host networking, nothing published, and
   the X protocol listener switched off (`mysqlx = OFF`), because it listens on every
   address whatever the bind address says. The cloud firewall does not filter the private
-  network, so the bind and the host firewall rule that admits only the application host
-  (`10.20.1.201`) are delivered in the same run, and the rule is loaded before a server can
+  network, so the bind and the host firewall rule that admits the application host
+  (`10.20.1.201`) and this host's own address are delivered in the same run, and the rule is loaded before a server can
   start with the new configuration. Never a wildcard, never loopback: nothing local needs
   TCP (the administrative accounts and the exporter use the socket).
 - **Root only on the socket.** The image's entrypoint creates root for every host unless
@@ -188,15 +188,21 @@ it from `INPUT`:
 ```text
 -A INPUT -j BRANCHLEFT-DBT1-IN
 -A BRANCHLEFT-DBT1-IN -s 10.20.1.201/32 -p tcp -m tcp --dport 3306 -j ACCEPT
+-A BRANCHLEFT-DBT1-IN -s 10.20.1.200/32 -i lo -p tcp -m tcp --dport 3306 -j ACCEPT
 -A BRANCHLEFT-DBT1-IN -p tcp -m tcp --dport 3306 -j DROP
 ```
 
 | Traffic                                 | Result                                                      |
 | --------------------------------------- | ----------------------------------------------------------- |
 | TCP to 3306 from `10.20.1.201` (app-t1) | Accepted by the chain; MySQL still needs TLS and an account |
-| TCP to 3306 from any other source       | Dropped, this host's own address included                   |
+| TCP to 3306 from `10.20.1.200` (db-t1), on the loopback | Accepted by the chain; a connection from this host to its own address |
+| TCP to 3306 from any other source       | Dropped                                                     |
 | Any other port, SSH included            | Matches neither rule and falls back to `INPUT` unchanged    |
 | Every other chain, every policy         | Not read, not written                                       |
+
+The host's own address is admitted only when it arrives on the loopback (`-i lo`), so a packet
+that claims that address from the network is dropped. The program refuses the same address for
+both sources.
 
 The addresses are the role's variables (`db_t1_private_address`, `db_t1_client_address`),
 held by a test to `TENANTS_HOST_IPS` (`dbT1`, `appT1`) in `hetzner-host/addressPlan.ts`; no
@@ -225,7 +231,10 @@ How the program behaves:
   (`check_mode: false`, read only), so the plan shows whether the loaded rule would change and
   what the difference is; an unreadable table fails the plan.
 - Every address and port is checked first (one IPv4 host address, not loopback or a wildcard;
-  a port from 1024 to 65535) and every command runs from an argument list under a timeout.
+  the host's own address and the application host's must differ; a port from 1024 to 65535) and
+  every command runs from an argument list under a timeout.
+- An older rule with only the application host's accept is seen as different and rewritten in
+  the same single transaction, so the port is never open to other sources during the change.
 
 Boot order, which is the part a firewall proof most often misses:
 
@@ -448,8 +457,8 @@ merge), so that change lands first.
 - The rule trusts the source address. Another host on the private network could forge
   app-t1's address; the database still needs TLS (`require_secure_transport`) and an account.
 - The rule is IPv4 only. The server binds one IPv4 address, so nothing listens on IPv6.
-- A client on db-t1 itself connecting to the private address is dropped (its source is this
-  host's own address); the socket is the local path.
+- A client on db-t1 itself connecting to the private address is admitted on the loopback
+  (its source is this host's own address); the socket is the local path.
 - The rule matches port 3306 only. The X protocol (33060) is off and nothing else is opened
   by this role; a port another role opens is that role's to guard.
 - Docker requires the rule unit, so a failed rule unit means no Docker on db-t1. That is the

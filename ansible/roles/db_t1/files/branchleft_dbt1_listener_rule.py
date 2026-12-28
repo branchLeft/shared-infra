@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Admits one source to db-t1's database port and drops every other source, in INPUT.
+"""Admits two sources to db-t1's database port and drops every other source, in INPUT.
 
 Owns one iptables chain and one jump to it from INPUT; touches nothing else. Run by the
 role's unit at every boot, before Docker, and on a reload. `--check` changes nothing.
@@ -102,16 +102,17 @@ def normal(line: str) -> tuple[str, ...]:
     return tuple(out)
 
 
-def wanted_rules(source: str, port: str) -> tuple[tuple[str, ...], ...]:
-    """The chain's two rules, in order, in their normal form."""
+def wanted_rules(source: str, host: str, port: str) -> tuple[tuple[str, ...], ...]:
+    """The chain's three rules, in order, in their normal form."""
     return (
         normal(f"-A {CHAIN} -s {source} -p tcp --dport {port} -j ACCEPT"),
+        normal(f"-A {CHAIN} -s {host} -i lo -p tcp --dport {port} -j ACCEPT"),
         normal(f"-A {CHAIN} -p tcp --dport {port} -j DROP"),
     )
 
 
-def restore_text(source: str, port: str) -> str:
-    """The `iptables-restore --noflush` input that makes the chain exactly the two rules.
+def restore_text(source: str, host: str, port: str) -> str:
+    """The `iptables-restore --noflush` input that makes the chain exactly the three rules.
 
     The chain is declared (so it exists whether or not it did), emptied and refilled inside
     one transaction, and no other chain of the table is named.
@@ -121,6 +122,7 @@ def restore_text(source: str, port: str) -> str:
         f":{CHAIN} - [0:0]",
         f"-F {CHAIN}",
         f"-A {CHAIN} -s {source} -p tcp --dport {port} -j ACCEPT",
+        f"-A {CHAIN} -s {host} -i lo -p tcp --dport {port} -j ACCEPT",
         f"-A {CHAIN} -p tcp --dport {port} -j DROP",
         # standards-allow-next-line DB-1 COMMIT ends an iptables-restore transaction and is not SQL
         "COMMIT",
@@ -216,35 +218,35 @@ def jump_place(live: Live) -> int | None:
     return place
 
 
-def chain_is_right(live: Live, source: str, port: str) -> bool:
-    """Whether the chain exists and holds exactly the two rules, in order."""
-    return live.chain_declared and live.chain_rules == wanted_rules(source, port)
+def chain_is_right(live: Live, source: str, host: str, port: str) -> bool:
+    """Whether the chain exists and holds exactly the three rules, in order."""
+    return live.chain_declared and live.chain_rules == wanted_rules(source, host, port)
 
 
-def differences(live: Live, source: str, port: str) -> list[str]:
+def differences(live: Live, source: str, host: str, port: str) -> list[str]:
     """Lines that say what a run would change; empty when everything is in place."""
-    wanted = wanted_rules(source, port)
+    wanted = wanted_rules(source, host, port)
     found: list[str] = []
     if not live.chain_declared:
         found.append(f"+ chain {CHAIN}")
     found.extend(f"- {' '.join(rule)}" for rule in live.chain_rules if rule not in wanted)
     found.extend(f"+ {' '.join(rule)}" for rule in wanted if rule not in live.chain_rules)
-    if not found and not chain_is_right(live, source, port):
-        # The same two rules in the wrong order: the drop would sit above the accept.
-        found.append(f"~ the rules of {CHAIN} are not in order: accept first, drop second")
+    if not found and not chain_is_right(live, source, host, port):
+        # The same three rules in the wrong order: the drop would sit above an accept.
+        found.append(f"~ the rules of {CHAIN} are not in order: accepts first, drop last")
     if jump_place(live) is None:
         found.append(f"+ {jump_line()}")
     return found
 
 
-def load_chain(source: str, port: str) -> None:
-    """Make the chain exactly the two rules, in one transaction.
+def load_chain(source: str, host: str, port: str) -> None:
+    """Make the chain exactly the three rules, in one transaction.
 
     Raises:
         Transient: the restore did not run to completion or exited non-zero.
     """
     argv = ["iptables-restore", "--noflush", "-w", LOCK_WAIT_SECONDS]
-    loaded = run(argv, restore_text(source, port))
+    loaded = run(argv, restore_text(source, host, port))
     if loaded is None:
         raise Transient(
             1, f"{PREFIX}: could not load {CHAIN}: {' '.join(argv)} did not run to completion"
@@ -274,18 +276,18 @@ def insert_jump() -> None:
         )
 
 
-def apply_once(source: str, port: str) -> None:
+def apply_once(source: str, host: str, port: str) -> None:
     """Make the chain and the jump what they should be, once.
 
     Raises:
         Transient: a command failed in a way a later attempt may not.
     """
     live = read_live()
-    if not chain_is_right(live, source, port):
-        load_chain(source, port)
+    if not chain_is_right(live, source, host, port):
+        load_chain(source, host, port)
     if jump_place(live) is None:
         insert_jump()
-    left = differences(read_live(), source, port)
+    left = differences(read_live(), source, host, port)
     if left:
         die(
             f"{PREFIX}: the table still differs after the load:",
@@ -293,14 +295,14 @@ def apply_once(source: str, port: str) -> None:
         )
 
 
-def ensure(source: str, port: str, *, check_only: bool, retry_delay: int) -> int:
+def ensure(source: str, host: str, port: str, *, check_only: bool, retry_delay: int) -> int:
     """Make the chain and the jump what they should be, or only say what would change."""
     for tool in ("iptables", "iptables-restore"):
         if shutil.which(tool) is None:
             die(f"{PREFIX}: {tool} is not installed: apply the host_baseline role first")
     if check_only:
         try:
-            found = differences(read_live(), source, port)
+            found = differences(read_live(), source, host, port)
         except Transient as failure:
             die(*failure.lines, status=failure.status)
         for line in found:
@@ -311,7 +313,7 @@ def ensure(source: str, port: str, *, check_only: bool, retry_delay: int) -> int
 
     for attempt in range(1, ATTEMPTS + 1):
         try:
-            apply_once(source, port)
+            apply_once(source, host, port)
         except Transient as failure:
             if attempt == ATTEMPTS:
                 die(
@@ -327,7 +329,7 @@ def ensure(source: str, port: str, *, check_only: bool, retry_delay: int) -> int
             )
             time.sleep(wait)
         else:
-            print(f"{PREFIX}: {CHAIN} holds the two rules and {PARENT} jumps to it")
+            print(f"{PREFIX}: {CHAIN} holds the three rules and {PARENT} jumps to it")
             return 0
     return 1  # unreachable: the last attempt returns or dies
 
@@ -335,7 +337,12 @@ def ensure(source: str, port: str, *, check_only: bool, retry_delay: int) -> int
 def main() -> None:
     """Check the arguments, then make the chain and the jump present, or report a diff."""
     parser = argparse.ArgumentParser(prog=PREFIX, allow_abbrev=False)
-    parser.add_argument("--allow-source", required=True, help="the one source address admitted")
+    parser.add_argument("--allow-source", required=True, help="the application host's address")
+    parser.add_argument(
+        "--self-address",
+        required=True,
+        help="the host's own private address, admitted after the application host",
+    )
     parser.add_argument("--port", required=True, help="the database's TCP port")
     parser.add_argument(
         "--check",
@@ -349,6 +356,13 @@ def main() -> None:
     )
     arguments = parser.parse_args()
     source = single_address(arguments.allow_source, "--allow-source")
+    host = single_address(arguments.self_address, "--self-address")
+    if host == source:
+        die(
+            f"{PREFIX}: --self-address and --allow-source are both {host}, "
+            "which would list one source twice",
+            status=2,
+        )
     port = unprivileged_port(arguments.port, "--port")
     delay = arguments.retry_delay
     if not delay.isascii() or not delay.isdigit() or int(delay) > MAX_RETRY_DELAY_SECONDS:
@@ -357,7 +371,7 @@ def main() -> None:
             f"{MAX_RETRY_DELAY_SECONDS}",
             status=2,
         )
-    sys.exit(ensure(source, port, check_only=arguments.check, retry_delay=int(delay)))
+    sys.exit(ensure(source, host, port, check_only=arguments.check, retry_delay=int(delay)))
 
 
 if __name__ == "__main__":
