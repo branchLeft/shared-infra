@@ -46,3 +46,12 @@ provisioning_controller_host_storage_gateway_ca_certificate: ''
 provisioning_controller_host_rollout_enabled: false
 provisioning_controller_host_rollout_sites: []
 provisioning_controller_host_rollout_controller_uid: ''
+
+# The release-records reader the controller needs with the rollout on (sshEntry.releaseRecord, read only
+# when the switch above is on). Owner-set with the rollout, in the same change. The store is the object
+# storage the release records sit in; the trusted keys file is the public keys the records are checked against.
+provisioning_controller_host_release_record_endpoint: ''
+provisioning_controller_host_release_record_bucket: ''
+provisioning_controller_host_release_record_region: ''
+provisioning_controller_host_release_record_credentials_file: ''
+provisioning_controller_host_release_record_trusted_keys_file: ''
