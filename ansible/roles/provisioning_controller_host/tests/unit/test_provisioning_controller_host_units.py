@@ -1132,8 +1132,9 @@ class OneSwitchTests(unittest.TestCase):
         text = SERVICE.read_text(encoding="utf-8")
         for word in ("database", "LoadCredential=database", "control-plane"):
             self.assertNotIn(word, text)
-        # Exactly one credential: the ssh key's. The broker key is not loaded here: a static unit may
-        # name only a source the role always makes, and the broker key exists only with the route on.
+        # Exactly one credential: the ssh key's. The broker key is not loaded here: a static
+        # unit may name only a source the role always makes; the broker key exists only with
+        # the route on.
         self.assertEqual(1, text.count("LoadCredential="))
         self.assertIn(
             "LoadCredential=ssh-key:/etc/branchleft/provisioning-controller/ssh/id_ed25519", text
