@@ -683,6 +683,34 @@ class LookerTests(unittest.TestCase):
             self.assertEqual("outside-root", looker._file_digest(str(rendered)))
             self.assertEqual("outside-root", looker._file_digest(str(link)))
 
+    def test_the_drain_token_gives_its_digest_only_in_the_one_shape(self) -> None:
+        """A digest is printed only for exactly 64 lower-case hex characters with no line end. Any
+        other content is the shape word, with no digest and no part of the content."""
+        token = self.allowed / "appt1"
+        shapes = {str(token): re.compile(r"[0-9a-f]{64}")}
+        narrowed = {f"{self.allowed}/": frozenset({str(token)})}
+        good = b"0123456789abcdef" * 4
+        cases: list[tuple[str, bytes, str]] = [
+            ("good", good, hashlib.sha256(good).hexdigest()),
+            ("one-short", good[:-1], trigger.LOOK_SHAPE_REFUSED),
+            ("one-line-end-more", good + b"\n", trigger.LOOK_SHAPE_REFUSED),
+            ("upper-case", good.upper(), trigger.LOOK_SHAPE_REFUSED),
+            ("empty", b"", trigger.LOOK_SHAPE_REFUSED),
+            ("not-text", b"\xff" * 64, trigger.LOOK_SHAPE_REFUSED),
+        ]
+        with (
+            mock.patch.dict(trigger.LOOK_PUBLIC_FILES, narrowed, clear=True),
+            mock.patch.dict(trigger.LOOK_TOKEN_SHAPES, shapes, clear=True),
+        ):
+            looker = self.looker()
+            for name, content, expected in cases:
+                with self.subTest(case=name):
+                    token.write_bytes(content)
+                    result = looker._file_digest(str(token))
+                    self.assertEqual(expected, result)
+                    if expected == trigger.LOOK_SHAPE_REFUSED:
+                        self.assertNotIn(good.decode("ascii")[:8], result)
+
     def test_a_file_that_cannot_be_hashed_gives_a_word_and_never_the_error(self) -> None:
         directory = self.allowed / "adir"
         directory.mkdir()
