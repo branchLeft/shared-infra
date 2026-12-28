@@ -19,8 +19,8 @@ the runbook stays with the owner; the last section lists it.
 What the role does, in the order of `tasks/main.yml`:
 
 1. **Checks its inputs** (`_inputs.yml`): the pinned commit is a full sha, every file has a 64-digit sha256, no file
-   is listed twice, the only paths are `package.json`, files directly under `dist/` and files one folder below it (`dist/FOLDER/NAME.js`), and the two host paths are
-   plain absolute paths that do not overlap.
+   is listed twice, the only paths are `package.json`, files directly under `dist/` and files one folder below it
+   (`dist/FOLDER/NAME.js`), and the two host paths are plain absolute paths that do not overlap.
 2. **Holds the vendored bundler to its pins** (`_vendored.yml`), before anything is written to the host and before
    the host is read. Every file in the table is hashed on the machine that runs the role, and must exist, be a
    plain file with one link, and have its pinned sha256. The role also lists everything under its own `dist/` and
@@ -28,8 +28,9 @@ What the role does, in the order of `tasks/main.yml`:
 3. **Delivers the bundler** (`_bundler.yml`). It looks at the bundler directory, its `dist/` and the state
    directories without following links, and refuses a link or a plain file where a directory belongs. Then it makes
    the bundler directory and `dist/` (`root:root`, `0700`), copies each pinned file (`root:root`, `0600`), removes
-   anything under the host's `dist/` that the pins do not name, and writes `COMMIT`. A folder under `dist/` is kept only while a pinned file lies in it: an empty or unpinned folder is refused by step 2, and one left by an earlier release is removed: the pinned ghost-platform
-   commit and a newline, as the runbook wrote it.
+   anything under the host's `dist/` that the pins do not name, and writes `COMMIT`: the pinned ghost-platform
+   commit and a newline, as the runbook wrote it. A folder under `dist/` is kept only while a pinned file lies in
+   it: an empty or unpinned one is refused by step 2, and one left by an earlier release is removed.
 4. **Makes the state directories** (`_state.yml`): the state directory and its `flags` and `out` directories,
    `root:root` `0700`. Nothing inside them is listed, changed or removed. The audit log, the token FIFO, the
    descriptors and the archives are made by the export and the owner, and are left exactly as they are.
