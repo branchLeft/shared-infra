@@ -766,3 +766,22 @@
     name: '{{ provisioning_controller_host_relay_service_unit }}'
     enabled: true
   when: provisioning_controller_host_relay_stats.results[1].stat.exists
+
+# --- The offline attestation reader key (workspace#3133). Off by default; while off nothing here runs.
+- name: Look for the release-records reader key on the host
+  ansible.builtin.stat:
+    path: '{{ provisioning_controller_host_release_records_reader_file }}'
+  register: provisioning_controller_host_reader_stat
+  when: provisioning_controller_host_offline_attestation_enabled | bool
+
+- name: Refuse the offline attestation switch on while the reader key is absent from the host
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_reader_stat.stat.exists
+    quiet: true
+    fail_msg: >-
+      provisioning_controller_host_offline_attestation_enabled is on, but the release-records reader key is not on
+      the host at {{ provisioning_controller_host_release_records_reader_file }}. Seal it to this host's public key
+      and list it in host_age_identity_sealed with that dest (the owner's card in workspace#5039), then apply again.
+      No value is shown.
+  when: provisioning_controller_host_offline_attestation_enabled | bool
