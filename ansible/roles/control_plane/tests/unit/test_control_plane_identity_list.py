@@ -10,6 +10,7 @@ import re
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
+from typing import cast
 
 from test_control_plane_identity import (
     IDENTITY,
@@ -32,7 +33,9 @@ class FrontdoorListFromSealedAddress(unittest.TestCase):
     def test_the_list_is_written_from_the_sealed_address_into_the_scratch_directory(self) -> None:
         copy = _section(_by_name()[WRITE_LIST], "ansible.builtin.copy")
         self.assertEqual(copy["content"], "{{ control_plane_lifecycle_sealed_owner_email }}\n")
-        self.assertEqual(copy["dest"], "{{ control_plane_identity_work_dir }}/frontdoor-accounts.txt")
+        self.assertEqual(
+            copy["dest"], "{{ control_plane_identity_work_dir }}/frontdoor-accounts.txt"
+        )
 
     def test_the_list_is_readable_by_the_image_user_alone_and_never_logged(self) -> None:
         task = _by_name()[WRITE_LIST]
@@ -42,20 +45,25 @@ class FrontdoorListFromSealedAddress(unittest.TestCase):
         self.assertEqual(copy["group"], '{{ control_plane_identity_image_user.split(":")[1] }}')
         self.assertIs(task.get("no_log"), True)
 
-    def test_the_list_is_written_only_for_listed_with_no_list_file_and_a_plain_address(self) -> None:
+    def test_the_list_is_written_only_for_listed_with_no_list_file_and_a_plain_address(
+        self,
+    ) -> None:
         when = str(_by_name()[WRITE_LIST]["when"])
         for fragment in (
             "control_plane_identity_accounts == 'listed'",
             "control_plane_identity_account_list_file | length == 0",
             "control_plane_lifecycle_sealed_owner_email | length > 0",
-            "control_plane_lifecycle_sealed_owner_email is match(control_plane_lifecycle_owner_email_pattern)",
+            "control_plane_lifecycle_sealed_owner_email"
+            " is match(control_plane_lifecycle_owner_email_pattern)",
         ):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, when)
 
     def test_the_pattern_admits_one_plain_address_and_refuses_the_rest(self) -> None:
         loaded = _load(ROLE / "vars" / "main.yml")
-        assert isinstance(loaded, Mapping)
+        if not isinstance(loaded, Mapping):
+            message = "the loaded file is not a mapping"
+            raise TypeError(message)
         pattern = re.compile(str(loaded["control_plane_lifecycle_owner_email_pattern"]))
         for value, plain in (
             ("owner@example.org", True),
@@ -72,11 +80,18 @@ class FrontdoorListFromSealedAddress(unittest.TestCase):
         self.assertLess(names.index(REMOVE_LIST), names.index(WRITE_LIST))
 
     def test_the_refusal_and_the_run_read_the_effective_list_path(self) -> None:
-        that = " ".join(str(item) for item in _section(_by_name()[REFUSAL], "ansible.builtin.assert")["that"])
+        that = " ".join(
+            str(item)
+            for item in cast(
+                list[object], _section(_by_name()[REFUSAL], "ansible.builtin.assert")["that"]
+            )
+        )
         self.assertIn(LIST_PATH, that)
         self.assertIn(LIST_PATH + " ~ ':/state/frontdoor-accounts.txt:ro'", _text())
 
     def test_ops1_opts_into_the_listed_audience(self) -> None:
         loaded = _load(ROLE.parents[1] / "owner_vars" / "ops1.yml")
-        assert isinstance(loaded, Mapping)
+        if not isinstance(loaded, Mapping):
+            message = "the loaded file is not a mapping"
+            raise TypeError(message)
         self.assertEqual(loaded.get("control_plane_identity_accounts"), "listed")
