@@ -4,8 +4,8 @@
 # role: the status and journal hold addresses and ssh's own errors, never a key.
 - name: Read the instance's status
   ansible.builtin.command:
-    argv: [systemctl, status, '{{ scenario_unit_name }}', --no-pager]
-  register: scenario_diagnose_status
+    argv: [systemctl, status, '{{ tenants_paths_scenario_unit_name }}', --no-pager]
+  register: tenants_paths_scenario_diagnose_status
   changed_when: false
   failed_when: false
   check_mode: false
@@ -16,14 +16,14 @@
       [
         journalctl,
         --unit,
-        '{{ scenario_unit_name }}',
+        '{{ tenants_paths_scenario_unit_name }}',
         --no-pager,
         --lines,
         '60',
         --output,
         short-precise,
       ]
-  register: scenario_diagnose_journal
+  register: tenants_paths_scenario_diagnose_journal
   changed_when: false
   failed_when: false
   check_mode: false
@@ -32,7 +32,7 @@
   ansible.builtin.fail:
     msg: |-
       {{ diagnose_reason }}
-      ---- systemctl status {{ scenario_unit_name }}
-      {{ scenario_diagnose_status.stdout }}
-      ---- journalctl --unit {{ scenario_unit_name }} (last 60 lines)
-      {{ scenario_diagnose_journal.stdout }}
+      ---- systemctl status {{ tenants_paths_scenario_unit_name }}
+      {{ tenants_paths_scenario_diagnose_status.stdout }}
+      ---- journalctl --unit {{ tenants_paths_scenario_unit_name }} (last 60 lines)
+      {{ tenants_paths_scenario_diagnose_journal.stdout }}
