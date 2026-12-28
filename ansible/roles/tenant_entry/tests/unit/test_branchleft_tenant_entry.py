@@ -222,6 +222,7 @@ class FakeHost:
             docker="/fake/docker",
             node="/fake/node",
             import_dir=str(root / "import"),
+            awaiting_dir=str(root / "awaiting"),
             age="/fake/age",
             age_keygen="/fake/age-keygen",
             root_uid=os.geteuid(),
@@ -231,6 +232,9 @@ class FakeHost:
         self.import_dir = root / "import"
         self.import_dir.mkdir()
         os.chmod(self.import_dir, 0o700)
+        self.awaiting_dir = root / "awaiting"
+        self.awaiting_dir.mkdir()
+        os.chmod(self.awaiting_dir, 0o700)
         self.opt.mkdir()
         (self.etc / "deploy-slots").mkdir()
         address = self.entry / entry.BIND_ADDRESS_FILE
@@ -2488,6 +2492,7 @@ class RoleContractTests(unittest.TestCase):
         self.assertEqual(paths.import_dir, own["tenant_entry_import_dir"])
         self.assertEqual(paths.age, own["tenant_entry_age"])
         self.assertEqual(paths.age_keygen, own["tenant_entry_age_keygen"])
+        self.assertEqual(paths.awaiting_dir, own["tenant_entry_awaiting_dir"])
         self.assertEqual(paths.secrets_program, own["tenant_entry_secrets_program"])
         self.assertEqual(paths.entry_dir, own["tenant_entry_register_dir"])
         onboarding = self.variables("tenant_onboarding")
@@ -2671,6 +2676,9 @@ class ImportKeyTests(EntryTestCase):
 
     def setUp(self) -> None:
         super().setUp()
+        self.host.get_to("secrets")
+        code, _o, err = self.host.request(f"await-import {SLUG}", {"promotion": PROMOTION})
+        self.assertEqual(code, 0, err)
         self.host.get_to("enable")
 
     def make(self, promotion: object = PROMOTION) -> tuple[int, str, str]:
@@ -2691,14 +2699,13 @@ class ImportKeyTests(EntryTestCase):
         self.assertEqual((record["promotion"], record["public"]), (PROMOTION, public))
         self.assertGreater(record["expires"], 0)
 
-    def test_a_later_key_replaces_an_earlier_one(self) -> None:
+    def test_a_second_request_never_destroys_a_live_key(self) -> None:
         first = self.make()[1].strip()
-        second = self.make("promo-2")[1].strip()
-        self.assertNotEqual(first, second)
-        keys = sorted(p.name for p in self.host.import_dir.iterdir())
-        self.assertEqual(keys, [f"{SLUG}.json", f"{SLUG}.key"])
+        key_bytes = (self.host.import_dir / f"{SLUG}.key").read_bytes()
+        self.assert_refused(self.make(), "key-in-use")
+        self.assertEqual((self.host.import_dir / f"{SLUG}.key").read_bytes(), key_bytes)
         record = json.loads((self.host.import_dir / f"{SLUG}.json").read_text())
-        self.assertEqual((record["public"], record["promotion"]), (second, "promo-2"))
+        self.assertEqual((record["public"], record["promotion"]), (first, PROMOTION))
 
     def test_a_promotion_name_that_is_not_plain_is_refused(self) -> None:
         for promotion in ["", "Promo", "-x", "a" * 64, "promo_1", "promo 1", 1, None]:
@@ -2768,6 +2775,8 @@ class ImportTests(EntryTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.host.get_to("secrets")
+        code, _o, err = self.host.request(f"await-import {SLUG}", {"promotion": PROMOTION})
+        self.assertEqual(code, 0, err)
         code, _o, err = self.host.stack(**stack_parameters(environment=RENDERED))
         self.assertEqual(code, 0, err)
         self.assertEqual(self.host.request(f"enable {SLUG}")[0], 0)
@@ -2826,7 +2835,11 @@ class ImportTests(EntryTestCase):
         for path in self.host.root.rglob("*"):
             if path.is_file():
                 self.assertNotIn(BUNDLE, path.read_bytes(), path.name)
-        self.assert_refused(self.send(self.stream()), "key-missing")
+        runs = len(self.host.import_argv)
+        again = self.send(self.stream())
+        counts = "counts posts=2 pages=2 members=2\nuploads 1\n"
+        self.assertEqual(again, (entry.EXIT_DONE, counts, ""))
+        self.assertEqual(len(self.host.import_argv), runs)
 
     def test_each_header_field_that_is_not_plain_is_refused_before_anything_runs(self) -> None:
         good = json.loads(self.stream().split(b"\n", 1)[0])
@@ -2960,6 +2973,116 @@ class ImportTests(EntryTestCase):
                 self.assertEqual(code, entry.EXIT_FAILED)
                 self.assertRegex(err, r"\Afailed: import\n(step=|report\n)?\Z")
                 self.assertTrue((self.host.import_dir / f"{SLUG}.key").exists())
+
+
+class AwaitingTests(EntryTestCase):
+    """The awaiting-import record: the one permission to import, moved one way, never removed."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("secrets")
+        self.record_file = self.host.awaiting_dir / f"{SLUG}.json"
+
+    def await_import(self, promotion: str = PROMOTION) -> tuple[int, str, str]:
+        return self.host.request(f"await-import {SLUG}", {"promotion": promotion})
+
+    def status(self) -> str:
+        code, out, err = self.host.request(f"import-status {SLUG}")
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        return out.strip()
+
+    def test_status_says_none_for_a_slug_with_no_record(self) -> None:
+        self.assertEqual(self.status(), "state=none")
+
+    def test_await_import_records_awaiting_before_any_deploy(self) -> None:
+        self.assertEqual(self.await_import()[0], entry.EXIT_DONE)
+        record = json.loads(self.record_file.read_text())
+        self.assertEqual(
+            (record["state"], record["promotion"], record["report"]),
+            ("awaiting", PROMOTION, []),
+        )
+        self.assertEqual(self.status(), f"state=awaiting promotion={PROMOTION}")
+        # The same promotion again changes nothing.
+        self.assertEqual(self.await_import()[0], entry.EXIT_DONE)
+
+    def test_a_different_promotion_cannot_take_the_slug(self) -> None:
+        self.await_import()
+        self.assert_refused(self.await_import("promo-2"), "awaiting-exists")
+        self.assertEqual(self.status(), f"state=awaiting promotion={PROMOTION}")
+
+    def test_a_deployed_site_cannot_take_a_record(self) -> None:
+        (self.host.opt / SLUG).mkdir()
+        (self.host.opt / SLUG / "compose.yml").write_text("{}\n")
+        self.assert_refused(self.await_import(), "already-deployed")
+        self.assertFalse(self.record_file.exists())
+
+    def test_import_key_refuses_without_a_record(self) -> None:
+        self.host.get_to("enable")
+        self.assert_refused(
+            self.host.request(f"import-key {SLUG}", {"promotion": PROMOTION}), "no-awaiting-record"
+        )
+
+    def test_an_import_into_a_site_with_no_record_is_refused(self) -> None:
+        # A site made by a direct sign-up never has a record, so no key and no import can reach it.
+        self.await_import()
+        code, _o, err = self.host.stack(**stack_parameters(environment=RENDERED))
+        self.assertEqual(code, 0, err)
+        self.host.get_to("enable")
+        self.public = ImportTests.make_key(self)
+        self.record_file.unlink()
+        self.assert_refused(ImportTests.send(self, ImportTests.stream(self)), "no-awaiting-record")
+        self.assertEqual(self.host.import_argv, [])
+
+    def test_import_key_refuses_a_promotion_other_than_the_record(self) -> None:
+        self.await_import()
+        self.host.get_to("enable")
+        self.assert_refused(
+            self.host.request(f"import-key {SLUG}", {"promotion": "promo-2"}), "promotion-mismatch"
+        )
+
+    def test_import_key_refuses_once_the_record_has_passed(self) -> None:
+        self.await_import()
+        record = json.loads(self.record_file.read_text()) | {"state": "passed", "report": ["x"]}
+        self.record_file.write_text(json.dumps(record))
+        self.host.get_to("enable")
+        self.assert_refused(
+            self.host.request(f"import-key {SLUG}", {"promotion": PROMOTION}), "record-passed"
+        )
+
+    def test_an_unreadable_record_is_refused_by_status_and_by_await_import(self) -> None:
+        self.await_import()
+        garbage_forms = ["not json\n", f'{{"slug": "{SLUG}", "promotion": "promo-1"}}\n']
+        for garbage in garbage_forms:
+            with self.subTest(garbage=garbage):
+                self.record_file.write_text(garbage)
+                self.assert_refused(
+                    self.host.request(f"import-status {SLUG}"), "record-unreadable"
+                )
+                self.assert_refused(self.await_import(), "record-unreadable")
+
+    def test_a_host_that_dies_after_the_pass_keeps_the_record_awaiting_and_the_key(self) -> None:
+        self.await_import()
+        code, _o, err = self.host.stack(**stack_parameters(environment=RENDERED))
+        self.assertEqual(code, 0, err)
+        self.host.get_to("enable")
+        self.public = ImportTests.make_key(self)
+        real = entry.write_record
+
+        def dying(host: object, slug: str, record: dict[str, object]) -> None:
+            if record.get("state") == "passed":
+                message = "host lost power after the import passed"
+                raise OSError(message)
+            real(host, slug, record)  # type: ignore[arg-type]
+
+        with mock.patch.object(entry, "write_record", side_effect=dying):
+            code, out, err = ImportTests.send(self, ImportTests.stream(self))
+        self.assertEqual((code, out, err), (entry.EXIT_FAILED, "", "failed: record\n"))
+        self.assertEqual(json.loads(self.record_file.read_text())["state"], "awaiting")
+        self.assertTrue((self.host.import_dir / f"{SLUG}.key").exists())
+        # The controller asks again: the import runs and the record moves to passed.
+        self.assertEqual(ImportTests.send(self, ImportTests.stream(self))[0], entry.EXIT_DONE)
+        self.assertEqual(json.loads(self.record_file.read_text())["state"], "passed")
+        self.assertEqual(self.status(), f"state=passed promotion={PROMOTION}")
 
 
 if __name__ == "__main__":

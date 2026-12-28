@@ -15,6 +15,9 @@ tenant_entry_register_dir: /etc/branchleft/tenant-entry
 # programs the program runs for them. age is not installed on app hosts by this role yet: the
 # program refuses `age-missing` until it is (see the README, "Named limits").
 tenant_entry_import_dir: /var/lib/branchleft/tenant-entry/import
+# The awaiting-import records (the program's Paths.awaiting_dir): one per slug, root-only, never removed.
+# Outside the register, whose contents the scenario checks after hostile requests.
+tenant_entry_awaiting_dir: /var/lib/branchleft/tenant-entry/awaiting
 tenant_entry_age: /usr/bin/age
 tenant_entry_age_keygen: /usr/bin/age-keygen
 # The app host's private address, kept for the stack verb in a file beside the register (the
