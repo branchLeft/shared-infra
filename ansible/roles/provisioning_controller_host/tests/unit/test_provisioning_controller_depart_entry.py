@@ -70,8 +70,6 @@ def _context(active: bool) -> dict[str, Any]:
 def _render(template: str, active: bool) -> str:
     env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
     env.filters["to_json"] = lambda v: json.dumps(v)
-    env.filters["bool"] = lambda v: v if isinstance(v, bool) else str(v).lower() in ("true", "yes", "1")
-    env.filters["default"] = lambda v, d=None, _b=False: d if v is None else v
     text = (ROLE / "templates" / template).read_text(encoding="utf-8")
     return env.from_string(text).render(_context(active))
 
@@ -221,8 +219,8 @@ class DepartKeyTasks(unittest.TestCase):
         self.assertIn("provisioning_controller_host_depart_active", _task(DROPIN))
         config = (ROLE / "templates" / "config.json.j2").read_text(encoding="utf-8")
         ssh = (ROLE / "templates" / "ssh_config.j2").read_text(encoding="utf-8")
-        self.assertIn("{% if provisioning_controller_host_depart_active | default(false) | bool %}", config)
-        self.assertIn("{% if provisioning_controller_host_depart_active | default(false) | bool %}", ssh)
+        self.assertIn("{% if provisioning_controller_host_depart_active | default(false) %}", config)
+        self.assertIn("{% if provisioning_controller_host_depart_active | default(false) %}", ssh)
         self.assertNotIn("depart_enabled", config)
         self.assertNotIn("depart_enabled", ssh)
 

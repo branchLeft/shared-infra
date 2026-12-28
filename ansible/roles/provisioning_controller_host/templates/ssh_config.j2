@@ -12,7 +12,7 @@ Host {{ provisioning_controller_host_edge1_address }} {{ provisioning_controller
   UserKnownHostsFile {{ provisioning_controller_host_known_hosts_file }}
   GlobalKnownHostsFile /dev/null
   ForwardAgent no
-{% if provisioning_controller_host_depart_active | default(false) | bool %}
+{% if provisioning_controller_host_depart_active | default(false) %}
 # The departure key's aliases (ws#5984). Each alias names one hop or one target with the departure
 # key as its only identity, so no alias above is offered the departure key and no alias here is
 # offered the everyday entry key. The aliases are not addresses: an address above is never matched by these.

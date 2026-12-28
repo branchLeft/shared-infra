@@ -416,15 +416,17 @@ class InterfaceTests(unittest.TestCase):
 
     def test_the_defaults_pass_the_spec_and_only_the_customer_stack_has_a_value(self) -> None:
         defaults = cast(dict[str, object], load_yaml(ROLE / "defaults" / "main.yml"))
-        # The customer stack's size, database host and port are set; every other default is empty.
+        # The customer stack's size, database host and port are set; the departure switch is off and
+        # the key is empty; every other default is empty.
         self.assertEqual(
             {
                 PREFIX + "customer_size",
                 PREFIX + "customer_database_host",
                 PREFIX + "customer_database_port",
             },
-            {k for k, v in defaults.items() if v != ""},
+            {k for k, v in defaults.items() if v != "" and v is not False},
         )
+        self.assertIs(defaults[PREFIX + "depart_enabled"], False)
         result = ArgumentSpecValidator(self.spec()).validate(defaults)
         self.assertFalse(result.error_messages)
 

@@ -110,3 +110,16 @@ argument_specs:
         default: ''
         description: >-
           The platform's own media https address with no path. Optional: written only when set.
+      provisioning_controller_host_depart_enabled:
+        type: bool
+        default: false
+        description: >-
+          The departure switch (ws#5984). false: no departure key is made, no departEntry section, no ssh
+          aliases. true: the key is made and its public half printed; the departure is active only when
+          owner_vars holds the matching half.
+      provisioning_controller_host_depart_public_key:
+        type: str
+        default: ''
+        description: >-
+          The departure key's public half as one ssh-ed25519 line, placed in owner_vars/ops1.yml from the
+          printed line. Empty keeps the departure inactive.
