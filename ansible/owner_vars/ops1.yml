@@ -72,6 +72,8 @@ control_plane_backup_timer_enabled: true
 # alarm address, the address the trial worker copies the owner on, and the login of the picture check
 # service. Each file is age ciphertext.
 host_age_identity_enabled: true
+# The front door's invitations go to the sealed owner address only (the role writes the list from it).
+control_plane_identity_accounts: listed
 host_age_identity_sealed:
   - name: collector-smtp-password
     src: sealed/ops1/collector-smtp-password.age
