@@ -646,7 +646,8 @@ def key_holders(node: object, path: tuple[str, ...] = ()) -> list[tuple[tuple[st
 def allowed_reason(rel: str, path: tuple[str, ...], value: object) -> str | None:
     """Why the sealed list may be set here, or None. Each reason is one exact place."""
     parts = PurePosixPath(rel).parts
-    if parts[:2] == ("ansible", "owner_vars") and len(parts) == 3 and path == ():
+    in_owner_file = parts[:2] == ("ansible", "owner_vars") and len(parts) == 3
+    if in_owner_file and rel.endswith(".yml") and path == ():
         return "the host's owner file" if isinstance(value, list) else None
     if rel == DEFAULTS_REL and path == () and value == []:
         return "the role's default, which stays empty"
@@ -718,6 +719,7 @@ class SealedListPlacementTests(unittest.TestCase):
         cases: list[tuple[str, object, int]] = [
             ("ansible/owner_vars/ops1.yml", {SEALED_KEY: self.ENTRY}, 0),
             ("ansible/owner_vars/sub/ops1.yml", {SEALED_KEY: self.ENTRY}, 1),
+            ("ansible/owner_vars/db1.yaml", {SEALED_KEY: self.ENTRY}, 1),
             ("ansible/owner_vars/ops1.yml", {"nested": {SEALED_KEY: self.ENTRY}}, 1),
             (DEFAULTS_REL, {SEALED_KEY: []}, 0),
             (DEFAULTS_REL, {SEALED_KEY: self.ENTRY}, 1),
