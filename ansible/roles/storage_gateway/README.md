@@ -26,21 +26,23 @@ The role:
    directory (the account's alone, `0700`).
 5. Makes the spool and the anchor inside the state directory (`0700`, the account's), on the host's
    own disk. The host has no extra volume (the owner's decision), so there is no mount to make.
-6. Reads the status of the five files the owner places in the keys directory, never their content.
-   A missing file keeps the gateway off. A file that is there and is a link, or is not the account's,
+6. Makes the TLS pair, from a small certificate authority that it also makes on this host, when
+   the pair is absent (see "The TLS pair and its authority"). A pair placed by hand is left alone.
+7. Reads the status of the five files in the keys directory, never their content. The owner places
+   the master secret and the upstream key; the role made the TLS pair in step 6. A missing file
+   keeps the gateway off. A file that is there and is a link, or is not the account's,
    or (for the four secrets) is readable by group or others, stops the run, because the gateway
    refuses such a file and a unit that can never start is worse than a run that says so.
-7. Installs the tenant port's input rule and its boot unit, before the gateway unit.
-8. Writes the two environment files of paths and public values, and installs the gateway's unit, the
+8. Installs the tenant port's input rule and its boot unit, before the gateway unit.
+9. Writes the two environment files of paths and public values, and installs the gateway's unit, the
    probe program, and the probe's service and timer. When the admin listener is on, it also writes
    the admin callers' keys file and its digest; when off, it removes both (see "The admin listener").
-9. Holds the gateway enabled and started when all five files are there, and disabled and stopped
+10. Holds the gateway enabled and started when all five files are there, and disabled and stopped
    otherwise. It holds the probe's timer enabled and started always.
 
 The role does not make the server or the firewall (Pulumi, `hetzner/tenants.ts`, behind
-its enable flag, and a spend that is the owner's), does not place the master secret, the storage key
-or the TLS key (the owner does, and no role handles a value), does not make the TLS certificate, does
-not pull the image ahead of the first start (Docker pulls it by digest when the unit first runs). It
+its enable flag, and a spend that is the owner's), does not place the master secret or the storage key
+(the owner does, and no role handles a value), does not pull the image ahead of the first start (Docker pulls it by digest when the unit first runs). It
 serves the gateway's admin interface only when its callers' keys are given (see "The admin listener").
 
 ## Private network only, and TLS
@@ -70,8 +72,8 @@ them. The container's environment never carries the plaintext-behind-a-proxy swi
 ## Interface
 
 Every input has a default and none is a secret or a path. The five files are at fixed names under
-`/etc/branchleft/storage-gateway-keys` (`vars/main.yml`): `master-secret`, `upstream-key-id`,
-`upstream-secret`, `tls.key` and `tls.crt`.
+`/etc/branchleft/storage-gateway-keys` (`vars/main.yml`): the owner places `master-secret`,
+`upstream-key-id` and `upstream-secret`; the role makes `tls.key` and `tls.crt`.
 
 | Input                                    | Default                               | Meaning                                                                     |
 | ---------------------------------------- | ------------------------------------- | --------------------------------------------------------------------------- |
@@ -150,14 +152,36 @@ The unit does not start (a condition, not a failure) when its environment files 
 
 ## How the secrets reach the gateway
 
-The master secret, the real upstream key (an id and a secret, in two files) and the TLS key are made
-and placed by the owner, into the keys directory, each owned by the `storage-gateway` account with
-mode `0400` or `0600`. The gateway reads each file itself and refuses one that group or others can
-read. The role reads each file's status only (`stat` with no checksum), so no value or digest of one
-reaches a variable, a log or a diff. Nothing here is in git.
+The master secret and the real upstream key (an id and a secret, in two files) are made and placed
+by the owner, into the keys directory, each owned by the `storage-gateway` account with mode `0400`
+or `0600`. The TLS key is made by the role (see "The TLS pair and its authority"). The gateway reads
+each file itself and refuses one that group or others can read. The role reads each file's status
+only (`stat` with no checksum), so no value or digest of one reaches a variable, a log or a diff.
+Nothing here is in git.
 
 The server's Hetzner backups stay off, so the real key and the master secret exist on this host's
 disk and in the owner's password manager and nowhere else.
+
+## The TLS pair and its authority
+
+The role makes the gateway's TLS pair on this host. It first makes a small certificate authority.
+
+- The authority is in `/etc/branchleft/storage-gateway-ca`, root's and closed to everyone else
+  (`0700`). Its key `ca.key` is root's and `0400`, so the gateway's account cannot read it. Its
+  certificate `ca.crt` is public, `0444`, valid 3650 days, and only signs certificates.
+- The server key is `/etc/branchleft/storage-gateway-keys/tls.key`, owned by the account, `0400`.
+  The server certificate `tls.crt` is signed by the authority, names the host's private address in
+  its subject alternative name, is not a CA, and is valid 825 days.
+- Clients pin `/etc/branchleft/storage-gateway-ca/ca.crt`. They trust that file, not the server
+  certificate, so a new server certificate needs no client change.
+- Each file is made only when absent, and the key is never regenerated. If `tls.key` or `tls.crt`
+  is there and `ca.key` is not, someone placed the pair by hand. The role then makes no authority
+  and changes nothing in the pair.
+- Renewal: when the server certificate has under 90 days left, the role issues a new one from the
+  same key and authority, and restarts the gateway.
+- Near the authority's expiry: when `ca.crt` has under 365 days left, the run stops with
+  `storage_gateway[ca-renew]` and changes nothing in the TLS files. Renewing the authority is not
+  automated. Clients must then take the new `ca.crt`.
 
 ## The outside-reachability and health probe
 
@@ -212,7 +236,7 @@ program against a fake netfilter; and run the probe's functions: the sockets, th
 counts, the textfile, and the red-then-green of an opened port.
 
 The Molecule scenario applies the role with the five files missing (the gateway must be off), places
-five made-up files as the owner would, applies it again, and checks owners, modes, the environment
+five made-up files by hand (so the pair is hand-placed, and the role leaves it alone), applies it again, and checks owners, modes, the environment
 files, that the gateway, the rule unit and the probe's timer are on, what the unit ran the stand-in
 `docker` with, the filter table, the real connections, and the probe's three cases. The container
 carries `NET_ADMIN` for the rule and the loopback addresses, and no more.
@@ -228,7 +252,7 @@ nobody reads or carries a key.
 The role is listed in `ansible/checks/host_roles/micros1.yml`, which is what the host's playbook will
 be held to when it is enrolled. Not done yet: the host's playbook, inventory entry and trust file,
 its row in `.claude/delivery-paths.json` (owner-merged), the monitoring scrape route, and the
-owner's placement of the five files.
+owner's placement of the master secret and the upstream key.
 
 ## How to change it safely
 
@@ -254,6 +278,8 @@ owner's placement of the five files.
   the Molecule connections; the probe is the second line.
 - **The probe's up check does not verify the certificate.** It asks the host's own private address
   and sends no credential. A certificate that has expired or does not match is the tenants' concern.
+- **A new private address does not reissue the server certificate.** The address is in the
+  certificate, and the renewal looks only at the days left.
 - **The scrape route is not built.** The monitoring host cannot yet reach this host's exporter: the
   rules exist and are silent until it can. See the monitoring document.
 - **The spool shares the host's disk with the system and the anchor.** There is no separate volume,
