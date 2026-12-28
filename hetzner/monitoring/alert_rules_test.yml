@@ -3455,6 +3455,34 @@ tests:
           - labels: 'ALERTS{alertname="ComposeUnitFailed", alertstate="firing", severity="warning", job="node", instance="10.20.1.100:9100", host="app1", expected_up="true", name="branchleft-compose@tenant-a.service", state="failed", type="oneshot"}'
             value: 1
 
+  # ProvisioningStepStopped. The pass program writes one gauge line per run it judged stopped, with
+  # the tenant and the step, and writes the file again after each pass. The rule fires when a line
+  # has been 1 for 40 minutes. Cases: two tenants stopped at once give two alerts, each with its own
+  # tenant and step; a line that clears after 20 minutes stays silent at 45 minutes, when the other
+  # rule would already have fired.
+  - interval: 1m
+    input_series:
+      - series: 'provisioning_step_stopped{job="node", instance="10.20.1.50:9100", host="ops1", tenant="t1", step="drop-database"}'
+        values: '1x60'
+      - series: 'provisioning_step_stopped{job="node", instance="10.20.1.50:9100", host="ops1", tenant="t2", step="take-final-export"}'
+        values: '1x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ProvisioningStepStopped", alertstate="firing"}
+        eval_time: 45m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ProvisioningStepStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", tenant="t1", step="drop-database"}'
+            value: 1
+          - labels: 'ALERTS{alertname="ProvisioningStepStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", tenant="t2", step="take-final-export"}'
+            value: 1
+  - interval: 1m
+    input_series:
+      - series: 'provisioning_step_stopped{job="node", instance="10.20.1.50:9100", host="ops1", tenant="t1", step="drop-database"}'
+        values: '1x20 0x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ProvisioningStepStopped", alertstate="firing"}
+        eval_time: 45m
+        exp_samples: []
+
   # ProvisioningRunStopped and ProvisioningRelayStopped. A run that stopped leaves its unit failed;
   # the timer starts the next run ten minutes later, and while a run goes the unit is activating
   # (not failed) and then inactive at a clean end. The rules fire when a unit failed within three

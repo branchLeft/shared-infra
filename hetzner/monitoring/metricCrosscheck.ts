@@ -251,6 +251,9 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
   ring_controller_hold_records_unreadable:
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
+  // The provisioning controller's step-stopped gauge: a textfile the pass program writes on ops1.
+  provisioning_step_stopped:
+    'provisioning_controller_pass.py (--metrics), in branchLeft/shared-infra ansible/roles/provisioning_controller_host/files, on ops1',
   // See metricCrosscheck.comments.md, block 11.
   branchleft_storage_gateway_up:
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',

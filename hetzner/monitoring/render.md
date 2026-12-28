@@ -377,6 +377,11 @@ then. A run that is only waiting (a first backup) exits 0, so only a stopped run
 unit. The relay has its own rule because no timer starts it: it runs again only when the
 approvals or owners file changes, or after a reboot.
 
+`ProvisioningStepStopped` is the warning that names the tenant and the step. It reads the
+`provisioning_step_stopped` gauge that the pass program writes after each pass, one line per
+run the pass judged stopped. It fires when that series is `1` for 40 minutes, and the gauge
+clears on the next pass that gets past the step. A run that is only waiting writes no line.
+
 ## The `scanner` rule group
 
 Watches the upload scanner inside each tenant's Ghost process. The series are

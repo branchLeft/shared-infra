@@ -613,3 +613,15 @@ failure that is followed by a clean end stays silent. The relay has its own rule
 timer starts it: it runs again only when the approvals or owners file changes, or after a
 reboot, so ProvisioningRelayStopped says so. Warning, never page.
 ```
+
+## Block 55 (above `'      - alert: ProvisioningStepStopped',`)
+
+```text
+The step-stopped gauge, a textfile the provisioning controller's pass program writes on ops1 after
+each pass (node_exporter reads its directory). ProvisioningRunStopped says a unit failed; it does not
+say which tenant or which step. This rule names both, from one line per run the pass judged stopped.
+A run that is only waiting writes no line. The gauge keeps its last value between passes, so the
+40-minute `for:` is the only delay: the run tries again every ten minutes and never gives up, and a
+step that stays stuck keeps the line set. Steps such as remove-app-host-slot, drop-database or
+take-final-export belong to a departure, so a stopped one there needs looking at. Warning, never page.
+```
