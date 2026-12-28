@@ -53,5 +53,8 @@ broker_tunnel_client_trial_rule_unit_path: '/etc/systemd/system/{{ broker_tunnel
 # A drop-in of the tunnel's own unit: it requires and is ordered after the rule unit, so no rule means
 # no second listener (fail closed). Written only when the bind address is set.
 broker_tunnel_client_trial_dropin_file: '/etc/systemd/system/{{ broker_tunnel_client_unit_name }}.d/trial-broker.conf'
-# nftables.service is masked, as edge_firewall masks it: its stop is `nft flush ruleset`.
-broker_tunnel_client_nftables_mask_path: /etc/systemd/system/nftables.service
+# nftables.service never runs on this host: this role's own drop-in replaces its commands and requires a
+# path nothing creates (files/branchleft-never-runs.conf; the two values must agree, and the tests hold them).
+broker_tunnel_client_nftables_dropin_dir: /etc/systemd/system/nftables.service.d
+broker_tunnel_client_nftables_dropin_file: '{{ broker_tunnel_client_nftables_dropin_dir }}/branchleft-never-runs.conf'
+broker_tunnel_client_nftables_never_path: /etc/branchleft/nftables-never-runs

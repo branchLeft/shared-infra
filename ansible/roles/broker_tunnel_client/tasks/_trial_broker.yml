@@ -21,20 +21,36 @@
       broker_tunnel_client_container_bind_address must be the trial broker network's gateway,
       {{ broker_tunnel_client_trial_gateway }}. Nothing was changed.
 
-# nftables.service is masked before its package is installed: installing the package would start its
-# unit, whose stop is `nft flush ruleset`. The same mask edge_firewall holds on its own host. The
-# reload after it makes systemd read the mask before apt runs.
-- name: Mask nftables.service before the package is installed
+# nftables.service must never run here: its start loads /etc/nftables.conf (`flush ruleset` first) and its
+# stop flushes every table. The drop-in is written and systemd is told to read it BEFORE the package is
+# installed, because installing the package would otherwise start the unit. Both are direct tasks, not
+# handlers, so no pending handler is flushed here (see the handler-order note above).
+- name: Make the nftables unit's drop-in directory
   ansible.builtin.file:
-    src: /dev/null
-    dest: '{{ broker_tunnel_client_nftables_mask_path }}'
-    state: link
-    force: true
+    path: '{{ broker_tunnel_client_nftables_dropin_dir }}'
+    state: directory
     owner: root
     group: root
-  register: broker_tunnel_client_mask
+    mode: '0755'
 
-- name: Make systemd read the mask before the package is installed
+# A copy into a missing directory fails in check mode, so the copy is for an apply only; a check run says
+# it would be written, as the tunnel's drop-in does.
+- name: Install the drop-in that keeps nftables.service from ever loading its ruleset
+  ansible.builtin.copy:
+    src: branchleft-never-runs.conf
+    dest: '{{ broker_tunnel_client_nftables_dropin_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: not ansible_check_mode
+
+- name: Say that the nftables drop-in would be written
+  ansible.builtin.debug:
+    msg: The nftables drop-in {{ broker_tunnel_client_nftables_dropin_file }} would be written.
+  changed_when: true
+  when: ansible_check_mode
+
+- name: Make systemd read the nftables drop-in before the package is installed
   ansible.builtin.systemd_service:
     daemon_reload: true
   when: not ansible_check_mode
