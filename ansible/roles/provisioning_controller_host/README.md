@@ -201,7 +201,7 @@ controller then stops at the secrets step for a paying tenant with no entry, nam
 `provisioning_controller_host_owners_key_enabled` is true (`vars/main.yml`, true). The controller
 refuses the whole run configuration on an unknown key in `sshEntry.inputs` (its parser names
 `sshEntry.inputs has unknown keys: ownersFile`), so the key goes on only with a bundle that reads it. The
-bundle pinned in `owner_vars/ops1.yml` is `provisioning-controller-v0.2.0` (sha256 `2808ced0…`, its
+bundle pinned in `owner_vars/ops1.yml` is `provisioning-controller-v0.3.0` (sha256 `95fac38c…`, its
 parser reads `ownersFile`, as v0.1.4's did); v0.1.2 predates the key and would refuse every run. The
 flag and the digest move in one change. The role runs the relay service once before the controller is
 pointed at the file, because the path unit copies only when the API changes its file (`no_log`, so the
