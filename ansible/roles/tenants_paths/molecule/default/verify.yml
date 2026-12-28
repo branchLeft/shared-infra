@@ -169,7 +169,7 @@
         fail_msg: The instance's ssh config lacks a line for the jump, the credential or the row's forward.
       vars:
         tenants_paths_test_verify_config_lines: >-
-          {{ tenants_paths_test_verify_files.results[3].content | b64decode | split("\n") | map("trim") | list }}
+          {{ (tenants_paths_test_verify_files.results[3].content | b64decode).splitlines() | map("trim") | list }}
         tenants_paths_test_verify_expected_config:
           - 'HostName {{ tenants_paths_test_jump_address }}'
           - 'User {{ tenants_paths_test_jump_user }}'

@@ -7,6 +7,26 @@
 - name: Enable both halves
   ansible.builtin.import_playbook: ../default/converge.yml
 
+# The row's port answers through both logins, so the instance is up and stays up before anything is removed.
+- name: Require the enabled path to carry the row's port
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Ask the row's loopback port
+      when: not ansible_check_mode
+      block:
+        - name: Wait for the listener's answer through the instance
+          ansible.builtin.wait_for:
+            host: '{{ tenants_paths_test_row_a.listen }}'
+            port: '{{ tenants_paths_test_row_a.port }}'
+            search_regex: '{{ tenants_paths_test_listener_answer }}'
+            timeout: 60
+      rescue:
+        - name: Fail with the instance's status and journal
+          ansible.builtin.include_tasks: ../default/tasks/unit_diagnostics.yml
+          vars:
+            diagnose_reason: The instance does not carry the row's port before the removal.
+
 - name: Check the removal against the enabled host
   hosts: localhost
   connection: local

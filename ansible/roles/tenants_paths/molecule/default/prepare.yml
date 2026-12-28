@@ -61,6 +61,16 @@
         port: 22
         timeout: 30
 
+    # host_inputs makes it on ops1. Made first and open to enter: a directory made as a missing parent gets
+    # the mode of the one asked for, and the path account could then not reach its own config.
+    - name: Make /etc/branchleft as host_inputs does
+      ansible.builtin.file:
+        path: /etc/branchleft
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
     # The row keys are made here, one pair for each row. The private halves stay
     # in root-only directories; the role reads neither, the unit loads one by
     # LoadCredential, and the far end gets the public half through the table.
