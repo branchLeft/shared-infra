@@ -56,6 +56,11 @@ control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:8c6fb26c5f5a3909
 # the apply makes the two provisioning credentials on the host when their files are absent. Absent or false keeps the API off.
 control_plane_provisioning_enabled: true
 #
+# The identity reconciler's switch (control_plane role, README). true runs the sign-in service's reconciler in the
+# gated apply, after its read-only --check reads clean: exit 0, or exit 3 with no object that differs. Any other
+# reading, or an image not on the host, refuses the apply before anything is written to the sign-in service.
+control_plane_identity_enabled: true
+#
 # The demo lifecycle worker's broker address: the address a container on ops1 reaches the demo broker
 # on, through the broker_tunnel_client forward. It is Docker's default bridge address on ops1, which no
 # other host or public side routes to. Public text, not a secret.
