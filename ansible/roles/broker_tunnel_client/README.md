@@ -80,8 +80,15 @@ address, and this role makes the network a container needs to reach it:
 - The tunnel's drop-in makes the tunnel fail to start without the rule (fail closed: no rule, no
   second listener).
 - `nftables.service` is masked, as `edge_firewall` masks it: its stop is `nft flush ruleset`.
-- The role installs `nftables` and `python3-docker` (the Docker SDK the `docker_network` module reads
-  the daemon through). Docker itself is `host_baseline`'s, unpinned, from Docker's stable channel.
+- The role installs `nftables`. The network is read and made with `docker network inspect` and
+  `docker network create` as argv, as the other roles run docker; no Docker library is needed on the
+  host. Docker itself is `host_baseline`'s, unpinned, from Docker's stable channel.
+- An existing network must match exactly (internal, bridge driver, the bridge name, subnet and
+  gateway): a difference refuses the run and names it. A daemon error other than "not found" refuses
+  too. In check mode a missing network is reported as one that would be made.
+- The handler order is deliberate. The trial tasks never flush handlers: a flush would run the
+  tunnel's restart before a fresh host has its unit. The rule is loaded by a task before the unit
+  step's flush restarts the tunnel.
 - Nothing here runs when the bind address is unset. Unsetting it later leaves the network, rule and
   drop-in in place; removing them is a separate change.
 
@@ -155,13 +162,12 @@ With the container bind address set, it also writes these, and only then:
 
 | Path                                                                 | Owner | Mode   | What                               |
 | -------------------------------------------------------------------- | ----- | ------ | ---------------------------------- |
-| `/etc/branchleft/broker-tunnel/trial-broker`                         | root  | `0700` | The rule's directory               |
-| `/etc/branchleft/broker-tunnel/trial-broker/trial-broker.nft`        | root  | `0600` | The rule file                      |
+| `/etc/branchleft/broker-tunnel/trial-broker.nft`                     | root  | `0600` | The rule file                      |
 | `/etc/systemd/system/branchleft-trial-broker-rule.service`           | root  | `0644` | The rule unit, enabled and started |
 | `/etc/systemd/system/branchleft-broker-tunnel.service.d/trial-broker.conf` | root | `0644` | The drop-in                  |
 | `/etc/systemd/system/nftables.service`                               | root  | link to `/dev/null` | The mask                  |
 
-It also creates the Docker network `branchleft-trial-broker`, and installs `nftables` and `python3-docker`.
+It also creates the Docker network `branchleft-trial-broker` (unless it exists and matches), and installs `nftables`.
 
 ## How to test it
 

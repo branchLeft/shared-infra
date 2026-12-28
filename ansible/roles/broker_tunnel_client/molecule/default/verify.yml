@@ -128,7 +128,7 @@
         path: '{{ item }}'
         get_checksum: false
       loop:
-        - /etc/branchleft/broker-tunnel/trial-broker/trial-broker.nft
+        - /etc/branchleft/broker-tunnel/trial-broker.nft
         - /etc/systemd/system/branchleft-trial-broker-rule.service
         - /etc/systemd/system/branchleft-broker-tunnel.service.d/trial-broker.conf
         - /etc/systemd/system/nftables.service
