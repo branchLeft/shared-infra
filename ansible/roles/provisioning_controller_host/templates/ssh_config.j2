@@ -12,3 +12,44 @@ Host {{ provisioning_controller_host_edge1_address }} {{ provisioning_controller
   UserKnownHostsFile {{ provisioning_controller_host_known_hosts_file }}
   GlobalKnownHostsFile /dev/null
   ForwardAgent no
+{% if provisioning_controller_host_depart_enabled %}
+# The departure key's aliases (ws#5984). Each alias names one hop or one target with the departure
+# key as its only identity, so no alias above is offered the departure key and no alias here is
+# offered the everyday entry key. The aliases are not addresses: an address above is never matched by these.
+Host branchleft-depart-edge1
+  HostName {{ provisioning_controller_host_edge1_address }}
+  IdentityFile {{ provisioning_controller_host_depart_key_runtime_path }}
+  IdentitiesOnly yes
+  BatchMode yes
+  StrictHostKeyChecking yes
+  UserKnownHostsFile {{ provisioning_controller_host_known_hosts_file }}
+  GlobalKnownHostsFile /dev/null
+  ForwardAgent no
+Host branchleft-depart-edget
+  HostName {{ provisioning_controller_host_edget_address }}
+  IdentityFile {{ provisioning_controller_host_depart_key_runtime_path }}
+  IdentitiesOnly yes
+  BatchMode yes
+  StrictHostKeyChecking yes
+  UserKnownHostsFile {{ provisioning_controller_host_known_hosts_file }}
+  GlobalKnownHostsFile /dev/null
+  ForwardAgent no
+Host branchleft-depart-app
+  HostName {{ provisioning_controller_host_app_t1_address }}
+  IdentityFile {{ provisioning_controller_host_depart_key_runtime_path }}
+  IdentitiesOnly yes
+  BatchMode yes
+  StrictHostKeyChecking yes
+  UserKnownHostsFile {{ provisioning_controller_host_known_hosts_file }}
+  GlobalKnownHostsFile /dev/null
+  ForwardAgent no
+Host branchleft-depart-db
+  HostName {{ provisioning_controller_host_db_t1_address }}
+  IdentityFile {{ provisioning_controller_host_depart_key_runtime_path }}
+  IdentitiesOnly yes
+  BatchMode yes
+  StrictHostKeyChecking yes
+  UserKnownHostsFile {{ provisioning_controller_host_known_hosts_file }}
+  GlobalKnownHostsFile /dev/null
+  ForwardAgent no
+{% endif %}

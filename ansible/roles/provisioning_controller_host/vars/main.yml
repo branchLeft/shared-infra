@@ -251,3 +251,10 @@ provisioning_controller_host_recorder_sha256: e0c4df429d25da61ce361dabe66700015f
 # never read or shown here.
 provisioning_controller_host_offline_attestation_enabled: false
 provisioning_controller_host_release_records_reader_file: '{{ provisioning_controller_host_inputs_dir }}/release-records-reader.credentials'
+
+# --- Departure key (ws#5984). Constants, not inputs: the accounts the departure key logs in as on
+# the two targets, and the path systemd hands the key to the service. The accounts are the ones the
+# target roles make (tenant_depart_entry, db_t1_tenant_depart_entry).
+provisioning_controller_host_depart_key_runtime_path: /run/credentials/provisioning-controller.service/depart-key
+provisioning_controller_host_depart_app_user: tenant-depart
+provisioning_controller_host_depart_db_user: tenantdbdepart

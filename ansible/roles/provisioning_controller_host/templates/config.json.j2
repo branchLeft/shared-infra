@@ -63,7 +63,17 @@
       {"user": {{ provisioning_controller_host_edge1_jump_user | to_json }}, "host": {{ provisioning_controller_host_edge1_address | to_json }}}
     ],
     "platformZone": {{ provisioning_controller_host_platform_zone | to_json }}
-  }{% endif %}{% if (tenant_backup_enrol_enabled | default(false)) is sameas true %},
+  }{% endif %}{% if provisioning_controller_host_depart_enabled %},
+  "departEntry": {
+    "keyFile": {{ provisioning_controller_host_depart_key_runtime_path | to_json }},
+    "appHost": {"user": {{ provisioning_controller_host_depart_app_user | to_json }}, "host": {{ provisioning_controller_host_app_t1_address | to_json }}},
+    "dbHost": {"user": {{ provisioning_controller_host_depart_db_user | to_json }}, "host": {{ provisioning_controller_host_db_t1_address | to_json }}},
+    "jumpHops": [
+      {"user": {{ provisioning_controller_host_edge1_jump_user | to_json }}, "host": {{ provisioning_controller_host_edge1_address | to_json }}},
+      {"user": {{ provisioning_controller_host_edget_jump_user | to_json }}, "host": {{ provisioning_controller_host_edget_address | to_json }}}
+    ]
+  }
+{% endif %}{% if (tenant_backup_enrol_enabled | default(false)) is sameas true %},
   "backupEnrolDir": "/var/lib/branchleft/backup-enrol"
 {% endif %}
 }
