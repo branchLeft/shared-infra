@@ -3474,6 +3474,9 @@ tests:
             value: 1
           - labels: 'ALERTS{alertname="ProvisioningStepStopped", alertstate="firing", severity="warning", job="node", instance="10.20.1.50:9100", host="ops1", tenant="t2", step="take-final-export"}'
             value: 1
+      - expr: ALERTS{alertname="ProvisioningStepStopped", alertstate="firing"}
+        eval_time: 35m
+        exp_samples: []
   - interval: 1m
     input_series:
       - series: 'provisioning_step_stopped{job="node", instance="10.20.1.50:9100", host="ops1", tenant="t1", step="drop-database"}'
