@@ -254,6 +254,11 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   // The provisioning controller's step-stopped gauge: a textfile the pass program writes on ops1.
   provisioning_step_stopped:
     'provisioning_controller_pass.py (--metrics), in branchLeft/shared-infra ansible/roles/provisioning_controller_host/files, on ops1',
+  // The mail collector's two state gauges: a textfile the mail_collector Ansible role writes on ops1 on every apply.
+  mail_collector_left_running_on_older_value:
+    'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
+  mail_collector_held_off:
+    'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
   // See metricCrosscheck.comments.md, block 11.
   branchleft_storage_gateway_up:
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
