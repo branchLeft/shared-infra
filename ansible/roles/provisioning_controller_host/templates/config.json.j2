@@ -65,5 +65,12 @@
     "platformZone": {{ provisioning_controller_host_platform_zone | to_json }}
   }{% endif %}{% if (tenant_backup_enrol_enabled | default(false)) is sameas true %},
   "backupEnrolDir": "/var/lib/branchleft/backup-enrol"
+{% endif %}{% if provisioning_controller_host_storage_gateway_url | length > 0 %},
+  "storageGateway": {
+    "adminUrl": {{ provisioning_controller_host_storage_gateway_url | to_json }},
+    "caFile": {{ provisioning_controller_host_storage_gateway_ca_file | to_json }},
+    "keyFile": {{ provisioning_controller_host_storage_gateway_key_file | to_json }},
+    "uploadCeilingMib": {{ provisioning_controller_host_storage_gateway_upload_ceiling_mib | int }}
+  }
 {% endif %}
 }
