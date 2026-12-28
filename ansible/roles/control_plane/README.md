@@ -502,22 +502,25 @@ secret files and nothing else: the identity outputs file and the prospect login'
   (that role's README, "The front door's credential"). `pg_hba.conf` admits the login to the `portal` database
   only. This role makes neither.
 - **Held by its switch.** `control_plane_frontdoor_switch_on` is `false` by default. While it is off the front
-  door is held whatever its inputs say: the role writes `FRONTDOOR_SCALE=0`, runs no container, and prints
-  `control_plane[frontdoor-held]` saying the switch is off. It stays held after the failed start, and comes back by
-  a reviewed change once the cause is fixed; the input checks below then apply.
-- **Pinned off in the stack file too.** `compose.yml` gives `frontdoor` a literal `scale: 0`, so
-  `FRONTDOOR_SCALE` is read by nothing and turning the switch on alone starts no front door. A
-  `${FRONTDOOR_SCALE:-0}` on that line has stopped the stack's start on ops1, with the variable at `0` too. The
-  change that turns the switch on must first show a scale line that ops1's Compose accepts. The rest of this
-  section describes the role's rule for when it does.
+  door is held whatever its inputs say: the role copies `stack/frontdoor.held.yml` to `frontdoor.switch.yml`
+  beside `compose.yml` (scale 0), runs no container, and prints `control_plane[frontdoor-held]` saying the switch
+  is off. It stays held after the failed start, and comes back by a reviewed change once the cause is fixed; the
+  input checks below then apply.
+- **The replica count is a literal in a file, not in `compose.yml`.** `compose.yml`'s `frontdoor` service
+  `extends` `frontdoor.switch.yml` for `scale` alone. The role copies that file from `frontdoor.held.yml` (scale 0)
+  or `frontdoor.on.yml` (scale 1), so no `${...}` sits on the scale line. The earlier `${FRONTDOOR_SCALE:-0}` was
+  followed by a refused stack start on ops1, and the cause is not proven. `stack_keys_check.py` allows this one
+  `extends` only, and reads both source files: each must hold nothing but `services.frontdoor.scale` set to 0 or 1.
+  The copy is kept beside the old one like the other stack files, so the rescue of a failed start puts the old one
+  back.
 - **Held alone while an input is missing.** The front door cannot start without its credential and the identity
   outputs file, and a service that cannot start fails the whole stack's start. So while the credential file is
   absent, or the outputs file is absent or names no prospect application and organisation (the owner's identity
-  step writes it), the role writes `FRONTDOOR_SCALE=0` into `.env`. The `frontdoor` service then runs no container,
+  step writes it), the role copies `frontdoor.held.yml`. The `frontdoor` service then runs no container,
   every other service plans and applies as usual, and the run prints one line,
-  `control_plane[frontdoor-held]`, that names what is missing. When both are there the role writes
-  `FRONTDOOR_SCALE=1` and the front door starts. No value is printed; only file attributes and the shape of the
-  outputs text are read.
+  `control_plane[frontdoor-held]`, that names what is missing. When both are there and the switch is on, the role
+  copies `frontdoor.on.yml` and the front door starts. No value is printed; only file attributes and the shape of
+  the outputs text are read.
 - **Its inputs are delivered before it is.** The role reads the two inputs before the identity reconciler runs, so
   an apply that first writes the prospect application into the outputs file starts the front door on the next
   apply, not on its own. The release applies a host twice and refuses a second apply that changes anything, so the

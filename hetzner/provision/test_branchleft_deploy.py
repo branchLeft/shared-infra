@@ -2179,6 +2179,15 @@ def yaml_render(directory, **_render_options):
             return yaml.safe_load(handle)
 
     model = load("compose.yml") or {}
+    # The one `extends` the control-plane stack uses: Compose takes the file's `scale` and drops the key.
+    front_door = (model.get("services") or {}).get("frontdoor")
+    if isinstance(front_door, dict) and front_door.get("extends") == {
+        "file": "frontdoor.switch.yml",
+        "service": "frontdoor",
+    }:
+        switch = load("frontdoor.switch.yml") or {}
+        del front_door["extends"]
+        front_door.update((switch.get("services") or {}).get("frontdoor") or {})
     override = load(OVERRIDE)
     if override:
         services = model.setdefault("services", {})
@@ -2888,6 +2897,12 @@ class CommittedStackTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         with open(os.path.join(directory.name, "compose.yml"), "w", encoding="utf-8") as handle:
             handle.write(committed_compose_text(relative))
+        # A stack that takes its replica count from a switch file ships with the held one, as the role delivers it.
+        held = REPO_ROOT / os.path.dirname(relative) / "frontdoor.held.yml"
+        if held.exists():
+            pathlib.Path(directory.name, "frontdoor.switch.yml").write_text(
+                held.read_text(encoding="utf-8"), encoding="utf-8"
+            )
         return directory.name
 
     def sidecars_of(self, stack):
