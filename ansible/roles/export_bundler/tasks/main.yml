@@ -25,3 +25,6 @@
 
 - name: Make the restricted export account, once the owner has seeded its key
   ansible.builtin.include_tasks: _entry.yml
+
+- name: Run the seven-day sweep timer while the send verb is on
+  ansible.builtin.include_tasks: _sweep.yml

@@ -1,0 +1,11 @@
+# Managed by the export_bundler role of branchLeft/shared-infra; a change made on the host is
+# overwritten by the next run. Runs the sweep once a day, and once after a missed run.
+[Unit]
+Description=Daily sweep of finished export bundles
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+
+[Install]
+WantedBy=timers.target
