@@ -50,6 +50,12 @@ OPS1_ALLOWED_LINES = frozenset(
         "demo_lifecycle_broker_url: 'http://172.31.250.1:18090'",
     }
 )
+# The host look's list and ops1's health list name the rule's unit, whose name holds the network's.
+UNIT_LISTS = (
+    REPO / "ansible" / "tools" / "host_look.py",
+    REPO / "ansible" / "tools" / "health" / "ops1.json",
+)
+RULE_UNIT_LINE = '"branchleft-trial-broker-rule.service",'
 NETWORK_VAR = "broker_tunnel_client_trial_network"
 NETWORK = "branchleft-trial-broker"
 WORKER = "branchleft-demo-lifecycle"
@@ -120,12 +126,15 @@ def allowed_mention(path: Path, line: str, token: str) -> bool:
     """Whether a line may spell this token. The only allowed mentions, listed:
     - the broker_tunnel_client role's own files (it makes the network, its bridge, subnet and gateway);
     - the trial worker's unit, for the network's name only (it joins the network);
-    - ops1's two values, which are the gateway's address and nothing else.
+    - ops1's two values, which are the gateway's address and nothing else;
+    - the rule unit's name, alone on its line, in the host look's list and ops1's health list.
     """
     if ROLE.resolve() in path.parents:
         return True
     if path == (REPO / "ansible" / "roles" / "control_plane" / "files" / "branchleft-demo-lifecycle.service"):
         return token == NETWORK
+    if path in {listing.resolve() for listing in UNIT_LISTS}:
+        return token == NETWORK and line.strip() == RULE_UNIT_LINE
     if path == OPS1_VARS.resolve():
         return token == "172.31.250." and line.strip() in OPS1_ALLOWED_LINES
     return False
@@ -163,6 +172,13 @@ class NothingElseNamesTheNetworkTests(unittest.TestCase):
             "(broker_tunnel_client, the worker's unit for its name, ops1's two gateway lines): "
             + "; ".join(found),
         )
+
+    def test_a_unit_list_may_name_the_rule_unit_and_nothing_more(self) -> None:
+        for listing in UNIT_LISTS:
+            path = listing.resolve()
+            self.assertEqual(mentions(path, f"    {RULE_UNIT_LINE}\n"), [])
+            self.assertNotEqual(mentions(path, f"    \"{NETWORK}\",\n"), [])
+            self.assertNotEqual(mentions(path, f"    {RULE_UNIT_LINE} br-trialbk\n"), [])
 
     def test_the_scan_reaches_the_control_plane_and_nextcloud_stacks_and_programs(self) -> None:
         scanned = set(scanned_files())
