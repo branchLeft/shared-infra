@@ -86,6 +86,20 @@ class SystemdCollectorScopeTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertIsNotNone(pattern.match(name))
 
+    def test_the_include_matches_the_content_safety_unit(self) -> None:
+        # The content-safety service's hash source, which SafetyHashSourceDown reads.
+        pattern = re.compile(f"^(?:{include_pattern()})$")
+        self.assertIsNotNone(pattern.match("content-safety.service"))
+
+    def test_no_collector_flag_is_repeated(self) -> None:
+        # node_exporter rejects a repeated single-value flag, so the unit would not start.
+        # Two unit-include flags would also mean one of two intended patterns is silently dropped.
+        words = exec_start_words()
+        for flag in (COLLECTOR, INCLUDE.removesuffix("="), RESTARTS.split("=")[0]):
+            with self.subTest(flag=flag):
+                count = sum(1 for word in words if word == flag or word.startswith(f"{flag}="))
+                self.assertLessEqual(count, 1, f"{flag} appears {count} times in ExecStart=")
+
     def test_the_include_matches_no_other_unit(self) -> None:
         pattern = re.compile(f"^(?:{include_pattern()})$")
         for name in (

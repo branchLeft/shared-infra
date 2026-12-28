@@ -658,6 +658,12 @@ label. It is present only while a Ghost release is held back. `GhostReleaseHeld`
 first recorded as held. A `down` on this target is read by `TargetDownUnmarked`, not
 as a held release.
 
+`ghost_platform_rollout_stopped` is read by the `node` job from the textfile the
+provisioning controller writes on the app host (the directory is in the node_exporter unit).
+It holds a series only while a site rollout is stopped. `RolloutStopped` (warning) is the daily
+email for as long as the stop lasts. `RolloutStoppedNew` (page) is the one page, sent only in the
+first 45 minutes after that stop was first seen; the controller keeps that time across restarts.
+
 `stalwart` is the one target here whose credential is not in this repo and
 not in the container image. It is `basic_auth` with a `password_file`, written
 onto the host by `render_alertmanager_config.py` from

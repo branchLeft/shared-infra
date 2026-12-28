@@ -85,7 +85,8 @@
   "rollout": {
     "enabled": true,
     "sites": {{ provisioning_controller_host_rollout_sites | to_json }},
-    "controllerUid": {{ provisioning_controller_host_rollout_controller_uid | int }}
+    "controllerUid": {{ provisioning_controller_host_rollout_controller_uid | int }},
+    "metricsFile": {{ (provisioning_controller_host_metrics_dir ~ '/rollout.prom') | to_json }}
   }
 {% endif %}
 }

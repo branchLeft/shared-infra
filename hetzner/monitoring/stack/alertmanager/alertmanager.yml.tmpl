@@ -39,6 +39,20 @@ route:
       group_interval: 1m
       repeat_interval: 1h
     - matchers:
+        - alertname = "RolloutStopped"
+      receiver: email
+      group_by: ['alertname', 'reason', 'release']
+      group_wait: 30s
+      group_interval: 1h
+      repeat_interval: 24h
+    - matchers:
+        - alertname = "RolloutStoppedNew"
+      receiver: ntfy-page-no-resolve
+      group_by: ['alertname', 'reason', 'release']
+      group_wait: 10s
+      group_interval: 1m
+      repeat_interval: 1h
+    - matchers:
         - severity = "critical"
       receiver: ntfy-page
       group_wait: 10s
