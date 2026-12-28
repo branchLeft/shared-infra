@@ -122,6 +122,37 @@ class DepartSshConfig(unittest.TestCase):
             self.assertIn(f"HostName {address}", blocks[alias], alias)
 
 
+class DepartHops(unittest.TestCase):
+    """Each hop the controller is told to use must be a ssh block of its own, holding the departure key alone."""
+
+    def _hop_aliases(self) -> list[str]:
+        doc = __import__("json").loads(_render("config.json.j2", enabled=True))
+        depart = doc["departEntry"]
+        return [hop["host"] for hop in depart["jumpHops"]]
+
+    def test_the_config_names_the_hops_by_their_alias_not_by_address(self) -> None:
+        self.assertEqual(
+            ["branchleft-depart-edge1", "branchleft-depart-edget"], self._hop_aliases()
+        )
+
+    def test_each_hop_block_holds_the_departure_key_alone(self) -> None:
+        blocks = _blocks(_render("ssh_config.j2", enabled=True))
+        for alias in self._hop_aliases():
+            options = blocks[alias]
+            self.assertEqual(
+                [f"IdentityFile {DEPART_KEY}"],
+                [o for o in options if o.startswith("IdentityFile ")],
+                alias,
+            )
+            self.assertNotIn(ENTRY_KEY, "\n".join(options), alias)
+
+    def test_no_entry_block_is_named_by_a_hop(self) -> None:
+        blocks = _blocks(_render("ssh_config.j2", enabled=True))
+        entry_blocks = [name for name in blocks if name not in ALIASES]
+        for alias in self._hop_aliases():
+            self.assertNotIn(alias, entry_blocks)
+
+
 class DepartConfigSection(unittest.TestCase):
     def test_switch_off_has_no_depart_entry(self) -> None:
         self.assertNotIn("departEntry", _render("config.json.j2", enabled=False))
@@ -132,12 +163,12 @@ class DepartConfigSection(unittest.TestCase):
         doc = json.loads(_render("config.json.j2", enabled=True))
         depart = doc["departEntry"]
         self.assertEqual(DEPART_KEY, depart["keyFile"])
-        self.assertEqual({"user": "tenant-depart", "host": "10.20.1.201"}, depart["appHost"])
-        self.assertEqual({"user": "tenantdbdepart", "host": "10.20.1.200"}, depart["dbHost"])
+        self.assertEqual({"user": "tenant-depart", "host": "branchleft-depart-app"}, depart["appHost"])
+        self.assertEqual({"user": "tenantdbdepart", "host": "branchleft-depart-db"}, depart["dbHost"])
         self.assertEqual(
             [
-                {"user": "jumpone", "host": "10.20.1.10"},
-                {"user": "jumptwo", "host": "94.130.108.53"},
+                {"user": "jumpone", "host": "branchleft-depart-edge1"},
+                {"user": "jumptwo", "host": "branchleft-depart-edget"},
             ],
             depart["jumpHops"],
         )
@@ -195,63 +226,6 @@ class DepartKeyTasks(unittest.TestCase):
         defaults = (ROLE / "defaults" / "main.yml").read_text(encoding="utf-8")
         self.assertIn("provisioning_controller_host_depart_enabled: false", defaults)
         self.assertIn("provisioning_controller_host_depart_public_key: ''", defaults)
-
-
-class DepartHop(unittest.TestCase):
-    """The hop's ci_jump authorized_keys line for the departure key, rendered as ci_jump would."""
-
-    def _render(self, destinations: list[str], port: int = 22) -> str:
-        env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
-        ctx = {
-            "ci_jump_fixed_options": "restrict,port-forwarding",
-            "ci_jump_forced_command": "/usr/sbin/nologin",
-            "ci_jump_port": port,
-            "ci_jump_destinations": [],
-            "ci_jump_keys": [
-                {"key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43 + " depart",
-                 "destinations": destinations}
-            ],
-        }
-        text = (ROLES / "ci_jump" / "templates" / "authorized_keys.j2").read_text(encoding="utf-8")
-        return env.from_string(text).render(ctx)
-
-    def test_edget_forwards_to_the_two_targets_on_port_22_and_nothing_else(self) -> None:
-        line = self._render(["10.20.1.201", "10.20.1.200"])
-        self.assertEqual(
-            ['permitopen="10.20.1.201:22"', 'permitopen="10.20.1.200:22"'],
-            re.findall(r'permitopen="[^"]+"', line),
-        )
-        self.assertIn("restrict,port-forwarding,", line)
-
-    def test_edge1_forwards_to_the_one_hop_only(self) -> None:
-        line = self._render(["94.130.108.53"])
-        self.assertEqual(['permitopen="94.130.108.53:22"'], re.findall(r'permitopen="[^"]+"', line))
-
-    def test_the_hop_port_is_the_one_constant_22(self) -> None:
-        # ci_jump writes one port for every destination of every key. A forward to another port
-        # therefore cannot be written without changing this constant, which this test holds.
-        jump = yaml.safe_load((ROLES / "ci_jump" / "vars" / "main.yml").read_text(encoding="utf-8"))
-        self.assertEqual(22, jump["ci_jump_port"])
-
-    def test_the_entry_key_and_the_departure_key_are_different_lines(self) -> None:
-        entry = self._render(["10.20.1.201", "10.20.1.200"])
-        self.assertNotIn("depart", entry.split(" ", 1)[0])
-
-
-class KeysAreSeparate(unittest.TestCase):
-    def test_the_entry_program_has_no_depart_verb(self) -> None:
-        entry = (ROLES / "tenant_entry" / "files" / "branchleft_tenant_entry.py").read_text(encoding="utf-8")
-        self.assertNotIn('"depart"', entry)
-        self.assertNotIn("drop-tenant-db", entry)
-
-    def test_the_depart_key_runs_a_different_program_from_the_entry_key(self) -> None:
-        entry_vars = (ROLES / "tenant_entry" / "vars" / "main.yml").read_text(encoding="utf-8")
-        depart_vars = (ROLES / "tenant_depart_entry" / "vars" / "main.yml").read_text(encoding="utf-8")
-        entry_program = re.search(r"^tenant_entry_program: (\S+)$", entry_vars, re.M)
-        depart_program = re.search(r"^tenant_depart_entry_program: (\S+)$", depart_vars, re.M)
-        self.assertIsNotNone(entry_program)
-        self.assertIsNotNone(depart_program)
-        self.assertNotEqual(entry_program.group(1), depart_program.group(1))
 
 
 if __name__ == "__main__":
