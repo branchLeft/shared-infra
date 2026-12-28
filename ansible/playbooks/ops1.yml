@@ -137,6 +137,7 @@
     - role: ../roles/node_exporter # noqa: role-name[path]
     - role: ../roles/mail_collector_inputs # noqa: role-name[path]
     - role: ../roles/mail_collector # noqa: role-name[path]
+    - role: ../roles/mail_collector_metrics # noqa: role-name[path]
     - role: ../roles/spool_paths # noqa: role-name[path]
     - role: ../roles/node_runtime # noqa: role-name[path]
     - role: ../roles/ring_controller_host # noqa: role-name[path]
