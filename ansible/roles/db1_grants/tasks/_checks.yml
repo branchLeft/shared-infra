@@ -3,16 +3,6 @@
 # changes a host. The role fails closed on every state it cannot call correct, and
 # no message carries a password (a tenant is named by its slug).
 
-- name: Refuse a database host with no dump account
-  ansible.builtin.assert:
-    that:
-      - db1_grants_found.backup.present
-    fail_msg: >-
-      db1_grants[backup-absent]: the dump account {{ db1_grants_backup_user }}@{{ db1_grants_backup_host }} does not
-      exist on the database host. The role never creates it; create it by the database host runbook
-      and run the role again.
-    quiet: true
-
 # A backup account holds global privileges only. A database-level grant, a role or
 # a proxy grant on it is a change someone made on purpose, so the role leaves it
 # to a person.

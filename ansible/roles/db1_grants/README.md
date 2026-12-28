@@ -14,11 +14,13 @@ the order the standard sets for a role README (ANS-14).
 On the database host (`db1`, and only there) it reads the accounts through the
 `mysql` client, compares them with the declaration and changes the difference.
 
-1. **The dump account (`backup@localhost`).** It must exist. The role makes its
-   global privileges exactly `SELECT`, `PROCESS`, `LOCK TABLES`,
-   `REPLICATION CLIENT`, `SHOW VIEW`, `EVENT`, `TRIGGER` and `BACKUP_ADMIN`: it
-   grants what is missing and revokes what is surplus (the old set held `RELOAD`),
-   in one batch, grants first. It never creates this account.
+1. **The dump account (`backup@localhost`).** When it is absent the role creates
+   it, `IDENTIFIED BY` the password in `DB_DUMP_MYSQL_PWD` of the admin environment
+   file, and then makes its global privileges exactly `SELECT`, `PROCESS`,
+   `LOCK TABLES`, `REPLICATION CLIENT`, `SHOW VIEW`, `EVENT`, `TRIGGER` and
+   `BACKUP_ADMIN`: it grants what is missing and revokes what is surplus (the old
+   set held `RELOAD`), in one batch, the create first, then grants, then revokes.
+   It never changes this account's password: a rotation is still by hand.
 2. **The ops1 dump account (`backup_ops1`).** It creates the account at the one
    address given as an input, with `REQUIRE SSL` and the password from a host file,
    and makes its global privileges exactly `SELECT`, `SHOW VIEW`, `TRIGGER`,
@@ -64,7 +66,8 @@ missing input stops the run.
 Both are private: they identify a host and its tenants. They live where the
 delivery of this host puts them, never in a file of this repository (see "Live
 blockers"). **There is no secret input.** The admin password is read from the
-host's own root-only file, `/etc/branchleft/db.env` (key `MYSQL_ROOT_PASSWORD`),
+host's own root-only file, `/etc/branchleft/db.env` (key `MYSQL_ROOT_PASSWORD`), and
+the dump account's password for its creation from the same file (key `DB_DUMP_MYSQL_PWD`),
 and the ops1 password from `/etc/branchleft/db1-backup-ops1.pw`; the role keeps
 no copy of either.
 
@@ -111,8 +114,8 @@ when: an input has the wrong shape (`tenants-shape`, `tenant-slug`, `ops1-host`)
 a directory or file it relies on is writable by others or not root's (`config-dir`,
 `db-env-mode`, `db-env-key`, `ops1-password-file-mode`, `ops1-password-shape`,
 `program-dir`, `program-missing`); the socket is not owned by uid 999
-(`socket-owner`); the dump account is absent, holds a grant the role cannot compare
-or every privilege (`backup-absent`, `account-extra-grant`,
+(`socket-owner`); the dump account holds a grant the role cannot compare
+or every privilege (`account-extra-grant`,
 `account-all-privileges`); the ops1 account exists at another host
 (`ops1-other-host`); the clone plugin is loaded (`clone-plugin`); a tenant account
 is absent, unescaped or holds anything but the escaped grant (`tenant-absent`,

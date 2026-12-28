@@ -50,6 +50,9 @@ db1_grants_config_dir: /etc/branchleft
 # MYSQL_ROOT_PASSWORD. The role reads it and keeps no copy.
 db1_grants_db_env_path: /etc/branchleft/db.env
 db1_grants_admin_key: MYSQL_ROOT_PASSWORD
+# The dump account's password, the backup pipeline's key in the same file. The role
+# creates the account with it when the account is absent, and never changes it.
+db1_grants_dump_key: DB_DUMP_MYSQL_PWD
 
 # The one new secret: the password of the backup account the ops1 host connects
 # with, placed once by hand as a root-only 0600 file holding the password and

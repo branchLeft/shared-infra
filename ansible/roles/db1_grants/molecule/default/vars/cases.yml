@@ -87,13 +87,20 @@ db1_grants_verify_cases:
       - path: /etc/branchleft/db.env
         mode: '0600'
         content: "MYSQL_ROOT_PASSWORD=one\nMYSQL_ROOT_PASSWORD=two\n"
+  - name: admin environment file with no dump password line
+    code: dump-password
+    part: refusals_inputs
+    files:
+      - path: /etc/branchleft/db.env
+        mode: '0600'
+        content: "MYSQL_ROOT_PASSWORD=not-the-admin-password-0000000000\n"
   - name: admin password the database does not accept
     code: sql-read
     part: refusals_inputs
     files:
       - path: /etc/branchleft/db.env
         mode: '0600'
-        content: "MYSQL_ROOT_PASSWORD=not-the-admin-password-0000000000\n"
+        content: "MYSQL_ROOT_PASSWORD=not-the-admin-password-0000000000\nDB_DUMP_MYSQL_PWD=not-the-dump-password-00000000\n"
   - name: ops1 password file the group can read
     code: ops1-password-file-mode
     part: refusals_inputs
@@ -171,11 +178,6 @@ db1_grants_verify_cases:
         content: "TENANT_USER_HOST = '10.20.1.%'\n"
 
   # ----- What the readback finds -----
-  - name: dump account missing
-    code: backup-absent
-    part: refusals_accounts
-    state:
-      drop_users: ['backup@localhost']
   - name: dump account with an object-level grant
     code: account-extra-grant
     part: refusals_accounts

@@ -15,6 +15,7 @@ db1_grants_ops1_host: '{{ db1_grants_scenario_ops1_host }}'
 # that prints one of these variables prints a sentinel, so every task that handles
 # one has no_log.
 db1_grants_scenario_admin_password: "{{ lookup('ansible.builtin.file', db1_grants_scenario_sentinel_dir ~ '/admin_password') }}"
+db1_grants_scenario_dump_password: "{{ lookup('ansible.builtin.file', db1_grants_scenario_sentinel_dir ~ '/dump_password') }}"
 db1_grants_scenario_ops1_password: "{{ lookup('ansible.builtin.file', db1_grants_scenario_sentinel_dir ~ '/ops1_password') }}"
 db1_grants_scenario_ops1_password_rotated: "{{ lookup('ansible.builtin.file', db1_grants_scenario_sentinel_dir ~ '/ops1_password_rotated') }}"
 
