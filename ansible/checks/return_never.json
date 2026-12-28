@@ -44,6 +44,11 @@
       "kind": "key",
       "why": "mints the break-glass grant token and checks its signing key is in place; the break-glass route"
     },
+    "broker_tunnel_client": {
+      "class": "never",
+      "kind": "kernel",
+      "why": "loads an nftables rule in front of the broker tunnel's address on the trial network; a container cannot exercise it"
+    },
     "ci_jump": {
       "class": "guarded",
       "kind": "key",
