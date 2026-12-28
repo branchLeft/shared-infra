@@ -145,7 +145,7 @@ class FailClosedTests(unittest.TestCase):
         self.assertIn("nohost", str(caught.exception))
 
     def test_the_real_list_still_answers(self) -> None:
-        self.assertEqual(len(ag.return_candidates(real_delivered(), real_gaps())), 7)
+        self.assertEqual(len(ag.return_candidates(real_delivered(), real_gaps())), 8)
 
     def test_a_schema_that_is_not_exactly_the_integer_is_refused(self) -> None:
         for schema in ("true", "1.0", '"1"', "2"):
