@@ -32,16 +32,15 @@ mail_collector_state_dir: /var/lib/branchleft/mail-collector
 mail_collector_credentials_file: /etc/branchleft/mail-collector/credentials.env
 mail_collector_credentials_mode: '0600'
 
-# Where the directories appear inside the container, and the three places the collector keeps what
-# must outlive a restart: the record of submitted messages, the per-message target pins and the
-# Sweego usage counters. All three sit under the state directory, which is the one persistent
-# volume; with any of them unset or elsewhere the collector holds that state in memory only, and a
-# restart forgets it. The tasks refuse a run where any of the three is empty or not under it.
+# Where the directories appear inside the container, and the two places the collector keeps what
+# must outlive a restart: the record of submitted messages and the per-message target pins. Both
+# sit under the state directory, which is the one persistent volume; with either unset or elsewhere
+# the collector holds that state in memory only, and a restart forgets it. The tasks refuse a run
+# where either is empty or not under it. Sweego is not configured by this role (see the README).
 mail_collector_container_descriptor_dir: /descriptors
 mail_collector_container_state_dir: /state
 mail_collector_container_dedupe_file: /state/dedupe.json
 mail_collector_container_pin_dir: /state/pins
-mail_collector_container_sweego_usage_file: /state/sweego-usage.json
 mail_collector_host_pin_dir: /var/lib/branchleft/mail-collector/pins
 
 mail_collector_unit_dir: /etc/systemd/system

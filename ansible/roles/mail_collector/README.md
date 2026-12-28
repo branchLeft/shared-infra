@@ -157,20 +157,24 @@ The role knows which it wrote from its record: one empty file for each descripto
 
 ## State that survives a restart
 
-The collector keeps three things on disk, and with any one unset it keeps that thing in memory only
-and a restart forgets it: the record of submitted messages, the per-message target pins and the
-Sweego usage counters. `collector.env` sets all three, each under `/state`, the container's view of
-the state directory the unit mounts read-write:
+The collector keeps two things on disk, and with either unset it keeps that thing in memory only
+and a restart forgets it: the record of submitted messages and the per-message target pins.
+`collector.env` sets both, each under `/state`, the container's view of the state directory the
+unit mounts read-write:
 
 - `COLLECTOR_DEDUPE_STATE_PATH=/state/dedupe.json`, the record of submitted messages;
-- `COLLECTOR_PIN_STATE_DIR=/state/pins`, the per-message target pins;
-- `COLLECTOR_SWEEGO_USAGE_STATE_PATH=/state/sweego-usage.json`, the Sweego usage counters.
+- `COLLECTOR_PIN_STATE_DIR=/state/pins`, the per-message target pins.
+
+Sweego is not configured by this role. The collector refuses any Sweego setting unless
+`COLLECTOR_SWEEGO_SMTP_HOST` is also set, and this role never sets that host. So the Sweego usage
+file's path, `COLLECTOR_SWEEGO_USAGE_STATE_PATH`, is not written here. It returns together with the
+host when Sweego is connected.
 
 On the host these are under `/var/lib/branchleft/mail-collector`. The state directory and the pin directory are the account's, mode `0700`. A task refuses the run,
-before anything changes, if any of the three is empty or is not under `/state`.
+before anything changes, if either is empty or is not under `/state`.
 
-The collector writes marker files beside these (for the usage counters,
-`sweego-usage.json.initialised`). They record that a file once existed, so that a lost volume is not
+The collector writes a marker file beside the Sweego usage file once Sweego is connected
+(`sweego-usage.json.initialised`). It records that a file once existed, so that a lost volume is not
 read as a fresh allowance. Clearing one is the owner's act, on the host, and this role never does it.
 
 ## The owner's credentials file

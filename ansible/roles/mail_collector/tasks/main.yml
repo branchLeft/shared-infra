@@ -113,11 +113,11 @@
     quiet: true
     fail_msg: mail_collector_smtp_secure must be true or false, and mail_collector_shim_scheme http or https.
 
-# The three places the collector keeps state across a restart (pins, the record of submitted
-# messages, the Sweego usage counters) must each be set and sit under the one persistent volume the
-# unit mounts. Anything else leaves that state in memory, and a restart forgets pins, dedupe and
-# the usage counters without a sign. Refused here, before anything changes, whatever the cause: an
-# empty value, a path elsewhere, a path that climbs out with two dots.
+# The two places the collector keeps state across a restart (pins and the record of submitted
+# messages) must each be set and sit under the one persistent volume the unit mounts. Anything
+# else leaves that state in memory, and a restart forgets pins and dedupe without a sign. Refused
+# here, before anything changes, whatever the cause: an empty value, a path elsewhere, a path that
+# climbs out with two dots.
 - name: Refuse a state path that is empty or not under the persistent state directory
   ansible.builtin.assert:
     that:
@@ -130,7 +130,6 @@
   loop:
     - '{{ mail_collector_container_dedupe_file }}'
     - '{{ mail_collector_container_pin_dir }}'
-    - '{{ mail_collector_container_sweego_usage_file }}'
   loop_control:
     label: state path {{ ansible_loop.index }}
     extended: true
