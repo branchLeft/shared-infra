@@ -17,8 +17,9 @@ import {
 import { TENANT_POSTURE, renderTenantCaddyfile } from './render';
 
 // Why: render.md, "The media address". The behaviour these strings describe was run on
-// Caddy 2.11 and nginx 1.30 against a stand-in bucket; the CI Caddy validation reads the
-// rendered file with the real image.
+// Caddy 2.11 and nginx 1.30 against a stand-in bucket. The CI Caddy validation loads
+// hetzner/edge/validation/Caddyfile.tenant-media with the real image; the last describe below
+// holds that file's snippet to the renderer's output.
 
 const SHARDS: readonly MediaShard[] = [
   { name: 'a', host: 'objects-a.example.test', bucket: 'shard-bucket-a' },
@@ -376,3 +377,19 @@ const INLINE_IMAGE_TYPES_FOR_TEST = [
   'image/x-icon',
   'image/vnd.microsoft.icon',
 ];
+
+describe('CI validates the media snippet, not only a site that never imports it', () => {
+  const VALIDATION_FIXTURE = path.join(
+    __dirname,
+    '..',
+    'edge',
+    'validation',
+    'Caddyfile.tenant-media'
+  );
+
+  it('carries the renderer output for the stand-in shards, so Caddy parses the snippet', () => {
+    const fixture = readFileSync(VALIDATION_FIXTURE, 'utf8');
+    expect(fixture).toContain(snippet);
+    expect(fixture).toContain('http://media.validation.invalid {\n\timport tenant_media\n}');
+  });
+});
