@@ -84,6 +84,10 @@ that take sites, in the order they are filled, how many sites one host may hold 
 counts), the media bucket, and the image a new site starts on. It holds no secret. The console
 refuses to start on a file it cannot accept, so the stack test holds the file to the console's rules.
 
+`perHostLimit` is a first guess, not a measurement: 3 sites at 640 MB each is 1,920 MB of limits on a
+4 GB server, which leaves room for the system and the health routers. Set it again from what the first
+site really uses, and when a site gains another container. One pull request changes it, as below.
+
 To change it, edit the file and the checksum `CONSOLE_PLACEMENT_SHA256` in `compose.yml` together; the
 stack test prints the right value. The console reads the file only at start, and Compose recreates a
 service only when its configuration changed, so the checksum is what makes a change take effect.
@@ -118,8 +122,8 @@ hand step:
    changes. A first deploy has no file to keep: nothing is put back there, and the apply
    still fails.
 
-   The compose files and the interpolation file (`.env`) are kept the same way, in the
-   project directory, and the block removes those copies as its last task. The rescue puts
+   The compose files, the placement settings and the interpolation file (`.env`) are kept the
+   same way, each beside the file it replaces, and the block removes those copies as its last task. The rescue puts
    them back first, then clears the stack unit's failed state and start limit and starts the
    unit on them, with `failed_when: false`, and the refusal says whether the start was
    accepted. Why: the deploy wrapper restores only the image pin when a start fails. On 8 Dec
