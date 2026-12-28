@@ -1,29 +1,17 @@
 ---
-# The role's runs, in order: switch off; a run with no token (refused, nothing written); the token and
-# candidate arrive, a run with the image loaded (the unit is written, the edge is not started: no live Caddyfile).
+# One steady state, closed, so a second pass changes nothing (molecule's idempotence step runs this again),
+# and the harness's check-configured pass, which runs this in check mode after verify, finds nothing to
+# change either. The scaffolding places the token, candidate, image and go-live stand-in; the one role run
+# holds both switches off. The transitions that change state on every pass (open refused, private with no
+# slots, closed again) are in verify.yml, which runs once after the idempotence pass and ends closed.
 - name: Converge
   hosts: all
   gather_facts: false
   vars:
-    pin: 'demo-edge@sha256:3333333333333333333333333333333333333333333333333333333333333333'
+    pin: 'branchleft/demo-edge@sha256:3333333333333333333333333333333333333333333333333333333333333333'
+    demo1_build_release_provision_dir: /var/lib/fake-provision
+    demo1_build_edge_slots: []
   tasks:
-    - name: Apply the role with its switch off
-      ansible.builtin.include_role:
-        name: branchleft.demo1_edge
-
-    - name: Apply the role with the switch on and no DNS token placed
-      block:
-        - name: Apply the role with the switch on and no token
-          ansible.builtin.include_role:
-            name: branchleft.demo1_edge
-          vars:
-            demo1_edge_enabled: true
-            demo1_edge_image: '{{ pin }}'
-      rescue:
-        - name: Note that the run with no token was refused
-          ansible.builtin.debug:
-            msg: 'Refused as expected: no DNS token placed.'
-
     # Test scaffolding, as demo1_build's plan scenario does it: these are real writes even in the
     # check-fresh run, because the role's own token, image and candidate checks read the real host in
     # check mode and would otherwise refuse the one run that must complete. Each write is idempotent.
@@ -45,6 +33,14 @@
             group: '65532'
             mode: '0640'
           check_mode: false
+        - name: Place the front door's pin file, which names the judged image
+          ansible.builtin.copy:
+            content: 'DEMO_EDGE_IMAGE=branchleft/demo-edge@sha256:3333333333333333333333333333333333333333333333333333333333333333'
+            dest: /etc/branchleft/demo-edge.image.env
+            owner: root
+            group: root
+            mode: '0644'
+          check_mode: false
         - name: Load the image on the stand-in (a fixed content, so a second run changes nothing)
           ansible.builtin.copy:
             content: 'loaded'
@@ -52,6 +48,27 @@
             owner: root
             group: root
             mode: '0644'
+          check_mode: false
+        - name: Make the stand-in release provision directory
+          ansible.builtin.file:
+            path: /var/lib/fake-provision
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+          check_mode: false
+        - name: Place a stand-in go-live that records its arguments and installs the candidate
+          ansible.builtin.copy:
+            content: |
+              #!/usr/bin/python3
+              import pathlib, shutil, sys
+              args = sys.argv[1:]
+              pathlib.Path('/var/lib/fake-provision/argv').open('a').write(' '.join(args) + '\n')
+              shutil.copy(args[args.index('--caddyfile') + 1], args[args.index('--install') + 1])
+            dest: /var/lib/fake-provision/demo_go_live.py
+            owner: root
+            group: root
+            mode: '0755'
           check_mode: false
         - name: Make the candidate directory and a test candidate with a local CA (tls internal)
           check_mode: false
@@ -64,13 +81,13 @@
                 tls internal
                 respond "test" 200
               }
-            dest: /var/lib/branchleft/demo-candidates/Caddyfile
+            dest: /var/lib/branchleft/demo-candidates/front-door.Caddyfile
             owner: root
             group: root
             mode: '0600'
           become: true
 
-    - name: Apply the role with the switch on, the token, the candidate and the image
+    - name: Apply the role closed, the edge enabled and both switches off, with the token and image placed
       ansible.builtin.include_role:
         name: branchleft.demo1_edge
       vars:

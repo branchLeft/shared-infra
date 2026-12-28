@@ -4,7 +4,9 @@
 # The role's own switch. False writes nothing to demo1; true runs the checks and writes the unit.
 demo1_edge_enabled: false
 
-# The demo edge image, as name@sha256:<64 lower-case hex digits>. It takes the first signed digest
+# The demo edge image, as name@sha256:<64 lower-case hex digits>, named as the front door's pin file names it
+# (branchleft/demo-edge@sha256:...). The unit starts ${DEMO_EDGE_IMAGE} from that pin file, and this role judges the
+# same image, so the pin file must hold exactly DEMO_EDGE_IMAGE=<this value>. It takes the signed digest
 # that demo-edge-image.yml on main publishes (its attested push, pinned in one change). Empty means
 # off: the role refuses the switch while this is empty, and writes nothing.
 demo1_edge_image: ''
@@ -13,6 +15,12 @@ demo1_edge_image: ''
 # true, the role runs the pinned demo_go_live.py after the candidate has been checked. That program
 # still refuses while any test stand-in is loaded; that refusal is not bypassed here.
 demo1_edge_open: false
+
+# The private switch. False (the default) serves nothing new. True runs the pinned go-live with
+# --own-trial-only and exactly the slots of demo1_build_edge_slots (an empty list means none): only
+# the named slots are routed, and no picture check stands behind them. Never true together with
+# demo1_edge_open. The slot list is judged by the role before any write.
+demo1_edge_private: false
 
 # The broker that go-live asks about each slot's stand-ins, on demo1's loopback (the tunnel's
 # destination, demo1_build's demo1_build_tunnel_broker_open).

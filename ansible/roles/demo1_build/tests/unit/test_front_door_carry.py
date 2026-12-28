@@ -17,6 +17,8 @@ import subprocess
 import sys
 import unittest
 from pathlib import Path
+from types import ModuleType
+from typing import ClassVar
 
 import jinja2
 import yaml
@@ -31,7 +33,7 @@ DNS = "dns hetzner {file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}
 PINNED = {
     "branchleft_slot.py": "54ac06b4cbddc936c7113402d826ba708a7c92b52493aff5062d69be6f2ddf22",
     "render_demo_site.py": "2f5bbb8af6d19b1458b6c54233967d72dc01902fa4b9dce3a948e1645dd201a7",
-    "demo_go_live.py": "b350298ea56b4b160d80d3596a9b367716db082fa593380228a5882c188da73b",
+    "demo_go_live.py": "3ef39eb41b3692455f09458879383bd2ca3f3d121dbd6dac4e13ac3344da0d48",
 }
 # The values the broker's render gives every demo slot today, copied here with the source of each.
 # The test below holds the role's file to them, so a change on either side is red.
@@ -234,6 +236,58 @@ class EdgePin(unittest.TestCase):
         self.assertIn(
             "when: demo1_build_caddy_image is match(demo1_build_caddy_image_pattern)", text
         )
+
+
+class FrontDoorThroughGoLive(unittest.TestCase):
+    """The renderer's own front door, through the vendored go-live, for no slot, one slot and two.
+
+    The renderer writes `redir https://start.publicpress.co.uk/ 302` for /start; go-live must read
+    that line, or the own-trial switch refuses every candidate. A slot the switch does not name is
+    refused.
+    """
+
+    go_live: ClassVar[ModuleType]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        if str(PROVISION) not in sys.path:
+            sys.path.insert(0, str(PROVISION))
+        import demo_go_live  # noqa: PLC0415 - the vendored module, imported after the path is set
+
+        cls.go_live = demo_go_live
+
+    def _go_live(self, slots: str, own_trial: tuple[str, ...] | None) -> None:
+        import tempfile  # noqa: PLC0415
+
+        rendered = render_front_door(slots)
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        with tempfile.TemporaryDirectory() as tmp:
+            source = Path(tmp) / "Caddyfile"
+            source.write_text(rendered.stdout, encoding="utf-8")
+            install = Path(tmp) / "live" / "Caddyfile"
+            install.parent.mkdir()
+            self.go_live.go_live(
+                "https://broker.invalid",
+                str(source),
+                str(install),
+                fetch=lambda _url, _slot: {"notReal": [], "interim": []},
+                clock=lambda: True,
+                own_trial=own_trial,
+            )
+            self.assertTrue(install.exists())
+
+    def test_no_slot_with_own_trial_none_installs(self) -> None:
+        self._go_live("", ())
+
+    def test_one_slot_named_installs(self) -> None:
+        self._go_live("1", ("1",))
+
+    def test_two_slots_named_install(self) -> None:
+        self._go_live("1,2", ("1", "2"))
+
+    def test_a_routed_slot_the_switch_does_not_name_is_refused(self) -> None:
+        with self.assertRaisesRegex(self.go_live.GoLiveRefused, "routes slot 1"):
+            self._go_live("1", ())
 
 
 if __name__ == "__main__":
