@@ -1011,7 +1011,33 @@ def past_decide(run: Runner, env: Mapping[str, str], repository: str, number: in
     if not isinstance(rows, list) or not isinstance(total, int) or total > len(rows):
         message = f"the jobs of run {number} are not read whole"
         raise StepRefused(message)
-    seen: dict[str, tuple[str, object]] = {}
+    seen = family_rows(rows, number)
+    decide = seen.get("decide")
+    if decide is not None and any(status in UNSTARTED_STATUSES for status, _ in decide):
+        # Queued to decide and not started: it has read nothing yet, so it does not count here.
+        return False
+    if decide is None or any(status != FINISHED for status, _ in decide):
+        # Under way (or not listed yet): it may already have read this run, so it counts.
+        return True
+    if any(conclusion != "success" for _, conclusion in decide):
+        # Its decide failed, or was cancelled: nothing of it runs after that.
+        return False
+    # Decided: it is past its decision unless every delivering job is skipped. A job with no row
+    # is not yet decided to be skipped, so it counts as a job that may run. A family with several
+    # rows (one per inner job of a called workflow) is skipped only when every one of them is.
+    return any(not family_skipped(seen, family) for family in BLOCKING_JOBS)
+
+
+def family_rows(rows: Sequence[object], number: int) -> dict[str, list[tuple[str, object]]]:
+    """Return every (status, conclusion) of each job family in ``rows``, not only the last one.
+
+    A called workflow lists one row per inner job under the same family name, so a family can have
+    several rows; a reader must judge all of them, never just the last one listed.
+
+    Raises:
+        StepRefused: a job row is not shaped as expected.
+    """
+    seen: dict[str, list[tuple[str, object]]] = {}
     for row in rows:
         if not isinstance(row, dict):
             message = f"a job of run {number} is not read"
@@ -1022,20 +1048,17 @@ def past_decide(run: Runner, env: Mapping[str, str], repository: str, number: in
             raise StepRefused(message)
         family = job_family(name)
         if family is not None:
-            seen[family] = (status, row.get("conclusion"))
-    decide = seen.get("decide")
-    if decide is not None and decide[0] in UNSTARTED_STATUSES:
-        # Queued to decide and not started: it has read nothing yet, so it does not count here.
-        return False
-    if decide is None or decide[0] != FINISHED:
-        # Under way (or not listed yet): it may already have read this run, so it counts.
-        return True
-    if decide[1] != "success":
-        # Its decide failed, or was cancelled: nothing of it runs after that.
-        return False
-    # Decided: it is past its decision unless every delivering job is skipped. A job with no row
-    # is not yet decided to be skipped, so it counts as a job that may run.
-    return any(seen.get(family) != (FINISHED, "skipped") for family in BLOCKING_JOBS)
+            seen.setdefault(family, []).append((status, row.get("conclusion")))
+    return seen
+
+
+def family_skipped(seen: Mapping[str, list[tuple[str, object]]], family: str) -> bool:
+    """Return whether every row of ``family`` is finished and skipped.
+
+    A family with no row is not skipped: it is not yet decided to be.
+    """
+    entries = seen.get(family)
+    return bool(entries) and all(entry == (FINISHED, "skipped") for entry in entries or [])
 
 
 def older_run_problem(  # noqa: PLR0913 - the older run, the clock and what GitHub says of its start

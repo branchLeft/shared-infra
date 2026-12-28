@@ -999,6 +999,46 @@ class DecideTests(Quiet):
         _, outputs = self.overlapped([release_run(900, "completed")], {})
         self.assertEqual("on", outputs["switch"])
 
+    def delivery_rows(
+        self, apply: str, gate: str, plan: str = "success"
+    ) -> list[dict[str, object]]:
+        # A called workflow lists one row per inner job under the family's name; the gate row is
+        # listed last, as GitHub lists it once the gate is skipped on a delivery.
+        base = release_steps.JOB_NAMES["deliver"]
+        return [
+            finished_row(release_steps.JOB_NAMES["decide"], "success"),
+            finished_row(f"{base} / plan", plan),
+            finished_row(f"{base} / apply", apply),
+            finished_row(f"{base} / Ansible checks passed", gate),
+        ]
+
+    def past_decide_of(self, rows: list[dict[str, object]]) -> bool:
+        fake = FakeRunner()
+        fake.jobs = {"900": {"total_count": len(rows), "jobs": rows}}
+        return release_steps.past_decide(fake, {}, REPOSITORY, 900)
+
+    def test_a_delivery_that_ran_its_gate_and_apply_is_past_its_decision(self) -> None:
+        # Today's list: the gate ran and passed, so the family is not skipped.
+        self.assertTrue(self.past_decide_of(self.delivery_rows("success", "success")))
+
+    def test_a_run_whose_every_row_is_skipped_is_not_past_its_decision(self) -> None:
+        rows = self.delivery_rows("skipped", "skipped", plan="skipped")
+        rows += [
+            finished_row(release_steps.JOB_NAMES[name], "skipped")
+            for name in ("cut", "cut-held", "deliver-held")
+        ]
+        self.assertFalse(self.past_decide_of(rows))
+
+    def test_sabotage_a_skipped_gate_listed_last_does_not_hide_a_failed_apply(self) -> None:
+        # The new list: the apply failed and the gate is skipped, listed after it. Read by its last
+        # row alone, the family looks skipped and the run looks as if it never delivered.
+        rows = self.delivery_rows("failure", "skipped")
+        rows += [
+            finished_row(release_steps.JOB_NAMES[name], "skipped")
+            for name in ("cut", "cut-held", "deliver-held")
+        ]
+        self.assertTrue(self.past_decide_of(rows))
+
     def test_a_run_whose_approve_was_cancelled_counts_as_delivered_only_for_what_it_applied(
         self,
     ) -> None:
