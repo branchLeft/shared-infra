@@ -150,6 +150,7 @@ DEPART_TASK_NAMES = [
     "Refuse the departure switch while its public half is missing or malformed",
     "Make the departure key if it is absent",
     "Stop if the departure key module refused, or its key is not the one owner_vars names",
+    "Write the public half of the departure key",
     "Install the departure drop-in that hands the controller its departure key",
     "Remove the departure drop-in on a host where the departure switch is off",
 ]
@@ -171,9 +172,9 @@ class DepartKeyTasks(unittest.TestCase):
         self.assertIn("diff: false", task)
 
     def test_every_depart_task_runs_only_while_the_switch_is_on_except_the_removal(self) -> None:
-        for name in DEPART_TASK_NAMES[:4]:
+        for name in DEPART_TASK_NAMES[:5]:
             self.assertIn("depart_enabled | bool", _task(name), name)
-        self.assertIn("not (provisioning_controller_host_depart_enabled | bool)", _task(DEPART_TASK_NAMES[4]))
+        self.assertIn("not (provisioning_controller_host_depart_enabled | bool)", _task(DEPART_TASK_NAMES[5]))
 
     def test_the_switch_refuses_before_any_key_is_made(self) -> None:
         refuse = TASKS.index(f"- name: {DEPART_TASK_NAMES[0]}")
@@ -188,7 +189,7 @@ class DepartKeyTasks(unittest.TestCase):
             "/run/credentials/provisioning-controller.service/depart-key",
             vars_text,
         )
-        self.assertIn("LoadCredential={{ provisioning_controller_host_depart_credential_id }}", _task(DEPART_TASK_NAMES[3]))
+        self.assertIn("LoadCredential={{ provisioning_controller_host_depart_credential_id }}", _task(DEPART_TASK_NAMES[4]))
 
     def test_the_departure_key_is_off_by_default(self) -> None:
         defaults = (ROLE / "defaults" / "main.yml").read_text(encoding="utf-8")

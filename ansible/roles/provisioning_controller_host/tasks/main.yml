@@ -836,6 +836,18 @@
   when: provisioning_controller_host_depart_enabled | bool
   no_log: true
 
+# The departure key's public half, world-readable, for the owner to copy into owner_vars (not secret).
+- name: Write the public half of the departure key
+  ansible.builtin.copy:
+    content: "{{ provisioning_controller_host_depart_key_result.public_key }}\n"
+    dest: '{{ provisioning_controller_host_depart_public_file }}'
+    owner: root
+    group: root
+    mode: '0444'
+  when:
+    - provisioning_controller_host_depart_enabled | bool
+    - provisioning_controller_host_depart_key_result.public_key | default('', true) | length > 0
+
 - name: Install the departure drop-in that hands the controller its departure key
   ansible.builtin.copy:
     content: |
