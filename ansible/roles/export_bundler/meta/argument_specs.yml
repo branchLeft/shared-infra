@@ -39,7 +39,7 @@ argument_specs:
           files/ghost-platform/services/export-bundler has that sha256, and
           unless no file under its dist directory is missing from this list. The
           list must hold package.json and dist/cli.js, and nothing but
-          package.json and files directly under dist/.
+          package.json, files directly under dist/, and files one folder below dist/.
         options:
           path:
             type: str

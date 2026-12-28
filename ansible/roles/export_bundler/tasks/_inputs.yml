@@ -19,7 +19,7 @@
     quiet: true
     fail_msg: >-
       The release needs a full 40-character commit, a 64-character sha256 for every file, no file
-      twice, only package.json and files directly under dist/, and must list package.json and dist/cli.js.
+      twice, only package.json, dist/NAME.js and dist/FOLDER/NAME.js, and must list package.json and dist/cli.js.
 
 - name: Refuse paths that are not plain absolute paths, or that overlap
   ansible.builtin.assert:

@@ -18,12 +18,7 @@
   ansible.builtin.stat:
     path: '{{ item }}'
     follow: false
-  loop:
-    - '{{ export_bundler_dir }}'
-    - '{{ export_bundler_dist_dir }}'
-    - '{{ export_bundler_state_dir }}'
-    - '{{ export_bundler_state_subdirs[0] }}'
-    - '{{ export_bundler_state_subdirs[1] }}'
+  loop: '{{ [export_bundler_dir, export_bundler_dist_dir, export_bundler_state_dir] + export_bundler_state_subdirs + export_bundler_dist_subdir_paths }}'
   register: export_bundler_targets
 
 - name: Refuse a link or a file where a directory belongs
@@ -64,6 +59,33 @@
     follow: false
   register: export_bundler_dist_stat
 
+# The folders under dist that hold a pinned file. Their links and files were refused above.
+# Each is made 0700 when dist exists; in check mode a folder that is not there yet is shown as
+# new, and its copies are skipped below, because copy would refuse a missing parent.
+- name: Make each folder under dist that holds a pinned file
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  loop: '{{ export_bundler_dist_subdir_paths }}'
+  loop_control:
+    label: '{{ item }}'
+  when: export_bundler_dist_stat.stat.exists
+
+# The folders that were already on the host before this run's directories were made, as host
+# paths. In a real run the folders above are made before the copies, so only check mode needs
+# this list.
+- name: Note which folders under dist were already on the host
+  ansible.builtin.set_fact:
+    export_bundler_host_subdirs_present: >-
+      {{ export_bundler_targets.results
+         | selectattr('stat.exists')
+         | map(attribute='item')
+         | select('in', export_bundler_dist_subdir_paths)
+         | list }}
+
 # The pinned files are vendored, built output that nobody reads in a plan, and 28 of them
 # are 130,866 bytes between them: shown whole, a rewrite of them takes a plan over the
 # cap the gated apply holds each host to, and a plan over it is withheld from the approver.
@@ -90,7 +112,14 @@
   loop_control:
     label: '{{ item.path }}'
   diff: false
-  when: export_bundler_dist_stat.stat.exists
+  # A file in a folder under dist is copied when that folder is there. Check mode does not make
+  # the folder, so in check mode it counts only if it was on the host before this run.
+  when:
+    - export_bundler_dist_stat.stat.exists
+    - >-
+      ((item.path | dirname) not in export_bundler_dist_subdirs)
+      or ansible_check_mode is false
+      or ((export_bundler_dir ~ '/' ~ (item.path | dirname)) in export_bundler_host_subdirs_present)
 
 - name: Look for files under the host's dist directory
   ansible.builtin.find:
