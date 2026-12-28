@@ -25,32 +25,22 @@ RESTARTS = "--collector.systemd.enable-restarts-metrics"
 
 
 def exec_start_words() -> list[str]:
-    """The words of the unit's one ExecStart= line.
-
-    Raises:
-        AssertionError: there is not exactly one ExecStart= line.
-    """
+    """The words of the unit's one ExecStart= line."""
     lines = [
         line.strip()
         for line in UNIT.read_text(encoding="utf-8").splitlines()
         if line.strip().startswith("ExecStart=")
     ]
     if len(lines) != 1:
-        message = f"expected one ExecStart= line, found {len(lines)}"
-        raise AssertionError(message)
+        raise AssertionError(f"expected one ExecStart= line, found {len(lines)}")
     return lines[0].removeprefix("ExecStart=").split()
 
 
 def include_pattern() -> str:
-    """The unit-include regular expression, as systemd passes it to the exporter.
-
-    Raises:
-        AssertionError: there is not exactly one unit-include flag.
-    """
+    """The unit-include regular expression, as systemd passes it to the exporter."""
     values = [word.removeprefix(INCLUDE) for word in exec_start_words() if word.startswith(INCLUDE)]
     if len(values) != 1:
-        message = f"expected one {INCLUDE} flag, found {len(values)}"
-        raise AssertionError(message)
+        raise AssertionError(f"expected one {INCLUDE} flag, found {len(values)}")
     return values[0]
 
 

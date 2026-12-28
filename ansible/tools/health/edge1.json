@@ -20,10 +20,6 @@
       "timer": "snds-collector.timer",
       "service": "snds-collector.service",
       "last_run": "outside"
-    },
-    {
-      "timer": "branchleft-tenant-metrics-reader.timer",
-      "service": "branchleft-tenant-metrics-reader.service"
     }
   ],
   "compose": [
