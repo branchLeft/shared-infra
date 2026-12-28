@@ -1,0 +1,136 @@
+---
+# The trial broker network, the rule that keeps it to the one bridge, and the drop-in that ties the
+# tunnel to that rule. Imported by tasks/main.yml only when broker_tunnel_client_container_bind_in is
+# set: unset, none of this runs and the host is as it was before this file existed.
+#
+# Order matters. The network comes first, because it creates the bridge that carries the gateway
+# address the tunnel listens on. The rule comes before the tunnel's unit is handled, so the tunnel is
+# never started without it.
+
+# The bind address is the network's gateway and no other address: the tunnel listens there, and the
+# rule and the network are built around it. Refused before anything is written below.
+- name: Refuse a container bind address that is not the trial broker network's gateway
+  ansible.builtin.assert:
+    that:
+      - broker_tunnel_client_bind_in == broker_tunnel_client_trial_gateway
+    quiet: true
+    fail_msg: >-
+      broker_tunnel_client_container_bind_address must be the trial broker network's gateway,
+      {{ broker_tunnel_client_trial_gateway }}. Nothing was changed.
+
+# nftables.service is masked before its package is installed: installing the package would start its
+# unit, whose stop is `nft flush ruleset`. The same mask edge_firewall holds on its own host.
+- name: Mask nftables.service before the package is installed
+  ansible.builtin.file:
+    src: /dev/null
+    dest: '{{ broker_tunnel_client_nftables_mask_path }}'
+    state: link
+    force: true
+    owner: root
+    group: root
+  notify: Reload systemd manager
+
+- name: Make systemd read the mask before the package is installed
+  ansible.builtin.meta: flush_handlers
+
+# python3-docker is the Docker SDK the docker_network module reads the daemon through.
+- name: Install nftables and the Docker SDK for Python
+  ansible.builtin.apt:
+    name:
+      - nftables
+      - python3-docker
+    state: present
+
+# Internal: no route out of it. Fixed bridge name, subnet and gateway, so the rule names the interface
+# and the tunnel's address. The module compares each option on every run and changes nothing when they
+# already match; it is simulated in check mode.
+- name: Make the trial broker network, internal, with its fixed bridge, subnet and gateway
+  community.docker.docker_network:
+    name: '{{ broker_tunnel_client_trial_network }}'
+    driver: bridge
+    internal: true
+    ipam_config:
+      - subnet: '{{ broker_tunnel_client_trial_subnet }}'
+        gateway: '{{ broker_tunnel_client_trial_gateway }}'
+    driver_options:
+      com.docker.network.bridge.name: '{{ broker_tunnel_client_trial_bridge }}'
+    state: present
+
+- name: Make the trial broker rule's directory, root's only
+  ansible.builtin.file:
+    path: '{{ broker_tunnel_client_trial_rules_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Write the trial broker rule's file
+  ansible.builtin.template:
+    src: trial-broker.nft.j2
+    dest: '{{ broker_tunnel_client_trial_rules_file }}'
+    owner: root
+    group: root
+    mode: '0600'
+  notify: Load the trial broker rule
+
+# Parsed, not loaded (nft -c). Skipped where nft is not installed yet, which is only a fresh host in a
+# check run: the apply installs it first.
+- name: Look for the nft program
+  ansible.builtin.stat:
+    path: '{{ broker_tunnel_client_nft_binary }}'
+  register: broker_tunnel_client_nft
+  check_mode: false
+
+- name: Check the trial broker rule's file parses, loading nothing
+  ansible.builtin.command:
+    argv:
+      - '{{ broker_tunnel_client_nft_binary }}'
+      - -c
+      - -f
+      - '{{ broker_tunnel_client_trial_rules_file }}'
+  changed_when: false
+  when: broker_tunnel_client_nft.stat.exists
+
+- name: Install the trial broker rule's unit
+  ansible.builtin.copy:
+    src: branchleft-trial-broker-rule.service
+    dest: '{{ broker_tunnel_client_trial_rule_unit_path }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd manager
+    - Load the trial broker rule
+
+- name: Make the tunnel unit's drop-in directory
+  ansible.builtin.file:
+    path: '{{ broker_tunnel_client_trial_dropin_file | ansible.builtin.dirname }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# The drop-in makes the tunnel require and follow the rule unit (fail closed).
+- name: Install the drop-in that holds the tunnel behind the trial broker rule
+  ansible.builtin.copy:
+    src: trial-broker.conf
+    dest: '{{ broker_tunnel_client_trial_dropin_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd manager
+    - Load the trial broker rule
+    - Restart the broker tunnel
+
+- name: Load the trial broker units before they are handled
+  ansible.builtin.meta: flush_handlers
+
+# Started here, before the tunnel can start, so the rule is in place first. Not started in check mode:
+# the unit file is not there yet on a fresh host, and a plan says that it would be started (ANS-10).
+- name: Enable and start the trial broker rule
+  ansible.builtin.systemd_service:
+    name: '{{ broker_tunnel_client_trial_rule_unit_name }}'
+    enabled: true
+    state: started
+  when: not ansible_check_mode

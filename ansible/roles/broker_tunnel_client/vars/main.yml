@@ -31,3 +31,28 @@ broker_tunnel_client_host_key_pattern: '^ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI[A
 # The container forward's bind address: private IPv4 only (RFC 1918), so the forward is never
 # on a public or wildcard address. Checked together with the shape pattern above.
 broker_tunnel_client_private_pattern: '^(?:10\.|192\.168\.|172\.(?:1[6-9]|2[0-9]|3[01])\.)'
+
+# ----- The trial broker network (only when broker_tunnel_client_container_bind_address is set) -----
+# Constants. A private Docker network with no route out (--internal) and a fixed bridge name, so that
+# one nftables rule can name the interface a container reaches the broker through. Only the demo
+# lifecycle worker joins it (control_plane's unit names the same network: tests/unit holds the two
+# equal). The gateway is the bind address, which the tunnel listens on; the assert in tasks/main.yml
+# refuses any other value.
+broker_tunnel_client_trial_network: branchleft-trial-broker
+broker_tunnel_client_trial_bridge: br-trialbk
+broker_tunnel_client_trial_subnet: 172.31.250.0/29
+broker_tunnel_client_trial_gateway: 172.31.250.1
+# The rule: one table of this role's own, loaded by one oneshot unit. Its file deletes and redefines
+# that table only, in one transaction, so nothing else in the ruleset is touched.
+broker_tunnel_client_trial_table: branchleft_trial_broker
+broker_tunnel_client_trial_port: 18090
+broker_tunnel_client_nft_binary: /usr/sbin/nft
+broker_tunnel_client_trial_rules_dir: '{{ broker_tunnel_client_dir }}/trial-broker'
+broker_tunnel_client_trial_rules_file: '{{ broker_tunnel_client_trial_rules_dir }}/trial-broker.nft'
+broker_tunnel_client_trial_rule_unit_name: branchleft-trial-broker-rule.service
+broker_tunnel_client_trial_rule_unit_path: '/etc/systemd/system/{{ broker_tunnel_client_trial_rule_unit_name }}'
+# A drop-in of the tunnel's own unit: it requires and is ordered after the rule unit, so no rule means
+# no second listener (fail closed). Written only when the bind address is set.
+broker_tunnel_client_trial_dropin_file: '/etc/systemd/system/{{ broker_tunnel_client_unit_name }}.d/trial-broker.conf'
+# nftables.service is masked, as edge_firewall masks it: its stop is `nft flush ruleset`.
+broker_tunnel_client_nftables_mask_path: /etc/systemd/system/nftables.service

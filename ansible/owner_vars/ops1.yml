@@ -56,10 +56,11 @@ control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:8c6fb26c5f5a3909
 # the apply makes the two provisioning credentials on the host when their files are absent. Absent or false keeps the API off.
 control_plane_provisioning_enabled: true
 #
-# The demo lifecycle worker's broker address: the address a container on ops1 reaches the demo broker
-# on, through the broker_tunnel_client forward. It is Docker's default bridge address on ops1, which no
-# other host or public side routes to. Public text, not a secret.
-demo_lifecycle_broker_url: 'http://172.17.0.1:18090'
+# The demo lifecycle worker's broker address: the address the trial worker reaches the demo broker on,
+# through the broker_tunnel_client forward. It is the gateway of the trial broker network, the one
+# address the tunnel also listens on for containers. Only that network reaches it: the rule the
+# broker_tunnel_client role loads drops it from every other interface. Public text, not a secret.
+demo_lifecycle_broker_url: 'http://172.31.250.1:18090'
 #
 # The control-plane backup's nightly timer on ops1 (control_plane_backup role, README): on, so the 02:40 UTC run
 # dumps portal and zitadel, proves the copy in a throwaway restore, seals it and ships the ciphertext to
@@ -156,3 +157,7 @@ health_collector_host_hosts:
 # them together. The host key is the delivery look demo1-ssh-host-key.
 broker_tunnel_client_demo1_address: '2.28.114.186'
 broker_tunnel_client_demo1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYvp0Y4zUS8B8npr/KbVmhiC0DGziZt3NK0CsKyhx'
+# The container forward's bind address: the trial broker network's gateway, one private address. Set, the
+# broker_tunnel_client role makes that network (internal, its own bridge) and the rule that holds it to the
+# demo lifecycle worker. It must equal the role's gateway; the role asserts it.
+broker_tunnel_client_container_bind_address: '172.31.250.1'
