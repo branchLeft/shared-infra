@@ -66,7 +66,7 @@
     # LoadCredential, and the far end gets the public half through the table.
     - name: Make the directories the row keys are made in
       ansible.builtin.file:
-        path: '{{ tenants_paths_scenario_key_root }}/{{ item }}'
+        path: '{{ tenants_paths_test_key_root }}/{{ item }}'
         state: directory
         owner: root
         group: root
@@ -87,8 +87,8 @@
           - -C
           - scenario
           - -f
-          - '{{ tenants_paths_scenario_key_root }}/{{ item }}/id_ed25519'
-        creates: '{{ tenants_paths_scenario_key_root }}/{{ item }}/id_ed25519.pub'
+          - '{{ tenants_paths_test_key_root }}/{{ item }}/id_ed25519'
+        creates: '{{ tenants_paths_test_key_root }}/{{ item }}/id_ed25519.pub'
       loop:
         - tenants-db
         - tenants-second
@@ -96,7 +96,7 @@
 
     - name: Set the mode of each row's private key
       ansible.builtin.file:
-        path: '{{ tenants_paths_scenario_key_root }}/{{ item }}/id_ed25519'
+        path: '{{ tenants_paths_test_key_root }}/{{ item }}/id_ed25519'
         owner: root
         group: root
         mode: '0600'
@@ -117,39 +117,39 @@
           - -C
           - scenario-intruder
           - -f
-          - '{{ tenants_paths_scenario_key_root }}/intruder'
-        creates: '{{ tenants_paths_scenario_key_root }}/intruder.pub'
+          - '{{ tenants_paths_test_key_root }}/intruder'
+        creates: '{{ tenants_paths_test_key_root }}/intruder.pub'
       no_log: true
 
     # Stands in for the jump host's login: the row's key may open the far host's ssh port and nothing else.
     - name: Create the jump account
       ansible.builtin.user:
-        name: '{{ tenants_paths_scenario_jump_user }}'
+        name: '{{ tenants_paths_test_jump_user }}'
         password: '*'
         shell: /usr/sbin/nologin
       no_log: true
 
     - name: Make the jump account's ssh directory
       ansible.builtin.file:
-        path: '/home/{{ tenants_paths_scenario_jump_user }}/.ssh'
+        path: '/home/{{ tenants_paths_test_jump_user }}/.ssh'
         state: directory
-        owner: '{{ tenants_paths_scenario_jump_user }}'
-        group: '{{ tenants_paths_scenario_jump_user }}'
+        owner: '{{ tenants_paths_test_jump_user }}'
+        group: '{{ tenants_paths_test_jump_user }}'
         mode: '0700'
 
     - name: Read the first row's public key
       ansible.builtin.slurp:
-        src: '{{ tenants_paths_scenario_key_root }}/tenants-db/id_ed25519.pub'
-      register: tenants_paths_scenario_jump_pub
+        src: '{{ tenants_paths_test_key_root }}/tenants-db/id_ed25519.pub'
+      register: tenants_paths_test_jump_pub
       no_log: true
 
     - name: Let the first row's key pass the jump, to the far host's ssh port only
       ansible.builtin.copy:
         content: |
-          restrict,port-forwarding,permitopen="{{ tenants_paths_scenario_row_a.address }}:22" {{ tenants_paths_scenario_jump_pub.content | b64decode | trim }}
-        dest: '/home/{{ tenants_paths_scenario_jump_user }}/.ssh/authorized_keys'
-        owner: '{{ tenants_paths_scenario_jump_user }}'
-        group: '{{ tenants_paths_scenario_jump_user }}'
+          restrict,port-forwarding,permitopen="{{ tenants_paths_test_row_a.address }}:22" {{ tenants_paths_test_jump_pub.content | b64decode | trim }}
+        dest: '/home/{{ tenants_paths_test_jump_user }}/.ssh/authorized_keys'
+        owner: '{{ tenants_paths_test_jump_user }}'
+        group: '{{ tenants_paths_test_jump_user }}'
         mode: '0600'
       no_log: true
 
@@ -207,7 +207,7 @@
                       connection, _ = server.accept()
                       with connection:
                           connection.settimeout(5)
-                          connection.sendall(b'{{ tenants_paths_scenario_listener_answer }}\n')
+                          connection.sendall(b'{{ tenants_paths_test_listener_answer }}\n')
                           try:
                               while connection.recv(4096):
                                   pass
@@ -231,7 +231,7 @@
           Wants=network-online.target
 
           [Service]
-          ExecStart=/usr/bin/python3 /usr/local/sbin/scenario-listener.py {{ tenants_paths_scenario_row_a.address }} {{ tenants_paths_scenario_row_a.port }}
+          ExecStart=/usr/bin/python3 /usr/local/sbin/scenario-listener.py {{ tenants_paths_test_row_a.address }} {{ tenants_paths_test_row_a.port }}
           Restart=always
           RestartSec=1
 
@@ -241,7 +241,7 @@
         owner: root
         group: root
         mode: '0644'
-      register: tenants_paths_scenario_listener_unit
+      register: tenants_paths_test_listener_unit
 
     - name: Reload systemd so the listener and the unit's drop-in are read
       ansible.builtin.systemd_service:
