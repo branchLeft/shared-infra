@@ -19,7 +19,7 @@ def sealed_entries(path: Path) -> list[dict[str, object]]:
     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     entries = data.get("host_age_identity_sealed") or []
     if not isinstance(entries, list):
-        raise AssertionError(f"{path.name}: host_age_identity_sealed is not a list")
+        raise TypeError(path)
     return [entry for entry in entries if isinstance(entry, dict)]
 
 
