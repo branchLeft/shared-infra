@@ -31,7 +31,7 @@ PIN_PATH = "/etc/branchleft/demo-edge.image.env"
 NOT_A_MAPPING = "a role variables file is not a mapping"
 DNS = "dns hetzner {file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}"
 PINNED = {
-    "branchleft_slot.py": "54ac06b4cbddc936c7113402d826ba708a7c92b52493aff5062d69be6f2ddf22",
+    "branchleft_slot.py": "4df2cf13cceb02fc4d4c4812f1b39ff105adbaa603c31cd9bddb5d1b8679bcbc",
     "render_demo_site.py": "2f5bbb8af6d19b1458b6c54233967d72dc01902fa4b9dce3a948e1645dd201a7",
     "demo_go_live.py": "3ef39eb41b3692455f09458879383bd2ca3f3d121dbd6dac4e13ac3344da0d48",
 }
