@@ -1,0 +1,9 @@
+---
+# The inputs the role reads. Both are public data except the jump account's name, which is never
+# printed, logged or written outside the ssh config file on ops1 (README, "What it changes on a host").
+# The jump account's name comes from the host input the provisioning controller already uses.
+tenants_paths_jump_user: "{{ provisioning_controller_host_edget_jump_user | default('') }}"
+tenants_paths_jump_host_key: "{{ provisioning_controller_host_edget_host_key | default('') }}"
+# The names of the rows whose unit ops1 runs. Empty means none runs. Set in ansible/owner_vars/ops1.yml;
+# a name that is no row of tenants_paths_targets is refused.
+tenants_paths_enabled: []

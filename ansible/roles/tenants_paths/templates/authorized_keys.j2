@@ -1,0 +1,4 @@
+# Written by the tenants_paths role: one restricted line for each row this host holds.
+{% for row in tenants_paths_far_rows %}
+restrict,port-forwarding,permitopen="{{ row.address }}:{{ row.port }}",from="{{ tenants_paths_hop_source }}",command="{{ tenants_paths_nologin }}" {{ row.public_key.split(' ')[0] }} {{ row.public_key.split(' ')[1] }}
+{% endfor %}

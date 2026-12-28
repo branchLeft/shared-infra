@@ -1,0 +1,36 @@
+# Installed at /etc/systemd/system/branchleft-tenants-path@.service on ops1. One instance per enabled row,
+# named by the row. It dials out through the jump host and listens on ops1's loopback address only;
+# nothing dials in. The row's ssh config carries every option; the key arrives by LoadCredential.
+[Unit]
+Description=Tunnel carrying one tenants port to ops1 (row %i)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=tenantspath
+Group=tenantspath
+LoadCredential=ssh-key:/etc/branchleft/tunnel-keys/%i/id_ed25519
+ExecStart=/usr/bin/ssh -F /etc/branchleft/tenants-paths/%i.ssh_config -N -T tenants-target
+Restart=always
+RestartSec=5
+RestartSteps=6
+RestartMaxDelaySec=120
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+CapabilityBoundingSet=
+
+[Install]
+WantedBy=multi-user.target

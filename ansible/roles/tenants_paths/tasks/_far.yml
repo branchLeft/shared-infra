@@ -1,0 +1,124 @@
+---
+# A far host's half: one key line and one sshd drop-in, for the rows this host holds that have a
+# public key. The account is made, the files are written, sshd is checked as a whole, reloaded, and
+# read back; the read-back is what this half is judged by. With no key on any row, this half waits.
+- name: Note the rows this far host holds
+  ansible.builtin.set_fact:
+    tenants_paths_far_rows: '{{ tenants_paths_targets | selectattr("far_host", "equalto", enrolled_host) | rejectattr("public_key", "equalto", "") | list }}'
+
+- name: Report that the far half waits for a row's public key
+  ansible.builtin.debug:
+    msg: >-
+      tenants_paths waiting: no row of this far host has a public_key, so no account, key line or sshd
+      drop-in is installed.
+  when: tenants_paths_far_rows | length == 0
+
+- name: Install the far host's half
+  when: tenants_paths_far_rows | length > 0
+  block:
+    - name: Refuse a row's public key that is not one ed25519 line
+      ansible.builtin.assert:
+        that:
+          - item.public_key is match(tenants_paths_public_key_pattern)
+        quiet: true
+        fail_msg: >-
+          TENANTS_PATHS_BAD_PUBLIC_KEY: a row's public_key must be one ssh-ed25519 line. The row is not shown.
+      loop: '{{ tenants_paths_far_rows }}'
+      loop_control:
+        label: '{{ item.name }}'
+
+    - name: Create the path account on this host
+      ansible.builtin.include_tasks: _account.yml
+
+    - name: Create the directory of the authorized keys
+      ansible.builtin.file:
+        path: '{{ tenants_paths_authorized_keys_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Refuse a host without the sshd drop-in directory
+      ansible.builtin.stat:
+        path: '{{ tenants_paths_sshd_config_dir }}'
+      register: tenants_paths_dropin_dir
+      check_mode: false
+
+    - name: Assert the sshd drop-in directory is there
+      ansible.builtin.assert:
+        that:
+          - tenants_paths_dropin_dir.stat.exists and tenants_paths_dropin_dir.stat.isdir
+        quiet: true
+        fail_msg: The sshd drop-in directory is missing. Is OpenSSH installed on this host?
+
+    - name: Write the authorized keys, one restricted line per row
+      ansible.builtin.template:
+        src: authorized_keys.j2
+        dest: '{{ tenants_paths_authorized_keys_file }}'
+        owner: root
+        group: root
+        mode: '0644'
+      no_log: true
+      diff: false
+      register: tenants_paths_keys
+
+    - name: Write the sshd drop-in for the path account
+      ansible.builtin.template:
+        src: sshd-drop-in.conf.j2
+        dest: '{{ tenants_paths_sshd_dropin }}'
+        owner: root
+        group: root
+        mode: '0644'
+      register: tenants_paths_dropin
+
+    - name: Check the whole sshd configuration before it is reloaded
+      ansible.builtin.command:
+        argv: [sshd, -t]
+      changed_when: false
+      when: not ansible_check_mode
+
+    - name: Reload sshd when the path's files changed
+      ansible.builtin.systemd_service:
+        name: '{{ tenants_paths_sshd_service }}'
+        state: reloaded
+      when: not ansible_check_mode and (tenants_paths_keys.changed or tenants_paths_dropin.changed)
+
+    # What sshd applies to the account, read back from sshd -T for the loopback address.
+    - name: Read the effective sshd settings for the path account
+      ansible.builtin.command:
+        argv: [sshd, -T, -C, 'user={{ tenants_paths_user }},host=localhost,addr=127.0.0.1']
+      register: tenants_paths_effective
+      changed_when: false
+      when: not ansible_check_mode
+      no_log: true
+
+    - name: Assert sshd permits exactly this host's rows, and runs no command
+      ansible.builtin.assert:
+        that:
+          - tenants_paths_effective.stdout_lines | select('match', '^permitopen ') | map('regex_replace', '^permitopen ', '') | list | sort == tenants_paths_far_permitopen | sort
+          - "'forcecommand ' ~ tenants_paths_nologin in tenants_paths_effective.stdout_lines"
+          - "'allowtcpforwarding local' in tenants_paths_effective.stdout_lines"
+          - "'authenticationmethods publickey' in tenants_paths_effective.stdout_lines"
+        quiet: true
+        fail_msg: The effective sshd settings for the path account are not the ones the role wrote.
+      vars:
+        tenants_paths_far_permitopen: >-
+          {{ tenants_paths_far_rows | map(attribute='address') | zip(tenants_paths_far_rows | map(attribute='port')) | map('join', ':') | list }}
+      when: not ansible_check_mode
+      no_log: true
+
+    - name: Read the authorized keys back and count the lines
+      ansible.builtin.slurp:
+        src: '{{ tenants_paths_authorized_keys_file }}'
+      register: tenants_paths_keys_on_disk
+      when: not ansible_check_mode
+      no_log: true
+
+    - name: Assert the authorized keys on disk hold one line per row
+      ansible.builtin.assert:
+        that:
+          - (tenants_paths_keys_on_disk.content | b64decode).splitlines() | reject('match', '^#') | list | length == tenants_paths_far_rows | length
+        quiet: true
+        fail_msg: The authorized keys on disk are not one line per row.
+      when: not ansible_check_mode
+      no_log: true
