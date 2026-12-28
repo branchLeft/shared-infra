@@ -537,12 +537,28 @@ def folder_lines_of(kept: Sequence[Claim], shards_file: str) -> List[str]:
     return sorted(lines)
 
 
+def folder_lines_or_none(kept: Sequence[Claim], shards_file: str, must_map: bool) -> Optional[List[str]]:
+    """The folder map's lines, or None when the map is to be left as it is. A broken shards file fails the run
+    only when it must map a folder (a publish of a gateway site); otherwise it is a warning, so other sites
+    still change their routes."""
+    try:
+        return folder_lines_of(kept, shards_file)
+    except HostError as error:
+        if must_map:
+            raise
+        print(f"folders: {error}; the folder map is left as it was", file=sys.stderr)
+        return None
+
+
 def write_routes(
     directory: str,
     routes_dir: str,
     zones: Zones,
     shards_file: str = SHARDS_FILE,
     folders_dir: str = MEDIA_FOLDERS_DIR,
+    *,
+    gateway_site: bool = False,
+    must_map: bool = False,
 ) -> None:
     """Write the routes file and the folder map from the descriptors, then make Caddy serve them, or put
     the files back.
@@ -564,16 +580,28 @@ def write_routes(
         print(f"routes: {len(refused)} descriptor(s) share a name, backend or folder and are not served", file=sys.stderr)
     text = "\n".join([ROUTES_HEADER, *lines]) + "\n"
     colours = "\n".join([LIVE_COLOURS_HEADER, *sorted(live_line(c) for c in kept)]) + "\n"
-    folder_lines = folder_lines_of(kept, shards_file)
-    folders = "\n".join([FOLDERS_HEADER, *folder_lines]) + "\n"
+    folder_lines = folder_lines_or_none(kept, shards_file, must_map)
     already = is_served(served)
     target = os.path.join(routes_dir, ROUTES_NAME)
     live_target = os.path.join(routes_dir, LIVE_COLOURS_NAME)
     folders_target = os.path.join(folders_dir, FOLDERS_NAME)
     before = read_if_there(target)
     before_live = read_if_there(live_target)
-    before_folders = read_if_there(folders_target)
-    folders_needed = before_folders != folders.encode("ascii") and (before_folders is not None or bool(folder_lines))
+    before_folders: Optional[bytes] = None
+    if folder_lines is not None:
+        try:
+            before_folders = read_if_there(folders_target)
+        except OSError:
+            if must_map:
+                raise
+            print("folders: the folder map cannot be read; it is left as it was", file=sys.stderr)
+            folder_lines = None
+    folders = "\n".join([FOLDERS_HEADER, *(folder_lines or [])]) + "\n"
+    folders_needed = (
+        folder_lines is not None
+        and before_folders != folders.encode("ascii")
+        and (before_folders is not None or bool(folder_lines))
+    )
     if before != text.encode("ascii"):
         write_atomic(routes_dir, ROUTES_NAME, text.encode("ascii"))
     if before_live != colours.encode("ascii"):
@@ -582,12 +610,16 @@ def write_routes(
     if folders_needed:
         try:
             write_atomic(folders_dir, FOLDERS_NAME, folders.encode("ascii"))
+            folders_changed = True
         except OSError:
-            put_back(routes_dir, ROUTES_NAME, before)
-            put_back(routes_dir, LIVE_COLOURS_NAME, before_live)
-            raise
-        folders_changed = True
-    if already and not folders_changed:
+            if must_map:
+                put_back(routes_dir, ROUTES_NAME, before)
+                put_back(routes_dir, LIVE_COLOURS_NAME, before_live)
+                raise
+            print("folders: the folder map cannot be written; it is left as it was", file=sys.stderr)
+    # A gateway site's run always reloads: a run that died after writing the map and before the load left
+    # routes that already serve, so "already served" says nothing about the map Caddy has loaded.
+    if already and not folders_changed and not gateway_site:
         return
     try:
         reload_caddy(served)
@@ -778,12 +810,16 @@ def run(
             descriptor = read_descriptor(stdin)
             with locked(directory):
                 publish(slug, descriptor, directory, zones, shards_file)
-                write_routes(directory, routes_dir, zones, shards_file, folders_dir)
+                gateway = claim_of(slug, descriptor, zones).folder is not None
+                write_routes(
+                    directory, routes_dir, zones, shards_file, folders_dir, gateway_site=gateway, must_map=gateway
+                )
         elif verb == "withdraw":
             slug = validate_slug(argv[2])
             with locked(directory):
+                gateway = any(c.slug == slug and c.folder is not None for c in stored_claims(directory, zones))
                 withdraw(slug, directory)
-                write_routes(directory, routes_dir, zones, shards_file, folders_dir)
+                write_routes(directory, routes_dir, zones, shards_file, folders_dir, gateway_site=gateway)
         else:
             with locked(directory):
                 write_routes(directory, routes_dir, zones, shards_file, folders_dir)

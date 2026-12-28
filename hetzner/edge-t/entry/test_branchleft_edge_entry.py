@@ -1109,6 +1109,70 @@ class MediaTests(Base):
         self.assertEqual(code, 3, err)
         self.nothing_written()
 
+    def test_a_retry_of_a_gateway_publish_after_a_dead_run_still_loads_the_folder_map(self) -> None:
+        # The first run wrote the folder map and died before the load. The routes were already served and the
+        # map is already on disk, so the retry must reload anyway: Caddy has not loaded the map yet.
+        class Killed(BaseException):
+            """What a SIGKILL is to the program: nothing after it runs, no clean-up included."""
+
+        self.assertEqual(self.publish("blog", descriptor("blog"))[0], 0)
+        loads = self.caddy.loads
+        real = bee.admin_request
+
+        def die_at_the_load(method: str, path: str, *args: Any, **kwargs: Any) -> Any:
+            if path == "/load":
+                raise Killed()
+            return real(method, path, *args, **kwargs)
+
+        with mock.patch.object(bee, "admin_request", die_at_the_load), self.assertRaises(Killed):
+            self.publish("blog", descriptor("blog", media=gateway()))
+        self.assertEqual(self.folder_map(), [f"{FOLDER} a"])
+        self.assertEqual(self.caddy.loads, loads)
+        code, err = self.publish("blog", descriptor("blog", media=gateway()))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.caddy.loads, loads + 1)
+
+    def other_site_still_changes_routes_after(self, breakage: Any) -> None:
+        """A gateway site is stored, then the shards file or folder map is broken: a site that does not use the
+        gateway still publishes, and a gateway site still withdraws, with the route changed either way.
+
+        The publish warns and leaves the map as it was. The withdraw warns only when the map cannot be read: with
+        the gateway site gone no shard is needed, so the map is rebuilt without its line."""
+        self.assertEqual(self.publish("blog", descriptor("blog", media=gateway()))[0], 0)
+        breakage()
+        code, err = self.publish("shop", descriptor("shop", port=40010))
+        self.assertEqual(code, 0, err)
+        self.assertIn("folders", err)
+        hosts = [line.split(" ")[0] for line in self.routes()]
+        self.assertEqual(hosts, ["blog.sites.example.test", "shop.sites.example.test"])
+        if os.path.isfile(os.path.join(self.folders_dir, bee.FOLDERS_NAME)):
+            self.assertEqual(self.folder_map(), [f"{FOLDER} a"])
+        code, err = self.run_entry(["withdraw", "blog"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual([line.split(" ")[0] for line in self.routes()], ["shop.sites.example.test"])
+        if os.path.isfile(os.path.join(self.folders_dir, bee.FOLDERS_NAME)):
+            self.assertEqual(self.folder_map(), [])
+
+    def test_a_missing_shards_file_does_not_stop_another_site_publishing_or_withdrawing(self) -> None:
+        self.other_site_still_changes_routes_after(lambda: os.unlink(self.shards_file))
+
+    def test_a_shards_file_others_can_write_does_not_stop_another_site(self) -> None:
+        self.other_site_still_changes_routes_after(lambda: os.chmod(self.shards_file, 0o646))
+
+    def test_an_unreadable_shards_file_does_not_stop_another_site(self) -> None:
+        def garbage() -> None:
+            with open(self.shards_file, "w", encoding="utf-8") as handle:
+                handle.write("not json")
+
+        self.other_site_still_changes_routes_after(garbage)
+
+    def test_a_folder_map_that_cannot_be_read_does_not_stop_another_site(self) -> None:
+        def folder_map_is_a_directory() -> None:
+            os.unlink(os.path.join(self.folders_dir, bee.FOLDERS_NAME))
+            os.mkdir(os.path.join(self.folders_dir, bee.FOLDERS_NAME))
+
+        self.other_site_still_changes_routes_after(folder_map_is_a_directory)
+
     def test_a_site_that_does_not_use_the_gateway_changes_no_file_it_did_not_change(self) -> None:
         def snapshot() -> Dict[str, bytes]:
             found: Dict[str, bytes] = {}
