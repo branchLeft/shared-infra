@@ -18,3 +18,12 @@ storage_gateway_region: nbg1
 # 1 GiB at the default. A tenant's ceiling raised above 128 MiB multiplies that by 8, so raising
 # one is a decision that rechecks the disk first.
 storage_gateway_max_concurrent_uploads: 8
+# The admin listener, which mints and revokes tenant credentials, is served only when its callers'
+# public keys are given (README, "The admin listener"). Both are public Ed25519 keys, base64 of the
+# raw 32 bytes, so they are inputs and not secrets. The admin is on when the controller key is set
+# and exactly one of the erasure key or the erasure-caller-absent switch is given.
+storage_gateway_admin_controller_public_key: ''
+storage_gateway_admin_erasure_public_key: ''
+# True when the erasure job is not a caller: the keys file then holds the controller's key alone,
+# and the gateway is told so by its own setting (only an image built with that setting reads it).
+storage_gateway_admin_erasure_caller_absent: false
