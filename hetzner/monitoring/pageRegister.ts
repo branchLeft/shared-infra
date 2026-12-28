@@ -152,6 +152,17 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     dormant: false,
     tenantScoped: false,
   },
+  {
+    id: 'sweego-newsletter-wait-28-days',
+    name: 'A Sweego newsletter has waited 28 days behind the cap',
+    reason:
+      'A newsletter held behind the Sweego account cap is given up at 35 days. At 28 days only ' +
+      'the owner can raise the cap or accept the loss, and that takes the week that is left.',
+    alertName: 'SweegoNewsletterWaitOver28Days',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
 ] as const;
 
 /** The receiver Alertmanager route-tree tests and CI's `amtool` step verify
