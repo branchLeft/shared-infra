@@ -16,9 +16,11 @@ import yaml  # type: ignore[import-untyped]
 from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
+    BROKER_TUNNEL_CONTAINER_BIND_KEY,
     CONTROL_PLANE_BACKUP_TIMER_KEY,
     CONTROL_PLANE_PROVISIONING_KEY,
     DEMO_LIFECYCLE_BROKER_URL_KEY,
+    DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
     HEALTH_COLLECTOR_HOSTS_KEY,
     HOST_AGE_IDENTITY_HOSTS,
     HOST_AGE_IDENTITY_KEY,
@@ -1733,8 +1735,18 @@ class Sabotage(unittest.TestCase):
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
                 ]
             ),
-            # The sealed list comes and goes with the values the owner seals.
-            sorted(set(self._ops1_keys()) - {HOST_AGE_IDENTITY_SEALED_KEY}),
+            # The sealed list comes and goes with the values the owner seals. The others are
+            # optional public values that arrive with the release that needs them.
+            sorted(
+                set(self._ops1_keys())
+                - {
+                    HOST_AGE_IDENTITY_SEALED_KEY,
+                    DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
+                    BROKER_TUNNEL_CONTAINER_BIND_KEY,
+                    *PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS,
+                    *MAIL_COLLECTOR_KEYS,
+                }
+            ),
         )
 
     # The demo lifecycle broker URL is public text on ops1 alone. A non-text value is refused by
