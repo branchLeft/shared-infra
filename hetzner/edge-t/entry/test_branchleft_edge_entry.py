@@ -160,6 +160,10 @@ class Base(unittest.TestCase):
         self.caddyfile = os.path.join(root, "Caddyfile")
         os.mkdir(self.dir)
         os.mkdir(self.routes_dir)
+        self.shards_file = os.path.join(root, "shards.json")
+        self.folders_dir = os.path.join(root, "folders")
+        os.mkdir(self.folders_dir)
+        self.write_shards([])
         self.write_zones(ZONES)
         self.write_targets([APP_HOST])
         with open(self.caddyfile, "wb") as handle:
@@ -191,6 +195,11 @@ class Base(unittest.TestCase):
         with open(self.zones_file, "w", encoding="utf-8") as handle:
             json.dump(value, handle)
 
+    def write_shards(self, shards: Any) -> None:
+        with open(self.shards_file, "w", encoding="utf-8") as handle:
+            json.dump({"shards": shards}, handle)
+        os.chmod(self.shards_file, 0o644)
+
     def run_entry(self, argv: list, body: bytes = b"") -> Tuple[int, str]:
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
@@ -200,6 +209,8 @@ class Base(unittest.TestCase):
                 directory=self.dir,
                 routes_dir=self.routes_dir,
                 zones_file=self.zones_file,
+                shards_file=self.shards_file,
+                folders_dir=self.folders_dir,
             )
         return code, err.getvalue()
 
@@ -1002,6 +1013,135 @@ class UsageTests(Base):
                 code, _ = self.run_entry(argv, encode(descriptor("blog")))
                 self.assertEqual(code, 2)
                 self.assertEqual(self.listing(), [])
+
+
+SHARD_A = {"name": "a", "host": "objects-a.example.test", "bucket": "shard-bucket-a"}
+FOLDER = "tenantFolder01"
+
+
+def gateway(bucket: str = "shard-bucket-a", folder: str = FOLDER) -> Dict[str, Any]:
+    """A gateway media spec as render-core writes it; the program keeps only kind, shard and folder."""
+    return {
+        "kind": "gateway",
+        "endpoint": "https://gateway.example.test",
+        "region": "eu-central",
+        "shard": bucket,
+        "folder": folder,
+        "resize": True,
+        "srcsets": True,
+    }
+
+
+class MediaTests(Base):
+    """A gateway site's folder is mapped to its shard's name, and a bad bucket or folder changes nothing."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_shards([SHARD_A])
+
+    def folder_map(self) -> list:
+        path = os.path.join(self.folders_dir, bee.FOLDERS_NAME)
+        if not os.path.exists(path):
+            return []
+        with open(path, encoding="utf-8") as handle:
+            return [line for line in handle.read().splitlines() if line and not line.startswith("#")]
+
+    def stored(self, slug: str) -> Dict[str, Any]:
+        with open(os.path.join(self.dir, f"{slug}.json"), encoding="utf-8") as handle:
+            return json.load(handle)
+
+    def nothing_written(self) -> None:
+        self.assertEqual(self.listing(), [])
+        self.assertEqual(os.listdir(self.folders_dir), [])
+        self.assertEqual(self.routes(), [])
+        self.assertEqual(self.caddy.running, {})
+
+    def test_a_gateway_site_maps_its_folder_to_the_shard_name_and_stores_only_its_media(self) -> None:
+        code, err = self.publish("blog", descriptor("blog", media=gateway()))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.folder_map(), [f"{FOLDER} a"])
+        self.assertEqual(
+            self.stored("blog")["media"], {"kind": "gateway", "shard": "shard-bucket-a", "folder": FOLDER}
+        )
+
+    def test_withdrawing_a_gateway_site_removes_its_folder_line(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor("blog", media=gateway()))[0], 0)
+        code, err = self.run_entry(["withdraw", "blog"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.folder_map(), [])
+
+    def test_an_unknown_bucket_refuses_the_publish_and_writes_nothing(self) -> None:
+        code, err = self.publish("blog", descriptor("blog", media=gateway(bucket="no-such-bucket")))
+        self.assertEqual(code, 1, err)
+        self.assertIn("media.shard", err)
+        self.nothing_written()
+
+    def test_a_folder_outside_the_pattern_refuses_the_publish_and_writes_nothing(self) -> None:
+        for folder in ("short", "has space", "bad/slash", "x" * 65, "dot.dot.dot", "semi;colon1"):
+            with self.subTest(folder=folder):
+                code, err = self.publish("blog", descriptor("blog", media=gateway(folder=folder)))
+                self.assertEqual(code, 1, err)
+                self.assertIn("media.folder", err)
+                self.nothing_written()
+
+    def test_two_sites_claiming_one_folder_are_refused_as_two_names_are(self) -> None:
+        self.assertEqual(self.publish("blog", descriptor("blog", media=gateway()))[0], 0)
+        # A different port, so only the folder is shared: the name and the backend are not.
+        code, err = self.publish("shop", descriptor("shop", port=40010, media=gateway()))
+        self.assertEqual(code, 1, err)
+        self.assertIn("media.folder", err)
+        self.assertEqual(self.listing(), ["blog.json"])
+        self.assertEqual(self.folder_map(), [f"{FOLDER} a"])
+
+    def test_two_stored_sites_claiming_one_folder_are_both_left_out_of_the_map(self) -> None:
+        # A descriptor written past the program (not by publish) is served as a shared name is: neither.
+        self.assertEqual(self.publish("blog", descriptor("blog", media=gateway()))[0], 0)
+        with open(os.path.join(self.dir, "shop.json"), "wb") as handle:
+            handle.write(encode(descriptor("shop", port=40010, media=gateway())))
+        code, err = self.run_entry(["routes"])
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.folder_map(), [])
+        self.assertEqual(self.routes(), [])
+
+    def test_a_missing_shards_file_refuses_a_gateway_publish_and_writes_nothing(self) -> None:
+        os.unlink(self.shards_file)
+        code, err = self.publish("blog", descriptor("blog", media=gateway()))
+        self.assertEqual(code, 3, err)
+        self.nothing_written()
+
+    def test_a_site_that_does_not_use_the_gateway_changes_no_file_it_did_not_change(self) -> None:
+        def snapshot() -> Dict[str, bytes]:
+            found: Dict[str, bytes] = {}
+            for base, _dirs, names in os.walk(self._tmp.name):
+                for name in names:
+                    if name == bee.LOCK_NAME:
+                        continue  # the lock file is the program's own working file, not a written output
+                    path = os.path.join(base, name)
+                    with open(path, "rb") as handle:
+                        found[os.path.relpath(path, self._tmp.name)] = handle.read()
+            return found
+
+        before = snapshot()
+        code, err = self.publish("blog", descriptor("blog", media={"kind": "s3", "endpoint": "x", "bucket": "b"}))
+        self.assertEqual(code, 0, err)
+        after = snapshot()
+        changed = sorted(name for name in after.keys() | before.keys() if after.get(name) != before.get(name))
+        self.assertEqual(changed, sorted(["descriptors/blog.json", "tenants/routes.map", "tenants/live-colours.txt"]))
+        self.assertEqual(self.folder_map(), [])
+        self.assertEqual(os.listdir(self.folders_dir), [])
+        expected = {
+            "hostname": {"kind": "ours", "sub": "blog"},
+            "kind": "tenant",
+            "appHostIp": APP_HOST,
+            "ports": {"a": 40000},
+            "siteUrl": "https://blog.sites.example.test",
+            "slug": "blog",
+            "version": 1,
+        }
+        self.assertEqual(
+            after["descriptors/blog.json"],
+            json.dumps(expected, separators=(",", ":"), sort_keys=True).encode("utf-8"),
+        )
 
 
 class InstalledProgramTests(unittest.TestCase):

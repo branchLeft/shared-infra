@@ -33,6 +33,34 @@
     group: root
     mode: '0755'
 
+# The media directory Compose mounts read-only at /etc/caddy-media, and the folder map the program writes
+# into it. Root's and 0755, as the routes directory is.
+- name: Make the media directory Caddy reads through its read-only mount
+  ansible.builtin.file:
+    path: '{{ edge_stack_entry_media_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Make the folder directory the entry program writes the folder map into
+  ansible.builtin.file:
+    path: '{{ edge_stack_entry_folders_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# The shard names the program maps a gateway folder to. The program refuses (exit 3) while this file is
+# absent or is writable by anyone but root, so it is root's and 0644.
+- name: Install the shards file the entry program reads
+  ansible.builtin.copy:
+    content: "{{ edge_stack_entry_shards | to_nice_json(indent=2, sort_keys=true) }}\n"
+    dest: '{{ edge_stack_entry_shards_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+
 # The tenant app hosts the routes point at. The program refuses (exit 3) while this file is absent or
 # is writable by anyone but root, so it is root's and 0644, and the value is a constant of the plan.
 - name: Install the targets file the entry program reads

@@ -147,3 +147,11 @@ edge_stack_entry_targets_file: /etc/branchleft/edge-targets.json
 edge_stack_entry_targets:
   appHostIps:
     - 10.20.1.201
+# The shared shard buckets a gateway folder maps to: the program reads this file and writes the folder
+# map under edge-media (mounted read-only at /etc/caddy-media). `shards` is empty until the buckets exist,
+# and must equal MEDIA_SHARDS in hetzner/edge-t/media.ts (held equal by tests/unit/test_tenant_entry_files.py).
+edge_stack_entry_shards_file: /etc/branchleft/edge-media-shards.json
+edge_stack_entry_shards:
+  shards: []
+edge_stack_entry_media_dir: /etc/branchleft/edge-media
+edge_stack_entry_folders_dir: /etc/branchleft/edge-media/folders

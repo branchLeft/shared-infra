@@ -29,6 +29,7 @@ PROGRAM = REPO / "hetzner" / "edge-t" / "entry" / "branchleft_edge_entry.py"
 COMPOSE = REPO / "hetzner" / "edge-t" / "stack" / "compose.yml"
 BROKER_ENV = REPO / "ansible" / "roles" / "broker_deploy" / "templates" / "broker.env.j2"
 ADDRESS_PLAN = REPO / "hetzner-host" / "addressPlan.ts"
+MEDIA_TS = REPO / "hetzner" / "edge-t" / "media.ts"
 
 
 def load_yaml(path: Path) -> object:
@@ -129,6 +130,42 @@ class PathsMatchTheProgram(unittest.TestCase):
 
     def test_the_targets_file_is_the_programs(self) -> None:
         self.assertEqual(text("edge_stack_entry_targets_file"), PROGRAM_MODULE.TARGETS_FILE)
+
+    def test_the_shards_file_is_the_programs(self) -> None:
+        self.assertEqual(text("edge_stack_entry_shards_file"), PROGRAM_MODULE.SHARDS_FILE)
+
+    def test_the_folder_map_is_the_programs_and_lies_in_the_compose_mounted_media_directory(self) -> None:
+        self.assertEqual(text("edge_stack_entry_folders_dir"), PROGRAM_MODULE.MEDIA_FOLDERS_DIR)
+        self.assertEqual(text("edge_stack_entry_media_dir"), "/etc/branchleft/edge-media")
+        self.assertEqual(
+            PROGRAM_MODULE.MEDIA_FOLDERS_DIR,
+            f"{text('edge_stack_entry_media_dir')}/folders",
+        )
+        mounts = re.findall(
+            r"^\s*- (/etc/branchleft/edge-media):/etc/caddy-media:ro\s*$",
+            COMPOSE.read_text("utf-8"),
+            re.M,
+        )
+        self.assertEqual(mounts, [text("edge_stack_entry_media_dir")])
+
+    def test_the_shard_list_is_the_media_ts_MEDIA_SHARDS(self) -> None:
+        # Each shard is one object literal of the array; a literal the pattern does not read fails the count.
+        body = re.search(
+            r"export const MEDIA_SHARDS: readonly MediaShard\[\] = \[(?P<body>.*?)\];",
+            MEDIA_TS.read_text(encoding="utf-8"),
+            re.S,
+        )
+        self.assertIsNotNone(body, "MEDIA_SHARDS is not in media.ts")
+        assert body is not None
+        literals = re.findall(r"\{[^{}]*\}", body.group("body"))
+        found = [
+            {"name": name, "host": host, "bucket": bucket}
+            for name, host, bucket in re.findall(
+                r"name:\s*'([^']*)',\s*host:\s*'([^']*)',\s*bucket:\s*'([^']*)',?\s*", " ".join(literals)
+            )
+        ]
+        self.assertEqual(len(found), len(literals))
+        self.assertEqual(VARS["edge_stack_entry_shards"], {"shards": found})
 
     def test_the_targets_are_the_address_plans_tenant_app_hosts(self) -> None:
         # The plan's TENANTS_HOST_IPS entries named app* are the tenant app hosts (render.md).
