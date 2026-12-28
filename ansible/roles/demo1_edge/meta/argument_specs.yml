@@ -1,0 +1,20 @@
+---
+argument_specs:
+  main:
+    short_description: Run the demo edge on demo1, off until demo1_edge_enabled is set
+    description:
+      - With demo1_edge_enabled false (the default) the role writes nothing and says so.
+      - With it true, the role checks the pinned image, the DNS token file and the candidate Caddyfile, then checks the candidate with caddy validate in the pinned image, before it writes the unit.
+      - The live Caddyfile is never written here. demo_go_live.py places it, and only then does the unit start.
+    author: branchLeft
+    options:
+      demo1_edge_enabled:
+        type: bool
+        default: false
+        description: The owner's switch. False changes nothing on demo1.
+      demo1_edge_image:
+        type: str
+        default: ''
+        description: >-
+          The demo edge image as name@sha256:<64 lower-case hex digits>, the digest the demo-edge image
+          workflow prints. Required when the switch is on. The image must already be loaded on the host.

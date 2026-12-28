@@ -1,0 +1,32 @@
+---
+# Constants of the demo host, not inputs (role variables outrank caller values).
+
+# The pin: name@sha256:<64 lower-case hex>. The name is the host's own label for the loaded image.
+demo1_edge_pin_pattern: '\A[a-z][a-z0-9-]*@sha256:[0-9a-f]{64}\Z'
+demo1_edge_docker: /usr/bin/docker
+demo1_edge_container_name: branchleft-demo-edge
+demo1_edge_uid: 65532
+demo1_edge_gid: 65532
+
+# The DNS-01 token file: the same path demo1_build places from the gated apply's delivery. Root and
+# the edge image's group may read it; mode 0640 at most. Its content is never read by this role.
+demo1_edge_token_file: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
+demo1_edge_token_gids: [0, 65532]
+demo1_edge_token_modes: ['0000', '0200', '0400', '0600', '0640']
+
+# The production candidate that demo1_build stages (judged there), and the live file that only the
+# owner's go-live step (demo_go_live.py --install) places.
+demo1_edge_candidate: /var/lib/branchleft/demo-candidates/Caddyfile
+demo1_edge_config_dir: /etc/branchleft/demo-edge
+demo1_edge_live_caddyfile: /etc/branchleft/demo-edge/Caddyfile
+
+# Scratch space for the candidate check, root-only, removed on every run.
+demo1_edge_check_dir: /var/lib/branchleft/demo-edge.check
+
+# Caddy's state, owned by the edge image's user.
+demo1_edge_state_dir: /var/lib/branchleft/demo-edge
+demo1_edge_data_dir: /var/lib/branchleft/demo-edge/data
+demo1_edge_config_mount_dir: /var/lib/branchleft/demo-edge/config
+
+demo1_edge_unit_name: branchleft-demo-edge.service
+demo1_edge_unit_dest: /etc/systemd/system/branchleft-demo-edge.service
