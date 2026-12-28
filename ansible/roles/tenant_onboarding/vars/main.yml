@@ -25,20 +25,6 @@ tenant_onboarding_ghost_raw_base: 'https://raw.githubusercontent.com/branchLeft/
 tenant_onboarding_program_sha256: ce71b9ae1a0a55f81abe9f79d62ea190cd5b63a409c670ff81c81f6adbcd3cce
 tenant_onboarding_register_sha256: a214a4242883f32e4e9868995174f096ffc0ac54aaa4a08a2ca7656fede45934
 
-# The machine's hop group and hop volume (the verdict inbound route). One of each per machine,
-# made by a plain apply, never by a tenant step. Each slot (a tenant UID) gets one directory in
-# the volume, named slot-UID, that its sidecar mounts as a subpath. The group's gid is one fact
-# with one home: this file. Other roles read it from the host's group database by name
-# (getent group), never from a copy. It sits outside the tenant UID range (the program's
-# TENANT_UID_MIN to TENANT_UID_MAX), so no tenant holds it. The volume name is the renderer's
-# (render-core VERDICT_HOP_VOLUME) and is pinned by a test in tests/unit/test_verdict_hop.py.
-tenant_onboarding_hop_group: branchleft-verdict-hop
-tenant_onboarding_hop_gid: 31200
-tenant_onboarding_hop_volume: verdict-hop
-# Setgid, so a socket a sidecar makes in its directory takes the hop group. Owner root, group
-# the hop group, no access for others: the sidecar reaches it as a member of that group.
-tenant_onboarding_hop_dir_mode: '2770'
-
 # A step id is a name written into a confirmation: capitals, digits and underscore,
 # starting with a capital. \Z, not $, so a trailing line break does not pass.
 tenant_onboarding_step_id_pattern: '^[A-Z][A-Z0-9_]*\Z'

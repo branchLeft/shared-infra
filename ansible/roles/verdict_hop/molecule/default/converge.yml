@@ -1,0 +1,12 @@
+# The role as a host's tenant apply applies it: the hop group and volume, and one directory
+# for each of two held slots.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the role with two held slots
+      ansible.builtin.include_role:
+        # Molecule links the role under its namespace and name, the namespace from galaxy_info.
+        name: branchleft.verdict_hop
+      vars:
+        verdict_hop_uids: [30001, 30002]
