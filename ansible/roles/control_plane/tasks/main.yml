@@ -911,16 +911,29 @@
 
 # The front door's replica count, read by compose.yml's `frontdoor` service through `extends`. The file is
 # held (scale 0) or on (scale 1), by the held decision above, and is kept beside the old one like the other stack
-# files, so the block's rescue puts the old one back on a failed start. It holds no secret.
-- name: Deliver the front door's replica count file for its held or on state
+# files, so the block's rescue puts the old one back on a failed start. It holds no secret. One task per state,
+# each with a literal source, so the plan's secret scan can read the file it copies.
+- name: Deliver the front door's replica count file while it is held
   ansible.builtin.copy:
-    src: 'stack/{{ control_plane_frontdoor_switch_source }}'
+    src: stack/frontdoor.held.yml
     dest: '{{ control_plane_project_dir }}/{{ control_plane_frontdoor_switch_file }}'
     owner: root
     group: root
     mode: '0644'
     backup: true
-  register: control_plane_frontdoor_switch_delivery
+  register: control_plane_frontdoor_switch_held_delivery
+  when: control_plane_frontdoor_held | ansible.builtin.bool
+
+- name: Deliver the front door's replica count file once it runs
+  ansible.builtin.copy:
+    src: stack/frontdoor.on.yml
+    dest: '{{ control_plane_project_dir }}/{{ control_plane_frontdoor_switch_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  register: control_plane_frontdoor_switch_on_delivery
+  when: not (control_plane_frontdoor_held | ansible.builtin.bool)
 
 # Compose reads this file from the project directory. It sets whether the provisioning API runs
 # and where the portal and the console find it, from the one switch, and holds no secret, so the

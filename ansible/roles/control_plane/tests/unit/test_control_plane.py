@@ -1848,23 +1848,29 @@ class FrontDoorInputTests(unittest.TestCase):
         return rendered.strip() == "True"
 
     def test_the_switch_file_is_the_held_or_the_on_source_by_the_held_decision(self) -> None:
-        expression = str(_vars()["control_plane_frontdoor_switch_source"])
-        environment = _frontdoor_environment()
-        for held, source in ((True, "frontdoor.held.yml"), (False, "frontdoor.on.yml")):
-            with self.subTest(held=held):
-                rendered = environment.from_string(expression).render(
-                    control_plane_frontdoor_held=held
+        for name, source, held in (
+            (
+                "Deliver the front door's replica count file while it is held",
+                "stack/frontdoor.held.yml",
+                True,
+            ),
+            (
+                "Deliver the front door's replica count file once it runs",
+                "stack/frontdoor.on.yml",
+                False,
+            ),
+        ):
+            with self.subTest(source=source):
+                task = self.by_name[name]
+                copy = _section(task, "ansible.builtin.copy")
+                self.assertEqual(copy["src"], source)
+                self.assertEqual(
+                    copy["dest"],
+                    "{{ control_plane_project_dir }}/{{ control_plane_frontdoor_switch_file }}",
                 )
-                self.assertEqual(rendered, source)
-        copy = _section(
-            self.by_name["Deliver the front door's replica count file for its held or on state"],
-            "ansible.builtin.copy",
-        )
-        self.assertEqual(copy["src"], "stack/{{ control_plane_frontdoor_switch_source }}")
-        self.assertEqual(
-            copy["dest"], "{{ control_plane_project_dir }}/{{ control_plane_frontdoor_switch_file }}"
-        )
-        self.assertIs(copy["backup"], True)
+                self.assertIs(copy["backup"], True)
+                want = "control_plane_frontdoor_held | ansible.builtin.bool"
+                self.assertEqual(str(task["when"]), want if held else f"not ({want})")
 
     def test_the_interpolation_file_carries_no_front_door_line(self) -> None:
         copy = _section(self.by_name[WRITE_INTERPOLATION], "ansible.builtin.copy")
@@ -1887,7 +1893,12 @@ class FrontDoorInputTests(unittest.TestCase):
 
     def test_the_switch_file_is_kept_beside_the_old_one_so_the_rescue_puts_it_back(self) -> None:
         self.assertIn(
-            "control_plane_frontdoor_switch_delivery", str(self.variables["control_plane_kept_stack_copies"])
+            "control_plane_frontdoor_switch_held_delivery",
+            str(self.variables["control_plane_kept_stack_copies"]),
+        )
+        self.assertIn(
+            "control_plane_frontdoor_switch_on_delivery",
+            str(self.variables["control_plane_kept_stack_copies"]),
         )
 
     def test_a_held_front_door_leaves_its_own_credential_out_of_the_secret_refusal(self) -> None:

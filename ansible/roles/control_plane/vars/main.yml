@@ -168,11 +168,10 @@ control_plane_project_env_enabled: |
 control_plane_project_env_disabled: |
   # Written by the control_plane role. The provisioning API is not enabled on this host.
   PROVISIONING_SCALE=0
-# The front door's replica count is not in the interpolation file: the role copies one of two stack files to
-# frontdoor.switch.yml, which compose.yml's `frontdoor` service takes its `scale` from (tasks/main.yml). The
-# file is held (0) while control_plane_frontdoor_held is true, and on (1) otherwise.
+# The front door's replica count is not in the interpolation file: tasks/main.yml copies one of two stack files to
+# frontdoor.switch.yml, which compose.yml's `frontdoor` service takes its `scale` from. The file is held (0) while
+# control_plane_frontdoor_held is true, and on (1) otherwise.
 control_plane_frontdoor_switch_file: frontdoor.switch.yml
-control_plane_frontdoor_switch_source: "frontdoor.{{ 'held' if (control_plane_frontdoor_held | ansible.builtin.bool) else 'on' }}.yml"
 
 # The Compose project of the stack: the `name:` of compose.yml, which the unit and
 # the deploy wrapper also use. The labels Compose puts on a container are read with it.
@@ -322,7 +321,8 @@ control_plane_kept_stack_copies: >-
   {{ ((control_plane_compose_delivery | default({})).results | default([])
       + (control_plane_other_delivery | default({})).results | default([])
       + [control_plane_env_delivery | default({}), control_plane_override_delivery | default({}),
-         control_plane_frontdoor_switch_delivery | default({})])
+         control_plane_frontdoor_switch_held_delivery | default({}),
+         control_plane_frontdoor_switch_on_delivery | default({})])
      | selectattr('backup_file', 'defined') | list }}
 
 # True unless the deploy wrapper ran and exited 0: the start did not go through. The rescue puts the
