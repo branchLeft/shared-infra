@@ -328,6 +328,18 @@
     quiet: true
     fail_msg: provisioning_controller_host_storage_gateway_ca_certificate must hold a certificate, never a private key.
 
+- name: Refuse the storage gateway while the pinned bundle cannot read its section
+  ansible.builtin.assert:
+    that: >-
+      provisioning_controller_host_storage_gateway_supported | bool
+      or (provisioning_controller_host_storage_gateway_url | length == 0
+      and provisioning_controller_host_storage_gateway_ca_certificate | length == 0)
+    quiet: true
+    fail_msg: >-
+      The pinned controller bundle does not read the storageGateway section and would refuse its
+      whole configuration. Pin a bundle that does, in the same change that turns
+      provisioning_controller_host_storage_gateway_supported on.
+
 - name: Refuse a storage gateway URL and CA certificate that are not set together
   ansible.builtin.assert:
     that: (provisioning_controller_host_storage_gateway_url | length > 0) == (provisioning_controller_host_storage_gateway_ca_certificate | length > 0)

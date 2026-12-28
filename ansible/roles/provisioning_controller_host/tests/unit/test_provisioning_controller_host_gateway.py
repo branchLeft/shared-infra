@@ -25,6 +25,7 @@ CA = PREFIX + "storage_gateway_ca_certificate"
 # values in `baseline_values` below. Off by default, the rendered text must still be this.
 BASELINE_SHA256 = "6eb463ad598fd508b60d35e8f0ef463576e8941f9c0820739611f6030032e876"
 GATEWAY_KEYS = {"adminUrl", "caFile", "keyFile", "uploadCeilingMib"}
+REFUSE_UNSUPPORTED = "Refuse the storage gateway while the pinned bundle"
 CERT = (
     "-----BEGIN CERTIFICATE-----\n"
     "MIIBszCCAVmgAwIBAgIUb3BlbnNzbC10ZXN0LWNlcnQtMDEwDQYJKoZIhvcNAQEL\n"
@@ -200,6 +201,26 @@ class TaskTests(unittest.TestCase):
         text = (ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")
         self.assertNotIn("id_ed25519", text)
         self.assertEqual(units.forbidden_in(text), [])
+
+
+class PinnedBundle(unittest.TestCase):
+    """The pinned bundle does not read the section yet, so the inputs are refused until it does."""
+
+    def holds(self, url: str, supported: bool) -> bool:
+        (task,) = [
+            t for t in units.tasks() if str(t.get("name", "")).startswith(REFUSE_UNSUPPORTED)
+        ]
+        that = str(cast(dict[str, object], task["ansible.builtin.assert"])["that"])
+        env = units.jinja2.Environment(undefined=units.jinja2.StrictUndefined)  # noqa: S701
+        values = {URL: url, CA: CERT if url else "", PREFIX + "storage_gateway_supported": supported}
+        return env.from_string("{{ " + that + " }}").render(**values) == "True"
+
+    def test_the_inputs_are_refused_until_the_pinned_bundle_reads_the_section(self) -> None:
+        set_url = "https://gateway.example.test"
+        self.assertFalse(self.holds(set_url, supported=False))
+        self.assertTrue(self.holds("", supported=False))
+        self.assertTrue(self.holds(set_url, supported=True))
+        self.assertIs(units.role_vars()[PREFIX + "storage_gateway_supported"], False)
 
 
 class LibraryIsOwnCopy(unittest.TestCase):
