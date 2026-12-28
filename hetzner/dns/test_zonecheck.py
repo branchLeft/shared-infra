@@ -798,7 +798,22 @@ class CheckedInPublicPressTest(unittest.TestCase):
         # IONOS never held it and the capture shows it absent there.
         zone = zonecheck.load_zone(self.ZONE_FILE)
         self.assertEqual(zone.rrsets[("start", "A")], (3600, frozenset({"46.225.95.167"})))
-        self.assertEqual(zone.hetzner_only(), {("start", "A")})
+        self.assertEqual(zone.hetzner_only(), {("start", "A"), ("*.sites", "A")})
+
+    def test_sites_wildcard_is_declared_for_hetzner_only(self):
+        # Every customer's site is <slug>.sites. The wildcard gives each one an
+        # address with no record per customer. IONOS never held it.
+        zone = zonecheck.load_zone(self.ZONE_FILE)
+        self.assertEqual(zone.rrsets[("*.sites", "A")], (3600, frozenset({"46.225.95.167"})))
+        self.assertIn(("*.sites", "A"), zone.hetzner_only())
+
+    def test_wildcard_does_not_shadow_a_declared_sites_record(self):
+        # A wildcard answers for no name that has a record of its own. So a
+        # customer's own name under sites must never be declared here, or that
+        # customer's site would lose its address. Only sites itself may be.
+        zone = zonecheck.load_zone(self.ZONE_FILE)
+        under_sites = {owner for owner, _ in zone.rrsets if owner.endswith(".sites")}
+        self.assertEqual(under_sites, {"*.sites"})
 
     def test_mail_records_are_declared(self):
         rrsets = zonecheck.load_zone(self.ZONE_FILE).rrsets

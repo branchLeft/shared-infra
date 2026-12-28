@@ -23,6 +23,10 @@
   ],
   "hetzner_only": [
     {
+      "name": "*.sites",
+      "type": "A"
+    },
+    {
       "name": "start",
       "type": "A"
     }
@@ -116,6 +120,14 @@
       "ttl": 3600,
       "values": [
         "s2.dkim.ionos.com."
+      ]
+    },
+    {
+      "name": "*.sites",
+      "type": "A",
+      "ttl": 3600,
+      "values": [
+        "46.225.95.167"
       ]
     },
     {
