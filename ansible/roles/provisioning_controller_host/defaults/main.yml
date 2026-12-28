@@ -14,3 +14,18 @@ provisioning_controller_host_edge1_host_key: ''
 provisioning_controller_host_edget_host_key: ''
 provisioning_controller_host_app_t1_host_key: ''
 provisioning_controller_host_db_t1_host_key: ''
+
+# The customer stack the controller reads when the database switch is on (templates/config.json.j2,
+# the customerStack section). The register holds none of these, so the configuration names them. Only
+# the switch's own branch of the template writes them, and the role refuses a required one that is
+# empty or has the wrong shape (tasks/main.yml). The database host is the role's db-t1 address.
+# Size is the test site's size; the other values are not decided yet, so they stay empty.
+provisioning_controller_host_customer_size: standard
+provisioning_controller_host_customer_database_host: '{{ provisioning_controller_host_db_t1_address }}'
+provisioning_controller_host_customer_database_port: 3306
+provisioning_controller_host_customer_s3_region: ''
+provisioning_controller_host_customer_s3_endpoint: ''
+# The three optional values are written to the configuration only when set.
+provisioning_controller_host_customer_gateway_address: ''
+provisioning_controller_host_customer_gateway_region: ''
+provisioning_controller_host_customer_media_address: ''
