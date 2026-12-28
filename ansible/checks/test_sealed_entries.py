@@ -6,6 +6,7 @@ see from the test alone that each entry can only name sealed/<host>/<name>.age.
 
 from __future__ import annotations
 
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -33,7 +34,11 @@ def sealed_entry_violations(owner_vars: Path) -> list[str]:
         for entry in sealed_entries(path):
             name = entry.get("name")
             names.append(name)
-            if not isinstance(name, str) or entry.get("src") != f"sealed/{host}/{name}.age":
+            if (
+                not isinstance(name, str)
+                or re.fullmatch(r"[a-z][a-z0-9-]{0,62}", name) is None
+                or entry.get("src") != f"sealed/{host}/{name}.age"
+            ):
                 problems.append(f"{host}: entry {name!r} has src {entry.get('src')!r}")
         for name in sorted({n for n in names if names.count(n) > 1}, key=str):
             problems.append(f"{host}: name {name!r} is listed more than once")
@@ -89,6 +94,14 @@ class SealedEntriesTest(unittest.TestCase):
             problems = sealed_entry_violations(directory)
             self.assertEqual(1, len(problems))
             self.assertIn("more than once", problems[0])
+
+    def test_name_with_path_parts_is_red(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            write_owner_vars(directory, "ops1", [("../edge1/x", "sealed/ops1/../edge1/x.age")])
+            problems = sealed_entry_violations(directory)
+            self.assertEqual(1, len(problems))
+            self.assertIn("ops1", problems[0])
 
     def test_same_name_on_two_hosts_is_green(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
