@@ -276,11 +276,10 @@ class TheFarHalfKeepsItsFilesAndRollsBack(unittest.TestCase):
     """The far half reads the files it replaces before it writes, and puts them back when sshd refuses the new ones."""
 
     def test_the_previous_files_are_kept_before_the_block_writes_anything(self) -> None:
-        install = far_task("Install the far host's half")
-        names = [str(task.get("name", "")) for task in cast(list[dict[str, Value]], install["block"])]
+        names = [str(task.get("name", "")) for task in expressions.load_yaml_list(TASKS / "_far.yml")]
         kept = names.index("Keep the current sshd drop-in and authorized keys for a rollback")
-        written = names.index("Write the authorized keys and the sshd drop-in, then check and reload sshd")
-        self.assertLess(kept, written)
+        install = names.index("Install the far host's half")
+        self.assertLess(kept, install)
 
     def test_the_write_block_rolls_back_in_its_rescue(self) -> None:
         task = far_task("Write the authorized keys and the sshd drop-in")
@@ -306,6 +305,140 @@ class TheUnitHoldsItsHardening(unittest.TestCase):
         for key, value in hardening.items():
             wanted = f"{key}={value}" if value != "" else f"{key}="
             self.assertIn(wanted, unit, key)
+
+
+def task_names(path: Path) -> list[str]:
+    """The names of a file's tasks in order, the tasks of each block included in place."""
+    return [str(task.get("name", "")) for task in expressions.load_tasks(path)]
+
+
+class TheStaleRowsAreFoundByFileName(unittest.TestCase):
+    """The installed rows the switch does not name are taken from the files on the host, not the table."""
+
+    def setUp(self) -> None:
+        self.task = expressions.find_task(expressions.load_yaml_list(TASKS / "_ops1_remove.yml"), "Note the installed rows")
+        self.configs = [
+            {"path": "/etc/branchleft/tenants-paths/tenants-db.ssh_config"},
+            {"path": "/etc/branchleft/tenants-paths/old-row.ssh_config"},
+            {"path": "/etc/branchleft/tenants-paths/Bad_Name.ssh_config"},
+        ]
+        self.dropins = [
+            {"path": "/etc/systemd/system/branchleft-tenants-path@tenants-db.service.d"},
+            {"path": "/etc/systemd/system/branchleft-tenants-path@gone.service.d"},
+        ]
+
+    def _stale(self, enabled: list[str]) -> list[str]:
+        context = expressions.role_variables(
+            {
+                "tenants_paths_found_configs": {"files": self.configs},
+                "tenants_paths_found_dropins": {"files": self.dropins},
+                "tenants_paths_enabled": enabled,
+            }
+        )
+        value = expressions.set_fact_value(self.task, "tenants_paths_stale_rows", context)
+        return sorted(str(item) for item in cast(list[Value], value))
+
+    def test_an_installed_row_the_switch_does_not_name_is_stale(self) -> None:
+        self.assertEqual(["gone", "old-row"], self._stale(["tenants-db"]))
+
+    def test_an_enabled_row_is_never_stale(self) -> None:
+        self.assertNotIn("tenants-db", self._stale(["tenants-db"]))
+
+    def test_nothing_is_stale_when_the_switch_names_every_installed_row(self) -> None:
+        self.assertEqual([], self._stale(["tenants-db", "old-row", "gone"]))
+
+    def test_a_file_name_that_is_not_a_row_name_is_never_stale(self) -> None:
+        self.assertNotIn("Bad_Name", self._stale([]))
+
+
+class TheTurnOffOrder(unittest.TestCase):
+    """A row is stopped before it is disabled and before its files go; a far host's files go before its account."""
+
+    def test_ops1_turns_off_before_it_writes_the_rows(self) -> None:
+        names = task_names(TASKS / "_ops1.yml")
+        self.assertLess(
+            names.index("Turn off each installed row the switch does not name"),
+            names.index("Write each enabled row's ssh config and start its instance"),
+        )
+
+    def test_ops1_stops_then_disables_then_removes_the_files(self) -> None:
+        names = task_names(TASKS / "_ops1_remove.yml")
+        order = [
+            "Stop the instance of each installed row",
+            "Disable the instance of each installed row",
+            "Remove the drop-in directory of each installed row",
+            "Remove the ssh config of each installed row",
+            "Remove the pinned known_hosts of each installed row",
+        ]
+        positions = [next(index for index, name in enumerate(names) if name.startswith(item)) for item in order]
+        self.assertEqual(sorted(positions), positions)
+
+    def test_the_far_teardown_order_is_the_pattern_order(self) -> None:
+        names = task_names(TASKS / "_far_teardown.yml")
+        order = [
+            "Remove the sshd drop-in for the path account",
+            "Remove the authorized keys",
+            "Check the whole sshd configuration",
+            "Reload sshd when the path's files were removed",
+            "Read the effective sshd settings",
+            "Assert sshd no longer applies",
+            "End any connection the path account still holds open",
+            "Remove the directory of the authorized keys",
+            "Remove the path account",
+        ]
+        positions = [next(index for index, name in enumerate(names) if name.startswith(item)) for item in order]
+        self.assertEqual(sorted(positions), positions)
+
+    def test_the_far_half_takes_down_only_when_no_row_holds_a_key(self) -> None:
+        task = expressions.find_task(expressions.load_yaml_list(TASKS / "_far.yml"), "Take down the far host's half")
+        self.assertEqual("tenants_paths_far_rows | length == 0 and tenants_paths_far_installed | bool", task["when"])
+
+
+class FarTeardownRemovesEverything(unittest.TestCase):
+    """The teardown's read-back fails while any of the path's settings remain for this host."""
+
+    def setUp(self) -> None:
+        self.task = expressions.find_task(expressions.load_yaml_list(TASKS / "_far_teardown.yml"), "Assert sshd no longer applies")
+        self.clean = [
+            "authenticationmethods any",
+            "authorizedkeysfile .ssh/authorized_keys .ssh/authorized_keys2",
+            "permitopen any",
+        ]
+
+    def _passes(self, lines: list[str]) -> bool:
+        context = expressions.role_variables({"enrolled_host": "dbt1", "tenants_paths_effective": {"stdout_lines": lines}})
+        return expressions.passes(self.task, context)
+
+    def test_a_clean_account_passes(self) -> None:
+        self.assertTrue(self._passes(self.clean))
+
+    def test_a_forcecommand_left_behind_is_refused(self) -> None:
+        self.assertFalse(self._passes(self.clean + ["forcecommand /usr/sbin/nologin"]))
+
+    def test_a_permitopen_to_the_hosts_row_is_refused(self) -> None:
+        self.assertFalse(self._passes(["permitopen 10.20.1.200:3306"]))
+
+    def test_the_path_keys_file_left_behind_is_refused(self) -> None:
+        self.assertFalse(self._passes(["authorizedkeysfile /etc/ssh/branchleft-tenants-path/authorized_keys"]))
+
+
+class TheRemovalsNeverTouchAKeyOrTheUnit(unittest.TestCase):
+    """No file the role removes is a key, and the account is removed only by the teardown."""
+
+    def test_no_absent_task_names_a_key_or_the_unit_template(self) -> None:
+        forbidden = ("private_key", "tunnel-keys", "id_ed25519", "branchleft-tenants-path@.service")
+        for path in sorted(TASKS.glob("*.yml")):
+            for task in expressions.load_tasks(path):
+                module = task.get("ansible.builtin.file")
+                if isinstance(module, dict) and module.get("state") == "absent":
+                    text = str(module.get("path", ""))
+                    for word in forbidden:
+                        self.assertNotIn(word, text, f"{path.name} removes {word}")
+
+    def test_the_path_account_is_removed_only_by_the_teardown(self) -> None:
+        users = [path.name for path in sorted(TASKS.glob("*.yml")) if "ansible.builtin.user" in path.read_text(encoding="utf-8")]
+        self.assertEqual(["_account.yml", "_account_remove.yml"], users)
+        self.assertIn("_account_remove.yml", (TASKS / "_far_teardown.yml").read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

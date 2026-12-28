@@ -100,6 +100,22 @@ def load_yaml_list(path: Path) -> list[dict[str, Value]]:
     return [cast(dict[str, Value], task) for task in document if isinstance(task, dict)]
 
 
+def flatten(tasks: list[dict[str, Value]]) -> list[dict[str, Value]]:
+    """Each task, then the tasks inside its block, rescue and always sections, at any depth."""
+    found: list[dict[str, Value]] = []
+    for task in tasks:
+        found.append(task)
+        for section in ("block", "rescue", "always"):
+            nested = task.get(section)
+            if isinstance(nested, list):
+                found.extend(flatten(cast(list[dict[str, Value]], nested)))
+    return found
+
+
+def load_tasks(path: Path) -> list[dict[str, Value]]:
+    return flatten(load_yaml_list(path))
+
+
 def _render_tree(value: Value, env: jinja2.Environment, context: Context) -> Value:
     if isinstance(value, str) and "{{" in value:
         return env.from_string(value).render(context)
@@ -191,6 +207,14 @@ def assertion_results(task: dict[str, Value], context: Context) -> list[Value]:
         for expression in expressions:
             results.append(evaluate(env, expression, local))
     return results
+
+
+def set_fact_value(task: dict[str, Value], name: str, context: Context) -> Value:
+    """The value a set_fact task gives one of its facts."""
+    facts = task.get("ansible.builtin.set_fact")
+    if not isinstance(facts, dict):
+        raise TypeError("the task is not a set_fact")
+    return value_of(environment(), cast(dict[str, Value], facts)[name], context)
 
 
 def passes(task: dict[str, Value], context: Context) -> bool:

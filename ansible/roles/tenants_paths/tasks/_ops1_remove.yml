@@ -1,0 +1,69 @@
+---
+# Turns off the installed rows that no switch names: the instance (stopped, then disabled), its drop-in
+# directory, its ssh config and its known_hosts. The installed rows are found by the role's own file
+# names, not from the table, so a row the table no longer holds is turned off too. Rows the switch
+# names are not touched here. No key file is ever removed.
+- name: Find the ssh configs the role installed, by file name
+  ansible.builtin.find:
+    paths: '{{ tenants_paths_config_dir }}'
+    patterns: '*.ssh_config'
+    file_type: file
+  register: tenants_paths_found_configs
+  check_mode: false
+
+- name: Find the drop-in directories the role installed, by file name
+  ansible.builtin.find:
+    paths: /etc/systemd/system
+    patterns: 'branchleft-tenants-path@*.service.d'
+    file_type: directory
+  register: tenants_paths_found_dropins
+  check_mode: false
+
+# A name is taken from a file name only when it has the shape of a row's name, and no switch names it.
+- name: Note the installed rows that the switch does not name
+  ansible.builtin.set_fact:
+    tenants_paths_stale_rows: >-
+      {{ ((tenants_paths_found_configs.files | map(attribute='path') | map('basename') | map('replace', '.ssh_config', ''))
+         + (tenants_paths_found_dropins.files | map(attribute='path') | map('basename')
+            | map('replace', 'branchleft-tenants-path@', '') | map('replace', '.service.d', '')))
+         | select('match', tenants_paths_name_pattern) | unique | reject('in', tenants_paths_enabled) | list }}
+
+- name: Stop the instance of each installed row that the switch does not name
+  ansible.builtin.systemd_service:
+    name: 'branchleft-tenants-path@{{ item }}.service'
+    state: stopped
+  loop: '{{ tenants_paths_stale_rows }}'
+  when: not ansible_check_mode
+
+- name: Disable the instance of each installed row that the switch does not name
+  ansible.builtin.systemd_service:
+    name: 'branchleft-tenants-path@{{ item }}.service'
+    enabled: false
+  loop: '{{ tenants_paths_stale_rows }}'
+  when: not ansible_check_mode
+
+- name: Remove the drop-in directory of each installed row that the switch does not name
+  ansible.builtin.file:
+    path: '/etc/systemd/system/branchleft-tenants-path@{{ item }}.service.d'
+    state: absent
+  loop: '{{ tenants_paths_stale_rows }}'
+  register: tenants_paths_stale_dropins
+
+- name: Remove the ssh config of each installed row that the switch does not name
+  ansible.builtin.file:
+    path: '{{ tenants_paths_config_dir }}/{{ item }}.ssh_config'
+    state: absent
+  loop: '{{ tenants_paths_stale_rows }}'
+  diff: false
+
+- name: Remove the pinned known_hosts of each installed row that the switch does not name
+  ansible.builtin.file:
+    path: '{{ tenants_paths_config_dir }}/{{ item }}.known_hosts'
+    state: absent
+  loop: '{{ tenants_paths_stale_rows }}'
+  diff: false
+
+- name: Reload systemd when a removed row's drop-in directory was there
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: not ansible_check_mode and tenants_paths_stale_dropins.results | selectattr('changed') | list | length > 0

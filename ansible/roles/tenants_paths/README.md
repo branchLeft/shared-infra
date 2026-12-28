@@ -59,10 +59,19 @@ row's name in the switch.
 
 ## Turning a row off
 
-Removing the row's name from `tenants_paths_enabled` stops its instance and removes its ssh config and pinned
-host keys on ops1. Other rows are not restarted. Clearing a far host's `public_key` removes its key line and
-drop-in there. Removal is not yet written in this role: it is the next change. Until it lands, turning a row
-off means stopping the instance by hand.
+On ops1, a row the switch does not name is turned off: its instance is stopped and then disabled, and its drop-in
+directory, its ssh config and its known_hosts are removed. The installed rows are found by the role's own file
+names (`*.ssh_config` in the config directory, `branchleft-tenants-path@*.service.d` in `/etc/systemd/system`), not
+from the table, so a row the table no longer holds is turned off too. Other rows are not restarted. No key file is
+ever removed, and the unit template stays.
+
+On a far host, clearing a row's `public_key` removes its key line. When no row of that host has a key any more, the
+drop-in and the authorized keys go first, sshd is checked, reloaded and read back (a refused configuration is put back
+as before), and then the account's connections end, the keys directory and the path account are removed. A host
+with one of two rows left keeps its account and loses only that row's line.
+
+A far host is turned off by emptying `public_key` first and removing the row afterwards: once no row names a host,
+the run refuses that host (`TENANTS_PATHS_HOST_NOT_ENROLLED`).
 
 ## Check mode
 
@@ -112,6 +121,9 @@ fails with `TENANTS_PATHS_SSHD_REFUSED`.
   rules the container cannot read: no task makes, reads, prints or changes a key, the instance starts only for
   a row in the switch, and the table refuses two rows that share a listen address or a key file.
 - The sabotage cases are recorded in the pull request, not kept in the test.
+- `tests/unit/test_tenants_paths_rules.py` runs each assert task of the role on the inputs a run gives it (through
+  `tests/unit/tenants_paths_expressions.py`, which renders the role's own expressions with jinja2), and checks the
+  order the removals run in.
 - `molecule` is not written in this change. Its scenarios are the next step.
 
 ## Delivery
