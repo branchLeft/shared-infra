@@ -128,6 +128,11 @@ applies the role, and then makes real ssh connections with the controller's thro
 - the role refuses a key with options in front, of another type, cut short, doubled, empty or absent,
   and a program that is missing, writable by its group or not root's, each by name, changing nothing;
   and it does nothing when it is switched off;
+- the provisioning controller's own client gets through: the release bundle ops1 is pinned to,
+  with the run configuration, ssh configuration and host-key file its role renders, publishes a tenant
+  through a jump account and withdraws it, leaving both directories as they were. A second tenant sent
+  with a key the entry account does not hold, a body the program does not take and a host whose key is
+  not the pinned one each stop the step and write nothing (`tasks/controller_client.yml`);
 - no key body is in the Ansible log, with a canary showing the log was read.
 
 The control is proven by sabotage, recorded on the pull request that added the role: the key line
@@ -185,7 +190,9 @@ App's approval and green CI.
   into a public repository (the same reason `tenant_scrape_tunnel` gives). The network layer, the
   restricted key and the program are the layers.
 - **The container is not edge-t.** The scenario's sshd runs without PAM or systemd. The first live
-  request is the evidence for the rest (see "Owner steps", 1).
+  request is the evidence for the rest (see "Owner steps", 1). The controller's client runs in the same
+  container, so the network between ops1, edge1 and edge-t and the real key are not proven here. The app
+  host's answer about its ports is a stand-in.
 - **The key's reach is not here.** Which hosts the controller's key may connect to is the jump lists'
   (`ansible/owner_vars/edge1.yml`, `ci_jump`); this role adds no reach.
 - **The sudoers file is not validated in a plan** (above).

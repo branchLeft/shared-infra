@@ -386,6 +386,10 @@
           - "'Permission denied' in edge_entry_ssh.stderr"
         quiet: true
 
+    # ---- The provisioning controller's own client -----------------------------------------------
+    - name: Publish and withdraw with the release the controller host is pinned to
+      ansible.builtin.include_tasks: tasks/controller_client.yml
+
     # ---- A second run, a plan, and drift --------------------------------------------------------
     - name: Read the three files the role writes
       ansible.builtin.stat:

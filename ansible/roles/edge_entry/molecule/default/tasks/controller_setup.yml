@@ -1,0 +1,185 @@
+---
+# Test setup for tasks/controller_client.yml: the provisioning controller's own client as ops1 has it,
+# in the container that also plays edge1 and edge-t. The release bundle, Node, the run configuration,
+# the ssh configuration and the host-key file all come from what ops1 is given: its bundle pin
+# (a copy in molecule.yml), the node_runtime role's version and the provisioning_controller_host
+# role's templates. The addresses in them stay the estate's; a stanza added to the ssh configuration sends
+# both to this container's sshd, and is the only part of the route that is the test's.
+- name: Read the values of the roles that make the route on the real hosts
+  ansible.builtin.include_vars:
+    file: '{{ scenario_repo }}/ansible/{{ item }}'
+  loop:
+    - roles/node_runtime/vars/main.yml
+    - roles/ci_jump/vars/main.yml
+    - roles/provisioning_controller_host/defaults/main.yml
+    - roles/provisioning_controller_host/vars/main.yml
+
+- name: Install what the two downloads need
+  ansible.builtin.apt:
+    name:
+      - ca-certificates
+      - xz-utils
+    state: present
+
+- name: Read which machine this container is
+  ansible.builtin.command:
+    argv: [/usr/bin/uname, -m]
+  register: edge_entry_setup_machine
+  changed_when: false
+
+- name: Make the directories the client runs from
+  ansible.builtin.file:
+    path: '{{ item }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  loop:
+    - '{{ scenario_client_dir }}'
+    - '{{ scenario_client_dir }}/node'
+    - '{{ scenario_client_dir }}/bundle'
+    - '{{ provisioning_controller_host_config_file | dirname }}'
+    - '{{ provisioning_controller_host_run_state_file | dirname }}'
+    - '{{ provisioning_controller_host_ssh_key_runtime_path | dirname }}'
+
+- name: Download Node and the controller's release bundle, each held to its pinned digest
+  ansible.builtin.get_url:
+    url: '{{ item.url }}'
+    dest: '{{ scenario_client_dir }}/{{ item.file }}'
+    checksum: '{{ item.checksum }}'
+    owner: root
+    group: root
+    mode: '0600'
+  loop:
+    - file: node.tar.xz
+      url: '{{ node_runtime_base_url }}/{{ node_runtime_version }}/node-{{ node_runtime_version }}-linux-{{ scenario_node_arch }}.tar.xz'
+      checksum: '{{ node_runtime_checksums[scenario_node_arch] }}'
+    - file: bundle.tgz
+      url: '{{ scenario_bundle_url }}'
+      checksum: 'sha256:{{ scenario_bundle_sha256 }}'
+  loop_control:
+    label: '{{ item.file }}'
+  register: edge_entry_setup_download
+  retries: 3
+  delay: 5
+  until: edge_entry_setup_download is succeeded
+  vars:
+    scenario_node_arch: '{{ node_runtime_arch_by_machine[edge_entry_setup_machine.stdout] }}'
+
+- name: Unpack Node
+  ansible.builtin.unarchive:
+    src: '{{ scenario_client_dir }}/node.tar.xz'
+    dest: '{{ scenario_client_dir }}/node'
+    remote_src: true
+    extra_opts: [--strip-components=1, --no-same-owner]
+
+- name: Unpack the bundle
+  ansible.builtin.unarchive:
+    src: '{{ scenario_client_dir }}/bundle.tgz'
+    dest: '{{ scenario_client_dir }}/bundle'
+    remote_src: true
+    extra_opts: [--no-same-owner]
+
+- name: Put the script that calls the bundle's client in place
+  ansible.builtin.copy:
+    src: controller_client.ts
+    dest: '{{ scenario_client_dir }}/controller_client.ts'
+    owner: root
+    group: root
+    mode: '0600'
+
+# The jump account of edge1, with the options the ci_jump role gives the controller's key there. It
+# lets both keys through, so that a refusal of the second one is the entry account's, not the hop's.
+- name: Make the jump account
+  ansible.builtin.user:
+    name: '{{ scenario_jump_user }}'
+    system: true
+    shell: /bin/sh
+    password: '*'
+    create_home: true
+    home: '/home/{{ scenario_jump_user }}'
+
+- name: Make the jump account's key directory
+  ansible.builtin.file:
+    path: '/home/{{ scenario_jump_user }}/.ssh'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Let the two throwaway keys jump, and only to the entry host's sshd
+  ansible.builtin.copy:
+    content: |
+      {% for key in [scenario_controller_public, scenario_other_public] %}
+      {{ scenario_jump_options }} {{ key.split(' ')[0] }} {{ key.split(' ')[1] }}
+      {% endfor %}
+    dest: '/home/{{ scenario_jump_user }}/.ssh/authorized_keys'
+    owner: root
+    group: root
+    mode: '0644'
+  vars:
+    scenario_jump_options: >-
+      {{ ci_jump_fixed_options }},permitopen="127.0.0.1:{{ scenario_ssh_port }}",command="{{ ci_jump_forced_command }}"
+  no_log: true
+  diff: false
+
+- name: Read the container's own host key
+  ansible.builtin.slurp:
+    src: /etc/ssh/ssh_host_ed25519_key.pub
+  register: edge_entry_setup_host_key
+
+# Read after the roles' own files, so that these values win.
+- name: Read what the scenario gives the controller's templates
+  ansible.builtin.include_vars:
+    file: '{{ playbook_dir }}/files/controller_values.yml'
+
+- name: Write the controller's run configuration, host-key file and ssh configuration from the role's templates
+  ansible.builtin.copy:
+    content: '{{ item.content }}'
+    dest: '{{ item.dest }}'
+    owner: root
+    group: root
+    mode: '0600'
+  loop:
+    - dest: '{{ provisioning_controller_host_config_file }}'
+      content: "{{ lookup('ansible.builtin.template', scenario_controller_templates ~ '/config.json.j2') }}"
+    - dest: '{{ provisioning_controller_host_known_hosts_file }}'
+      content: "{{ lookup('ansible.builtin.template', scenario_controller_templates ~ '/known_hosts.j2') }}"
+    - dest: '{{ provisioning_controller_host_ssh_config_file }}'
+      content: |
+        {{ lookup('ansible.builtin.template', scenario_controller_templates ~ '/ssh_config.j2') }}
+        {% for address in [provisioning_controller_host_edge1_address, provisioning_controller_host_edget_address] %}
+        Host {{ address }}
+          Hostname 127.0.0.1
+          Port {{ scenario_ssh_port }}
+          HostKeyAlias {{ address }}
+        {% endfor %}
+  loop_control:
+    label: '{{ item.dest }}'
+  vars:
+    scenario_controller_templates: '{{ scenario_repo }}/ansible/roles/provisioning_controller_host/templates'
+
+- name: Give the client the controller's key where a pass finds it
+  ansible.builtin.copy:
+    src: '{{ scenario_container_key_dir }}/controller'
+    dest: '{{ provisioning_controller_host_ssh_key_runtime_path }}'
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0400'
+  no_log: true
+  diff: false
+
+- name: Keep the paths the verify uses
+  ansible.builtin.copy:
+    content: >-
+      {{ {'config': provisioning_controller_host_config_file,
+      'known_hosts': provisioning_controller_host_known_hosts_file,
+      'ssh_config': provisioning_controller_host_ssh_config_file,
+      'key': provisioning_controller_host_ssh_key_runtime_path,
+      'edge1': provisioning_controller_host_edge1_address,
+      'edget': provisioning_controller_host_edget_address} | to_json }}
+    dest: '{{ scenario_client_dir }}/paths.json'
+    owner: root
+    group: root
+    mode: '0600'
