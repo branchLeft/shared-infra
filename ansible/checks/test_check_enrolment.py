@@ -28,6 +28,7 @@ from check_enrolment import (
     MAIL_COLLECTOR_KEYS,
     OPTIONAL_OWNER_KEYS,
     OWNER_VARS_KEYS,
+    PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS,
     PROVISIONING_CONTROLLER_TEXT_KEYS,
     PULL_ROLES,
     RING_CONTROLLER_OPTIONAL_TEXT_KEYS,
@@ -1872,6 +1873,7 @@ class Sabotage(unittest.TestCase):
                     )
                 )
                 | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
+                | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
                 | MAIL_COLLECTOR_KEYS,
                 "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
             },
@@ -2084,6 +2086,37 @@ class Sabotage(unittest.TestCase):
         for host in ("edge1", "edget", "demo1"):
             with self.subTest(host=host):
                 self.assertNotIn(key, OWNER_VARS_KEYS[host])
+
+    # The storage gateway's admin origin and CA certificate are ops1's optional owner values:
+    # absent keeps the gateway off, and each is text and ops1's alone. The certificate is several
+    # lines, so it is tried as the block the owner would write.
+    def test_r10_ops1_storage_gateway_inputs_are_optional_text(self) -> None:
+        url, certificate = sorted(PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS, reverse=True)
+        self.assertEqual(url, "provisioning_controller_host_storage_gateway_url")
+        self.assertEqual(check(self.root), [])
+        anchor = "ring_controller_host_bundle_url: ''\n"
+        given = (
+            f"{url}: 'https://192.0.2.1:8444'\n"
+            f"{certificate}: |\n"
+            "  -----BEGIN CERTIFICATE-----\n  MIIB\n  -----END CERTIFICATE-----\n"
+        )
+        for lines in (given, f"{url}: ''\n{certificate}: ''\n"):
+            with self.subTest(lines=lines):
+                self._reset()
+                self._edit("owner_vars/ops1.yml", anchor, anchor + lines)
+                self.assertEqual(check(self.root), [])
+        for key in (url, certificate):
+            for value in ("7", "true", "[a]"):
+                with self.subTest(key=key, wrong=value):
+                    self._reset()
+                    self._edit("owner_vars/ops1.yml", anchor, f"{anchor}{key}: {value}\n")
+                    self._assert_one(f"R10 owner_vars/ops1.yml: {key} must be text")
+
+    def test_r10_the_storage_gateway_inputs_are_ops1s_alone(self) -> None:
+        for key in PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS:
+            for host, allowed in OWNER_VARS_KEYS.items():
+                with self.subTest(key=key, host=host):
+                    self.assertEqual(key in allowed, host == "ops1")
 
     # The mail collector role's eight inputs are ops1's owner values: the owner sets the
     # image, the sending host, the demo domain and the drained hosts there. Each is optional, as

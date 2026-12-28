@@ -158,6 +158,16 @@ IDENTITY_HOSTNAME_NAMES = frozenset(("console", "portal", "frontdoor", "identity
 # forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
 # type is read here.
 DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
+# The storage gateway's admin origin and the public CA certificate its certificate chains to, for
+# the provisioning_controller_host role. Both are public text, and optional: a file without them
+# leaves the role's empty defaults, which keep the gateway off. The role holds their shapes and
+# that both are set or neither.
+PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS = frozenset(
+    (
+        "provisioning_controller_host_storage_gateway_url",
+        "provisioning_controller_host_storage_gateway_ca_certificate",
+    )
+)
 # Keys a host's file may omit, by host. Every other allowed key is required.
 OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
@@ -170,6 +180,7 @@ OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
         )
     )
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
+    | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | MAIL_COLLECTOR_KEYS,
     **{
         host: SPOOL_JUMP_VARS
@@ -228,6 +239,7 @@ _BASE_OWNER_KEYS = {
     | RING_CONTROLLER_TEXT_KEYS
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | PROVISIONING_CONTROLLER_TEXT_KEYS
+    | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
     | BROKER_TUNNEL_CLIENT_KEYS
     | MAIL_COLLECTOR_KEYS
     | frozenset(
@@ -1152,6 +1164,7 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
             RING_CONTROLLER_TEXT_KEYS
             | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
             | PROVISIONING_CONTROLLER_TEXT_KEYS
+            | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
             | BROKER_TUNNEL_CLIENT_KEYS
             | BROKER_TUNNEL_ACCOUNT_KEYS
         )
