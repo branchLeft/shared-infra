@@ -167,6 +167,7 @@ OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
+            "provisioning_controller_host_depart_enabled",
         )
     )
     | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
