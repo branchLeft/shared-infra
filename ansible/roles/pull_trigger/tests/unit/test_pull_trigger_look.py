@@ -700,7 +700,7 @@ class LookerTests(unittest.TestCase):
         ]
         with (
             mock.patch.dict(trigger.LOOK_PUBLIC_FILES, narrowed, clear=True),
-            mock.patch.dict(trigger.LOOK_TOKEN_SHAPES, shapes, clear=True),
+            mock.patch.dict(trigger.LOOK_DIGEST_SHAPES, shapes, clear=True),
         ):
             looker = self.looker()
             for name, content, expected in cases:

@@ -268,7 +268,7 @@ LOOK_PUBLIC_FILES: Final = {
     # Unlike the names above, this file is a secret: the drain token of app-t1's mail spool. Only
     # its SHA-256 is printed, and that digest is made to be public: the spool holds the digest in
     # place of the token. What keeps a short, guessable token from being given away by its digest
-    # is the shape check in LOOK_TOKEN_SHAPES: a digest is printed only for exactly the shape ops1
+    # is the shape check in LOOK_DIGEST_SHAPES: a digest is printed only for exactly the shape ops1
     # writes. Nothing else in this folder is readable, so the file's own name is the only one here.
     "/etc/branchleft/mail-collector/drain-tokens/": frozenset(
         {"/etc/branchleft/mail-collector/drain-tokens/appt1"}
@@ -278,10 +278,10 @@ LOOK_PUBLIC_FILES: Final = {
 # content is judged as the bytes that are hashed: exactly 64 lower-case hex characters with no line
 # end (32 random bytes, written as hex). Any other content is refused as LOOK_SHAPE_REFUSED.
 LOOK_SHAPE_REFUSED: Final = "not-token-shape"
-LOOK_TOKEN_SHAPES: Final[dict[str, re.Pattern[str]]] = {
+LOOK_DIGEST_SHAPES: Final[dict[str, re.Pattern[str]]] = {
     "/etc/branchleft/mail-collector/drain-tokens/appt1": re.compile(r"[0-9a-f]{64}"),
 }
-LOOK_TOKEN_SHAPE_BYTES: Final = 64
+LOOK_DIGEST_SHAPE_BYTES: Final = 64
 
 
 LOOK_LOOPBACK: Final = "127.0.0.1"
@@ -3353,11 +3353,11 @@ class Looker:
                 return "not-regular"
             if info.st_size > LOOK_MAX_FILE_BYTES:
                 return "too-large"
-            if real in LOOK_TOKEN_SHAPES:
+            if real in LOOK_DIGEST_SHAPES:
                 # The one file whose digest needs a shape: the same bytes are judged and hashed.
-                raw = _read_at_most(descriptor, LOOK_TOKEN_SHAPE_BYTES)
-                if len(raw) > LOOK_TOKEN_SHAPE_BYTES or (
-                    LOOK_TOKEN_SHAPES[real].fullmatch(raw.decode("latin-1")) is None
+                raw = _read_at_most(descriptor, LOOK_DIGEST_SHAPE_BYTES)
+                if len(raw) > LOOK_DIGEST_SHAPE_BYTES or (
+                    LOOK_DIGEST_SHAPES[real].fullmatch(raw.decode("latin-1")) is None
                 ):
                     return LOOK_SHAPE_REFUSED
                 return hashlib.sha256(raw).hexdigest()
