@@ -336,15 +336,15 @@
                   quote a request. The lines it printed: {{ control_plane_identity_check_lines }}
 
         # The apply's pre-check, run before the reconciler is started. Exit 0, or exit 3 with no object that
-        # differs (only objects the reconciler would create), reads clean, and the reconciler then creates what
-        # is missing. Any other exit, a differing object, or an image not on the host refuses here, so nothing
-        # is written to the sign-in service.
+        # differs, or differs only as policy or restriction (the reconciler's own safe updates), reads clean, and
+        # the reconciler then creates or updates what is missing. Any other exit, a differing smtp or other
+        # object, or an image not on the host refuses here, so nothing is written to the sign-in service.
         - name: Refuse an apply whose identity pre-check does not read clean
           when: control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode
           ansible.builtin.assert:
             that:
               - (control_plane_identity_check | default({})).rc | default(-1) in [0, 3]
-              - control_plane_identity_check_differs | length == 0
+              - control_plane_identity_check_differs | reject('in', ['policy', 'restriction']) | list | length == 0
             quiet: true
             fail_msg: >-
               control_plane[identity-precheck]: the identity pre-check did not read clean, so the reconciler was not
