@@ -1499,6 +1499,13 @@ ENTRY_REASON_WORDS: Final = (
     "restart", "secrets", "secrets-file", "secrets-first", "slot", "slot-exists", "slot-register",
     "stack-read", "slug-in-use", "slug-shape", "stack-exists", "stack-first", "timeout",
     "unknown-verb", "volumes", "write",
+    "age-missing", "already-deployed", "awaiting-exists", "decrypt-failed", "disk-full",
+    "header-json", "header-keys", "header-short", "header-too-large", "import",
+    "import-dir-unsafe", "key-in-use", "key-malformed", "key-missing", "keygen",
+    "marker-other-attempt", "marker-present", "media-base", "no-awaiting-record", "promotion-mismatch",
+    "record", "record-passed", "record-unreadable", "runner-missing", "site-address",
+    "spool", "stack-missing", "stack-unreadable", "stack-user", "stop",
+    "stream-long", "stream-sha256", "stream-short", "stream-total",
 )  # fmt: skip
 STOP_REASON: Final = ("step-failed", "input-changed", "none")
 # The events of the controller's run history (`STEP_EVENTS` and `RUN_EVENTS` in its

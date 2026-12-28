@@ -29,7 +29,7 @@
     group: root
     mode: '0700'
 
-# The import keys (workspace#5355): one private key per slug and promotion, root-only. A key that is
+# The import keys: one private key per slug and promotion, root-only. A key that is
 # not used is removed by the program when it expires; this rule removes whatever is left after eight
 # days, so a host that stops being used leaves nothing behind. The program refuses any other mode.
 - name: Make the import key directory

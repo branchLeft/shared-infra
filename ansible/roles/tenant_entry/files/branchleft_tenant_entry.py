@@ -269,7 +269,7 @@ METRICS_MOUNT: Final = "/var/lib/ghost/metrics"
 # The judge insists on a pin line. This one is never written: it only lets the judge read the rest.
 JUDGE_PLACEHOLDER_PIN: Final = "IMAGE=ghcr.io/branchleft/ghost-tenant@sha256:" + "0" * 64 + "\n"
 
-# The promotion import (workspace#5355). A key pair is made on this host for one slug and one
+# The promotion import. A key pair is made on this host for one slug and one
 # promotion: the private half stays here, root-only, and only the public half leaves. The demo
 # encrypts the bundle to it; `import` decrypts it in memory and pipes the plaintext into the site's
 # own container, so no plaintext is ever written to a disk. The key is removed after a successful
