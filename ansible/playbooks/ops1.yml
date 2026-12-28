@@ -152,3 +152,8 @@
     - role: ../roles/tunnel_keys # noqa: role-name[path]
     - role: ../roles/database_login_values # noqa: role-name[path]
     - role: ../roles/broker_tunnel_client # noqa: role-name[path]
+  post_tasks:
+    - name: End the run red when the identity step did not complete
+      ansible.builtin.fail:
+        msg: '{{ control_plane_identity_problem }}'
+      when: control_plane_identity_problem | default('') | length > 0
