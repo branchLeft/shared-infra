@@ -60,8 +60,8 @@ hyphens, 26 characters at most); the volume program stays the authority on reser
 | `enable`   | none                                                                                     | Enables the tenant's compose unit, never starts it: the unit has no image pin until its first deploy, and without one it stays inactive.                                                                                                                                                                                                                            | `secrets` file in place |
 | `key`      | `public_key`                                                                             | Grants the slug's deploy slot to one ed25519 public key through the slot program, once. A slot that exists is never replaced.                                                                                                                                                                                                                                       | `enable`                |
 | `owner`    | `colour`, `name`, `site_url`, `site_title`                                               | Finds the running colour's container and runs the platform's own owner script, so the Ghost owner exists before the hostname is served.                                                                                                                                                                                                                             | `enable`                |
-| `import-key` | `promotion` | Makes one private age key for this slug and this promotion, on the host, and prints only its public half. The private half stays here, root-only (0600) in `import_dir`; a later `import-key` replaces it. Every key past its life is removed first. Refuses `age-missing` when age is not installed. |
-| `import`  | a header line, then the encrypted bundle | Imports one promotion's bundle into the running colour, once: checks the header, the promotion, the length and the SHA-256 of the bytes, decrypts in memory with the slug's key, and pipes the plaintext into the container's runner on stdin. Removes the key only after a successful import. Prints `counts posts= pages= members=` and `uploads N`, nothing else. |
+| `import-key` | `promotion`, `attempt` | Makes one private age key for this slug, this promotion and this attempt, on the host, and prints only its public half. The private half stays here, root-only (0600) in `import_dir`. The same promotion and attempt asked again returns the same public key while that key lives, so a controller that died before recording it loses nothing. A live key of the slug for any other promotion or attempt is never replaced: it is refused `key-in-use` until it is used or expires. Refuses `no-awaiting-record` unless the record says this promotion is awaiting. Refuses `age-missing` when age is not installed. |
+| `import`  | a header line, then the encrypted bundle | Imports one promotion's bundle into the running colour, once. The bundle is received before the register's lock is taken (see below). Under the lock it checks the record, the key of this promotion and attempt, the site's stack and its runner, and the site's own start marker, then decrypts in memory and pipes the plaintext into the runner on stdin. Prints `counts posts= pages= members=` and `uploads N`, nothing else. |
 
 The order is enforced by the program, not by the caller: a later verb on a slug that has not passed
 the earlier step is refused by name (`secrets-first`, `enable-first`). The secrets file is in place
@@ -139,14 +139,48 @@ demo encrypts its bundle to that public half. The controller must take the publi
 pinned SSH connection to this host, and the demo must accept it only with the approved promotion's
 record. The export side checks both before it encrypts (see the plan in workspace#5355).
 
-The `import` stream is one header line, then exactly `length` bytes: `{"promotion", "colour",
-"demo_origin", "sha256", "length"}`, all five and no other. A bundle that is short, long, altered or
-made to another key is refused before anything is written. The media base and the site address come
-from the stack this host rendered (`storage__media__staticFileURLPrefix`, `url`), never from the
-request. The plaintext is held in memory and passed to the site's runner on its stdin
-(`--bundle /dev/stdin`); no plaintext is written to any disk, here or in the container. The verb
-removes the key after success; after a failed import it keeps the key until it expires, and whether
-a retry may run is the runner's decision (its start marker and fresh-site guard).
+The `import` stream is one header line, then exactly `length` bytes, then the end of the stream. The
+header is one JSON object with `{"promotion", "attempt", "colour", "demo_origin", "sha256", "length"}`,
+all six and no other, and no field may repeat. The request reads the header and the bundle before it
+takes the register's lock, so a sender that stalls holds no lock another tenant needs:
+
+- The bundle is spooled to a new file in `import_dir`, still encrypted, in chunks. The spool is
+  removed on every exit; a crash can leave it, and the tmpfiles rule removes it after 8 days.
+- A sender that goes quiet for longer than 30 seconds (`idle_seconds`) is refused `stream-idle`; a
+  bundle that takes longer than 600 seconds in all (`total_seconds`) is refused `stream-total`.
+  The sender must close its side of the stream when the bundle ends: an end that does not come
+  within the idle limit is refused.
+- Before any byte is received, the free space in `import_dir` must cover `length` plus 256 MiB, or
+  the request is refused `disk-full`.
+- The size ceiling is one role default, `MAX_BUNDLE_BYTES`, 64 MiB. It is set low until
+  ghost-platform#1528 reports the largest bundle its import has proved; a larger header is refused
+  `field-length`.
+- Length and SHA-256 are checked against the spooled bytes before anything decrypts them. A short,
+  long or altered stream is refused (`stream-short`, `stream-long`, `stream-sha256`).
+
+The media base and the site address come from the stack this host rendered, never from the request.
+The site's address is its `url`. The media base is the rendered object-storage address of the media
+feature, `storage__media__wrappedConfig__cdnUrl` (or `storage__media__cdnUrl`), with the tenant's
+prefix after it when one is set (`storage__media__wrappedConfig__tenantPrefix`, or
+`storage__media__tenantPrefix`), built the way the platform builds a tenant's media address.
+`staticFileURLPrefix` is a key prefix (`content/media`), not an address. The container's user must be
+the claim's uid (`stack-user` if the rendered stack says otherwise), and every command in the
+container runs as that user, never as `node`.
+
+The plaintext is held in memory and passed to the site's runner on its stdin (`--bundle /dev/stdin`);
+no plaintext is written to any disk, here or in the container. The import runs under the lock for up to
+30 minutes (`IMPORT_TIMEOUT_SECONDS`). If that run is killed or times out, or the verb is terminated,
+the program in the container is stopped (TERM, then KILL after 10 seconds) and the verb proves that no
+process with the runner's path is left before it replies. A program still running then is `failed: stop`.
+
+The site's own start marker (`/var/lib/ghost/content/data/site-import.marker`) decides what a repeated
+import does. No marker: the import runs. A marker that says this promotion passed (`state` `passed`,
+`promotion`, `counts`, `uploads`): nothing runs, and the record moves to passed from the marker's
+report. Any other marker, including an empty one, is refused `marker-present`, and no import runs over
+it. The runner must write that pass into the marker before it exits (ghost-platform#1528).
+
+The verb removes the key after a pass, and writes the pass to the record before it removes the key. A
+key of another promotion or attempt is never used.
 
 A key lives 7 days. Expired keys are removed by any `import-key` or `import` on the host, and the
 `/etc/tmpfiles.d/branchleft-tenant-entry-import.conf` rule removes whatever is left after 8 days.
@@ -397,6 +431,14 @@ same parameters again succeed.
   cannot start `program-missing`. A node that runs and finds no script exits non-zero, and the
   program reports that step as `failed: owner` with node's own message. The scenario shows both,
   and that the role puts each back.
+- **The import is not proved against a real site.** The unit tests use a fake age, because no age
+  binary can run on the workstation that wrote them. The container test
+  (`ContainerImportTests`, `BRANCHLEFT_TENANT_ENTRY_DOCKER=1`) starts a container from the rendered
+  compose file, with a stand-in runner in ghost's image, and runs the real verb against it. The real
+  runner (ghost-platform#1528) and real age are not run here. The import's time limit is not measured.
+- **The import holds the register's lock while the program runs.** Only receiving is outside the lock.
+  A run of up to 30 minutes blocks other tenants' verbs for its length; splitting the run from the lock
+  is not built.
 - **The role is in no host's list yet.** `tenant_entry` is not in `ansible/checks/host_roles/appt1.yml`
   or any playbook; adding it is the owner's merge (Owner steps, 1).
 - **A port assigned by hand inside the reserved range is not seen.** The program knows only the
