@@ -144,5 +144,114 @@ class DepartConfigSection(unittest.TestCase):
         self.assertNotEqual(depart["keyFile"], doc["sshEntry"]["keyFile"])
 
 
+ROLES = ROLE.parent
+TASKS = (ROLE / "tasks" / "main.yml").read_text(encoding="utf-8")
+DEPART_TASK_NAMES = [
+    "Refuse the departure switch while its public half is missing or malformed",
+    "Make the departure key if it is absent",
+    "Stop if the departure key module refused, or its key is not the one owner_vars names",
+    "Install the departure drop-in that hands the controller its departure key",
+    "Remove the departure drop-in on a host where the departure switch is off",
+]
+
+
+def _task(name: str) -> str:
+    start = TASKS.index(f"- name: {name}")
+    nxt = TASKS.find("\n- name:", start + 1)
+    return TASKS[start : nxt if nxt != -1 else len(TASKS)]
+
+
+class DepartKeyTasks(unittest.TestCase):
+    def test_the_key_is_made_by_the_same_module_in_its_own_directory(self) -> None:
+        task = _task("Make the departure key if it is absent")
+        self.assertIn("provisioning_controller_host_ssh_key:", task)
+        self.assertIn("directory: '{{ provisioning_controller_host_depart_key_directory }}'", task)
+        self.assertIn("public_file: '{{ provisioning_controller_host_depart_public_file }}'", task)
+        self.assertIn("no_log: true", task)
+        self.assertIn("diff: false", task)
+
+    def test_every_depart_task_runs_only_while_the_switch_is_on_except_the_removal(self) -> None:
+        for name in DEPART_TASK_NAMES[:4]:
+            self.assertIn("depart_enabled | bool", _task(name), name)
+        self.assertIn("not (provisioning_controller_host_depart_enabled | bool)", _task(DEPART_TASK_NAMES[4]))
+
+    def test_the_switch_refuses_before_any_key_is_made(self) -> None:
+        refuse = TASKS.index(f"- name: {DEPART_TASK_NAMES[0]}")
+        make = TASKS.index(f"- name: {DEPART_TASK_NAMES[1]}")
+        self.assertLess(refuse, make)
+
+    def test_the_drop_in_names_the_same_credential_the_config_and_ssh_config_use(self) -> None:
+        vars_text = (ROLE / "vars" / "main.yml").read_text(encoding="utf-8")
+        self.assertIn("provisioning_controller_host_depart_credential_id: depart-key", vars_text)
+        self.assertIn(
+            "provisioning_controller_host_depart_key_runtime_path: "
+            "/run/credentials/provisioning-controller.service/depart-key",
+            vars_text,
+        )
+        self.assertIn("LoadCredential={{ provisioning_controller_host_depart_credential_id }}", _task(DEPART_TASK_NAMES[3]))
+
+    def test_the_departure_key_is_off_by_default(self) -> None:
+        defaults = (ROLE / "defaults" / "main.yml").read_text(encoding="utf-8")
+        self.assertIn("provisioning_controller_host_depart_enabled: false", defaults)
+        self.assertIn("provisioning_controller_host_depart_public_key: ''", defaults)
+
+
+class DepartHop(unittest.TestCase):
+    """The hop's ci_jump authorized_keys line for the departure key, rendered as ci_jump would."""
+
+    def _render(self, destinations: list[str], port: int = 22) -> str:
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined, keep_trailing_newline=True)
+        ctx = {
+            "ci_jump_fixed_options": "restrict,port-forwarding",
+            "ci_jump_forced_command": "/usr/sbin/nologin",
+            "ci_jump_port": port,
+            "ci_jump_destinations": [],
+            "ci_jump_keys": [
+                {"key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43 + " depart",
+                 "destinations": destinations}
+            ],
+        }
+        text = (ROLES / "ci_jump" / "templates" / "authorized_keys.j2").read_text(encoding="utf-8")
+        return env.from_string(text).render(ctx)
+
+    def test_edget_forwards_to_the_two_targets_on_port_22_and_nothing_else(self) -> None:
+        line = self._render(["10.20.1.201", "10.20.1.200"])
+        self.assertEqual(
+            ['permitopen="10.20.1.201:22"', 'permitopen="10.20.1.200:22"'],
+            re.findall(r'permitopen="[^"]+"', line),
+        )
+        self.assertIn("restrict,port-forwarding,", line)
+
+    def test_edge1_forwards_to_the_one_hop_only(self) -> None:
+        line = self._render(["94.130.108.53"])
+        self.assertEqual(['permitopen="94.130.108.53:22"'], re.findall(r'permitopen="[^"]+"', line))
+
+    def test_the_hop_port_is_the_one_constant_22(self) -> None:
+        # ci_jump writes one port for every destination of every key. A forward to another port
+        # therefore cannot be written without changing this constant, which this test holds.
+        jump = yaml.safe_load((ROLES / "ci_jump" / "vars" / "main.yml").read_text(encoding="utf-8"))
+        self.assertEqual(22, jump["ci_jump_port"])
+
+    def test_the_entry_key_and_the_departure_key_are_different_lines(self) -> None:
+        entry = self._render(["10.20.1.201", "10.20.1.200"])
+        self.assertNotIn("depart", entry.split(" ", 1)[0])
+
+
+class KeysAreSeparate(unittest.TestCase):
+    def test_the_entry_program_has_no_depart_verb(self) -> None:
+        entry = (ROLES / "tenant_entry" / "files" / "branchleft_tenant_entry.py").read_text(encoding="utf-8")
+        self.assertNotIn('"depart"', entry)
+        self.assertNotIn("drop-tenant-db", entry)
+
+    def test_the_depart_key_runs_a_different_program_from_the_entry_key(self) -> None:
+        entry_vars = (ROLES / "tenant_entry" / "vars" / "main.yml").read_text(encoding="utf-8")
+        depart_vars = (ROLES / "tenant_depart_entry" / "vars" / "main.yml").read_text(encoding="utf-8")
+        entry_program = re.search(r"^tenant_entry_program: (\S+)$", entry_vars, re.M)
+        depart_program = re.search(r"^tenant_depart_entry_program: (\S+)$", depart_vars, re.M)
+        self.assertIsNotNone(entry_program)
+        self.assertIsNotNone(depart_program)
+        self.assertNotEqual(entry_program.group(1), depart_program.group(1))
+
+
 if __name__ == "__main__":
     unittest.main()
