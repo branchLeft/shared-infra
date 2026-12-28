@@ -71,6 +71,7 @@ class ByteTests(unittest.TestCase):
                     pub = run_tool(["age-keygen", "-y", str(identity)]).decode("ascii").strip()
                     log = FIXTURE.read_text(encoding="utf-8").replace(MADE_UP_KEY, pub)
                     message = seal.run(
+                        "ops1",
                         "db-pass",
                         access,
                         partial(bytes, value),
