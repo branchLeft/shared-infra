@@ -88,6 +88,10 @@ control_plane_backup_timer_enabled: true
 host_age_identity_enabled: true
 # The front door's invitations go to the sealed owner address only (the role writes the list from it).
 control_plane_identity_accounts: listed
+# The front door's switch (control_plane role, README "Held by its switch"). true copies frontdoor.on.yml
+# (one replica) once its two inputs are present; the front door is listed-only (FRONTDOOR_ACCOUNTS=listed,
+# FRONTDOOR_AUDIENCE unset). Issue branchLeft/workspace#4823.
+control_plane_frontdoor_switch_on: true
 host_age_identity_sealed:
   - name: collector-smtp-password
     src: sealed/ops1/collector-smtp-password.age
