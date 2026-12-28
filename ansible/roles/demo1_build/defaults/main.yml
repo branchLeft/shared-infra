@@ -7,7 +7,7 @@
 # that does not match stops the role before it writes. The commit must be at or after
 # 0a23634b652a37260d77e656ded3c37ff24d62ec, the commit that moved the drain flags to
 # /var/lib/branchleft-broker/drain-flags.
-demo1_build_source_sha: bf805632fdf09afd6b30dacecc59b3f619e1d254
+demo1_build_source_sha: 7a35844e18523c6d964f507d0c06ab8e9d57960e
 
 # The trial form's address, passed to every render as --trial-form: where a stranger's
 # /start redirects. It is the front door's public address (control_plane README, "The
@@ -15,7 +15,7 @@ demo1_build_source_sha: bf805632fdf09afd6b30dacecc59b3f619e1d254
 demo1_build_trial_form_url: 'https://start.publicpress.co.uk/'
 
 # PINS (the front door). Every program below is read from ghost-platform main, at one commit,
-# bf805632, with git from that commit (git show bf805632:demo-host/provision/<name>). The release directory is
+# 7a35844e, with git from that commit (git show 7a35844e:demo-host/provision/<name>). The release directory is
 # named for that commit (demo1_build_source_sha). The copies are main's; each is held to its sha256 here.
 # Every program the role carries, one path and one sha256 each, relative to the
 # repository root. This is the import closure of the programs the role runs
@@ -24,9 +24,9 @@ demo1_build_trial_form_url: 'https://start.publicpress.co.uk/'
 # here: the role declares what they create with modules instead (README).
 demo1_build_release_files:
   - path: demo-host/provision/branchleft_slot.py
-    sha256: 54ac06b4cbddc936c7113402d826ba708a7c92b52493aff5062d69be6f2ddf22
+    sha256: 4df2cf13cceb02fc4d4c4812f1b39ff105adbaa603c31cd9bddb5d1b8679bcbc
   - path: demo-host/provision/demo_go_live.py
-    sha256: b350298ea56b4b160d80d3596a9b367716db082fa593380228a5882c188da73b
+    sha256: 3ef39eb41b3692455f09458879383bd2ca3f3d121dbd6dac4e13ac3344da0d48
   - path: demo-host/provision/demo_sidecar.py
     sha256: 997e2583c0cce416f31a0bd33458ad8075fc747c40e2162dd063cc3f5b526db3
   - path: demo-host/provision/demo_uid_claims.py
@@ -38,7 +38,7 @@ demo1_build_release_files:
   - path: demo-host/provision/render_colour_units.py
     sha256: 226aa5feb78880d10fa61a44d8e52d86b13a6bb7359f1fe64273f148d2a07355
   - path: demo-host/provision/render_demo_edge.py
-    sha256: 8b42f5de63114d201844539c449b1466d0b504422724821351a2e6c712d619b0
+    sha256: cdb92d1f078c6b5ac82ee3700a911767edb8361583d262a82c1a735ca31a1099
   - path: demo-host/provision/render_demo_site.py
     sha256: 2f5bbb8af6d19b1458b6c54233967d72dc01902fa4b9dce3a948e1645dd201a7
   - path: demo-host/provision/render_router_unit.py
