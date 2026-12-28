@@ -1,0 +1,27 @@
+---
+# The plain apply's share of the hop set-up: the machine's hop group and volume, and a directory
+# for each slot the tenant program already holds. Untagged, so a plain apply runs it and a
+# request that names a step tag skips it. No tenant value reaches a log: the claims and the
+# slot directories are no_log.
+
+# Before the claims are read. On a fresh host in check mode the program is not fetched, so there
+# are no claims to read and no slot directories to show; the group and the volume still are.
+- name: Stat the tenant volume program before its claims are read
+  ansible.builtin.stat:
+    path: '{{ tenant_onboarding_program }}'
+  register: tenant_onboarding_hop_program
+
+# The same read the guarded step uses (_claims.yml): one home for the claims read.
+- name: Read the UID claims for the slot directories
+  ansible.builtin.import_tasks: _claims.yml
+  when: tenant_onboarding_hop_program.stat.exists
+
+- name: Note the slot UIDs the program holds, for their hop directories
+  ansible.builtin.set_fact:
+    tenant_onboarding_hop_uids: >-
+      {{ tenant_onboarding_held_claims | map('regex_replace', '^[^=]*=', '') | map('int') | list
+         if tenant_onboarding_hop_program.stat.exists else [] }}
+  no_log: true
+
+- name: Make the hop group, the hop volume and each held slot's directory
+  ansible.builtin.import_tasks: hop_slots.yml

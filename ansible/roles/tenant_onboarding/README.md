@@ -65,7 +65,19 @@ changed path would install a program the rest of the host does not run.
 - With `PROVISION_TENANT_VOLUMES`, through the program: three Docker volumes named for the
   tenant, the claim directory `/etc/branchleft/tenant-uids` (root, 0700) and the tenant's
   claim file in it (root, 0600), and the owners and modes the program sets on each volume.
+- On every plain apply (`tasks/hop.yml`, `tasks/hop_slots.yml`): the machine's hop group
+  `branchleft-verdict-hop` at the fixed gid in `vars/main.yml` (a system group), the Docker
+  volume `verdict-hop`, and one directory `slot-UID` in it for each UID the program holds,
+  owned by root, group the hop group, mode `2770` (setgid). A sidecar mounts its own
+  `slot-UID` as a subpath. Docker refuses a subpath whose directory is missing, so the
+  directory is made here before any mount. The gid is read by other roles from the host's
+  group database by name (`getent group branchleft-verdict-hop`), never copied.
+- With `PROVISION_TENANT_VOLUMES`, the same file makes the claimed UID's directory.
 - No package, no user, no service, no secret file, no port and no firewall rule.
+
+**Check mode.** The volume create is a skipped command; the "would be" task shows it. The
+slot directories are checked only when the volume exists, because the mountpoint is unknown
+before then. So a fresh host's check shows less than its apply.
 
 ## The guard
 

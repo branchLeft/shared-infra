@@ -54,6 +54,11 @@
     mode: '0644'
   when: not ansible_check_mode
 
+# The machine's hop group, hop volume and each held slot's hop directory. Untagged, so a plain
+# apply runs it; it runs after the program is fetched, and it creates no tenant.
+- name: Make the machine's hop group, hop volume and held slots' hop directories
+  ansible.builtin.import_tasks: hop.yml
+
 # The guarded steps. Each is skipped by a plain apply and by any request that names a
 # different tag. The tag names are the ones a maintainer types after --tags.
 - name: Guarded step PROVISION_TENANT_VOLUMES
