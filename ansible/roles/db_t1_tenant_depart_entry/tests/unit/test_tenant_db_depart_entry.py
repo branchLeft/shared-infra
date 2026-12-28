@@ -48,6 +48,9 @@ class FakeRuntime:
         self.ignore_drops = False
         # Open sessions of each account, by account name.
         self.connections: dict[str, int] = {}
+        # When set, the answer to the open-session count whatever the accounts are: an error, empty
+        # output or garbled output, to test that the count's failure is never read as no session.
+        self.sessions_reply: subprocess.CompletedProcess[str] | None = None
 
     def add_tenant(self, database: str) -> None:
         self.users.add((database, entry.TENANT_USER_HOST))
@@ -68,6 +71,8 @@ class FakeRuntime:
             return _process(returncode=1, stderr=SERVER_TEXT)
         sessions = re.search(r"information_schema.PROCESSLIST WHERE USER = '([a-z0-9_]+)';", statements)
         if sessions is not None:
+            if self.sessions_reply is not None:
+                return self.sessions_reply
             return _process(f"{self.connections.get(sessions.group(1), 0)}\n")
         query = re.search(r"WHERE User = '([a-z0-9_]+)' AND Host = '[0-9.]+'\), .*", statements)
         if query is not None:
@@ -538,6 +543,39 @@ class RefusalTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 serve("drop-tenant-db blog", runtime, lock_path=str(link))
             self.assertEqual(target.read_text(encoding="utf-8"), "keep")
+
+
+class SessionCountFailureTests(unittest.TestCase):
+    """A count of open sessions that fails is a failed request, never a tenant with no session."""
+
+    def _refused_without_a_drop(self, reply: subprocess.CompletedProcess[str]) -> None:
+        runtime = FakeRuntime()
+        runtime.add_tenant("ghost_blog")
+        runtime.sessions_reply = reply
+        result = serve("drop-tenant-db blog", runtime)
+        self.assertEqual(result.status, entry.EXIT_FAILED)
+        self.assertEqual(result.stdout, "")
+        self.assertEqual(
+            result.stderr, "branchleft-tenant-db-depart-entry: refused reason=sql-failed\n"
+        )
+        self.assertEqual(runtime.drops(), [])
+        self.assertEqual(runtime.databases, {"ghost_blog"})
+        self.assertEqual(runtime.users, {("ghost_blog", entry.TENANT_USER_HOST)})
+
+    def test_an_error_from_the_count_is_exit_5_and_no_drop(self) -> None:
+        self._refused_without_a_drop(_process("", returncode=1, stderr=SERVER_TEXT))
+
+    def test_empty_output_from_the_count_is_exit_5_and_no_drop(self) -> None:
+        self._refused_without_a_drop(_process(""))
+
+    def test_garbled_output_from_the_count_is_exit_5_and_no_drop(self) -> None:
+        self._refused_without_a_drop(_process("two sessions\n"))
+
+    def test_more_than_one_line_from_the_count_is_exit_5_and_no_drop(self) -> None:
+        self._refused_without_a_drop(_process("1\n2\n"))
+
+    def test_a_count_that_is_a_negative_number_is_exit_5_and_no_drop(self) -> None:
+        self._refused_without_a_drop(_process("-1\n"))
 
 
 class RunCommandTests(unittest.TestCase):
