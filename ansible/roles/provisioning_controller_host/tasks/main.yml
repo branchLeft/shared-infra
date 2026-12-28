@@ -463,7 +463,9 @@
   ansible.builtin.assert:
     that:
       - provisioning_controller_host_depart_public_key is string
-      - provisioning_controller_host_depart_public_key | length == 0 or provisioning_controller_host_depart_public_key is match(provisioning_controller_host_depart_public_key_pattern)
+      - >-
+        provisioning_controller_host_depart_public_key | length == 0 or
+        provisioning_controller_host_depart_public_key is match(provisioning_controller_host_depart_public_key_pattern)
     fail_msg: >-
       provisioning_controller_host_depart_public_key in owner_vars/ops1.yml is not one ssh-ed25519 public key.
       Nothing was changed for the departure.
