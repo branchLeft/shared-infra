@@ -76,6 +76,23 @@ argument_specs:
           The PEM text of the public CA certificate the admin interface's certificate must chain to,
           one BEGIN and END CERTIFICATE block, or empty. Never a private key. Set together with the
           URL above, or not at all.
+      provisioning_controller_host_rollout_enabled:
+        type: bool
+        default: false
+        description: >-
+          Switches on the controller's site rollout. Off writes no rollout section. On requires the
+          sites and the controller uid below, and a bundle that reads the section.
+      provisioning_controller_host_rollout_sites:
+        type: list
+        default: []
+        description: >-
+          The site slugs the rollout moves, in order. Required, non-empty only by the controller's own
+          rule; this role checks each is a slug. Read only when the switch above is on.
+      provisioning_controller_host_rollout_controller_uid:
+        type: str
+        default: ''
+        description: >-
+          The controller account's numeric uid, as text. Required when the switch above is on.
       provisioning_controller_host_db_t1_host_key:
         type: str
         default: ''
