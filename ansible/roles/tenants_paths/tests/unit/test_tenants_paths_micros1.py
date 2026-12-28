@@ -109,16 +109,18 @@ def _controller_entry() -> dict[str, object]:
     return controller[0]
 
 
-class GatewayKey(unittest.TestCase):
-    def test_the_row_key_is_the_edge_entry_key(self) -> None:
-        self.assertEqual(_owner_edget()["edge_entry_key"], _row(GATEWAY)["public_key"])
+class TheGatewayPathIsClosed(unittest.TestCase):
+    """The row has no key, so micros1 takes its half down, and edge-t lets the key in no more."""
 
-    def test_the_row_key_is_the_controllers_ci_jump_entry(self) -> None:
-        self.assertEqual(_controller_entry()["key"], _row(GATEWAY)["public_key"])
+    def test_the_row_has_no_key(self) -> None:
+        self.assertEqual("", _row(GATEWAY)["public_key"])
 
-    def test_the_controller_destinations_are_exactly_the_three_tenants_hosts(self) -> None:
+    def test_micros1_has_no_row_to_accept(self) -> None:
+        self.assertEqual([], _far_rows(_table(), "micros1"))
+
+    def test_the_controller_destinations_are_exactly_app_t1_and_db_t1(self) -> None:
         destinations = cast(list[str], _controller_entry()["destinations"])
-        self.assertEqual(["10.20.1.200", "10.20.1.201", "10.20.1.202"], sorted(destinations))
+        self.assertEqual(["10.20.1.200", "10.20.1.201"], sorted(destinations))
 
 
 class GatewayAddress(unittest.TestCase):
@@ -138,6 +140,7 @@ class FarFilesAreHeldToTheirRows(unittest.TestCase):
         db = _row(DB_ROW)
         db["public_key"] = MADE_UP_KEY
         gateway = _row(GATEWAY)
+        gateway["public_key"] = MADE_UP_KEY
         self.assertEqual(_key_lines([db], "dbt1"), _key_lines([db, gateway], "dbt1"))
         self.assertEqual(_drop_in([db], "dbt1"), _drop_in([db, gateway], "dbt1"))
 
@@ -145,29 +148,9 @@ class FarFilesAreHeldToTheirRows(unittest.TestCase):
         db = _row(DB_ROW)
         db["public_key"] = MADE_UP_KEY
         gateway = _row(GATEWAY)
+        gateway["public_key"] = MADE_UP_KEY
         self.assertEqual(_key_lines([gateway], "micros1"), _key_lines([db, gateway], "micros1"))
         self.assertEqual(_drop_in([gateway], "micros1"), _drop_in([db, gateway], "micros1"))
-
-
-class MicrosFarHalf(unittest.TestCase):
-    def setUp(self) -> None:
-        self.rows = _table()
-
-    def test_micros1_renders_exactly_one_key_line_for_this_row(self) -> None:
-        lines = [
-            text
-            for text in _key_lines(self.rows, "micros1").splitlines()
-            if text and not text.startswith("#")
-        ]
-        self.assertEqual(1, len(lines))
-        self.assertIn('permitopen="10.20.1.202:8444"', lines[0])
-        self.assertIn(cast(str, _row(GATEWAY)["public_key"]).split(" ")[1], lines[0])
-
-    def test_the_micros1_drop_in_permits_10_20_1_202_8444_only(self) -> None:
-        text = _drop_in(self.rows, "micros1")
-        self.assertIn("PermitOpen 10.20.1.202:8444\n", text)
-        self.assertEqual(1, len(re.findall(r"^\s*PermitOpen\s", text, re.M)))
-        self.assertIn("ForceCommand /usr/sbin/nologin", text)
 
 
 if __name__ == "__main__":

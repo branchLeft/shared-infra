@@ -42,7 +42,7 @@ tenants_paths_targets:
     port: 8444
     listen: 127.0.3.202
     host_key_var: tenants_paths_micros1_host_key
-    public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH4BMWTrLt4jaXNkHrNI6ELNNRRBbUzK5TpuWOSinHMU'
+    public_key: ''
     private_key_file: /etc/branchleft/provisioning-controller/ssh/id_ed25519
 
 tenants_paths_config_dir: /etc/branchleft/tenants-paths

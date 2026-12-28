@@ -5125,7 +5125,6 @@ class JumpKeyReadTests(unittest.TestCase):
         names = {
             "10.20.1.201": "appt1",
             "10.20.1.200": "dbt1",
-            "10.20.1.202": "micros1",
             "94.130.108.53": "edget",
         }
         edge1 = yaml.safe_load((ROOT / "ansible/owner_vars/edge1.yml").read_text())
