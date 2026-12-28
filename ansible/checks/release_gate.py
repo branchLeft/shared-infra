@@ -45,9 +45,9 @@ NONE = "none"
 # nothing. A host with commits since its tag never carries this detail.
 AT_TARGET_DETAIL = "already at the target, nothing to read"
 # Hosts that can never be named, whatever a list says: mx1's delivery is approved by the owner
-# alone, and micros1 is not enrolled. delivered_hosts.json already leaves both out; this is the
-# second lock, so one wrong line in that file cannot put either into a list.
-NEVER_HOSTS = frozenset({"mx1", "micros1"})
+# alone. delivered_hosts.json already leaves it out; this is the second lock, so one wrong line in
+# that file cannot put it into a list. micros1 is delivered (pull) and is not locked here.
+NEVER_HOSTS = frozenset({"mx1"})
 # What a night release may carry: the classes risk_class proves can be put back. `unprovable` is
 # left for the day run. This is the one place the choice is made.
 RETURNABLE = frozenset({risk_class.EMPTY, risk_class.PROOF})
@@ -513,7 +513,7 @@ def refuse_forbidden_hosts(names: Sequence[str], delivered: release_cut.Delivere
     """Refuse when a name is one that can never be released, or is not a delivered host.
 
     Raises:
-        GateRefused: mx1, micros1, a host the list excludes or has not enrolled, or an unknown name.
+        GateRefused: mx1, a host the list excludes or has not enrolled, or an unknown name.
     """
     barred = NEVER_HOSTS | set(delivered.excluded) | set(delivered.not_enrolled)
     for name in names:

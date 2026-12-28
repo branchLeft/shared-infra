@@ -638,15 +638,9 @@ def target_cases() -> list[Scenario]:
 
 def forbidden_host_cases() -> list[Scenario]:
     with_mx1 = rc.Delivered({**DELIVERED.routes, "mx1": "pull"}, {}, DELIVERED.not_enrolled)
-    with_micros1 = rc.Delivered({**DELIVERED.routes, "micros1": "pull"}, DELIVERED.excluded, {})
     return [
         expect_refused(
             "mx1 among the delivered hosts", delivered=with_mx1, classes={**CLASSES, "mx1": "proof"}
-        ),
-        expect_refused(
-            "micros1 among the delivered hosts",
-            delivered=with_micros1,
-            classes={**CLASSES, "micros1": "proof"},
         ),
     ]
 
@@ -707,7 +701,7 @@ def mechanism_table(
             [expect_later("night: a range that is not proven returnable is left for the day")],
             break_night,
         ),
-        "mx1 and micros1 never appear": (forbidden_host_cases(), break_forbidden),
+        "mx1 never appears": (forbidden_host_cases(), break_forbidden),
         "a target off main accepted by split": (
             [c for c in target_cases() if "another branch" in c.label],
             break_off_main,
@@ -1035,7 +1029,7 @@ class Sabotage(WorldCase):
             "an untagged host is held",
             "an answer that cannot be read holds the host",
             "night carries only proven returnable ranges",
-            "mx1 and micros1 never appear",
+            "mx1 never appears",
         }
         self.assertEqual(sorted(required - names), [])
 
@@ -1446,8 +1440,14 @@ class CommandLine(WorldCase):
     def test_the_default_delivered_list_is_the_repository_s_own(self) -> None:
         delivered = rc.read_delivered()
         self.assertNotIn("mx1", delivered.routes)
-        self.assertNotIn("micros1", delivered.routes)
+        self.assertEqual(delivered.routes["micros1"], "pull")
         self.assertTrue(rg.NEVER_HOSTS <= {*delivered.excluded, *delivered.not_enrolled})
+
+    def test_mx1_stays_locked_out_by_both_locks(self) -> None:
+        delivered = rc.read_delivered()
+        self.assertEqual(rg.NEVER_HOSTS, frozenset({"mx1"}))
+        self.assertIn("mx1", delivered.excluded)
+        self.assertNotIn("mx1", delivered.routes)
 
 
 if __name__ == "__main__":
