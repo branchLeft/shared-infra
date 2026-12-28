@@ -203,6 +203,10 @@ SPOOL_TEXT_KEYS = frozenset(
     )
 )
 SPOOL_APPT1_KEYS = frozenset((SPOOL_SWITCH_KEY,)) | SPOOL_TEXT_KEYS
+# demo1 trusts ops1's spool key through its spool_path_account role: the public half of
+# ops1's key and the address ops1 dials from. Both are text, and both or neither (the
+# role refuses one alone). Only the type is read here.
+SPOOL_DEMO1_KEYS = frozenset(("spool_path_account_public_key", "spool_path_account_from_address"))
 SPOOL_PATHS_HOSTS_KEY = "spool_paths_hosts"
 SPOOL_PATHS_ALIAS_KEY = "spool_paths_alias_block"
 SPOOL_OPS1_KEYS = frozenset((SPOOL_PATHS_HOSTS_KEY, SPOOL_PATHS_ALIAS_KEY))
@@ -287,7 +291,7 @@ BROKER_TUNNEL_CLIENT_KEYS = frozenset(
 BROKER_TUNNEL_ACCOUNT_KEYS = frozenset(("demo1_build_tunnel_ops1_public_key",))
 _BASE_OWNER_KEYS = {
     "appt1": SPOOL_APPT1_KEYS,
-    "demo1": BROKER_TUNNEL_ACCOUNT_KEYS,
+    "demo1": BROKER_TUNNEL_ACCOUNT_KEYS | SPOOL_DEMO1_KEYS,
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS | frozenset((EDGE_STACK_ACME_EMAIL_KEY,)),
     "mx1": MX1_SWITCH_KEYS,
     "edget": frozenset(
@@ -432,6 +436,7 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
         "edge_stack_profile": "tenant",
         "edge_stack_generate_env": True,
         "host_baseline_journal_retention_days": 30,
+        "node_exporter_tenant_public_reader_enabled": True,
     },
     "app1": {
         "deploy_tooling_host_class": "app",
@@ -450,6 +455,7 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
         "deploy_tooling_policy_db_host": "10.20.1.200",
         "host_baseline_journal_retention_days": 30,
         "tenant_health_router_enabled": True,
+        "node_exporter_tenant_mail_reader_enabled": True,
     },
     # mx1's jail has no ignoreip line (the opt-out of host_baseline). The pin is here, and the
     # playbook must carry the same value (R2 holds it exactly).

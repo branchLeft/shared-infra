@@ -14,6 +14,9 @@ demo1_build_source_sha: bf805632fdf09afd6b30dacecc59b3f619e1d254
 # front door"; ghost-platform portal/apps/src/frontdoor serves the demo request form there).
 demo1_build_trial_form_url: 'https://start.publicpress.co.uk/'
 
+# PINS (the front door). Every program below is read from ghost-platform main, at one commit,
+# bf805632, with git from that commit (git show bf805632:demo-host/provision/<name>). The release directory is
+# named for that commit (demo1_build_source_sha). The copies are main's; each is held to its sha256 here.
 # Every program the role carries, one path and one sha256 each, relative to the
 # repository root. This is the import closure of the programs the role runs
 # (render_*, the wrapper's constants) plus the two programs systemd runs and the
@@ -61,6 +64,12 @@ demo1_build_wrapper_path: "{{ broker_deploy_wrapper_path | default('/usr/local/s
 # setting it turns on candidate staging at the next apply.
 demo1_build_wildcard_base: trypublicpress.co.uk
 
+# The slot numbers the front door routes, as digit strings or integers 0 to 6, each once. [] is a
+# front door that refuses every trial (the renderer's empty list). Set by the caller; the role
+# refuses anything else with a plain sentence (_front_door.yml). It does not change the per-slot
+# candidate, which still renders every slot that has an owner-placed edge input.
+demo1_build_edge_slots: []
+
 # The root-only file holding the DNS-01 token of the demo's own DNS project, written
 # from what the gated delivery brings. The role never reads it into a variable: it looks
 # at the file's owner and mode, and gives Caddy the path. A file directly in
@@ -80,7 +89,7 @@ demo1_build_tunnel_ops1_public_key: ''
 # the carry, and the role holds no registry address, because this host reaches none. The digest
 # is the identity; it is the digest of the published image the owner carries.
 # Empty, the production candidate is not staged, and the plan and apply say so.
-demo1_build_caddy_image: 'demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d'
+demo1_build_caddy_image: 'branchleft/demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d'
 
 # The drain sidecar's image, as the manifest digest the signed push delivers, pinned
 # to the build the owner attested: drain-sidecar-image.yml, run 43410699699.

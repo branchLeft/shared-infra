@@ -1,0 +1,39 @@
+---
+# Internal to the role, not part of its interface: role variables outrank every value a caller passes.
+# The output directory is the one node_exporter reads (the sign-up count role names the same one), and
+# the unit files in files/ name the same paths. tests/unit holds them equal.
+erasure_late_textfile_dir: /var/lib/branchleft/backup-worker-exporter
+erasure_late_textfile_output: '{{ erasure_late_textfile_dir }}/branchleft_erasure_waiting.prom'
+# The switch file: present only while enabled. The alert rules are gated on the metric it carries, so a
+# switch off leaves no metric and neither rule can fire.
+erasure_late_textfile_switch_output: '{{ erasure_late_textfile_dir }}/branchleft_erasure_late_switch.prom'
+erasure_late_textfile_program: /usr/local/sbin/branchleft-erasure-late-textfile
+
+erasure_late_textfile_owner: erasure_late_textfile
+erasure_late_textfile_unit_dir: /etc/systemd/system
+erasure_late_textfile_service: branchleft-erasure-late-textfile.service
+erasure_late_textfile_timer: branchleft-erasure-late-textfile.timer
+erasure_late_textfile_unit_names:
+  - '{{ erasure_late_textfile_service }}'
+  - '{{ erasure_late_textfile_timer }}'
+# Both directories are shared with other roles, so each is a root only for names with this prefix.
+erasure_late_textfile_roots:
+  - path: /usr/local/sbin
+    name_prefixes: [branchleft-erasure-late-textfile]
+  - path: /etc/systemd/system
+    name_prefixes: [branchleft-erasure-late-textfile]
+  - path: '{{ erasure_late_textfile_dir }}'
+    name_prefixes: [branchleft_erasure_late_switch]
+# Every path the role places, when enabled.
+erasure_late_textfile_declared:
+  - path: '{{ erasure_late_textfile_program }}'
+    kind: file
+  - path: '{{ erasure_late_textfile_unit_dir }}/{{ erasure_late_textfile_service }}'
+    kind: unit
+  - path: '{{ erasure_late_textfile_unit_dir }}/{{ erasure_late_textfile_timer }}'
+    kind: unit
+  - path: '{{ erasure_late_textfile_switch_output }}'
+    kind: file
+# The list the tasks act on: the declared list when enabled, and nothing when off, so a switch off
+# removes what was recorded.
+erasure_late_textfile_declared_now: '{{ erasure_late_textfile_declared if (erasure_late_textfile_enabled | ansible.builtin.bool) else [] }}'

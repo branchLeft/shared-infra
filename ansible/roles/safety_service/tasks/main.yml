@@ -127,6 +127,13 @@
     quiet: true
     fail_msg: Two safety_service_hosts entries have the same id.
 
+- name: Refuse a hash-source gauge switch that is not a boolean
+  ansible.builtin.assert:
+    that:
+      - safety_service_hash_source_gauge is boolean
+    quiet: true
+    fail_msg: safety_service_hash_source_gauge must be true or false.
+
 # The service runs only when it has somewhere to ask and someone to answer. Either empty keeps it
 # off, so a half-set pair is inert and not a service that cannot start.
 - name: Note whether the service is meant to run
@@ -323,7 +330,7 @@
     - "'arachnid-password' in (host_age_identity_sealed_ok | default([]))"
 
 # The hash-source gauge's folder, owned by the service's account so the service can write its gauge.
-# node_exporter reads it and does not own it. Made only while the local answer is on.
+# node_exporter reads it and does not own it. Made only while the gauge is on (either switch).
 - name: Make the gauge folder the service writes, owned by the service account
   ansible.builtin.file:
     path: '{{ safety_service_gauge_dir }}'
@@ -333,8 +340,34 @@
     mode: '0755'
     follow: false
   when:
-    - safety_service_local_answer_enabled | bool
+    - safety_service_local_answer_enabled | bool or safety_service_hash_source_gauge | bool
     - safety_service_account_present
+
+# The expected marker: a textfile beside the gauge that says the gauge should exist. Written only
+# while the gauge is on (either switch) and the service is on, so the alert judges a service that should write
+# its gauge. Owned and moded as the gauge is.
+- name: Write the hash-source expected marker when the gauge and the service are on
+  ansible.builtin.copy:
+    dest: '{{ safety_service_expected_file }}'
+    content: "safety_hash_source_expected 1\n"
+    owner: '{{ safety_service_account }}'
+    group: '{{ safety_service_account }}'
+    mode: '0644'
+    follow: false
+  when: (safety_service_local_answer_enabled | bool or safety_service_hash_source_gauge | bool) and safety_service_run | bool and safety_service_account_present
+
+# When the gauge or the service is off, both files go: a leftover gauge must not page for ever.
+- name: Remove the hash-source gauge when the gauge is off
+  ansible.builtin.file:
+    path: '{{ safety_service_gauge_file }}'
+    state: absent
+  when: not ((safety_service_local_answer_enabled | bool or safety_service_hash_source_gauge | bool) and safety_service_run | bool)
+
+- name: Remove the hash-source expected marker when the gauge is off
+  ansible.builtin.file:
+    path: '{{ safety_service_expected_file }}'
+    state: absent
+  when: not ((safety_service_local_answer_enabled | bool or safety_service_hash_source_gauge | bool) and safety_service_run | bool)
 
 # --- The configuration and the environment. Public values only, written whole.
 - name: Write the configuration when the service is meant to run
@@ -366,7 +399,8 @@
   notify: Restart the content-safety service
 
 # --- The unit, a static file.
-# Two tasks, one per switch position: each source is a literal name the scan can resolve.
+# Three tasks, one per switch position: each source is a literal name the scan can resolve. With both
+# switches off the unit is the one ops1 has, byte for byte; the gauge-only unit adds the gauge folder.
 - name: Install the service unit
   ansible.builtin.copy:
     src: '{{ safety_service_unit }}'
@@ -374,7 +408,19 @@
     owner: root
     group: root
     mode: '0644'
-  when: not (safety_service_local_answer_enabled | bool)
+  when: not (safety_service_local_answer_enabled | bool or safety_service_hash_source_gauge | bool)
+  notify:
+    - Reload systemd manager
+    - Restart the content-safety service
+
+- name: Install the gauge-only service unit with the hash-source gauge folder mounted
+  ansible.builtin.copy:
+    src: content-safety-gauge.service
+    dest: '{{ safety_service_unit_dir }}/{{ safety_service_unit }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: not (safety_service_local_answer_enabled | bool) and (safety_service_hash_source_gauge | bool)
   notify:
     - Reload systemd manager
     - Restart the content-safety service

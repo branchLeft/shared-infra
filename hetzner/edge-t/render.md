@@ -139,6 +139,19 @@ was reading when a reload happened arrived whole, against stock Caddy; a hard st
 cuts it, and the live test holds that). Connections that are idle at that moment are closed by the old servers, as Caddy
 does for any reload; a client opens another. A run that changes nothing Caddy serves loads nothing.
 
+A publish that names media is checked first: with no folder lookup in Caddy's running configuration
+it is refused (exit 3, "Caddy serves no media lookup yet") before any file is written or Caddy is
+loaded. A call that names no media accepts an absent lookup whatever folders are stored, so a stored
+folder never blocks a withdraw, a colour switch or another site; a lookup that exists is compared in
+full. Every write sits inside one `try`: a failed write,
+such as a full disk, puts `routes.map`, `live-colours.txt` and `folders/media.map` back as they were.
+
+**Going back.** The program written before the media change does not know `folders/media.map`, so it
+never rewrites that file, and a folder withdrawn after the step back would stay served. A step back is
+therefore its own change, a revert pull request that adds one role task removing
+`/etc/branchleft/edge-media/folders/media.map` and is applied through the pipeline's gated apply like
+any other role change. No command is run on the host by hand.
+
 The admin interface is a unix socket (`admin unix//run/caddy-admin/admin.sock|0600`), in a directory
 mounted from the host's `edge-admin`, which only root can enter. It listens on no address, the Compose
 file publishes no port for it, and no other service mounts the directory, so no tenant, no other
@@ -200,19 +213,28 @@ no file here holds it. `media.ts` renders everything else. A request takes this 
 
 ### What the host supplies
 
-Both are written by the reconciler that reads the tenant register, into
-`/etc/branchleft/edge-media/`, which Compose mounts read-only at `/etc/caddy-media`. Both
-are empty until a tenant exists, and the Caddyfile loads with the directory empty.
+Both are under `/etc/branchleft/edge-media/`, which Compose mounts read-only at
+`/etc/caddy-media`. The directory is made by the role and is empty until a tenant exists, and
+the Caddyfile loads with it empty.
 
-- `*.caddy`: the media address, as `<hostname> { import tenant_media }`.
-- `folders/*.map`: one `<folder> <shard>` pair per line. The folder is the tenant's opaque
-  prefix. The reconciler must write only values it generated (a line is Caddyfile text).
+- `*.caddy`: the media address, as `<hostname> { import tenant_media }`. One static block for
+  the one media name, rendered once by the role; no tenant writes it.
+- `folders/media.map`: one `<folder> <shard>` line per tenant whose media is served. The entry
+  program (`branchleft-edge-entry`) is the only writer. It makes the line from the descriptor's
+  `media: {folder, bucket}` (the register's two facts) and the shard that the bucket maps to in
+  `/etc/branchleft/edge-media-shards.json`. The line is written under the program's lock and
+  served only after Caddy has been read back serving it. A descriptor that names no media
+  leaves the stored line alone; `withdraw` removes it. The program writes only values it
+  checked against the patterns (a line is Caddyfile text).
 
 ### Shards
 
 `MEDIA_SHARDS` in `media.ts` is the list of shared buckets (name, S3 endpoint, bucket). It
-is empty until the buckets exist, and with none every media request is 404. A shard's name
-is what the register records for a folder; it identifies no tenant.
+is empty until the buckets exist, and with none every media request is 404. `media.ts` also
+renders the bucket-to-shard pairs as `hetzner/edge-t/media-shards.json`, which the role
+installs as `/etc/branchleft/edge-media-shards.json`; `media.test.ts` holds that file equal to
+the render. The program refuses a descriptor whose bucket the file does not list, and an
+empty list is refused with its own reason. A shard's name identifies no tenant.
 
 ### Metrics, and the 750 a second
 
