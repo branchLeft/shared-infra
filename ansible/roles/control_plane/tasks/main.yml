@@ -232,7 +232,7 @@
 # login's connection file (the control_plane_db role's delivery makes it and sets it readable to the image's
 # user, and runs before this role) and the identity outputs file naming the prospect application (the owner's
 # identity step writes it). A service that cannot start fails the whole stack's start, so while either input
-# is missing the front door is held: the interpolation file gets FRONTDOOR_SCALE=0, that service runs no
+# is missing the front door is held: frontdoor.switch.yml gets scale 0, that service runs no
 # container, and every other service plans and applies as before. The held state is one line that names what
 # is missing, never a value. A credential the image user cannot read (a wrong group or mode) is not a missing
 # input: an apply refuses on it, and a plan only warns, because control_plane_db sets the group and mode earlier
@@ -909,6 +909,19 @@
   register: control_plane_other_delivery
   loop: '{{ control_plane_stack_files | difference(control_plane_stack_files_hidden) | difference(control_plane_stack_files_in_block) }}'
 
+# The front door's replica count, read by compose.yml's `frontdoor` service through `extends`. The file is
+# held (scale 0) or on (scale 1), by the held decision above, and is kept beside the old one like the other stack
+# files, so the block's rescue puts the old one back on a failed start. It holds no secret.
+- name: Deliver the front door's replica count file for its held or on state
+  ansible.builtin.copy:
+    src: 'stack/{{ control_plane_frontdoor_switch_source }}'
+    dest: '{{ control_plane_project_dir }}/{{ control_plane_frontdoor_switch_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  register: control_plane_frontdoor_switch_delivery
+
 # Compose reads this file from the project directory. It sets whether the provisioning API runs
 # and where the portal and the console find it, from the one switch, and holds no secret, so the
 # plan shows its diff. It is written after the compose file it is read with and before the unit
@@ -918,8 +931,6 @@
     content: >-
       {{ control_plane_project_env_enabled if (control_plane_provisioning_enabled | ansible.builtin.bool)
          else control_plane_project_env_disabled }}
-      {{- control_plane_project_env_frontdoor -}}
-      {{- "\n" }}
     dest: '{{ control_plane_project_env_file }}'
     owner: root
     group: root

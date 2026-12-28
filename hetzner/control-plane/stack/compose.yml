@@ -320,9 +320,11 @@ services:
   # holds the prospect login's connection file alone (a login that may INSERT a request and read back a few
   # columns of the demo-request tables, and reach nothing else) and none of the owner's or the tenants'. The
   # control_plane_db role's delivery makes that file and sets it readable to the image's user; this service
-  # cannot start without it. It is pinned to zero replicas by a literal: a ${FRONTDOOR_SCALE:-0} on the scale line
-  # has stopped the stack's start on ops1, with the variable at 0 too. The role's FRONTDOOR_SCALE line in .env is
-  # read by nothing while the literal stands, so the role's switch stays off with it.
+  # cannot start without it.
+  # The replica count is not written here. `extends` takes `scale` alone from frontdoor.switch.yml, which the
+  # control_plane role copies beside this file: 0 while the front door is held (frontdoor.held.yml, the default),
+  # 1 once it runs (frontdoor.on.yml). Every other key stays here. No ${...} sits on the scale line: an
+  # interpolated scale was followed by a refused stack start on ops1 (the cause is not proven).
   # The front door's /healthz is the one path that answers a signed-out caller with success, and the external probes
   # (sites.ts probePath) read it. The probe below asks for the form page and accepts any answer that is not a
   # server error (a signed-out request is 401 by design), so an image built before /healthz existed still
@@ -330,9 +332,11 @@ services:
   # The memory limit is counted in the stack's total, which test_control_plane_stack.py holds under the
   # host's headroom.
   frontdoor:
+    extends:
+      file: frontdoor.switch.yml
+      service: frontdoor
     image: ${IMAGE}
     profiles: [apps]
-    scale: 0
     restart: unless-stopped
     command: ['node', 'dist/frontdoor/main.js']
     depends_on:
