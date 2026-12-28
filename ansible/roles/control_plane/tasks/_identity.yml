@@ -178,7 +178,7 @@
           The identity reconciler would run here, after the stack is up. A plan runs nothing and writes
           nothing, because control_plane_identity_check_supported is not set, so it cannot show which objects
           would be created.
-      when: ansible_check_mode and not control_plane_identity_check_supported | ansible.builtin.bool
+      when: ansible_check_mode and not control_plane_identity_check_supported | ansible.builtin.bool and not control_plane_identity_enabled | ansible.builtin.bool
 
     # The sign-in service creates its token file with mode 0644, whatever the directory. Only that exact
     # mode, on a plain file of the image user in a real 0700 directory, is taken down to 0600. Any other
@@ -220,7 +220,7 @@
         - '{{ control_plane_identity_pat_dir }}'
         - '{{ control_plane_identity_pat_file }}'
       register: control_plane_identity_pat_stats
-      when: not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool
+      when: not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool or control_plane_identity_enabled | ansible.builtin.bool
 
     - name: Refuse a service account token that is absent, a link, not the image user's, or open to others
       ansible.builtin.assert:
@@ -237,7 +237,7 @@
           control_plane[identity-token]: {{ control_plane_identity_pat_file }} must be a regular file of the
           image user, mode 0600, in a directory of mode 0700. The sign-in service writes it on its first
           start; this role never creates, copies or widens it. The reconciler was not run.
-      when: not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool
+      when: not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool or control_plane_identity_enabled | ansible.builtin.bool
 
     # A plan, and an apply with the reconciler off, runs the reconciler's read-only check on an image that
     # has --check. It reads the instance and
@@ -249,7 +249,7 @@
       when: >-
         (control_plane_identity_check_supported | ansible.builtin.bool
          and (ansible_check_mode or not control_plane_identity_enabled | ansible.builtin.bool))
-        or (control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode)
+        or control_plane_identity_enabled | ansible.builtin.bool
       block:
         # A host whose image is not on it yet is not a failed plan: the check is skipped and the plan says
         # so. docker image inspect reads the local store only, and makes no change.
