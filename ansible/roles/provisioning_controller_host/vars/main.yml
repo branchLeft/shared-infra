@@ -98,6 +98,9 @@ provisioning_controller_host_escrow_dir: /var/lib/branchleft/provisioning-contro
 # takes it. The controller refuses a directory another user owns or one group-writable or reachable
 # by others (dbHandOver.ts), so the role makes it the account's, mode 0750.
 provisioning_controller_host_handover_dir: /var/lib/branchleft/provisioning-controller/handover
+# The step-stopped gauge the pass program writes with --metrics. node_exporter reads this directory as its
+# fourth textfile directory (node_exporter role); the file inside is 0644, so the account's umask does not matter.
+provisioning_controller_host_metrics_dir: /var/lib/branchleft/provisioning-controller-exporter
 
 provisioning_controller_host_base_dir: /opt/branchleft/provisioning-controller
 provisioning_controller_host_releases_dir: /opt/branchleft/provisioning-controller/releases

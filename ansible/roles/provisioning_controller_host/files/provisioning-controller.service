@@ -24,7 +24,7 @@ User=provisioning-controller
 Group=provisioning-controller
 LoadCredential=ssh-key:/etc/branchleft/provisioning-controller/ssh/id_ed25519
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
-ExecStart=/opt/branchleft/provisioning-controller/provisioning-controller-pass --program /opt/branchleft/provisioning-controller/current/bin/provisioning-controller --config /etc/branchleft/provisioning-controller/config.json --approvals /var/lib/branchleft/provisioning-controller/approvals.json --state /var/lib/branchleft/provisioning-controller/run-state.jsonl
+ExecStart=/opt/branchleft/provisioning-controller/provisioning-controller-pass --program /opt/branchleft/provisioning-controller/current/bin/provisioning-controller --config /etc/branchleft/provisioning-controller/config.json --approvals /var/lib/branchleft/provisioning-controller/approvals.json --state /var/lib/branchleft/provisioning-controller/run-state.jsonl --metrics /var/lib/branchleft/provisioning-controller-exporter/provisioning_controller_steps.prom
 TimeoutStartSec=1800
 UMask=0077
 NoNewPrivileges=yes
@@ -42,3 +42,6 @@ ReadWritePaths=/var/lib/branchleft/provisioning-controller
 # where that role is off and the directory does not exist. Only `requests/` is writable; the results
 # beside it are root's and are read here.
 ReadWritePaths=-/var/lib/branchleft/backup-enrol/requests
+# The step-stopped gauge directory the pass program writes. The leading dash lets the unit start on a host where
+# the role has not made it yet; the role makes it before the unit is installed.
+ReadWritePaths=-/var/lib/branchleft/provisioning-controller-exporter

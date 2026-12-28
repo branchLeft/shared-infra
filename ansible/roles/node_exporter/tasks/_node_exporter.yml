@@ -105,6 +105,13 @@
     path: '{{ node_exporter_hold_textfile_dir }}'
     state: directory
     mode: '0755'
+
+# The provisioning controller's step-stopped gauge directory, made the same way (see the hold gauge above).
+- name: Create the step-stopped gauge directory the exporter also reads, if absent
+  ansible.builtin.file:
+    path: '{{ node_exporter_provisioning_metrics_dir }}'
+    state: directory
+    mode: '0755'
     follow: false
 
 # Regenerated from this run's address every time, so a host that changes its private

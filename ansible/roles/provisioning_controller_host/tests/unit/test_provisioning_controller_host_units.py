@@ -225,13 +225,17 @@ class UnitTests(unittest.TestCase):
             f" --program {values['provisioning_controller_host_program']}"
             f" --config {values['provisioning_controller_host_config_file']}"
             f" --approvals {values['provisioning_controller_host_approvals_file']}"
-            f" --state {values['provisioning_controller_host_run_state_file']}\n"
+            f" --state {values['provisioning_controller_host_run_state_file']}"
+            f" --metrics {values['provisioning_controller_host_metrics_dir']}"
+            "/provisioning_controller_steps.prom\n"
         )
         self.assertIn(expected, text)
         self.assertIn(
             f"ConditionPathExists={values['provisioning_controller_host_program']}\n", text
         )
         self.assertIn(f"ReadWritePaths={values['provisioning_controller_host_state_dir']}\n", text)
+        metrics = values["provisioning_controller_host_metrics_dir"]
+        self.assertIn(f"ReadWritePaths=-{metrics}\n", text)
 
     def test_the_service_is_a_plain_one_shot_with_the_sandbox_and_no_agent(self) -> None:
         text = SERVICE.read_text(encoding="utf-8")

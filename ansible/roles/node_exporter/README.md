@@ -130,6 +130,10 @@ It does not prove:
 - the scrape, the textfile collector and the alerts, which are the db1 runbook's
   read-back, section 4.
 
+## The provisioning gauge directory
+
+The role reads a fourth textfile directory, `/var/lib/branchleft/provisioning-controller-exporter`, the provisioning controller's step-stopped gauge. This role makes it if absent, without an owner, and the provisioning_controller_host role keeps the owner it sets. The unit also names it on the command line in `hetzner/provision/node-exporter.service`.
+
 ## Owner steps
 
 None beyond the gate approval of the pull that applies the role.

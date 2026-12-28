@@ -19,15 +19,20 @@ WAITING_LIMIT, for something outside the controller. The state file tells them a
 Exit status: 0 when every pending run completed or is only waiting, or none is pending; 1 when a
 run has stopped (the next pass takes it up again); 3 when an input file is refused; 4 when the
 executor could not be started.
+
+With `--metrics FILE`, each pass that gets as far as running writes a textfile gauge that names the
+tenant and the step of every run it judged stopped. See `write_metrics`.
 """
 
 import argparse
+import contextlib
 import json
 import os
 import re
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -49,6 +54,8 @@ GROUP_OR_OTHER_WRITE = 0o022
 # The longest one run may take. The executor's own retry policy is far shorter.
 RUN_TIMEOUT_SECONDS = 1500
 FIXED_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin"
+METRICS_MODE = 0o644
+UNKNOWN_LABEL = "unknown"
 
 
 class RefusalError(Exception):
@@ -251,16 +258,62 @@ def _run_executor(argv: Sequence[str], env: dict[str, str]) -> int:
     ).returncode
 
 
+def _labels(key: str | None) -> tuple[str, str]:
+    """Return the (tenant, step) label values for a printable step key, else both unknown."""
+    if key is None:
+        return UNKNOWN_LABEL, UNKNOWN_LABEL
+    tenant, step = key.split("/", 1)
+    return tenant, step
+
+
+def write_metrics(path: str, stopped: set[tuple[str, str]]) -> None:
+    """Write the textfile gauge: one `provisioning_step_stopped` line per stopped (tenant, step).
+
+    The file is written whole, to a temporary file beside it that is then renamed over it, so a
+    reader sees the old file or the new one and never half of either. It is mode 0644 whatever the
+    unit's umask, because node_exporter reads it as another account. An empty set writes only the
+    HELP and TYPE lines, which clears the alert. The values are the tenant and step only: never an
+    approval id, a reason or any other text.
+
+    Raises:
+        OSError: when the file cannot be written. The temporary file is removed first.
+    """
+    lines = [
+        "# HELP provisioning_step_stopped Provisioning runs judged stopped, by tenant and step.",
+        "# TYPE provisioning_step_stopped gauge",
+    ]
+    for tenant, step in sorted(stopped):
+        lines.append(f'provisioning_step_stopped{{tenant="{tenant}",step="{step}"}} 1')
+    directory = os.path.dirname(path)
+    descriptor, temporary = tempfile.mkstemp(
+        dir=directory, prefix=f".{os.path.basename(path)}.", suffix=".tmp"
+    )
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), METRICS_MODE)
+            handle.write("\n".join(lines) + "\n")
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+
+
 def run_pass(
     settings: Settings,
     runner: Runner = _run_executor,
     clock: Callable[[], datetime] = _utc_now,
+    metrics: str | None = None,
 ) -> int:
     """Run the executor for each pending approval and return the exit status of the pass.
 
     A run that exits 1 is judged by the records it wrote (see `_verdict`); a waiting run ends the
     pass with 0, and a stopped one with 1. The journal line names the step key when it is
     printable, and the word waiting or stopped; the record's reason is never printed.
+
+    When `metrics` names a file, a pass that gets as far as running rewrites it (see
+    `write_metrics`). A pass refused before it runs leaves the file as it was. A failure to write
+    it is printed and never changes the status.
     """
     try:
         records = read_records(settings.state)
@@ -272,6 +325,7 @@ def run_pass(
     print(f"pass: {len(todo)} approval(s) pending")
     env = {"PATH": FIXED_PATH}
     status = EXIT_OK
+    stopped: set[tuple[str, str]] = set()
     for approval_id in todo:
         before = sum(1 for r in records if r.get("approvalId") == approval_id)
         argv = [settings.program, "--config", settings.config, "--approval-id", approval_id]
@@ -283,6 +337,7 @@ def run_pass(
             continue
         except subprocess.TimeoutExpired as error:
             print(f"pass: approval {approval_id} stopped ({type(error).__name__})")
+            stopped.add(_labels(None))
             status = max(status, EXIT_STOPPED)
             continue
         if code == 0:
@@ -300,7 +355,13 @@ def run_pass(
         suffix = f" {word}" + (f" step {key}" if key is not None else "")
         print(f"pass: approval {approval_id} executor exit {code}{suffix}")
         if not waiting:
+            stopped.add(_labels(key))
             status = max(status, EXIT_STOPPED)
+    if metrics is not None:
+        try:
+            write_metrics(metrics, stopped)
+        except OSError as error:
+            print(f"pass: metrics not written ({type(error).__name__})")
     return status
 
 
@@ -309,12 +370,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     for name in ("program", "config", "approvals", "state"):
         parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--metrics", default=None)
     args = parser.parse_args(argv)
-    for value in (args.program, args.config, args.approvals, args.state):
+    paths = [args.program, args.config, args.approvals, args.state]
+    if args.metrics is not None:
+        paths.append(args.metrics)
+    for value in paths:
         if not os.path.isabs(value):
             print("pass: every path must be absolute")
             return EXIT_REFUSED
-    return run_pass(Settings(args.program, args.config, args.approvals, args.state))
+    return run_pass(
+        Settings(args.program, args.config, args.approvals, args.state), metrics=args.metrics
+    )
 
 
 if __name__ == "__main__":

@@ -390,3 +390,8 @@ with `LoadCredential`, and the configuration names the copy under `/run/credenti
 unchanged. Needs a controller bundle whose `dbConfig` accepts `tls: "off"` for a socket directory.
 
 The switch also writes the configuration's `customerStack` from the `customer_*` inputs in the table above; the role refuses by name a required one that is empty or has the wrong shape. The controller release on the host must know these keys before the switch goes on, because an older one refuses a key it does not know.
+
+## The step-stopped gauge
+
+The pass program takes `--metrics FILE`. After each pass that runs, it writes `provisioning_step_stopped{tenant, step}` to `/var/lib/branchleft/provisioning-controller-exporter/provisioning_controller_steps.prom`, one line per run it judged stopped. A waiting run writes no line, and a pass with nothing stopped writes none, which clears the alert. The role makes the directory, owned by the service account, before the unit is installed. The file is written whole and mode 0644, so node_exporter can read it. The gauge holds the tenant and the step only, never an approval id or a reason. The alert `ProvisioningStepStopped` reads it.
+
