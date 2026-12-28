@@ -1,20 +1,8 @@
 ---
 # The path account, shared by both halves: refuse an existing account with a login shell, make the
 # account with no login shell, and read its shell back from the passwd database.
-- name: Look up the path account
-  ansible.builtin.command:
-    argv: [getent, passwd, '{{ tenants_paths_user }}']
-  register: tenants_paths_passwd
-  changed_when: false
-  failed_when: tenants_paths_passwd.rc not in [0, 2]
-  check_mode: false
-
-- name: Refuse an existing path account that has a login shell
-  ansible.builtin.assert:
-    that:
-      - tenants_paths_passwd.rc == 2 or (tenants_paths_passwd.stdout.split(':') | last) == tenants_paths_nologin
-    quiet: true
-    fail_msg: The path account already exists with a login shell. The role does not change an existing account's shell.
+- name: Look up the path account and refuse a login shell on it
+  ansible.builtin.include_tasks: _account_lookup.yml
 
 - name: Create the path account with no login shell
   ansible.builtin.user:

@@ -1,8 +1,8 @@
 ---
 # One enabled row on ops1: its key drop-in (naming the row's key file for LoadCredential), its ssh config
-# and pinned known_hosts, then its instance. The config holds the jump account's name, so it is written
-# with no_log and diff false. The instance starts only here, on the row being named in the switch,
-# never because a key exists.
+# and pinned known_hosts, then its instance. The unit template names no credential, so this drop-in is
+# the only one. The config holds the jump account's name, so it is written with no_log and diff false.
+# The instance starts only here, on the row being named in the switch, never because a key exists.
 - name: Create the row's drop-in directory
   ansible.builtin.file:
     path: '/etc/systemd/system/branchleft-tenants-path@{{ tenants_paths_row.name }}.service.d'
@@ -18,10 +18,9 @@
     group: root
     mode: '0644'
     content: |
-      # Written by the tenants_paths role. The row's key was made by tunnel_keys; the empty line resets the
-      # template unit's own credential, and the next line gives this row's key.
+      # Written by the tenants_paths role. The row's key was made by tunnel_keys; this line is the row's
+      # only credential.
       [Service]
-      LoadCredential=
       LoadCredential=ssh-key:{{ tenants_paths_row.private_key_file }}
   register: tenants_paths_own_key_dropin
   no_log: true

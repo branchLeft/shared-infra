@@ -1,0 +1,17 @@
+---
+# Looks up the path account and refuses an existing one that has a login shell. Both halves and the
+# far host's teardown run it first; nothing is changed here.
+- name: Look up the path account
+  ansible.builtin.command:
+    argv: [getent, passwd, '{{ tenants_paths_user }}']
+  register: tenants_paths_passwd
+  changed_when: false
+  failed_when: tenants_paths_passwd.rc not in [0, 2]
+  check_mode: false
+
+- name: Refuse an existing path account that has a login shell
+  ansible.builtin.assert:
+    that:
+      - tenants_paths_passwd.rc == 2 or (tenants_paths_passwd.stdout.split(':') | last) == tenants_paths_nologin
+    quiet: true
+    fail_msg: The path account already exists with a login shell. The role does not change an existing account's shell.

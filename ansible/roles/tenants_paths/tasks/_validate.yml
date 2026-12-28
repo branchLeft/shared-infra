@@ -27,3 +27,16 @@
     fail_msg: >-
       TENANTS_PATHS_UNKNOWN_ROW: tenants_paths_enabled names a row that is not in tenants_paths_targets. The names
       are not shown here.
+
+# A row's address is a host of the tenants subnet, its port a whole number from 1 to 65535 other than
+# ssh's 22, and no two rows forward the same address and port.
+- name: Refuse a table whose rows have an address, port or pair of either that the forward cannot use
+  ansible.builtin.assert:
+    that:
+      - tenants_paths_targets | map(attribute='address') | select('match', tenants_paths_address_pattern) | list | length == tenants_paths_targets | length
+      - tenants_paths_targets | map(attribute='port') | select('integer') | select('ge', 1) | select('le', 65535) | reject('equalto', 22) | list | length == tenants_paths_targets | length
+      - tenants_paths_targets | map(attribute='address') | zip(tenants_paths_targets | map(attribute='port')) | map('join', ':') | list | unique | list | length == tenants_paths_targets | length
+    quiet: true
+    fail_msg: >-
+      TENANTS_PATHS_BAD_ENDPOINT: a row's address is not one of 10.20.1.0 to 10.20.1.255, its port is not a whole
+      number from 1 to 65535 other than 22, or two rows forward the same address and port. No value is shown here.
