@@ -233,6 +233,7 @@ class Request:
     port: int
     reference: str
     colour: str = ""
+    hostname: str = ""
 
 
 # Runs one fixed argument list with a fixed environment, with the program's own standard streams,
@@ -494,6 +495,7 @@ class SlotRecord:
     demo_id: str
     port: int
     colour: str
+    hostname: str
 
 
 def parse_approved_request(original: str | None) -> ApprovedRequest:
@@ -619,17 +621,25 @@ def read_slot_record(paths: Paths, slot: str) -> SlotRecord:
     colour = entry.get("colour")
     if colour not in LIVE_COLOURS:
         raise RefusalError("no-slot-record", EXIT_NOT_READY)
-    return SlotRecord(demo_id=demo_id, port=port, colour=colour)
+    hostname = entry.get("hostname")
+    if not isinstance(hostname, str) or hostname == "":
+        raise RefusalError("no-slot-record", EXIT_NOT_READY)
+    return SlotRecord(demo_id=demo_id, port=port, colour=colour, hostname=hostname)
 
 
 def _same_slot(paths: Paths, slot: str, record: SlotRecord) -> bool:
-    """Whether the slot's record still says what it said: same demo id, port and live colour. A
-    record that cannot be read now is not the same."""
+    """Whether the slot's record still says what it said: same demo id, port, live colour and
+    hostname. A record that cannot be read now is not the same."""
     try:
         now = read_slot_record(paths, slot)
     except RefusalError:
         return False
-    return (now.demo_id, now.port, now.colour) == (record.demo_id, record.port, record.colour)
+    return (now.demo_id, now.port, now.colour, now.hostname) == (
+        record.demo_id,
+        record.port,
+        record.colour,
+        record.hostname,
+    )
 
 
 def _reject_duplicate_keys(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -794,6 +804,8 @@ def build_approved_argv(paths: Paths, request: Request, document: ApprovalDocume
         document.recipient,
         "--live-colour",
         request.colour,
+        "--live-hostname",
+        request.hostname,
     ]
 
 
@@ -832,6 +844,7 @@ def serve_approved(
         port=record.port,
         reference=document.consent_record_id,
         colour=record.colour,
+        hostname=record.hostname,
     )
     check_ready(paths, request)
     if not _drained(paths, approved.slot):
