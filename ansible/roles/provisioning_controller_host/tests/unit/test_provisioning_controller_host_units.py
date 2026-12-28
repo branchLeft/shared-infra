@@ -814,10 +814,9 @@ def refuses(task: dict[str, object], scope: dict[str, object]) -> bool:
     first one that reads false refuses. A statement after a failed one is not evaluated.
     """
     env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701 - text, not HTML
-    # Ansible's own test: a regular expression matched from the start, as re.match does. A value
-    # that is not text is not coerced: re.match raises on it, as Ansible's test does, so a check
-    # that lacks its `is string` line fails here rather than passing.
-    env.tests["match"] = lambda value, pattern: re.match(str(pattern), value) is not None
+    # Ansible's own test: a regular expression matched from the start, as re.match does. It turns a
+    # value that is not text into text first, so only an `is string` line refuses the number 5.
+    env.tests["match"] = lambda value, pattern: re.match(str(pattern), str(value)) is not None
     when = task.get("when")
     if when is not None and not bool(env.compile_expression(str(when))(**scope)):
         return False
