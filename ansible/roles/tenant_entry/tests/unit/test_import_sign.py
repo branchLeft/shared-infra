@@ -1,4 +1,4 @@
-"""`import-sign`: the tenant host signs its import-key answer for the demo host (workspace#5359).
+"""`import-sign`: the tenant host signs its import-key answer for the demo host.
 
 The signature is OpenSSH's SSHSIG, made by the real ssh-keygen with the host's own key, in the
 namespace branchleft-tenant-import, over the canonical JSON of the approval, attempt, expiry,
