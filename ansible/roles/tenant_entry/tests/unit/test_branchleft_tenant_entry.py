@@ -2232,6 +2232,144 @@ class RestackTests(EntryTestCase):
         self.assertEqual(jget(document, "services", "ghost-a", "ports"), [f"{BIND}:40000:2368"])
 
 
+class MailReleaseTests(EntryTestCase):
+    """`mail__transport` moves from stub to SMTP once, and only after the slug's import passed."""
+
+    REFUSED_TRANSPORT = "refused: frozen-setting\nsettings: mail__transport\n"
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("enable")
+        self.env = {**environment_of(stack_parameters()), "mail__transport": "stub"}
+        self.assertEqual(self.host.stack(**stack_parameters(environment=self.env))[0], 0)
+        self.host.running.add(f"branchleft-compose@{SLUG}.service")
+        self.compose = self.host.opt / SLUG / "compose.yml"
+        self.unit = f"branchleft-compose@{SLUG}.service"
+        self.record_file = self.host.awaiting_dir / f"{SLUG}.json"
+
+    def write_record(self, state: str) -> None:
+        self.record_file.write_text(
+            json.dumps({"slug": SLUG, "promotion": PROMOTION, "state": state, "report": []}) + "\n",
+            encoding="utf-8",
+        )
+        os.chmod(self.record_file, 0o600)
+
+    def smtp_env(self) -> dict[str, object]:
+        return {**self.env, "mail__transport": "SMTP"}
+
+    def restack_with(
+        self, environment: Mapping[str, object], **changes: object
+    ) -> tuple[int, str, str]:
+        return self.host.request(
+            f"restack {SLUG}", stack_parameters(environment=dict(environment), **changes)
+        )
+
+    def document(self) -> object:
+        loaded: object = json.loads(self.compose.read_text())
+        return loaded
+
+    def test_a_passed_record_releases_stub_to_smtp_and_changes_that_setting_only(self) -> None:
+        # Guard: the one exception. The file changes in mail__transport and nothing else, and the
+        # running colour is restarted so it reads the new value.
+        self.write_record("passed")
+        before = self.document()
+        code, out, err = self.restack_with(self.smtp_env())
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertTrue(out.startswith("compose.yml replaced\n"), out)
+        expected = json.loads(json.dumps(before))
+        jmap(expected, "services", "ghost-a", "environment")["mail__transport"] = "SMTP"
+        self.assertEqual(self.document(), expected)
+        self.assertEqual(self.host.restarted, [self.unit])
+
+    def test_the_same_release_again_passes_and_restarts_again(self) -> None:
+        # Guard: a retry works. With SMTP installed, asking for SMTP is an equal value.
+        self.write_record("passed")
+        self.assertEqual(self.restack_with(self.smtp_env())[0], entry.EXIT_DONE)
+        before = self.compose.read_bytes()
+        code, out, err = self.restack_with(self.smtp_env())
+        self.assertEqual(
+            (code, out, err),
+            (entry.EXIT_DONE, f"compose.yml already in place\n{DEFERRED}\n", ""),
+        )
+        self.assertEqual(self.compose.read_bytes(), before)
+        self.assertEqual(self.host.restarted, [self.unit, self.unit])
+
+    def test_an_awaiting_record_or_no_record_refuses_the_release_by_name(self) -> None:
+        # Guard: only a `passed` record releases. Both an `awaiting` record and no record refuse.
+        before = self.compose.read_bytes()
+        for record in ("awaiting", None):
+            with self.subTest(record=record):
+                if record is None:
+                    self.record_file.unlink(missing_ok=True)
+                else:
+                    self.write_record(record)
+                code, out, err = self.restack_with(self.smtp_env())
+                self.assertEqual((code, out, err), (entry.EXIT_REFUSED, "", self.REFUSED_TRANSPORT))
+                self.assertEqual(self.compose.read_bytes(), before)
+                self.assertEqual(self.host.restarted, [])
+
+    def test_a_reverse_change_from_smtp_to_stub_is_refused_even_with_a_passed_record(self) -> None:
+        # Guard: the exception runs one way only. Once SMTP is installed, stub is refused.
+        self.write_record("passed")
+        self.assertEqual(self.restack_with(self.smtp_env())[0], entry.EXIT_DONE)
+        before = self.compose.read_bytes()
+        restarts = list(self.host.restarted)
+        code, out, err = self.restack_with(self.env)
+        self.assertEqual((code, out, err), (entry.EXIT_REFUSED, "", self.REFUSED_TRANSPORT))
+        self.assertEqual(self.compose.read_bytes(), before)
+        self.assertEqual(self.host.restarted, restarts)
+
+    def test_other_transport_values_are_refused_by_name(self) -> None:
+        # Guard: the exception allows exactly `stub` to exactly `SMTP`. A different value, a
+        # change of letter case, or an empty value are each refused as the setting.
+        self.write_record("passed")
+        before = self.compose.read_bytes()
+        for value in ("smtp", "sendmail", ""):
+            with self.subTest(value=value):
+                code, out, err = self.restack_with({**self.env, "mail__transport": value})
+                self.assertEqual((code, out, err), (entry.EXIT_REFUSED, "", self.REFUSED_TRANSPORT))
+                self.assertEqual(self.compose.read_bytes(), before)
+        self.assertEqual(self.host.restarted, [])
+
+    def test_a_transport_added_where_none_is_installed_is_refused(self) -> None:
+        # Guard: the release is a change of an installed `stub`, never an addition.
+        self.compose.unlink()
+        self.assertEqual(self.host.stack(**stack_parameters())[0], entry.EXIT_DONE)
+        self.write_record("passed")
+        before = self.compose.read_bytes()
+        code, out, err = self.restack_with(self.smtp_env())
+        self.assertEqual((code, out, err), (entry.EXIT_REFUSED, "", self.REFUSED_TRANSPORT))
+        self.assertEqual(self.compose.read_bytes(), before)
+        self.assertEqual(self.host.restarted, [])
+
+    def test_the_release_with_another_frozen_change_is_refused_naming_only_the_other(self) -> None:
+        # Guard: the exception skips only mail__transport. Another frozen setting in the same
+        # request is still refused by name, and nothing changes. (`mail__options__port` stands in
+        # for the other frozen setting; the fixture has no spool setting.)
+        self.write_record("passed")
+        before = self.compose.read_bytes()
+        env = {**self.smtp_env(), "mail__options__port": 2525}
+        code, out, err = self.restack_with(env)
+        self.assertEqual(
+            (code, out, err),
+            (entry.EXIT_REFUSED, "", "refused: frozen-setting\nsettings: mail__options__port\n"),
+        )
+        self.assertEqual(self.compose.read_bytes(), before)
+        self.assertEqual(self.host.restarted, [])
+
+    def test_an_unreadable_record_refuses_the_release_but_an_ordinary_restack_still_works(
+        self,
+    ) -> None:
+        # Guard: the record is read only for the release, so a bad record blocks that change alone.
+        self.record_file.write_text("not json\n", encoding="utf-8")
+        os.chmod(self.record_file, 0o600)
+        self.assert_refused(self.restack_with(self.smtp_env()), "record-unreadable")
+        code, _out, err = self.restack_with(
+            {**self.env, "hostSettings__limits__members__max": "25"}
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+
+
 class StatusTests(EntryTestCase):
     def test_status_says_only_that_for_a_slug_this_entry_point_never_claimed(self) -> None:
         self.host.hand_made_tenant()

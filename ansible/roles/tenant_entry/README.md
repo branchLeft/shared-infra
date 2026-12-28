@@ -118,7 +118,10 @@ byte for byte as it was. It refuses `stack-first` when no compose file is in pla
 `enable-first` when the unit is not enabled. After the first `stack`, a restack changes only the settings in `RESTACKABLE_SETTINGS` and
 `size`. Every other setting holds its installed value: an omitted one keeps it, an equal one passes,
 and a changed, added or dropped one is refused as `frozen-setting`, naming the settings and never a
-value. `mail` is held the same way. It queues a restart of the running unit with
+value. `mail` is held the same way. `mail__transport` is held the same way, with one exception: it
+may change from `stub` to `SMTP`, and only when this slug's awaiting-import record says `passed`.
+The request carries no new field for it; a missing or `awaiting` record refuses the change, and so
+does any other change to `mail__transport`. It queues a restart of the running unit with
 `systemctl try-restart --no-block`, so the colour reads the new environment. `try-restart` acts only
 on a running unit, so a unit that is down is never started, and the reply says
 `not restarted: not running`. The `--no-block` queue returns at once: a unit still starting or
