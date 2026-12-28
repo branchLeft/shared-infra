@@ -1,0 +1,8 @@
+---
+# The owner's values for the roles db1 applies. check_enrolment.py (R10) allows exactly the keys its
+# table names for this host and no others.
+#
+# This host's age identity (host_age_identity role): made once on db1, root-only, its public half published
+# for host-look's host-age-key check. A production apply: the owner's merge of this line makes the key pair.
+# Values sealed to it are listed in host_age_identity_sealed when the owner commits them (none yet).
+host_age_identity_enabled: true

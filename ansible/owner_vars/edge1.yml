@@ -46,3 +46,8 @@ host_tls_identity_peer_cert: ''
 # mailbox as owner_vars/edget.yml, not a personal address. The role refuses to generate
 # while this is empty.
 edge_stack_acme_email: 'acme@branchleft.co.uk'
+#
+# This host's age identity (host_age_identity role): made once on edge1, root-only, its public half published
+# for host-look's host-age-key check. A production apply: the owner's merge of this line makes the key pair.
+# Values sealed to it are listed in host_age_identity_sealed when the owner commits them (none yet).
+host_age_identity_enabled: true

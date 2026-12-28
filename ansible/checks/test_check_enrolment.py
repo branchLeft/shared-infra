@@ -2205,8 +2205,8 @@ class Sabotage(unittest.TestCase):
                 )
                 self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
 
-    # The host_age_identity role's two keys. The real ops1 file already sets the switch, so its
-    # cases add only the list; edge1's file sets neither.
+    # The host_age_identity role's two keys. Each case starts from a copy of the host's real file
+    # without its own switch and list, so it holds whatever the real file says.
     SEALED_ENTRY = (
         "host_age_identity_sealed:\n  - name: probe\n    src: sealed/HOST/probe.age\n"
         "    dest: /etc/branchleft/sealed/probe\n"
@@ -2215,12 +2215,16 @@ class Sabotage(unittest.TestCase):
 
     def _append(self, host: str, text: str) -> None:
         path = self.ansible / "owner_vars" / f"{host}.yml"
-        path.write_text(path.read_text(encoding="utf-8") + text, encoding="utf-8")
+        doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+        kept = {key: value for key, value in doc.items() if key not in HOST_AGE_IDENTITY_KEYS}
+        path.write_text((yaml.safe_dump(kept) if kept else "---\n") + text, encoding="utf-8")
 
     def test_r10_a_sealed_value_may_be_listed_once_the_switch_is_on(self) -> None:
         switch = "host_age_identity_enabled: true\n"
         for host, text in (
-            ("ops1", self.SEALED_ENTRY),
+            ("ops1", switch + self.SEALED_ENTRY),
+            ("db1", switch + self.SEALED_ENTRY),
+            ("app1", switch + self.SEALED_ENTRY),
             ("edge1", switch + self.SEALED_ENTRY),
             ("edge1", switch),
             ("edge1", "host_age_identity_sealed: []\n"),

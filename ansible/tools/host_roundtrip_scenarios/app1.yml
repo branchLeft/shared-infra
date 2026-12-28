@@ -29,3 +29,7 @@ excludes:
   'file:/var/lib/docker/volumes/metadata.db': the test daemon's own volume bookkeeping; volumes are compared through the Docker layer
 names_only_trees:
   /var/lib/branchleft/backup-worker-exporter: metric files the role's probe timer writes carry the time of their run; names, modes and owners are still compared
+  /etc/branchleft/host-age/identity.txt: >-
+    the age identity host_age_identity makes once with age-keygen (creates: guard); the content differs between two equal hosts
+  /etc/branchleft/host-age.pub: >-
+    the public half of the age identity host_age_identity makes; the content differs between two equal hosts

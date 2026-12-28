@@ -34,3 +34,9 @@ excludes:
   'file:/var/lib/docker/buildkit/containerd-overlayfs/workerid': the test daemon's own random worker id, measured to differ between two equal hosts
   'file:/var/lib/docker/engine-id': the test daemon's own random engine id, measured to differ between two equal hosts
   'file:/var/lib/docker/network/files/local-kv.db': the test daemon's own network database, measured to differ between two equal hosts
+# Files whose content differs between two equal hosts but whose presence, mode and owner are compared.
+names_only_trees:
+  /etc/branchleft/host-age/identity.txt: >-
+    the age identity host_age_identity makes once with age-keygen (creates: guard); the content differs between two equal hosts
+  /etc/branchleft/host-age.pub: >-
+    the public half of the age identity host_age_identity makes; the content differs between two equal hosts

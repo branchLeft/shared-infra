@@ -54,7 +54,7 @@ Each is checked by its own task before anything changes, and a refusal names the
 its value. The shapes are patterns in `vars/main.yml`; none admits a space, a quote, a backslash,
 a dollar sign or a hash, so each value is one plain word. The role does not read either input
 from `host_inputs`: neither is private. The owner's values would live in
-`ansible/owner_vars/app1.yml`, which does not exist yet; setting them is the owner's step
+`ansible/owner_vars/app1.yml`, which does not name them yet; setting them is the owner's step
 (see "How it is delivered").
 
 The paths, names, modes and the slot map are constants in `vars/main.yml`, not inputs: an
