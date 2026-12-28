@@ -34,8 +34,10 @@ from check_enrolment import (
     RING_CONTROLLER_TEXT_KEYS,
     ROOT,
     SEED_TOOL_DEST,
+    SPOOL_APPT1_KEYS,
     SPOOL_JUMP_HOSTS,
     SPOOL_JUMP_VARS,
+    SPOOL_OPS1_KEYS,
     _AnyTagLoader,
     _construct_any_tag,
     _load,
@@ -1872,7 +1874,9 @@ class Sabotage(unittest.TestCase):
                     )
                 )
                 | RING_CONTROLLER_OPTIONAL_TEXT_KEYS
-                | MAIL_COLLECTOR_KEYS,
+                | MAIL_COLLECTOR_KEYS
+                | SPOOL_OPS1_KEYS,
+                "appt1": SPOOL_APPT1_KEYS,
                 "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
             },
             dict(OPTIONAL_OWNER_KEYS),
