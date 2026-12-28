@@ -67,7 +67,7 @@ owner seeds them with `seed_host_inputs.py` (see `ansible/tools/README.md`).
 | `app_t1_host_key`, `db_t1_host_key`               | `owner_vars/ops1.yml`                              | Pinned ssh-ed25519 host key of the tenant app and database hosts |
 | `customer_size`                                   | `defaults/main.yml`                                | Customer stack size: `small`, `standard` or `large`. Switch on only |
 | `customer_database_host`, `customer_database_port` | `defaults/main.yml`                               | Tenants' database host (db-t1's address) and port (3306). Switch on only |
-| `customer_s3_region`, `customer_s3_endpoint`      | `defaults/main.yml` (empty)                        | Object storage region and https endpoint, no trailing slash. Required with the switch on |
+| `customer_s3_region`, `customer_s3_endpoint`      | `defaults/main.yml`, empty until set there         | Object storage region and https endpoint, no trailing slash. Required with the switch on. Set in the role's defaults, not in `owner_vars/`: `check_enrolment.py` refuses any other key in a host's owner file |
 | `customer_gateway_address`, `customer_gateway_region`, `customer_media_address` | `defaults/main.yml` (empty) | Optional. Written to the configuration only when set |
 
 The six route inputs (the four host keys and the two names) are all set or all empty: some but not
@@ -79,7 +79,9 @@ address edge1's controller key permits; edge-t's private `10.20.1.210` is not re
 then app-t1 (`10.20.1.201`) or db-t1 (`10.20.1.200`), which edge-t's controller key permits.
 `checks/test_ci_jump_hosts.py` fails if any hop is not in the previous hop's permitted destinations.
 Each input has its own check, and the patterns are in `vars/main.yml`. The paths, names, modes and
-addresses are constants in `vars/main.yml`, not inputs.
+route addresses (edge1, edge-t, app-t1 and db-t1) are constants in `vars/main.yml`, not inputs.
+The customer stack's database host is the one address that is a default rather than a constant: it
+is `customer_database_host`, which takes db-t1's constant, and a caller that passes a value overrides it.
 
 ## Requirements
 

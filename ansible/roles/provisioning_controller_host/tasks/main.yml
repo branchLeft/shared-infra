@@ -187,7 +187,9 @@
 # optional ones are checked only when set. Values are public text; each message names its input only.
 - name: Refuse a customer stack size that is not small, standard or large
   ansible.builtin.assert:
-    that: provisioning_controller_host_customer_size is match(provisioning_controller_host_customer_size_pattern)
+    that:
+      - provisioning_controller_host_customer_size is string
+      - provisioning_controller_host_customer_size is match(provisioning_controller_host_customer_size_pattern)
     quiet: true
     fail_msg: provisioning_controller_host_customer_size must be small, standard or large while the switch is on.
   when: provisioning_controller_host_database_enabled
