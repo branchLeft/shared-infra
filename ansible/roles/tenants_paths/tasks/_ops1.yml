@@ -18,6 +18,20 @@
   loop_control:
     label: '{{ item.name }}'
 
+# With no public key the far host has no account for this path, so each dial would be a failed login, and
+# the far host can ban the address it comes from. A test holds the owner file to the same rule.
+- name: Refuse an enabled row whose far end holds no key
+  ansible.builtin.assert:
+    that:
+      - item.public_key is match(tenants_paths_public_key_pattern)
+    quiet: true
+    fail_msg: >-
+      TENANTS_PATHS_FAR_END_CLOSED: row {{ item.name }} is enabled, but its public_key is empty or malformed, so
+      its far host lets nothing in. To turn a row off, take its name out of tenants_paths_enabled first.
+  loop: '{{ tenants_paths_targets | selectattr("name", "in", tenants_paths_enabled) | list }}'
+  loop_control:
+    label: '{{ item.name }}'
+
 # The file is only looked at, never read: stat does not follow a link, so a link is refused as a link.
 - name: Look at each enabled row's key file (a stat only; the file is never read)
   ansible.builtin.stat:

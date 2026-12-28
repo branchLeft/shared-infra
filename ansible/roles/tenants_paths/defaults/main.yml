@@ -1,6 +1,6 @@
 ---
-# The inputs the role reads. Both are public data except the jump account's name, which is never
-# printed, logged or written outside the ssh config file on ops1 (README, "What it changes on a host").
+# The inputs the role reads. Both are public data except the jump account's name, which the role never
+# prints or logs, and writes only to the ssh config file on ops1 (README, "Threat model").
 # The jump account's name comes from the host input the provisioning controller already uses.
 tenants_paths_jump_user: "{{ provisioning_controller_host_edget_jump_user | default('') }}"
 tenants_paths_jump_host_key: "{{ provisioning_controller_host_edget_host_key | default('') }}"

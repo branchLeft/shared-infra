@@ -247,6 +247,11 @@ class RenderedArtifacts(unittest.TestCase):
         self.assertIn("ControlPath none", stanzas["tenants-target"])
         self.assertIn("ExitOnForwardFailure yes", stanzas["tenants-target"])
 
+    def test_only_the_jump_hop_is_silent(self) -> None:
+        stanzas = ssh_stanzas(ssh_config(self.rows[0]))
+        self.assertIn("LogLevel QUIET", stanzas["tenants-jump"])
+        self.assertEqual([], [x for x in stanzas["tenants-target"] if x.startswith("LogLevel")])
+
     def test_the_second_row_forwards_only_its_own_port(self) -> None:
         text = ssh_config(self.rows[1])
         self.assertIn("LocalForward 127.0.3.202:8444 10.20.1.202:8444", text)

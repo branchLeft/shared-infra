@@ -173,6 +173,7 @@
         tenants_paths_test_verify_expected_config:
           - 'HostName {{ tenants_paths_test_jump_address }}'
           - 'User {{ tenants_paths_test_jump_user }}'
+          - LogLevel QUIET
           - 'IdentityFile /run/credentials/branchleft-tenants-path@tenants-db.service/ssh-key'
           - >-
             LocalForward {{ tenants_paths_test_row_a.listen }}:{{ tenants_paths_test_row_a.port }}
@@ -391,6 +392,59 @@
         attempt_key: '{{ tenants_paths_test_key_root }}/tenants-second/id_ed25519'
         attempt_target: '{{ tenants_paths_test_row_b.address }}:{{ tenants_paths_test_row_b.port }}'
         attempt_expect: turned_away
+
+    # ---- What a refused jump login says ---------------------------------------------------
+    # The role's own config, with a key the jump does not know. The second copy lets the jump hop speak, and
+    # shows that ssh would print the account's name: without it, a silent client would prove nothing.
+    - name: Write the config with an unknown key, as shipped and with the jump hop's messages on
+      ansible.builtin.copy:
+        content: >-
+          {{ tenants_paths_test_verify_unknown if item == 'shipped'
+          else tenants_paths_test_verify_unknown | replace('LogLevel QUIET', 'LogLevel INFO') }}
+        dest: '{{ tenants_paths_test_key_root }}/refused-{{ item }}.ssh_config'
+        owner: root
+        group: root
+        mode: '0600'
+      loop: [shipped, speaking]
+      vars:
+        tenants_paths_test_verify_unknown: >-
+          {{ tenants_paths_test_verify_files.results[3].content | b64decode
+          | replace('/run/credentials/branchleft-tenants-path@tenants-db.service/ssh-key', tenants_paths_test_key_root ~ '/intruder') }}
+      no_log: true
+
+    - name: Dial through the jump with the unknown key
+      ansible.builtin.command:
+        argv:
+          - timeout
+          - '30'
+          - ssh
+          - -F
+          - '{{ tenants_paths_test_key_root }}/refused-{{ item }}.ssh_config'
+          - -N
+          - -T
+          - tenants-target
+      loop: [shipped, speaking]
+      register: tenants_paths_test_verify_refused
+      changed_when: false
+      failed_when: false
+      no_log: true
+
+    - name: Assert the shipped config reports the closed hop and keeps the jump account's name out
+      ansible.builtin.assert:
+        that:
+          - tenants_paths_test_verify_refused.results[0].rc == 255
+          - "'onnection closed' in tenants_paths_test_verify_refused.results[0].stderr"
+          - tenants_paths_test_jump_user not in tenants_paths_test_verify_refused.results[0].stderr
+        quiet: true
+        fail_msg: The shipped config did not report a closed hop, or a refused jump login printed the account's name.
+
+    - name: Assert the name would be printed if the jump hop spoke
+      ansible.builtin.assert:
+        that:
+          - tenants_paths_test_verify_refused.results[1].rc == 255
+          - tenants_paths_test_jump_user in tenants_paths_test_verify_refused.results[1].stderr
+        quiet: true
+        fail_msg: The jump hop's own messages did not hold the account's name, so the check above proves nothing.
 
     # ---- ANS-16: no private key in any log -----------------------------------------------
     - name: Read the log of this scenario's Ansible runs

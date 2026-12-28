@@ -59,6 +59,16 @@ row's name in the switch.
 
 ## Turning a row off
 
+The order is the reverse of turning it on, in two deliveries:
+
+1. Take the row's name out of `tenants_paths_enabled` and deliver ops1, so nothing dials any more.
+2. Only then empty the row's `public_key` and deliver the far host.
+
+The other way round, ops1 keeps dialling an account that is gone, and the far host can ban the jump host's private
+address, which the pipeline and the controller also arrive from. A row that is on with no `public_key` is refused, by a
+test before the merge and by ops1's half (`TENANTS_PATHS_FAR_END_CLOSED`), but a refused run does not stop a unit that
+already runs.
+
 On ops1, a row the switch does not name is turned off: its instance is stopped and then disabled, and its drop-in
 directory, its ssh config and its known_hosts are removed. The installed rows are found by the role's own file
 names (`*.ssh_config` in the config directory, `branchleft-tenants-path@*.service.d` in `/etc/systemd/system`), not
@@ -100,7 +110,9 @@ fails with `TENANTS_PATHS_SSHD_REFUSED`.
 - **The key never leaves ops1 and is never shown.** The role does not read it; the unit gets it by
   `LoadCredential`, so the path account cannot read the file itself.
 - **The jump account's name is not published.** It appears only in the ssh config file on ops1, written
-  with no_log and no diff. Test data uses a made-up name.
+  with no_log and no diff. ssh prints the account's name when a login is refused, so the jump hop runs with
+  `LogLevel QUIET`: a refused jump login shows in the unit's journal only as a closed connection. The jump
+  host's own sshd log says why. Test data uses a made-up name.
 - **Pinned host keys.** Both hops check their host keys against a known_hosts file the role writes, with
   `StrictHostKeyChecking yes`, `UpdateHostKeys no` and `GlobalKnownHostsFile /dev/null`. No key is learned
   on first use.
@@ -111,8 +123,9 @@ fails with `TENANTS_PATHS_SSHD_REFUSED`.
   On edge-t the session from ops1 arrives from edge1's public address, and on the far host it arrives from edge-t's private
   address. Neither is on the ignore list, so repeated failed log-ins can ban them. edge1's public address is also the one the
   pipeline and the controller use.
-- **Not covered:** the container scenarios cannot prove the far host's real login through the jump, nor the
-  host's own firewall, nor the jump account's permitted ports. Those are proven by the first live forward.
+- **Not covered:** the container scenarios carry the port through a stand-in jump account on the same
+  container. They cannot prove the real jump host's permitted addresses, nor a host's own firewall, nor fail2ban.
+  Those are proven by the first live forward.
 
 ## Tests
 
@@ -120,11 +133,13 @@ fails with `TENANTS_PATHS_SSHD_REFUSED`.
   two-row table (the shipped row and a made-up micros1 row), reads the unit file and holds the tasks to the
   rules the container cannot read: no task makes, reads, prints or changes a key, the instance starts only for
   a row in the switch, and the table refuses two rows that share a listen address or a key file.
-- The sabotage cases are recorded in the pull request, not kept in the test.
+- The tests keep the refused cases beside the allowed ones: a key line, a table row, a key file's mode or a
+  switch that breaks one rule fails that rule's check.
 - `tests/unit/test_tenants_paths_rules.py` runs each assert task of the role on the inputs a run gives it (through
   `tests/unit/tenants_paths_expressions.py`, which renders the role's own expressions with jinja2), and checks the
   order the removals run in.
-- `molecule` is not written in this change. Its scenarios are the next step.
+- `molecule/default` applies both halves in one container, carries the port through both logins, and tries what
+  the key must not do. `molecule/teardown` removes the path again and shows the same key turned away.
 
 ## Delivery
 
