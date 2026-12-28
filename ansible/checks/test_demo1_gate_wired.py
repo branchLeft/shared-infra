@@ -23,8 +23,10 @@ def playbook_roles() -> list[str]:
     """Return the role names of demo1's play, in order, from the ``../roles/NAME`` entries."""
     plays, problem = load_yaml(PLAYBOOK)
     assert problem is None, problem
+    assert isinstance(plays, list)
     roles: list[str] = []
-    for play in plays or []:
+    for play in plays:
+        assert isinstance(play, dict)
         for entry in play.get("roles") or []:
             name = entry["role"] if isinstance(entry, dict) else entry
             roles.append(str(name).removeprefix("../roles/"))
@@ -35,7 +37,8 @@ def host_role_list() -> list[str]:
     """Return the roles listed for demo1 in checks/host_roles/demo1.yml."""
     loaded, problem = load_yaml(HOST_ROLES)
     assert problem is None, problem
-    return [str(item) for item in (loaded or [])]
+    assert isinstance(loaded, list)
+    return [str(item) for item in loaded]
 
 
 class DemoOneGateWiringTests(unittest.TestCase):
