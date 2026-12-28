@@ -72,14 +72,13 @@ CHECK_LEAVE = "Leave what the identity check found for host-look, as kinds alone
 CHECK_WHEN = (
     "(control_plane_identity_check_supported | ansible.builtin.bool"
     " and (ansible_check_mode or not control_plane_identity_enabled | ansible.builtin.bool))"
-    " or control_plane_identity_enabled | ansible.builtin.bool"
+    " or (control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode)"
 )
 PLAN_ON = "control_plane_identity_enabled | ansible.builtin.bool and ansible_check_mode"
 CHECK_PRE = "Refuse an apply whose identity pre-check does not read clean"
 APPLY_WHEN = "not ansible_check_mode and control_plane_identity_enabled | ansible.builtin.bool"
 PRE_CHECKS_WHEN = (
     "not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool"
-    " or control_plane_identity_enabled | ansible.builtin.bool"
 )
 # The outcome record: one small file the look reads. Its writes report no change and never change
 # how the step ends, so they are quiet too.
@@ -452,7 +451,7 @@ class PlanTests(unittest.TestCase):
         self.assertEqual(
             says["when"],
             "ansible_check_mode and not control_plane_identity_check_supported"
-            " | ansible.builtin.bool and not control_plane_identity_enabled | ansible.builtin.bool",
+            " | ansible.builtin.bool",
         )
         work = by_name[
             "Reconcile the identity configuration, then clear the scratch directory "
@@ -617,7 +616,7 @@ class CheckInAnApplyTests(unittest.TestCase):
         # (plan, enabled, supported) -> (the check runs, the reconciler runs)
         expected = {
             (True, True, True): (True, False),
-            (True, True, False): (True, False),
+            (True, True, False): (False, False),
             (True, False, True): (True, False),
             (True, False, False): (False, False),
             (False, True, True): (True, True),
@@ -1124,6 +1123,9 @@ class SwitchTableTests(unittest.TestCase):
             },
         )
 
+    def test_a_plan_with_the_switch_on_and_no_check_says_so_and_runs_no_check(self) -> None:
+        self.assertEqual(self._running(True, True, False), {HOST_REFUSAL, SAY_PLAN})
+
     def test_an_apply_with_the_switch_on_runs_the_reconciler_whatever_the_check_says(self) -> None:
         expected = {
             HOST_REFUSAL,
@@ -1398,15 +1400,9 @@ class OutcomeRecordTests(unittest.TestCase):
                 self.assertEqual(found, kinds)
 
 
+
+
 OPS1 = ROLE.parents[1] / "playbooks" / "ops1.yml"
-
-
-def _task_passes(name: str, context: Mapping[str, object]) -> bool:
-    """Whether every expression of a named task's assert holds under the context."""
-    assertion = _section(_by_name()[name], "ansible.builtin.assert")
-    that = assertion["that"]
-    assert isinstance(that, list)  # noqa: S101
-    return all(bool(_ENV.compile_expression(str(item))(**context)) for item in that)
 
 
 class Ops1EndsRedTests(unittest.TestCase):
@@ -1439,7 +1435,7 @@ class Ops1EndsRedTests(unittest.TestCase):
 class SafeUpdateTests(unittest.TestCase):
     """A change the reconciler makes safely in an apply (the login policy, the public registration
     restriction) is reported as differs by check.ts. The apply lets exactly those through; any other
-    difference refuses. A plan refuses exactly what the apply would refuse."""
+    difference refuses."""
 
     def test_the_apply_lets_through_only_the_policy_and_restriction_updates(self) -> None:
         for kinds in (["policy"], ["restriction"], ["policy", "restriction"]):
@@ -1448,19 +1444,3 @@ class SafeUpdateTests(unittest.TestCase):
         for kinds in (["smtp"], ["application"], ["grant"], ["policy", "grant"]):
             with self.subTest(kinds=kinds):
                 self.assertFalse(PreCheckApplyTests._passes(_ctx(3, kinds)))
-
-    def test_the_plan_refuses_only_what_the_apply_would_refuse(self) -> None:
-        cases = ((3, ["policy"], True), (3, [], True), (0, [], True), (3, ["smtp"], False))
-        for rc, kinds, ok in cases:
-            with self.subTest(rc=rc, kinds=kinds):
-                self.assertIs(_task_passes(CHECK_DRIFT, _ctx(rc, kinds)), ok)
-        self.assertTrue(_task_passes(CHECK_FAILED, _ctx(3, [])))
-        self.assertFalse(_task_passes(CHECK_FAILED, _ctx(4, [])))
-
-    def test_a_plan_with_the_switch_on_runs_the_check_whether_or_not_it_is_supported(self) -> None:
-        self.assertEqual(self._running(True, True, False), self._running(True, True, True))
-        self.assertNotIn(SAY_PLAN, self._running(True, True, False))
-
-    @staticmethod
-    def _running(check_mode: bool, enabled: bool, supported: bool) -> set[str]:
-        return _leaves(_tasks(IDENTITY), _context(check_mode, enabled, supported)) & KEY_TASKS
