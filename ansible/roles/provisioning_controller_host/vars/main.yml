@@ -303,6 +303,18 @@ provisioning_controller_host_storage_gateway_ca_pattern: '^-----BEGIN CERTIFICAT
 # --- The promotion route's fixed paths and names (the switch and the demo1 inputs are defaults).
 # The controller's directory for the promotion's ledger, spooled bundles and failed marks.
 provisioning_controller_host_promotion_dir: /var/lib/branchleft/promotion
+# The promotion route's support flag. Code, not an owner input: true only with a controller release whose
+# entry point (bin.ts) passes promotionRequests to runCli. On main and in provisioning-controller-v0.3.0 it
+# does not, and every pass then exits on a usage error, so the switch stays refused until the bundle moves.
+provisioning_controller_host_promotion_route_supported: false
+# The broker as the controller reaches it. The controller is a host program, so its packets arrive on lo;
+# broker_tunnel_client drops packets to 172.31.250.1:18090 unless they come from br-trialbk. The tunnel's
+# host end, 127.0.0.1:18090, is the address that works.
+provisioning_controller_host_promotion_broker_url: http://127.0.0.1:18090
+# The controller's broker key as the unit's copy: systemd's LoadCredential makes it, root reads the file
+# and the account reads only the copy. The rollout unit has its own copy under its own name.
+provisioning_controller_host_promotion_broker_key_runtime_path: /run/credentials/provisioning-controller.service/broker-key
+provisioning_controller_host_rollout_broker_key_runtime_path: /run/credentials/provisioning-controller-rollout.service/broker-key
 # The controller's broker key: 32 raw bytes, made once by the role and never reused for another
 # purpose (the lifecycle worker keeps its own key). Root-only, beside the controller's ssh key.
 provisioning_controller_host_promotion_broker_key_file: /etc/branchleft/provisioning-controller/ssh/broker-signing-key

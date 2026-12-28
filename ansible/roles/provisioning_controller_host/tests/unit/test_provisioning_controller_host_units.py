@@ -92,6 +92,8 @@ WRITING_MODULES = {"copy", "template", "file", "get_url", "unarchive"}
 ALLOWED_PREFIXES = (
     "/etc/branchleft/provisioning-controller",
     "/var/lib/branchleft/provisioning-controller",
+    # The promotion route's ledger folder: the role makes it, only with the route on (its own task).
+    "/var/lib/branchleft/promotion",
     "/opt/branchleft/provisioning-controller",
     "/etc/systemd/system/provisioning-controller.",
     # The site rollout's periodic service and timer (RolloutTimerTests).
@@ -1130,8 +1132,16 @@ class OneSwitchTests(unittest.TestCase):
         text = SERVICE.read_text(encoding="utf-8")
         for word in ("database", "LoadCredential=database", "control-plane"):
             self.assertNotIn(word, text)
-        # The ssh key's own credential line is the only LoadCredential, as before.
-        self.assertEqual(1, text.count("LoadCredential="))
+        # Exactly two credentials: the ssh key's, and the promotion route's broker key (a private
+        # copy; a missing source is not passed). Nothing else is loaded: the database is not here.
+        self.assertEqual(2, text.count("LoadCredential="))
+        self.assertIn(
+            "LoadCredential=ssh-key:/etc/branchleft/provisioning-controller/ssh/id_ed25519", text
+        )
+        self.assertIn(
+            "LoadCredential=broker-key:/etc/branchleft/provisioning-controller/ssh/broker-signing-key",
+            text,
+        )
 
     def test_the_drop_in_is_installed_only_while_on_and_removed_while_off(self) -> None:
         by_name = {str(t["name"]): t for t in tasks()}
@@ -1687,10 +1697,47 @@ class PromotionRouteConfigTests(unittest.TestCase):
     def test_the_block_names_the_demo_export_and_the_controllers_own_key(self) -> None:
         promotion = cast(dict[str, object], self.config(self.ON)["promotion"])
         self.assertIs(True, promotion["enabled"])
-        self.assertEqual(promotion["brokerUrl"], "http://172.31.250.1:18090")
+        self.assertEqual(promotion["brokerUrl"], "http://127.0.0.1:18090")
         demo_ssh = cast(dict[str, object], promotion["demoSsh"])
         self.assertEqual(demo_ssh["target"], {"user": "promoexport", "host": "10.20.5.5"})
         self.assertEqual(demo_ssh["keyFile"], role_vars()[PREFIX + "ssh_key_runtime_path"])
+
+    def test_the_broker_url_is_the_loopback_end_of_the_tunnel(self) -> None:
+        # A host program arrives on lo; broker_tunnel_client drops 172.31.250.1:18090 unless the
+        # packet comes from br-trialbk, so the controller reaches the broker at the tunnel's host
+        # end.
+        promotion = cast(dict[str, object], self.config(self.ON)["promotion"])
+        self.assertEqual(promotion["brokerUrl"], "http://127.0.0.1:18090")
+
+    def test_the_broker_key_is_read_from_its_systemd_credential(self) -> None:
+        # The key file is root's and root-only: the account reads only the copy systemd makes.
+        promotion = cast(dict[str, object], self.config(self.ON)["promotion"])
+        self.assertEqual(
+            promotion["brokerKeyFile"],
+            "/run/credentials/provisioning-controller.service/broker-key",
+        )
+
+    def test_the_service_loads_the_broker_key_and_may_write_the_promotion_dir(self) -> None:
+        text = SERVICE.read_text(encoding="utf-8")
+        self.assertIn(
+            "LoadCredential=broker-key:/etc/branchleft/provisioning-controller/ssh/broker-signing-key",
+            text,
+        )
+        # The dash lets the unit start where the promotion route is off and the folder is absent.
+        self.assertIn("ReadWritePaths=-/var/lib/branchleft/promotion", text)
+
+    def test_the_rollout_pass_loads_the_broker_key_as_its_own_credential(self) -> None:
+        text = (ROLE / "files" / "provisioning-controller-rollout.service").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(
+            "LoadCredential=broker-key:/etc/branchleft/provisioning-controller/ssh/broker-signing-key",
+            text,
+        )
+        self.assertEqual(
+            role_vars()[PREFIX + "rollout_broker_key_runtime_path"],
+            "/run/credentials/provisioning-controller-rollout.service/broker-key",
+        )
 
 
 if __name__ == "__main__":

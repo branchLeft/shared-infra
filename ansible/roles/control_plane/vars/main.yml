@@ -603,8 +603,8 @@ control_plane_lifecycle_env_text: |
 # The promotion controller's bindings file: which demo holds which slot. Off by default: until the
 # owner sets this switch the worker writes no file, so an apply that lands the program changes nothing.
 # The file sits in the worker's own state directory, which the host keeps at
-# /var/lib/branchleft/demo-lifecycle, so the controller reads it there.
-control_plane_lifecycle_demo_bindings_enabled: false
+# /var/lib/branchleft/demo-lifecycle, so the controller reads it there. The switch itself is in
+# defaults/main.yml (its one home), where the owner's file can set it.
 control_plane_lifecycle_bindings_env_text: |
   {% if control_plane_lifecycle_demo_bindings_enabled | bool -%}
   LIFECYCLE_DEMO_BINDINGS_FILE=/var/lib/demo-lifecycle/demo-bindings.json

@@ -23,6 +23,9 @@ Type=oneshot
 User=provisioning-controller
 Group=provisioning-controller
 LoadCredential=ssh-key:/etc/branchleft/provisioning-controller/ssh/id_ed25519
+# The promotion route's broker key: a private copy for this run, as for the ssh key. A missing source is
+# not passed, so a host where the route is off has no copy and the file is not needed.
+LoadCredential=broker-key:/etc/branchleft/provisioning-controller/ssh/broker-signing-key
 Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
 ExecStart=/usr/bin/flock --exclusive /var/lib/branchleft/provisioning-controller/run-state.lock /opt/branchleft/provisioning-controller/provisioning-controller-pass --program /opt/branchleft/provisioning-controller/current/bin/provisioning-controller --config /etc/branchleft/provisioning-controller/config.json --approvals /var/lib/branchleft/provisioning-controller/approvals.json --state /var/lib/branchleft/provisioning-controller/run-state.jsonl
 TimeoutStartSec=1800
@@ -37,6 +40,8 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ReadWritePaths=/var/lib/branchleft/provisioning-controller
+# The promotion route's ledger folder. The dash lets the unit start while the route is off and it is absent.
+ReadWritePaths=-/var/lib/branchleft/promotion
 # The backup enrolment's requests directory: root's program (tenant_backup_enrol) made it, with this
 # account as its owner, outside this state directory. The leading dash lets the unit start on a host
 # where that role is off and the directory does not exist. Only `requests/` is writable; the results

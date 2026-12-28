@@ -97,8 +97,8 @@
   "promotion": {
     "enabled": true,
     "promotionDir": {{ provisioning_controller_host_promotion_dir | to_json }},
-    "brokerUrl": {{ demo_lifecycle_broker_url | default("") | to_json }},
-    "brokerKeyFile": {{ provisioning_controller_host_promotion_broker_key_file | to_json }},
+    "brokerUrl": {{ provisioning_controller_host_promotion_broker_url | to_json }},
+    "brokerKeyFile": {{ provisioning_controller_host_promotion_broker_key_runtime_path | to_json }},
     "bindingsFile": {{ provisioning_controller_host_promotion_bindings_file | to_json }},
     "demoSsh": {
       "keyFile": {{ provisioning_controller_host_ssh_key_runtime_path | to_json }},

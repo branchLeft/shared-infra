@@ -637,6 +637,30 @@
     quiet: true
   when: provisioning_controller_host_promotion_enabled | bool
 
+- name: Stop unless the pinned controller bundle reads the promotion route
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_promotion_route_supported | bool
+    fail_msg: >-
+      The promotion route is on, but the pinned controller bundle does not read it yet (its entry point
+      passes no promotion requests). The switch stays off until a bundle that reads the route is pinned.
+    quiet: true
+  when: provisioning_controller_host_promotion_enabled | bool
+
+# The promotion ledger's folder: the account's, closed to others, made only with the route on. The unit
+# may write it (ReadWritePaths in the service files), so without this folder the first write fails.
+- name: Make the promotion route's folder, the account's and closed to everyone else
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_promotion_dir }}'
+    state: directory
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0700'
+    follow: false
+  when:
+    - provisioning_controller_host_promotion_enabled | bool
+    - provisioning_controller_host_account_present
+
 - name: Make the promotion route's broker key if absent
   provisioning_controller_host_broker_key:
     path: '{{ provisioning_controller_host_promotion_broker_key_file }}'
@@ -933,6 +957,7 @@
   vars:
     provisioning_controller_host_database_password_runtime_path: '{{ provisioning_controller_host_rollout_database_password_runtime_path }}'
     provisioning_controller_host_ssh_key_runtime_path: '{{ provisioning_controller_host_rollout_ssh_key_runtime_path }}'
+    provisioning_controller_host_promotion_broker_key_runtime_path: '{{ provisioning_controller_host_rollout_broker_key_runtime_path }}'
     provisioning_controller_host_ssh_config_file: '{{ provisioning_controller_host_rollout_ssh_config_file }}'
   no_log: true
   diff: false
