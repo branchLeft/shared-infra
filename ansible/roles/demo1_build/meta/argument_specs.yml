@@ -27,7 +27,7 @@ argument_specs:
           together with the files under files/ghost-platform and every checksum
           in demo1_build_release_files. It must be at or after the commit that
           moved the drain flags to /var/lib/branchleft-broker/drain-flags.
-        default: bf805632fdf09afd6b30dacecc59b3f619e1d254
+        default: 8103de7c5adc2c3159bd4da8b5ad7dab62680fda
       demo1_build_release_files:
         type: list
         elements: dict
@@ -60,7 +60,7 @@ argument_specs:
           - path: demo-host/provision/render_colour_units.py
             sha256: 226aa5feb78880d10fa61a44d8e52d86b13a6bb7359f1fe64273f148d2a07355
           - path: demo-host/provision/render_demo_edge.py
-            sha256: 8b42f5de63114d201844539c449b1466d0b504422724821351a2e6c712d619b0
+            sha256: cdb92d1f078c6b5ac82ee3700a911767edb8361583d262a82c1a735ca31a1099
           - path: demo-host/provision/render_demo_site.py
             sha256: 2f5bbb8af6d19b1458b6c54233967d72dc01902fa4b9dce3a948e1645dd201a7
           - path: demo-host/provision/render_router_unit.py
@@ -100,6 +100,16 @@ argument_specs:
           role refuses anything else. Empty, the production candidate is not
           staged, and the plan and apply say so.
         default: ''
+      demo1_build_edge_slots:
+        type: list
+        elements: raw
+        description: >-
+          The slot numbers the demo edge's front door routes, each once: digit
+          strings or integers from 0 to 6 (the slot table). The empty list is a
+          front door that refuses every trial. Anything else fails the plan with a
+          plain sentence. The front door's candidate is staged from this list and
+          nothing else; no file from the broker is read.
+        default: []
       demo1_build_dns_token_file:
         type: str
         description: >-
@@ -135,7 +145,7 @@ argument_specs:
           the DNS-01 provider and the token file, and nothing else. Empty, or an
           image that is not loaded, the production candidate is not staged, and
           the plan and apply say so.
-        default: 'demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d'
+        default: 'branchleft/demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d'
       demo1_build_sidecar_digest:
         type: str
         description: >-

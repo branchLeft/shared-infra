@@ -36,7 +36,7 @@ def slot_ops() -> SlotOps:
     """The vendored wrapper's real ops, imported from its own provision directory."""
     sys.path.insert(0, str(PROVISION))
     try:
-        import branchleft_slot  # type: ignore[import-not-found]
+        import branchleft_slot
     finally:
         sys.path.remove(str(PROVISION))
     ops: SlotOps = branchleft_slot.RealSlotOps()

@@ -14,6 +14,13 @@ import yaml
 # service without being named, so the named-variable checks cannot see them.
 FORBIDDEN = frozenset({"env_file", "include", "extends"})
 
+# The one `extends` allowed: the front door takes its replica count from the file the control_plane role
+# copies beside compose.yml. That file is read here and must hold nothing but `scale` (0 or 1) on the
+# front door, so the file it pulls in is checked as strictly as this one. Any other `extends` stays refused.
+FRONT_DOOR_SWITCH_FILE = "frontdoor.switch.yml"
+FRONT_DOOR_SWITCH_EXTENDS = {"file": FRONT_DOOR_SWITCH_FILE, "service": "frontdoor"}
+FRONT_DOOR_SWITCH_SOURCES = ("frontdoor.held.yml", "frontdoor.on.yml")
+
 MASTER_KEY_MARKER = "MASTERKEY"
 MASTER_KEY_FLAG_PREFIX = "--masterkey"
 MASTER_KEY_FILE_FLAG = "--masterkeyFile"
@@ -134,6 +141,8 @@ def service_problems(name, service, label):
         return [f"{label}: service '{name}' is not a mapping"]
     problems = []
     for key in service:
+        if key == "extends" and name == "frontdoor" and service[key] == FRONT_DOOR_SWITCH_EXTENDS:
+            continue  # checked against its source files in switch_source_problems
         if key in FORBIDDEN:
             problems.append(
                 f"{label}: service '{name}' key '{key}' pulls another file in; "
@@ -164,11 +173,38 @@ def violations(document, label):
     return problems
 
 
+def uses_front_door_switch(document):
+    """True when the document's front door takes the switch file through its one allowed `extends`."""
+    services = document.get("services") if isinstance(document, dict) else None
+    front_door = services.get("frontdoor") if isinstance(services, dict) else None
+    return isinstance(front_door, dict) and front_door.get("extends") == FRONT_DOOR_SWITCH_EXTENDS
+
+
+def switch_source_problems(directory):
+    """Each source the switch file can be copied from must hold exactly one key: the front door's scale, 0 or 1."""
+    problems = []
+    for source in FRONT_DOOR_SWITCH_SOURCES:
+        with open(pathlib.Path(directory) / source, encoding="utf-8") as handle:
+            document = yaml.safe_load(handle)
+        label = source
+        if document != {"services": {"frontdoor": {"scale": 0}}} and document != {
+            "services": {"frontdoor": {"scale": 1}}
+        }:
+            problems.append(
+                f"{label}: must hold only services.frontdoor.scale, set to 0 or 1, because "
+                "compose.yml's front door extends it"
+            )
+    return problems
+
+
 def check_file(path):
     """Parse one stack file and return its problems. Raises if it cannot be read."""
     with open(path, encoding="utf-8") as handle:
         document = yaml.safe_load(handle)
-    return violations(document, pathlib.Path(path).name)
+    problems = violations(document, pathlib.Path(path).name)
+    if uses_front_door_switch(document):
+        problems.extend(switch_source_problems(pathlib.Path(path).parent))
+    return problems
 
 
 def main(argv):

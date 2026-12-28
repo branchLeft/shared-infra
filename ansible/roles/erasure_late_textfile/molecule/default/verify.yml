@@ -1,0 +1,62 @@
+---
+# Read what the role placed, then run the reader as the timer does. The instance has no Docker and no
+# database, so the reader must refuse, exit 1 and write no number.
+- name: Verify the reader, its timer and its refusal
+  hosts: all
+  gather_facts: false
+  vars:
+    verify_gauge: /var/lib/branchleft/backup-worker-exporter/branchleft_erasure_waiting.prom
+  tasks:
+    - name: Read the installed program and units
+      ansible.builtin.stat:
+        path: '{{ item }}'
+        get_checksum: false
+      loop:
+        - /usr/local/sbin/branchleft-erasure-late-textfile
+        - /etc/systemd/system/branchleft-erasure-late-textfile.service
+        - /etc/systemd/system/branchleft-erasure-late-textfile.timer
+      register: erasure_late_textfile_verify_installed
+
+    - name: Assert the program is root-owned 0755 and the units exist
+      ansible.builtin.assert:
+        that:
+          - erasure_late_textfile_verify_installed.results | map(attribute='stat.exists') | min
+          - erasure_late_textfile_verify_installed.results[0].stat.pw_name == 'root'
+          - erasure_late_textfile_verify_installed.results[0].stat.mode == '0755'
+        quiet: true
+        fail_msg: The program or a unit is missing, or the program is not owned as the role owns it.
+
+    - name: Ask systemd whether the timer is enabled
+      ansible.builtin.systemd_service:
+        name: branchleft-erasure-late-textfile.timer
+      register: erasure_late_textfile_verify_timer
+
+    - name: Assert the timer is enabled and active
+      ansible.builtin.assert:
+        that:
+          - erasure_late_textfile_verify_timer.status.UnitFileState == 'enabled'
+          - erasure_late_textfile_verify_timer.status.ActiveState == 'active'
+        quiet: true
+        fail_msg: The timer is not enabled and active.
+
+    - name: Run the reader where there is no database
+      ansible.builtin.command:
+        argv:
+          - /usr/local/sbin/branchleft-erasure-late-textfile
+      register: erasure_late_textfile_verify_run
+      failed_when: erasure_late_textfile_verify_run.rc != 1
+      changed_when: false
+
+    - name: Read whether the refused run wrote a number
+      ansible.builtin.stat:
+        path: '{{ verify_gauge }}'
+        get_checksum: false
+      register: erasure_late_textfile_verify_gauge
+
+    - name: Assert the reader named its refusal and wrote nothing
+      ansible.builtin.assert:
+        that:
+          - "'erasure-late: refused' in erasure_late_textfile_verify_run.stderr"
+          - not erasure_late_textfile_verify_gauge.stat.exists
+        quiet: true
+        fail_msg: Without a database, the reader wrote a number or did not name its refusal.

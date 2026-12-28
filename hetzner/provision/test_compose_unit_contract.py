@@ -142,9 +142,11 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
     ),
     "demo-edge": (
         "The demo host's edge stack, `branchleft-compose@demo-edge`, named by the slot wrapper "
-        "vendored from branchLeft/ghost-platform's demo-host/provision. That repository owns it; "
-        "no Compose file for it is committed here, so nothing here sees whether it declares a "
-        "health signal."
+        "vendored from branchLeft/ghost-platform's demo-host/provision, and also the name the scan "
+        "reads from `/etc/branchleft/demo-edge.image.env`, the front door's image pin written by "
+        "ansible/roles/demo1_build and read by the demo1_edge role's docker run unit. No Compose "
+        "file for it is committed here, and none exists elsewhere that this module reads, so "
+        "nothing here sees whether it declares a health signal."
     ),
     "demo-sidecar": (
         "Not an instance of the template: `/etc/branchleft/demo-sidecar.image.env` "

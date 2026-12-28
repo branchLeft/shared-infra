@@ -1847,61 +1847,59 @@ class FrontDoorInputTests(unittest.TestCase):
         )
         return rendered.strip() == "True"
 
-    def test_the_interpolation_file_says_the_front_door_runs_only_when_it_is_not_held(self) -> None:
-        expression = str(_vars()["control_plane_project_env_frontdoor"])
-        self.assertIn("FRONTDOOR_SCALE=", expression)
-        environment = _frontdoor_environment()
-        for held, value in ((True, "0"), (False, "1")):
-            with self.subTest(held=held):
-                rendered = environment.from_string(expression).render(
-                    control_plane_frontdoor_held=held
+    def test_the_switch_file_is_the_held_or_the_on_source_by_the_held_decision(self) -> None:
+        for name, source, held in (
+            (
+                "Deliver the front door's replica count file while it is held",
+                "stack/frontdoor.held.yml",
+                True,
+            ),
+            (
+                "Deliver the front door's replica count file once it runs",
+                "stack/frontdoor.on.yml",
+                False,
+            ),
+        ):
+            with self.subTest(source=source):
+                task = self.by_name[name]
+                copy = _section(task, "ansible.builtin.copy")
+                self.assertEqual(copy["src"], source)
+                self.assertEqual(
+                    copy["dest"],
+                    "{{ control_plane_project_dir }}/{{ control_plane_frontdoor_switch_file }}",
                 )
-                self.assertEqual(rendered, f"FRONTDOOR_SCALE={value}")
-        content = (
-            "{{ control_plane_project_env_disabled }}{{ control_plane_project_env_frontdoor }}"
-            '{{ "\\n" }}'
-        )
-        rendered = environment.from_string(content).render(
-            control_plane_project_env_disabled=str(_vars()["control_plane_project_env_disabled"]),
-            control_plane_project_env_frontdoor="FRONTDOOR_SCALE=0",
-        )
-        self.assertTrue(rendered.endswith("PROVISIONING_SCALE=0\nFRONTDOOR_SCALE=0\n"), rendered)
+                self.assertIs(copy["backup"], True)
+                want = "control_plane_frontdoor_held | ansible.builtin.bool"
+                self.assertEqual(str(task["when"]), want if held else f"not ({want})")
 
-    def test_the_env_content_puts_the_front_door_line_on_its_own_line_with_no_space(self) -> None:
+    def test_the_interpolation_file_carries_no_front_door_line(self) -> None:
         copy = _section(self.by_name[WRITE_INTERPOLATION], "ansible.builtin.copy")
         content = str(copy["content"])
-        console_line = "CONSOLE_PROVISIONING_CREDENTIAL_FILE=/run/provisioning/owner/credential"
-        for enabled, held, expected in (
-            (False, True, "PROVISIONING_SCALE=0\nFRONTDOOR_SCALE=0\n"),
-            (True, False, console_line + "\nFRONTDOOR_SCALE=1\n"),
-        ):
-            with self.subTest(enabled=enabled, held=held):
-                rendered = (
-                    _frontdoor_environment()
-                    .from_string(content)
-                    .render(
-                        control_plane_provisioning_enabled=enabled,
-                        control_plane_project_env_enabled=str(
-                            self.variables["control_plane_project_env_enabled"]
-                        ),
-                        control_plane_project_env_disabled=str(
-                            self.variables["control_plane_project_env_disabled"]
-                        ),
-                        control_plane_project_env_frontdoor=(
-                            "FRONTDOOR_SCALE=" + ("0" if held else "1")
-                        ),
-                    )
-                )
-                self.assertTrue(rendered.endswith(expected), repr(rendered))
-                self.assertNotIn(" FRONTDOOR", rendered)
+        self.assertNotIn("FRONTDOOR", content)
+        self.assertNotIn("frontdoor_", content)
+        disabled = str(self.variables["control_plane_project_env_disabled"])
+        rendered = (
+            _frontdoor_environment()
+            .from_string(content)
+            .render(
+                control_plane_provisioning_enabled=False,
+                control_plane_project_env_enabled=str(
+                    self.variables["control_plane_project_env_enabled"]
+                ),
+                control_plane_project_env_disabled=disabled,
+            )
+        )
+        self.assertEqual(rendered, disabled)
 
-    def test_the_front_door_is_pinned_off_by_a_literal_no_variable_moves(self) -> None:
-        # A ${FRONTDOOR_SCALE:-0} here has stopped the stack's start on ops1 each time it was
-        # delivered, with that variable at 0 too; a literal 0 has started. The switch stays off too.
-        compose = _load(STACK / "compose.yml")
-        if not isinstance(compose, Mapping):
-            self.fail("compose.yml is not a mapping")
-        self.assertEqual(compose["services"]["frontdoor"]["scale"], 0)
+    def test_the_switch_file_is_kept_beside_the_old_one_so_the_rescue_puts_it_back(self) -> None:
+        self.assertIn(
+            "control_plane_frontdoor_switch_held_delivery",
+            str(self.variables["control_plane_kept_stack_copies"]),
+        )
+        self.assertIn(
+            "control_plane_frontdoor_switch_on_delivery",
+            str(self.variables["control_plane_kept_stack_copies"]),
+        )
 
     def test_a_held_front_door_leaves_its_own_credential_out_of_the_secret_refusal(self) -> None:
         task = self.by_name[SECRETS_MISSING_FACT]

@@ -193,5 +193,110 @@ class CapabilityRoles(unittest.TestCase):
         self.assertEqual(1, len(check(self.root)))
 
 
+def _include_as(name: str) -> str:
+    """A caller whose include_role names ``name`` and gives every input of ``cap``."""
+    return (
+        f"- ansible.builtin.include_role: {{name: '{name}'}}\n  vars:\n    target_path: /etc/x\n"
+        "    mode: '0600'\n"
+    )
+
+
+class RolesPrefixedName(unittest.TestCase):
+    """ANS-12: ``../roles/<name>`` names the capability role ``<name>``; nothing else changes."""
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+
+    def _write(self, relative: str, text: str) -> None:
+        path = self.root / "ansible" / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    def _capability(self) -> None:
+        self._write("roles/cap/meta/argument_specs.yml", CAPABILITY_SPEC)
+        self._write("roles/cap/tasks/main.yml", "- ansible.builtin.copy: {dest: x, content: y}\n")
+        self._write("roles/cap/README.md", "Called by a.\n")
+
+    def _findings_for(self, name: str, vars_given: bool = True) -> list[str]:
+        self._capability()
+        bare = f"- ansible.builtin.include_role: {{name: '{name}'}}\n"
+        text = _include_as(name) if vars_given else bare
+        self._write("roles/a/tasks/main.yml", text)
+        return check(self.root)
+
+    def test_a_roles_prefixed_capability_role_with_every_input_passes(self) -> None:
+        self.assertEqual(self._findings_for("../roles/cap"), [])
+
+    def test_a_roles_prefixed_capability_role_with_an_input_not_given_is_refused(self) -> None:
+        findings = self._findings_for("../roles/cap", vars_given=False)
+        self.assertEqual(1, len(findings), findings)
+        self.assertIn("does not give every input", findings[0])
+
+    def test_a_roles_prefixed_name_of_a_task_file_is_refused(self) -> None:
+        findings = self._findings_for("../roles/cap/tasks/main.yml")
+        self.assertEqual(1, len(findings), findings)
+        self.assertIn("not a role in this repository", findings[0])
+
+    def test_a_roles_prefixed_name_with_traversal_is_refused(self) -> None:
+        findings = self._findings_for("../roles/../roles/cap")
+        self.assertEqual(1, len(findings), findings)
+        self.assertIn("not a role in this repository", findings[0])
+
+    def test_a_roles_prefix_with_an_empty_name_is_refused(self) -> None:
+        findings = self._findings_for("../roles/")
+        self.assertEqual(1, len(findings), findings)
+        self.assertIn("not a role in this repository", findings[0])
+
+    def test_a_roles_prefixed_name_with_a_trailing_slash_is_refused(self) -> None:
+        findings = self._findings_for("../roles/cap/")
+        self.assertEqual(1, len(findings), findings)
+        self.assertIn("not a role in this repository", findings[0])
+
+    def test_a_patterns_prefixed_name_is_still_refused(self) -> None:
+        findings = self._findings_for("../patterns/cap")
+        self.assertEqual(1, len(findings), findings)
+        self.assertIn("not a role in this repository", findings[0])
+
+    def test_a_roles_prefixed_non_capability_role_is_refused(self) -> None:
+        self._write("roles/b/tasks/main.yml", "- ansible.builtin.copy: {dest: x, content: y}\n")
+        self._write(
+            "roles/a/tasks/main.yml", "- ansible.builtin.include_role: {name: '../roles/b'}\n"
+        )
+        findings = check(self.root)
+        self.assertEqual(1, len(findings), findings)
+        self.assertIn("not a capability role", findings[0])
+
+    def test_a_roles_prefixed_capability_role_that_restarts_is_refused(self) -> None:
+        self._capability()
+        self._write(
+            "roles/cap/tasks/main.yml",
+            "- ansible.builtin.copy: {dest: x, content: y}\n  notify: restart app\n",
+        )
+        self._write("roles/a/tasks/main.yml", _include_as("../roles/cap"))
+        findings = check(self.root)
+        self.assertEqual(1, len(findings), findings)
+        self.assertIn("restarts or reloads", findings[0])
+
+    def test_a_roles_prefixed_task_file_include_is_still_refused(self) -> None:
+        self._capability()
+        self._write(
+            "roles/a/tasks/main.yml",
+            "- ansible.builtin.include_tasks: ../roles/cap/tasks/main.yml\n",
+        )
+        findings = check(self.root)
+        self.assertEqual(1, len(findings), findings)
+        self.assertIn("reaches outside", findings[0])
+
+    def test_a_roles_prefixed_name_is_counted_as_the_callee_for_the_readme(self) -> None:
+        self._capability()
+        self._write("roles/cap/README.md", "Called by nothing yet.\n")
+        self._write("roles/a/tasks/main.yml", _include_as("../roles/cap"))
+        findings = check(self.root)
+        self.assertEqual(1, len(findings), findings)
+        self.assertIn("README", findings[0])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -27,6 +27,7 @@ from ruamel.yaml import YAML
 ROLE = Path(__file__).resolve().parents[2]
 ROLES = ROLE.parent
 UNIT = ROLE / "files" / "content-safety.service"
+GAUGE_UNIT = ROLE / "files" / "content-safety-gauge.service"
 ENV_TEMPLATE = ROLE / "templates" / "service.env.j2"
 CONFIG_TEMPLATE = ROLE / "templates" / "config.json.j2"
 IMAGE = "ghcr.io/branchleft/content-safety@sha256:" + "a" * 64
@@ -51,6 +52,7 @@ ALLOWED_PREFIXES = (
     "/etc/branchleft/safety-service",
     "/etc/branchleft/arachnid",
     "/var/lib/branchleft/safety-service",
+    "/var/lib/branchleft/safety-exporter",
     "/etc/systemd/system/content-safety.service",
     # The local answer's own paths: the gauge folder the service writes, and the
     # mount unit of the answer folder, which the role writes only while its switch is on.
@@ -237,11 +239,12 @@ class UnitFileTests(unittest.TestCase):
     def test_the_unit_mounts_the_configuration_and_the_secrets_read_only_and_the_state_read_write(
         self,
     ) -> None:
-        start = unit_values(self.text, "ExecStart")[0]
+        start = unit_values(GAUGE_UNIT.read_text(encoding="utf-8"), "ExecStart")[0]
         config = str(role_vars()["safety_service_config_dir"])
         secrets = str(role_vars()["safety_service_secrets_dir"])
         credentials = str(role_vars()["safety_service_credential_dir"])
         state = str(role_vars()["safety_service_state_dir"])
+        gauge = str(role_vars()["safety_service_gauge_dir"])
         self.assertEqual(
             re.findall(r"--volume (\S+)", start),
             [
@@ -249,6 +252,7 @@ class UnitFileTests(unittest.TestCase):
                 f"{secrets}:{secrets}:ro",
                 f"{credentials}:{credentials}:ro",
                 f"{state}:{state}:rw",
+                f"{gauge}:{gauge}:rw",
             ],
         )
 
@@ -294,6 +298,16 @@ class RenderedFilesTests(unittest.TestCase):
         self.assertEqual(set(config), SERVICE_CONFIG_KEYS - {"shutdownGraceMs"})
         for host in cast("list[dict[str, object]]", config["hosts"]):
             self.assertEqual(set(host), SERVICE_HOST_KEYS_WITH_PIN)
+
+    def test_the_gauge_key_is_written_only_when_the_owner_sets_the_variable(self) -> None:
+        # The pinned image rejects an unknown key, so the default configuration must not carry it.
+        off = self.config()
+        self.assertNotIn("hashSourceGauge", off)
+        on = self.config(safety_service_hash_source_gauge=True)
+        self.assertEqual(
+            on["hashSourceGauge"], {"textfile": str(role_vars()["safety_service_gauge_file"])}
+        )
+        self.assertEqual(set(on) - {"hashSourceGauge"}, set(off))
 
     def test_every_host_is_judged_by_the_flags_its_own_entry_declares(self) -> None:
         config = self.config(
@@ -349,6 +363,28 @@ class RenderedFilesTests(unittest.TestCase):
             dict(pairs)["SAFETY_SERVICE_IMAGE"], role_defaults()["safety_service_image"]
         )
         self.assertEqual(dict(pairs)["SAFETY_SERVICE_USER"], "921:922")
+
+
+class GaugeFileTests(unittest.TestCase):
+    """The gauge file is one .prom file in the gauge directory, which is not the state directory."""
+
+    def test_the_gauge_file_ends_in_prom_and_sits_in_the_gauge_directory(self) -> None:
+        file = str(role_vars()["safety_service_gauge_file"])
+        self.assertTrue(file.endswith(".prom"))
+        self.assertEqual(file.rsplit("/", 1)[0], role_vars()["safety_service_gauge_dir"])
+
+    def test_the_gauge_directory_is_outside_the_state_secrets_and_credential_directories(
+        self,
+    ) -> None:
+        gauge = str(role_vars()["safety_service_gauge_dir"])
+        for name in (
+            "safety_service_state_dir",
+            "safety_service_secrets_dir",
+            "safety_service_credential_dir",
+        ):
+            other = str(role_vars()[name])
+            self.assertNotEqual(gauge, other, name)
+            self.assertFalse(gauge.startswith(other + "/"), name)
 
 
 class PinsTests(unittest.TestCase):
@@ -692,6 +728,61 @@ class TaskTests(unittest.TestCase):
         self.assertEqual(module_of(install), "copy")
         self.assertNotIn("content", args_of(install))
 
+    def test_the_expected_marker_is_a_file_beside_the_gauge_with_the_gauges_owner(self) -> None:
+        expected = str(role_vars()["safety_service_expected_file"])
+        self.assertEqual(
+            expected,
+            str(role_vars()["safety_service_gauge_dir"]) + "/safety_hash_source_expected.prom",
+        )
+        write = named("Write the hash-source expected marker")
+        self.assertEqual(module_of(write), "copy")
+        args = args_of(write)
+        self.assertEqual(args["dest"], "{{ safety_service_expected_file }}")
+        self.assertEqual(args["content"], "safety_hash_source_expected 1\n")
+        self.assertEqual(args["owner"], "{{ safety_service_account }}")
+        self.assertEqual(args["group"], "{{ safety_service_account }}")
+        self.assertEqual(args["mode"], "0644")
+        self.assertIs(args["follow"], False)
+
+    def test_the_marker_is_written_only_while_the_switch_and_the_service_are_on(self) -> None:
+        write = named("Write the hash-source expected marker")
+        expression = "{{ " + str(write["when"]) + " }}"
+        for switch, run, written in (
+            (False, False, "False"),
+            (False, True, "False"),
+            (True, False, "False"),
+            (True, True, "True"),
+        ):
+            with self.subTest(switch=switch, run=run):
+                variables = {
+                    "safety_service_hash_source_gauge": switch,
+                    "safety_service_run": run,
+                    "safety_service_account_present": True,
+                }
+                self.assertEqual(render(expression, variables), written)
+
+    def test_both_files_are_removed_whenever_the_switch_or_the_service_is_off(self) -> None:
+        gauge = named("Remove the hash-source gauge when")
+        marker = named("Remove the hash-source expected marker")
+        self.assertEqual(module_of(gauge), "file")
+        self.assertEqual(args_of(gauge)["path"], "{{ safety_service_gauge_file }}")
+        self.assertEqual(args_of(gauge)["state"], "absent")
+        self.assertEqual(module_of(marker), "file")
+        self.assertEqual(args_of(marker)["path"], "{{ safety_service_expected_file }}")
+        self.assertEqual(args_of(marker)["state"], "absent")
+        self.assertEqual(gauge["when"], marker["when"])
+        remove = gauge
+        expression = "{{ " + str(remove["when"]) + " }}"
+        for switch, run, removed in (
+            (False, False, "True"),
+            (False, True, "True"),
+            (True, False, "True"),
+            (True, True, "False"),
+        ):
+            with self.subTest(switch=switch, run=run):
+                variables = {"safety_service_hash_source_gauge": switch, "safety_service_run": run}
+                self.assertEqual(render(expression, variables), removed)
+
 
 LOCAL_IMAGE = (
     "ghcr.io/branchleft/content-safety@sha256:"
@@ -998,7 +1089,7 @@ class LocalAnswerOnTests(unittest.TestCase):
         local = named("Install the local answer's service unit")
         self.assertEqual(args_of(plain)["src"], "{{ safety_service_unit }}")
         self.assertEqual(args_of(local)["src"], "content-safety-local.service")
-        self.assertEqual(plain["when"], "not (safety_service_local_answer_enabled | bool)")
+        self.assertEqual(plain["when"], "not (safety_service_local_answer_enabled | bool or safety_service_hash_source_gauge | bool)")
         self.assertEqual(local["when"], "safety_service_local_answer_enabled | bool")
 
     def test_the_answer_group_is_made_only_while_the_switch_is_on(self) -> None:

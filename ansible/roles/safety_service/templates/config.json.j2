@@ -1,4 +1,5 @@
 {% set local = safety_service_local_answer_enabled | bool %}
+{% set gauge = local or (safety_service_hash_source_gauge | bool) %}
 {% set cfg = {
   'arachnid': {
     'baseUrl': safety_service_arachnid_base_url,
@@ -44,5 +45,7 @@
     'maxQuestionBytes': safety_service_local_max_question_bytes
   }
 }) %}
+{% elif gauge %}
+{% set _ = cfg.update({'hashSourceGauge': {'textfile': safety_service_gauge_file}}) %}
 {% endif %}
 {{ cfg | to_nice_json }}
