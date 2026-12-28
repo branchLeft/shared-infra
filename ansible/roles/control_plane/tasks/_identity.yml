@@ -388,6 +388,18 @@
             mode: '0600'
           changed_when: false
 
+        # Invitations: nobody unless the owner sets `listed` and names the list file. Refused, not
+        # defaulted, when the two disagree, so a typo never invites an open list.
+        - name: Refuse a front-door account setting that the list file cannot serve
+          ansible.builtin.assert:
+            that:
+              - control_plane_identity_accounts in ['', 'listed']
+              - control_plane_identity_accounts != 'listed' or control_plane_identity_account_list_file | length > 0
+            fail_msg: >-
+              control_plane_identity_accounts must be empty or 'listed', and 'listed' needs
+              control_plane_identity_account_list_file. Nothing was run.
+          no_log: true
+
         # The token is a mounted file the reconciler reads itself: the argument names the path and the
         # environment names the path in the container, never the value. no_log hides the whole result
         # (the reconciler's text may quote a request), the rc is judged below, and only status lines
@@ -405,7 +417,11 @@
                   '-v', control_plane_identity_pat_file ~ ':/state/reconciler.pat:ro',
                   '-v', control_plane_identity_work_dir ~ ':/work',
                   '-e', 'ZITADEL_URL=http://' ~ control_plane_identity_hostnames.identity ~ ':' ~ control_plane_identity_port,
-                  '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat']
+                  '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat',
+                  '-e', 'FRONTDOOR_ACCOUNTS=' ~ control_plane_identity_accounts]
+                 + (['-v', control_plane_identity_account_list_file ~ ':/state/frontdoor-accounts.txt:ro',
+                     '-e', 'FRONTDOOR_ACCOUNT_LIST_FILE=/state/frontdoor-accounts.txt']
+                    if control_plane_identity_account_list_file | length > 0 else [])
                  + [control_plane_effective_image, 'node', 'dist/cli.js', '/work/config.json', '/work/outputs.json'] }}
           register: control_plane_identity_run
           environment:
