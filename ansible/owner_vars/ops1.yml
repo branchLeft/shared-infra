@@ -123,3 +123,9 @@ health_collector_host_hosts:
 # them together. The host key is the delivery look demo1-ssh-host-key.
 broker_tunnel_client_demo1_address: '2.28.114.186'
 broker_tunnel_client_demo1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYvp0Y4zUS8B8npr/KbVmhiC0DGziZt3NK0CsKyhx'
+#
+# The departure key's public half (ws#5984). Empty keeps the departure switch off: the role refuses
+# the switch by name while this is empty, so nothing is made. Set it to the one line the first apply
+# prints for the departure key (the same way the entry key's public half reached owner_vars: copied
+# from the printed line, public text, no secret), together with provisioning_controller_host_depart_enabled.
+provisioning_controller_host_depart_public_key: ''

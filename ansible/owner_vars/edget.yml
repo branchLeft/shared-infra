@@ -60,3 +60,9 @@ edge_entry_enabled: true
 # holds the two equal). It is public text, so it is in this file and no hand step places it. The
 # role puts it in one authorized_keys line limited to the entry program's publish and withdraw.
 edge_entry_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH4BMWTrLt4jaXNkHrNI6ELNNRRBbUzK5TpuWOSinHMU'
+# The departure key's hop (ws#5984), written here only with the departure key's public half. Absent
+# until then. Its two destinations are the two targets, on port 22 (ci_jump's one port):
+#  - key: 'ssh-ed25519 <DEPARTURE PUBLIC HALF>'
+#    destinations:
+#      - '10.20.1.201'
+#      - '10.20.1.200'

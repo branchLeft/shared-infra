@@ -46,3 +46,9 @@ host_tls_identity_peer_cert: ''
 # mailbox as owner_vars/edget.yml, not a personal address. The role refuses to generate
 # while this is empty.
 edge_stack_acme_email: 'acme@branchleft.co.uk'
+# The departure key's hop (ws#5984), written here only with the departure key's public half, the same
+# way the entry key's line above it is written. Absent until then, so edge1 forwards the departure key
+# to nothing. Its one destination is edge-t's public address, on port 22 (ci_jump's one port):
+#  - key: 'ssh-ed25519 <DEPARTURE PUBLIC HALF>'
+#    destinations:
+#      - '94.130.108.53'

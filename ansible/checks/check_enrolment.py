@@ -194,6 +194,7 @@ PROVISIONING_CONTROLLER_TEXT_KEYS = frozenset(
         "provisioning_controller_host_edget_host_key",
         "provisioning_controller_host_app_t1_host_key",
         "provisioning_controller_host_db_t1_host_key",
+        "provisioning_controller_host_depart_public_key",
     )
 )
 # The broker tunnel's public values: demo1's address and host key for ops1's client, and the
