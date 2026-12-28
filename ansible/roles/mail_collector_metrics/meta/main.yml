@@ -3,6 +3,8 @@ galaxy_info:
   standalone: true
   author: branchLeft
   namespace: branchleft
-  description: Copies the mail collector's four Sweego readings into a node_exporter textfile, or records that the reading failed, from a root timer that stays off until the owner switches it on.
+  description: >-
+    Copies the mail collector's four Sweego readings into a node_exporter textfile, or records
+    that the reading failed, from a root timer that stays off until the owner switches it on.
   license: PolyForm-Shield-1.0.0
   min_ansible_version: '2.21.6'
