@@ -304,6 +304,20 @@ class TimeoutAndKillTests(Case):
             HEADER + 'provisioning_step_stopped{tenant="t1",step="drop-database"} 1\n',
         )
 
+    def test_a_run_that_hung_before_it_wrote_anything_is_named_by_its_last_record(self) -> None:
+        self.ledger("appr-1")
+        self.history(line("appr-1", "step-failed", key="t1/drop-database", at=stamp(0)))
+
+        def hung(argv: Sequence[str], env: dict[str, str]) -> int:
+            raise subprocess.TimeoutExpired(list(argv), program.RUN_TIMEOUT_SECONDS)
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            program.run_pass(self.settings, hung, clock=lambda: self.now, metrics=str(self.metrics))
+        self.assertEqual(
+            self.gauge(),
+            HEADER + 'provisioning_step_stopped{tenant="t1",step="drop-database"} 1\n',
+        )
+
     def test_a_pass_killed_after_the_second_of_three_runs_keeps_their_lines(self) -> None:
         self.ledger("appr-1", "appr-2", "appr-3")
         # The third run was stopped on an earlier pass: its line and its record are both there.

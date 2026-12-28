@@ -407,7 +407,9 @@ def run_pass(
             continue
         except subprocess.TimeoutExpired as error:
             print(f"pass: approval {approval_id} stopped ({type(error).__name__})")
+            # A run that hung before it wrote anything is named by the last record it had.
             key = _judged_key(settings.state, approval_id, before, clock())
+            key = key if key is not None else start_keys.get(approval_id)
             status = max(status, EXIT_STOPPED)
             publish(approval_id, _labels(key))
             continue
