@@ -163,7 +163,6 @@ RELEASED_PATHS = [
     "ovh/copy2/stack.ts",
     "ansible/playbooks/edge1.yml",
     "ansible/inventories/production/hosts.yml",
-    "ansible/owner_vars/edge1.yml",
     "ansible/roles/ci_login/tasks/_sudoers.yml",
     "ansible/roles/edge_stack/tasks/main.yml",
     "ansible/roles/deploy_verifier/vars/main.yml",
@@ -212,9 +211,36 @@ LOCKOUT_DIRECTORIES = tuple(
     )
 )
 
-# The gate programs in ansible/checks (kind K5): owned. Their tests and Markdown are released, except the
-# two tests named in KEPT_CHECK_TESTS.
-KEPT_CHECK_TESTS = {"ansible/checks/test_codeowners.py", "ansible/checks/test_edge_single_home.py"}
+# The gate programs in ansible/checks (kind K5): owned. Their tests are owned too, except the unit tests of
+# helper and bookkeeping code listed here, which are released (a test that pins, baselines or refuses a change
+# stays owned). The bookkeeping scripts are released.
+RELEASED_CHECK_TESTS = (
+    "ansible/checks/test_ci_durations.py",
+    "ansible/checks/test_delivery_select.py",
+    "ansible/checks/test_release_record.py",
+    "ansible/checks/test_shard_results.py",
+)
+# The ordinary unit tests under /mail/ that are released; the other files under /mail/ are owned.
+RELEASED_MAIL_TESTS = (
+    "mail/mta-sts/test_mta_sts.py",
+    "mail/provision/test_configure_stalwart.py",
+    "mail/provision/test_dnsbl_alert_forwarding.py",
+    "mail/provision/test_install_local_resolver.py",
+    "mail/provision/test_lane_metrics.py",
+    "mail/provision/test_list_and_clear_blocked_ips.py",
+    "mail/provision/test_provision_collector_submission_credential.py",
+    "mail/provision/test_provision_diagnostic_credential.py",
+    "mail/provision/test_provision_mailboxes.py",
+    "mail/provision/test_provision_sending_domain.py",
+    "mail/provision/test_provision_website_submission_credential.py",
+    "mail/provision/test_provision_zitadel_submission_credential.py",
+    "mail/provision/test_read_sending_state.py",
+    "mail/provision/test_render_shim_env.py",
+    "mail/provision/test_rotate_admin_credential.py",
+    "mail/provision/test_runbook_scp_commands.py",
+    "mail/provision/test_shim_compose_healthcheck.py",
+    "mail/source-ip-spike/test_run_spike.py",
+)
 RELEASED_CHECK_FILES = ("daily_red_issue.py", "pip-requirements.txt", "release_record.py")
 CHECKS_PATHS = [
     "ansible/checks/test_codeowners.py",
@@ -458,12 +484,13 @@ class CodeownersTests(unittest.TestCase):
             for f in files
             if not os.path.basename(f).startswith("test_") and os.path.basename(f) not in RELEASED_CHECK_FILES
         ]
-        tests = [f for f in files if os.path.basename(f).startswith("test_") and f not in KEPT_CHECK_TESTS]
+        tests = [f for f in files if os.path.basename(f).startswith("test_")]
         self.assertGreaterEqual(len(programs), 40)
         self.assert_owned(programs)
         self.assert_owned(["ansible/checks/check_a_new_gate.py"])
         self.assertGreaterEqual(len(tests), 40)
-        self.assert_unowned(tests)
+        self.assert_unowned(list(RELEASED_CHECK_TESTS))
+        self.assert_owned([f for f in tests if f not in RELEASED_CHECK_TESTS])
         self.assert_unowned([f"ansible/checks/{name}" for name in RELEASED_CHECK_FILES])
 
     def test_the_lockout_and_access_roles_are_owned(self) -> None:
@@ -471,11 +498,28 @@ class CodeownersTests(unittest.TestCase):
         # configuration are released, except the keys and the secret reader named here.
         self.assert_owned(LOCKOUT_PATHS)
         self.assert_owned(["ansible/roles/backup_worker/templates/backup-worker-recipients.j2"])
+        # The Docker apt trust root (the key, its pins, the repository line, the digest refusal) is a
+        # signer root (kind K3); the symlink's target is the key itself.
+        self.assert_owned(
+            [
+                "ansible/roles/host_baseline/files/docker.asc",
+                "hetzner/provision/fixtures/docker-apt-key.asc",
+                "ansible/roles/host_baseline/vars/main.yml",
+                "ansible/roles/host_baseline/defaults/main.yml",
+                "ansible/roles/host_baseline/tasks/_docker.yml",
+                "ansible/roles/host_baseline/templates/docker.list.j2",
+                "ansible/roles/host_baseline/files/51branchleft-unattended-origins",
+                # The step account's sudoers and key, and the owner's values for ops1 (kind K3).
+                "ansible/roles/ci_step_login/tasks/_sudoers.yml",
+                "ansible/owner_vars/ops1.yml",
+                "ansible/owner_vars/edge1.yml",
+            ]
+        )
         self.assert_unowned(
             [
                 "ansible/roles/backup_restore/tasks/main.yml",
                 "ansible/roles/backup_worker/defaults/main.yml",
-                "ansible/roles/host_baseline/tasks/_docker.yml",
+                "ansible/roles/host_baseline/tasks/_journal_retention.yml",
             ]
         )
 
@@ -555,9 +599,14 @@ class CodeownersTests(unittest.TestCase):
         markdown = [f for f in files if f.endswith(".md") and f.startswith(RELEASED_DIRECTORIES)]
         self.assertGreaterEqual(len(markdown), 20)
         self.assert_unowned(markdown)
-        other_mail = [f for f in files if f.startswith("mail/") and not f.endswith(".md")]
+        other_mail = [
+            f
+            for f in files
+            if f.startswith("mail/") and not f.endswith(".md") and f not in RELEASED_MAIL_TESTS
+        ]
         self.assertGreaterEqual(len(other_mail), 10)
         self.assert_owned(other_mail)
+        self.assert_unowned(list(RELEASED_MAIL_TESTS))
 
     def test_every_row_is_in_a_sorted_block(self) -> None:
         # Rows in one block are in order of their patterns, so two changes that add rows at
