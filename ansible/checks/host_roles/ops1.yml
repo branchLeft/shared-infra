@@ -31,6 +31,7 @@
 - ops1_image_push
 - tenants_paths
 - health_collector_host
+- support_access_collect_host
 - tunnel_keys
 - database_login_values
 - broker_tunnel_client

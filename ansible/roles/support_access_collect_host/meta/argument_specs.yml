@@ -1,0 +1,23 @@
+argument_specs:
+  main:
+    short_description: Install the support-access collector on ops1, its timer started once the app hosts are listed
+    description:
+      - >-
+        Installs the collector's program (root, 0700), its service and its timer from the role's own
+        copies of branchLeft/ghost-platform's portal/host files, each held to a pinned sha256 before
+        anything is written. Fetches nothing.
+      - >-
+        The collector reads each listed app host's support-access state. It needs SUPPORT_ACCESS_EXPORTERS,
+        the exporter address of each app host, which the role writes to
+        /etc/branchleft/support-access-collect.env (root, 0600) from the owner's app host list
+        (health_collector_host_hosts, set in owner_vars/ops1.yml), then enables and starts the timer.
+        While that list is empty the role writes no environment file, holds the timer disabled and
+        stopped, and says so in the run.
+    author: branchLeft
+    options:
+      support_access_collect_host_source_sha:
+        type: str
+        description: >-
+          The ghost-platform commit the role's copies were taken from. Provenance only: nothing
+          fetches it at run time. ansible/checks/check_vendored_ghost_platform.py reads it.
+        default: c7c19783d556bbe8319b140744ad760502cd1486

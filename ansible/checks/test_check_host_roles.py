@@ -100,6 +100,7 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 # the backup worker, the restore drill's environment and the controller's role, whose files it
 # reads),
 # health_collector_host (inert until its host list is written), then
+# support_access_collect_host (it reads that list), then
 # broker_tunnel_client last of all (inert until demo1's values are set), and demo1's broker_deploy
 # (first: demo1_build reads what it leaves behind), two build roles and
 # spool_path_account. ops1 and db1 also apply
@@ -162,6 +163,7 @@ APPLIED_ON_MAIN = {
         "ops1_image_push",
         "tenants_paths",
         "health_collector_host",
+        "support_access_collect_host",
         "tunnel_keys",
         "database_login_values",
         "broker_tunnel_client",
@@ -684,6 +686,7 @@ class HostRoleLists(unittest.TestCase):
                 "ops1_image_push",
                 "tenants_paths",
                 "health_collector_host",
+                "support_access_collect_host",
                 "tunnel_keys",
                 "database_login_values",
                 "broker_tunnel_client",
