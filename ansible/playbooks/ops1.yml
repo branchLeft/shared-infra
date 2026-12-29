@@ -150,6 +150,7 @@
     - role: ../roles/node_runtime # noqa: role-name[path]
     - role: ../roles/ring_controller_host # noqa: role-name[path]
     - role: ../roles/provisioning_controller_host # noqa: role-name[path]
+    - role: ../roles/warmup_controller # noqa: role-name[path]
     - role: ../roles/tenant_backup_enrol # noqa: role-name[path]
     - role: ../roles/ops1_image_push # noqa: role-name[path]
     - role: ../roles/tenants_paths # noqa: role-name[path]
