@@ -207,3 +207,8 @@ broker_tunnel_client_container_bind_address: '172.31.250.1'
 # The backup worker's nightly timer on ops1 (backup_worker role, README "Turning the timer on is a production apply"):
 # on, so the nightly pull-encrypt-store run starts on the host. A production apply: the owner's merge of this line starts nightly production database dumps.
 backup_worker_timer_enabled: true
+
+# The erasure waiting-count reader (erasure_late_textfile role, README "Switch"). Switch on only after
+# the console image that carries dist/erasure/waitingMain.js is the one the stack runs. A warning
+# delivered before its number exists goes off at once.
+erasure_late_textfile_enabled: true

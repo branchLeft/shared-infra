@@ -113,6 +113,9 @@ BACKUP_WORKER_TIMER_KEY = "backup_worker_timer_enabled"
 # the front door's scale. Absent or false keeps it held (scale 0). The role holds its default, so
 # only the type is read here. Optional, ops1 alone.
 FRONTDOOR_SWITCH_KEY = "control_plane_frontdoor_switch_on"
+# The erasure waiting-count reader on ops1 (erasure_late_textfile role). Off by default; true only once
+# the console image that carries dist/erasure/waitingMain.js is the one the stack runs.
+ERASURE_LATE_TEXTFILE_KEY = "erasure_late_textfile_enabled"
 # The host_age_identity role's two owner values: the switch that makes the host's own key pair, and
 # the list of values sealed to that key. Both are optional, since the role's defaults are off and
 # empty. HOST_AGE_IDENTITY_HOSTS is held equal to the hosts that list the role.
@@ -241,6 +244,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             CONTROL_PLANE_PROVISIONING_KEY,
             FRONTDOOR_SWITCH_KEY,
             CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
+            ERASURE_LATE_TEXTFILE_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
             IDENTITY_SWITCH_KEY,
         )
@@ -323,6 +327,7 @@ _BASE_OWNER_KEYS = {
             CONTROL_PLANE_BACKUP_TIMER_KEY,
             BACKUP_WORKER_TIMER_KEY,
             FRONTDOOR_SWITCH_KEY,
+            ERASURE_LATE_TEXTFILE_KEY,
         )
     )
     | STEP_LOGIN_VARS
@@ -1345,6 +1350,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
             problems.append(f"{key} must be a bool")
     if EDGE_ENTRY_KEY_KEY in doc and not isinstance(doc[EDGE_ENTRY_KEY_KEY], str):
         problems.append(f"{EDGE_ENTRY_KEY_KEY} must be text")
+    if ERASURE_LATE_TEXTFILE_KEY in doc and not isinstance(doc[ERASURE_LATE_TEXTFILE_KEY], bool):
+        problems.append(f"{ERASURE_LATE_TEXTFILE_KEY} must be a bool")
     if CONTROL_PLANE_PROVISIONING_KEY in doc and not isinstance(
         doc[CONTROL_PLANE_PROVISIONING_KEY], bool
     ):
