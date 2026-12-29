@@ -543,10 +543,6 @@ class CheckFileHygiene(unittest.TestCase):
         self.assertTrue(all(isinstance(item, str) for item in argv))
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class FactsAreRequired(PublishTestCase):
     def test_without_facts_the_run_is_refused_before_any_check_or_write(self) -> None:
         # Without a facts file there is no address source the releases share, so nothing runs.
@@ -597,3 +593,66 @@ class FactsAreRequired(PublishTestCase):
         self.assertEqual(code, phs.EXIT_LISTS_REFUSED)
         self.assertEqual(gh.calls, [])
         self.assertIn("dbt1", err)
+
+
+class AddressesComeFromASavedKnownHostsFile(PublishTestCase):
+    def run_saved(self, lines: Sequence[str]) -> tuple[int, str, FakeSsh, FakeGh]:
+        saved = self.root / "saved_known_hosts"
+        saved.write_text("".join(f"{line}\n" for line in lines))
+        ssh = FakeSsh()
+        gh = FakeGh()
+        argv = ["--addresses", str(saved), "--login", LOGIN, "--via", VIA]
+        err = io.StringIO()
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            code = phs.main(argv, ssh=ssh, gh=gh)
+        return code, err.getvalue(), ssh, gh
+
+    def saved_lines(self, without: str = "") -> list[str]:
+        return [f"{f.address} {f.host_key}" for f in self.facts if f.name != without]
+
+    def refused(self, lines: Sequence[str]) -> str:
+        code, err, ssh, gh = self.run_saved(lines)
+        self.assertEqual(code, phs.EXIT_LISTS_REFUSED)
+        self.assertEqual(ssh.argvs, [])
+        self.assertEqual(gh.calls, [])
+        return err
+
+    def test_it_writes_what_a_facts_file_writes_and_ignores_other_lines(self) -> None:
+        by_facts = FakeGh()
+        self.run_main(FakeSsh(), by_facts)
+        others = [
+            "# a comment",
+            "",
+            f"10.9.9.9 {key_line('micros1')}",
+            f"|1|salt|hash {self.facts[0].host_key}",
+            f"@revoked 10.9.9.8 {self.facts[0].host_key}",
+        ]
+        code, _, ssh, gh = self.run_saved([*others, *reversed(self.saved_lines())])
+        self.assertEqual(code, phs.EXIT_WRITTEN)
+        self.assertEqual(len(ssh.argvs), len(phs.RELEASE_HOSTS))
+        self.assertEqual(gh.calls, by_facts.calls)
+
+    def test_a_host_whose_committed_key_no_line_holds_is_refused_and_named(self) -> None:
+        lines = [*self.saved_lines(without="dbt1"), f"10.0.0.99 {key_line('rebuilt')}"]
+        err = self.refused(lines)
+        self.assertIn("dbt1", err)
+        self.assertNotIn("10.0.0.", err)
+
+    def test_a_key_at_two_addresses_is_refused(self) -> None:
+        err = self.refused([*self.saved_lines(), f"10.0.0.99 {self.facts[0].host_key}"])
+        self.assertIn(self.facts[0].name, err)
+        self.assertNotIn("10.0.0.", err)
+
+    def test_an_address_field_that_is_not_one_address_is_refused(self) -> None:
+        first = self.facts[0]
+        lines = [*self.saved_lines(without=first.name), f"name,10.0.0.99 {first.host_key}"]
+        self.assertIn(first.name, self.refused(lines))
+
+    def test_the_two_sources_cannot_both_be_given(self) -> None:
+        argv = ["--addresses", "a", "--facts", "b", "--login", LOGIN, "--via", VIA]
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            phs.main(argv, ssh=FakeSsh(), gh=FakeGh())
+
+
+if __name__ == "__main__":
+    unittest.main()

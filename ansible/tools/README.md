@@ -1796,21 +1796,23 @@ written unless every host passes.
 
 Run with `python3 -I`, from any folder:
 
-    python3 -I publish_host_secrets.py --login USER --via USER
+    python3 -I publish_host_secrets.py --addresses FILE --login USER --via USER
 
-- `--facts FACTS.json` is required: the file the release values are built from (each host's name,
-  address and host key). The addresses checked are the ones releases connect to; nothing is read
-  from the operator's ssh config. Each host's key must equal its line in the committed
-  `look_known_hosts` (the plan checks each one against its host). A host with no committed line,
-  or a key that differs from it, stops the run before any check or write, and the refusal names
-  only the host.
+- One address source is required. `--addresses FILE` is any saved known-hosts file, one
+  `address ssh-ed25519 KEY` line per host. A host's address is the one whose line holds its key in
+  the committed `look_known_hosts` (the plan checks each key against its host). Other lines are
+  ignored, hashed lines included. A host with no such address, or with two, is refused.
+- `--facts FACTS.json` is the other source: each host's name, address and host key. A key that
+  differs from the committed line is refused.
+- The addresses checked are the addresses written; nothing is read from the operator's ssh config.
+  A refusal at this stage comes before any check or write, and names only hosts.
 - `--login` is the pipeline account on each host. `--via` is the operator's own login on the
   two hops: edge1 first, then edget for the hosts behind it. The operator's keys for the hops
   must be in ssh-agent (run `ssh-add` first). The checked host is offered no key at all.
 - The write order is `SSH_KNOWN_HOSTS` (ansible-plan, ansible-hosts, control-plane-step), then
   `SSH_HOSTS` (ansible-plan, ansible-hosts), then `SSH_JUMP2_HOSTS` (ansible-plan,
   ansible-hosts). `SSH_JUMP2_HOSTS` holds the release hosts behind edget: appt1 and dbt1.
-- The facts must name exactly the release hosts: app1, appt1, db1, dbt1, demo1, edge1, edget and
+- A facts file must name exactly the release hosts: app1, appt1, db1, dbt1, demo1, edge1, edget and
   ops1. A missing host or an extra one (micros1 is not a release host and has no host key) is
   refused before any check.
 - Each check runs `ssh -F <config> target true` with a config written 0600 into a folder made

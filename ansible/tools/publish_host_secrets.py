@@ -5,9 +5,10 @@ Checks each host through the release chain, then writes SSH_KNOWN_HOSTS, SSH_HOS
 SSH_JUMP2_HOSTS with `gh secret set`, only when every check passes. Usage, exit codes and the
 write order are in ansible/tools/README.md.
 
-The facts file is required. It is the file the release values are built from, so each address
-checked here is the address releases connect to. Each host's key must also equal its line in the
-committed look_known_hosts (the file the plan checks against every host); a difference refuses.
+One address source is required: --addresses, a saved known-hosts file, or --facts, a facts file.
+The addresses checked are the addresses written. Each host's key is its line in the committed
+look_known_hosts (the file the plan checks against every host): --addresses finds each address by
+that key, and a --facts key that differs from it is refused.
 
 --via is the operator's login on the two hops; its keys must be in ssh-agent (ssh-add first).
 The checked host is offered no key. A hop that refuses the --via login shows as NOT verified.
@@ -327,11 +328,16 @@ def main(
     gh: GhRunner = run_gh,
 ) -> int:
     parser = argparse.ArgumentParser(description="Check the host keys, then publish the secrets.")
-    parser.add_argument(
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument(
+        "--addresses",
+        type=Path,
+        help="a saved known-hosts file; each host's address is the one showing its committed key",
+    )
+    source.add_argument(
         "--facts",
         type=Path,
-        required=True,
-        help="the facts file the release values are built from: name, address and host_key",
+        help="a facts file: a JSON list of name, address and host_key",
     )
     parser.add_argument("--login", required=True, help="the pipeline account on each host")
     parser.add_argument(
@@ -342,14 +348,19 @@ def main(
     try:
         hsv.check_login(args.login)
         hsv.check_login(args.via)
-        facts = hsv.load_facts(args.facts.read_text())
-        drift = hsv.look_trust_drift(facts, KNOWN_HOSTS_PATH.read_text())
+        committed = KNOWN_HOSTS_PATH.read_text()
+        if args.addresses is not None:
+            saved = args.addresses.read_text(errors="replace")
+            facts = hsv.facts_from_known_hosts(saved, committed, RELEASE_HOSTS)
+        else:
+            facts = hsv.load_facts(args.facts.read_text())
+        drift = hsv.look_trust_drift(facts, committed)
         if drift:
             hsv.refuse("the facts' host keys differ from look_known_hosts for: " + ", ".join(drift))
         checked = hsv.checked_facts(facts, RELEASE_HOSTS)
         values = build_lists(checked, args.login)
     except OSError:
-        print("refused: the facts cannot be read", file=sys.stderr)
+        print("refused: the address source or the committed keys cannot be read", file=sys.stderr)
         return EXIT_LISTS_REFUSED
     except hsv.HostSecretError as error:
         print(f"refused: {error}", file=sys.stderr)

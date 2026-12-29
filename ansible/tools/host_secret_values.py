@@ -196,8 +196,8 @@ def look_targets(facts: Sequence[HostFact], login: str) -> str:
     )
 
 
-def look_trust_drift(facts: Sequence[HostFact], committed: str) -> list[str]:
-    """The host names whose line in the committed look_known_hosts is not the fact's key, sorted."""
+def committed_keys(committed: str) -> dict[str, str]:
+    """The committed look_known_hosts as host name to `ssh-ed25519 KEY`."""
     have: dict[str, str] = {}
     for raw in committed.split("\n"):
         line = raw.strip()
@@ -205,6 +205,35 @@ def look_trust_drift(facts: Sequence[HostFact], committed: str) -> list[str]:
             continue
         name, _, key = line.partition(" ")
         have[name] = key
+    return have
+
+
+def facts_from_known_hosts(saved: str, committed: str, names: Sequence[str]) -> list[HostFact]:
+    """One fact per name, its address taken from a saved known-hosts text by the committed key.
+
+    A saved line is `address ssh-ed25519 KEY`. The key is always the committed one; the file only
+    says which address showed it. A name with no such address, or with several, is refused, and the
+    refusal names hosts only.
+    """
+    keys = committed_keys(committed)
+    seen: dict[str, set[str]] = {}
+    for raw in saved.splitlines():
+        parts = raw.split()
+        if len(parts) >= 3 and not parts[0].startswith(("#", "@", "|")):
+            seen.setdefault(f"{parts[1]} {parts[2]}", set()).add(parts[0])
+    found = {name: seen.get(keys.get(name, ""), set()) for name in names}
+    missing = sorted(name for name, addresses in found.items() if not addresses)
+    if missing:
+        refuse(f"no address shows the committed key of: {', '.join(missing)}")
+    several = sorted(name for name, addresses in found.items() if len(addresses) > 1)
+    if several:
+        refuse(f"more than one address shows the committed key of: {', '.join(several)}")
+    return [HostFact(name, min(found[name]), keys[name]) for name in names]
+
+
+def look_trust_drift(facts: Sequence[HostFact], committed: str) -> list[str]:
+    """The host names whose line in the committed look_known_hosts is not the fact's key, sorted."""
+    have = committed_keys(committed)
     return sorted(fact.name for fact in facts if have.get(fact.name) != fact.host_key)
 
 
