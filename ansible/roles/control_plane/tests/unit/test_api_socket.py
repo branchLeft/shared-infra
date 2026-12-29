@@ -62,10 +62,10 @@ LOCK_DOWN = ("read_only", "cap_drop", "security_opt", "mem_limit", "pids_limit",
 
 
 class SwitchTests(unittest.TestCase):
-    """One switch, one home, off, and not the controller's."""
+    """One switch, one home, on, and not the controller's."""
 
-    def test_the_switch_is_a_constant_of_control_plane_db_and_is_off(self) -> None:
-        self.assertIs(_vars("control_plane_db")[SWITCH], False)
+    def test_the_switch_is_a_constant_of_control_plane_db_and_is_on(self) -> None:
+        self.assertIs(_vars("control_plane_db")[SWITCH], True)
         defaults = _mapping(ROLES / "control_plane_db" / "defaults" / "main.yml")
         self.assertNotIn(SWITCH, defaults)
 
