@@ -203,3 +203,7 @@ mail_collector_demo_mail_domain: 'trypublicpress.co.uk'
 # broker_tunnel_client role makes that network (internal, its own bridge) and the rule that holds it to the
 # demo lifecycle worker. It must equal the role's gateway; the role asserts it.
 broker_tunnel_client_container_bind_address: '172.31.250.1'
+#
+# The backup worker's nightly timer on ops1 (backup_worker role, README "Turning the timer on is a production apply"):
+# on, so the nightly pull-encrypt-store run starts on the host. A production apply: the owner's merge of this line starts nightly production database dumps.
+backup_worker_timer_enabled: true

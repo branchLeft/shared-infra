@@ -106,6 +106,9 @@ CONTROL_PLANE_PROVISIONING_KEY = "control_plane_provisioning_enabled"
 # The owner's switch for the control-plane backup's nightly timer on ops1. A bool the
 # control_plane_backup role reads; absent keeps the timer off (the role's default). Optional.
 CONTROL_PLANE_BACKUP_TIMER_KEY = "control_plane_backup_timer_enabled"
+# The owner's switch for the backup worker's nightly timer on ops1: a bool the backup_worker role
+# reads. Absent keeps the role's default (false, the timer off). Optional, ops1 alone.
+BACKUP_WORKER_TIMER_KEY = "backup_worker_timer_enabled"
 # The owner's switch for the front door on ops1: a bool the control_plane role reads and turns into
 # the front door's scale. Absent or false keeps it held (scale 0). The role holds its default, so
 # only the type is read here. Optional, ops1 alone.
@@ -233,6 +236,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
             BROKER_TUNNEL_CONTAINER_BIND_KEY,
             CONTROL_PLANE_BACKUP_TIMER_KEY,
+            BACKUP_WORKER_TIMER_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             FRONTDOOR_SWITCH_KEY,
@@ -317,6 +321,7 @@ _BASE_OWNER_KEYS = {
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             CONTROL_PLANE_BACKUP_TIMER_KEY,
+            BACKUP_WORKER_TIMER_KEY,
             FRONTDOOR_SWITCH_KEY,
         )
     )
@@ -1346,6 +1351,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{CONTROL_PLANE_PROVISIONING_KEY} must be a bool")
     if FRONTDOOR_SWITCH_KEY in doc and not isinstance(doc[FRONTDOOR_SWITCH_KEY], bool):
         problems.append(f"{FRONTDOOR_SWITCH_KEY} must be a bool")
+    if BACKUP_WORKER_TIMER_KEY in doc and not isinstance(doc[BACKUP_WORKER_TIMER_KEY], bool):
+        problems.append(f"{BACKUP_WORKER_TIMER_KEY} must be a bool")
     problems.extend(
         f"{key} must be text"
         for key in sorted(
