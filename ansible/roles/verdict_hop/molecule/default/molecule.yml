@@ -1,0 +1,23 @@
+# The role's container test (ANS-15). The harness in ansible/harness sets ROLE_TEST_RUN_ID, so
+# the instance name is unique to one run and a destroy can only remove this run's container.
+dependency:
+  name: galaxy
+  # The harness installs the pinned collections before it starts Molecule.
+  enabled: false
+driver:
+  name: docker
+platforms:
+  - name: 'role-test-${ROLE_TEST_RUN_ID:-unset/use-the-harness}'
+    # Same third-party test base and digest pin as the tenant_onboarding scenario.
+    image: geerlingguy/docker-debian13-ansible:latest@sha256:979c0d5e12b0035fff1c46bd4dfd00d67cd82fa48035194f14f32e01c8c02372
+    pre_build_image: true
+    # The role runs no daemon: docker is a stand-in installed by prepare.yml, so the container
+    # needs no systemd, no mounts, no privilege and no capability.
+    command: sleep infinity
+    keep_volumes: false
+    labels:
+      branchleft.role-test-run: '${ROLE_TEST_RUN_ID}'
+provisioner:
+  name: ansible
+verifier:
+  name: ansible

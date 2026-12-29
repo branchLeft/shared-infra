@@ -59,6 +59,7 @@ demo1_build_release_paths_hidden:
   - demo-host/provision/demo_uid_claims.py
   - demo-host/provision/render_slot_sudoers.py
   - demo-host/provision/scan_edge_access_log.py
+  - demo-host/provision/branchleft_slot.py
 
 # The program whose diff is not shown and which the plan shows by its size and sha256 instead
 # (tasks/_release.yml). Every path here, and every path in the hidden list above, is left out of
@@ -68,6 +69,7 @@ demo1_build_release_paths_unshown:
   - demo-host/provision/demo_uid_claims.py
   - demo-host/provision/render_slot_sudoers.py
   - demo-host/provision/scan_edge_access_log.py
+  - demo-host/provision/branchleft_slot.py
   - demo-host/provision/render_demo_site.py
 
 # The staged programs. One release directory per pinned commit, root-owned and
@@ -122,12 +124,14 @@ demo1_build_superseded_candidate_pattern: '^site-[0-9]+\.caddy$'
 # from this file when it runs. The role passes the path and never the token.
 demo1_build_dns_directive: "{{ 'dns hetzner {file.' ~ demo1_build_dns_token_file ~ '}' }}"
 
-# The renderer's flags for the occupied slots: one --site SLOT=EDGE_JSON each.
+# The renderer's flags for the occupied slots: one --site SLOT=EDGE_JSON each, then the
+# trial form's address, which the renderer refuses to render without.
 demo1_build_site_render_flags: |-
   {%- set out = [] -%}
   {%- for slot in demo1_build_site_occupied -%}
   {%- set _ = out.extend(['--site', slot ~ '=' ~ (demo1_build_site_edge_input | replace('{slot}', slot))]) -%}
   {%- endfor -%}
+  {%- set _ = out.extend(['--trial-form', demo1_build_trial_form_url]) -%}
   {{ out }}
 
 # The stated skips of the production candidate. Each starts with the same words, so a
@@ -708,3 +712,35 @@ demo1_build_sidecar_image_variable: DEMO_SIDECAR_IMAGE
 demo1_build_sidecar_image_name: branchleft/drain-sidecar
 demo1_build_sidecar_digest_pattern: '^sha256:[0-9a-f]{64}\Z'
 demo1_build_sidecar_image_line: '{{ demo1_build_sidecar_image_variable }}={{ demo1_build_sidecar_image_name }}@{{ demo1_build_sidecar_digest }}'
+
+# The front door's image pin (the front door): /etc/branchleft/demo-edge.image.env, written
+# from demo1_build_caddy_image and read by the slot wrapper and the front door's unit, on the gate's
+# pattern (the gate role's pin file). The name is the host's own label for the image, as the
+# wrapper's EDGE_IMAGE_NAME; the digest is the one the Caddy image is pinned to. The wrapper names a
+# loaded image branchleft/demo-edge only when its id is this digest.
+demo1_build_edge_pin_path: /etc/branchleft/demo-edge.image.env
+demo1_build_edge_image_name: branchleft/demo-edge
+demo1_build_edge_image_variable: DEMO_EDGE_IMAGE
+demo1_build_edge_digest: "{{ demo1_build_caddy_image.split('@') | last }}"
+demo1_build_edge_image_line: '{{ demo1_build_edge_image_variable }}={{ demo1_build_edge_image_name }}@{{ demo1_build_edge_digest }}'
+
+# The front door's candidate: the one static site the pinned renderer prints for the slot list
+# (demo1_build_edge_slots). It sits beside the production Caddyfile in the root-only candidate
+# directory. Nothing here reads it: the go-live step that would install it is not in this role.
+demo1_build_front_door_candidate: /var/lib/branchleft/demo-candidates/front-door.Caddyfile
+# The front door's stated skips, in the order the task checks them (tasks/_front_door.yml). Each names
+# the same thing as the per-slot skip it follows, so a plan reads the same for both candidates.
+demo1_build_front_door_wildcard_unset_text: 'Front door candidate NOT staged: the wildcard base (demo1_build_wildcard_base) is not set'
+demo1_build_front_door_token_missing_text: "{{ 'Front door candidate NOT staged: no DNS token file is placed at ' ~ demo1_build_dns_token_file }}"
+demo1_build_front_door_caddy_unset_text: 'Front door candidate NOT staged: no Caddy image (demo1_build_caddy_image) is set to judge the candidate with'
+demo1_build_front_door_caddy_missing_text: 'Front door candidate NOT staged: the Caddy image (demo1_build_caddy_image) is not loaded on this host'
+demo1_build_front_door_unstaged_text: 'Front door candidate NOT staged: the pinned site renderer is not staged on this host (check mode, first plan)'
+# The front door's fixed policy: one JSON file the role ships (files/front_door_policy.json), copied into
+# the release and held to this sha256 before anything is written. Its values are the ones the broker's
+# render gives every demo slot today (README, "The front door's policy"). The renderer reads it, the role
+# does not. Nothing here varies per slot, and no owner input is read.
+demo1_build_front_door_policy_src: '{{ role_path }}/files/front_door_policy.json'
+demo1_build_front_door_policy_sha256: c8b117d2ddca31cd40c475cf8bdd51653ae70d3f39b57b02d2e862fdda24feac
+demo1_build_front_door_policy: '{{ demo1_build_provision_dir }}/front_door_policy.json'
+# A slot number of the slot table, 0 to 6 (render_slot_sudoers.SLOT_NAMES), held by the role too.
+demo1_build_front_door_slot_pattern: '^[0-6]\Z'

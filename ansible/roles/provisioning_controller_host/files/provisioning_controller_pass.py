@@ -39,6 +39,9 @@ EXIT_STOPPED = 1
 WAITING_LIMIT = timedelta(hours=36)
 # The step key the executor writes is `TENANT/STEP`. Only a key of this shape is printed.
 STEP_KEY = re.compile(r"[A-Za-z0-9._-]{1,128}/[a-z0-9-]{1,64}\Z")
+# A customer's slug, as the register stores it, is the label the alert names the customer by. A
+# slug that is not this plain shape is not printed: the stop then names the step alone.
+TENANT_LABEL = re.compile(r"[A-Za-z0-9._-]{1,128}\Z")
 EXIT_REFUSED = 3
 EXIT_NOT_STARTED = 4
 # The executor's own command line takes this shape of identifier and no other, so one that does
@@ -69,6 +72,8 @@ class Settings:
     config: str
     approvals: str
     state: str
+    # The node_exporter textfile the pass writes for the stopped run, or None to write none.
+    textfile: str | None = None
 
 
 def _read_regular(path: str, *, must_not_be_shared: bool) -> bytes | None:
@@ -107,6 +112,18 @@ def recorded_approvals(path: str) -> list[str]:
     """Return the approval ids in the ledger, in its order. An absent ledger is no approvals.
 
     Raises:
+        RefusalError: as `_ledger`.
+    """
+    return [approval_id for approval_id, _ in _ledger(path)]
+
+
+def _ledger(path: str) -> list[tuple[str, str]]:
+    """Return (approval id, tenant id) for each ledger entry, in the ledger's order.
+
+    A tenant id that is missing or not text is read as empty: the stop it labels then names the
+    step only.
+
+    Raises:
         RefusalError: when the ledger is unfit, is not JSON, has no `approvals` list, holds an entry
             without a usable `approvalId`, or holds one id twice.
     """
@@ -120,15 +137,18 @@ def recorded_approvals(path: str) -> list[str]:
     entries = document.get("approvals") if isinstance(document, dict) else None
     if not isinstance(entries, list):
         raise RefusalError("E-LEDGER-FORM", path)
-    ids: list[str] = []
+    found: list[tuple[str, str]] = []
+    seen: set[str] = set()
     for entry in entries:
         approval_id = entry.get("approvalId") if isinstance(entry, dict) else None
         if not isinstance(approval_id, str) or not APPROVAL_ID.match(approval_id):
             raise RefusalError("E-LEDGER-ENTRY", path)
-        if approval_id in ids:
+        if approval_id in seen:
             raise RefusalError("E-LEDGER-DUPLICATE", path)
-        ids.append(approval_id)
-    return ids
+        seen.add(approval_id)
+        tenant = entry.get("tenantId")
+        found.append((approval_id, tenant if isinstance(tenant, str) else ""))
+    return found
 
 
 def read_records(path: str) -> list[dict[str, object]]:
@@ -215,6 +235,74 @@ def _printable_key(record: dict[str, object] | None) -> str | None:
     return None
 
 
+def _run_key(records: list[dict[str, object]], approval_id: str, before: int) -> str | None:
+    """Return the printable step key of this run's last record that carries one, or None.
+
+    `before` is how many of the approval's records were there before the run; only the run's own
+    records are read, so an earlier run's step is never named for this one.
+    """
+    mine = [r for r in records if r.get("approvalId") == approval_id][before:]
+    keys = [k for k in (_printable_key(r) for r in mine) if k is not None]
+    return keys[-1] if keys else None
+
+
+def _run_slug(records: list[dict[str, object]], approval_id: str, before: int) -> str:
+    """Return the customer slug the run's own records carry, the last plain one; empty when none.
+
+    The executor stamps `tenantSlug` on each record it appends when the register holds a slug for
+    the tenant. Only this run's records are read, as `_run_key` does. The tenant id is never read
+    here or printed.
+    """
+    mine = [r for r in records if r.get("approvalId") == approval_id][before:]
+    names = [r.get("tenantSlug") for r in mine]
+    slugs = [s for s in names if isinstance(s, str) and TENANT_LABEL.match(s)]
+    return slugs[-1] if slugs else ""
+
+
+def _stopped_label(key: str | None, slug: str) -> tuple[str, str]:
+    """Return the (customer slug, step) a stopped run's textfile sample carries.
+
+    The customer is named by the slug the run's records carry; empty when they carry none. The
+    step is the key's step, empty when the run wrote no printable key. The tenant id is never
+    printed: the owner knows a customer by the slug.
+    """
+    step = key.partition("/")[2] if key is not None else ""
+    return slug, step
+
+
+def render_textfile(stopped: Sequence[tuple[str, str]]) -> str:
+    """Return the textfile for a pass: one sample per stopped run, or none when none stopped.
+
+    Each stopped run is its own sample, so a shared cause that stops two customers names both: the
+    rule joins every sample to the controller unit's failed state. A distinct (tenant, step) is
+    written once. A stop that names neither customer nor step is written only when no stop names
+    either, so it never hides or duplicates a named one.
+    """
+    named = list(dict.fromkeys(label for label in stopped if label != ("", "")))
+    samples = named or ([("", "")] if stopped else [])
+    return "".join(
+        'provisioning_controller_run_stopped{name="provisioning-controller.service",'
+        f'tenant="{tenant}",step="{step}"}} 1\n'
+        for tenant, step in samples
+    )
+
+
+def write_textfile(path: str, text: str) -> None:
+    """Replace the textfile with `text` atomically, mode 0644 so node_exporter reads it.
+
+    The temporary file ends in `.tmp`, which node_exporter does not read. A path that is a link
+    or not a regular file is refused by the open or the rename failing, and the pass says so.
+    """
+    temporary = f"{path}.tmp"
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        # The unit's UMask=0077 would strip the group and other bits the open asked for, and
+        # node_exporter reads the file as its own account, so the mode is set explicitly.
+        os.fchmod(handle.fileno(), 0o644)
+        handle.write(text)
+    os.replace(temporary, path)
+
+
 def _verdict(
     records: list[dict[str, object]], approval_id: str, before: int, now: datetime
 ) -> tuple[bool, dict[str, object] | None]:
@@ -278,10 +366,12 @@ def run_pass(
     finished = hosts_finished() if hosts_finished is not None else set()
     env = {"PATH": FIXED_PATH}
     status = EXIT_OK
+    stopped: list[tuple[str, str]] = []
     for approval_id in todo:
         if approval_id in finished:
             print(f"pass: approval {approval_id} not run (its hosts report it finished)")
             status = max(status, EXIT_STOPPED)
+            stopped.append(_stopped_label(None, _run_slug(records, approval_id, 0)))
             continue
         before = sum(1 for r in records if r.get("approvalId") == approval_id)
         argv = [settings.program, "--config", settings.config, "--approval-id", approval_id]
@@ -294,6 +384,13 @@ def run_pass(
         except subprocess.TimeoutExpired as error:
             print(f"pass: approval {approval_id} stopped ({type(error).__name__})")
             status = max(status, EXIT_STOPPED)
+            try:
+                timed_out = read_records(settings.state)
+            except RefusalError:
+                timed_out = []
+            key = _run_key(timed_out, approval_id, before)
+            slug = _run_slug(timed_out, approval_id, before)
+            stopped.append(_stopped_label(key, slug))
             continue
         if code == 0:
             print(f"pass: approval {approval_id} executor exit 0")
@@ -311,6 +408,13 @@ def run_pass(
         print(f"pass: approval {approval_id} executor exit {code}{suffix}")
         if not waiting:
             status = max(status, EXIT_STOPPED)
+            key = _run_key(records, approval_id, before)
+            stopped.append(_stopped_label(key, _run_slug(records, approval_id, before)))
+    if settings.textfile is not None:
+        try:
+            write_textfile(settings.textfile, render_textfile(stopped))
+        except OSError as error:
+            print(f"pass: textfile not written ({type(error).__name__})")
     return status
 
 
@@ -319,12 +423,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     for name in ("program", "config", "approvals", "state"):
         parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--textfile", default=None)
     args = parser.parse_args(argv)
-    for value in (args.program, args.config, args.approvals, args.state):
-        if not os.path.isabs(value):
+    for value in (args.program, args.config, args.approvals, args.state, args.textfile):
+        if value is not None and not os.path.isabs(value):
             print("pass: every path must be absolute")
             return EXIT_REFUSED
-    return run_pass(Settings(args.program, args.config, args.approvals, args.state))
+    return run_pass(Settings(args.program, args.config, args.approvals, args.state, args.textfile))
 
 
 if __name__ == "__main__":

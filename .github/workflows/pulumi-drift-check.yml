@@ -219,7 +219,8 @@ jobs:
       # no-change check. If this version of the CLI refuses a plan saved with a refresh, the
       # plan is saved without one: the check then compares a refreshed preview with a plan
       # from the stored state. plan-has-changes' answer is a note on every stack except network and
-      # estate, where `true` with no changing step is DRIFT (pulumi_drift_verdict.md).
+      # estate, where `true` with no changing step is judged by the changed outputs the plan
+      # names (pulumi_drift_verdict.md).
       - name: Save the update plan for the no-change check
         continue-on-error: true
         env:
@@ -390,7 +391,8 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --refresh --json > preview.json
 
-      # See mail.
+      # See mail, but with no second try: this plan names the changed outputs, and a plan saved
+      # without a refresh cannot name one that changed at the supplier. No plan file is red.
       - name: Save the update plan for the no-change check
         continue-on-error: true
         env:
@@ -399,9 +401,7 @@ jobs:
           HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
           AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
-        run: |
-          pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null \
-            || pulumi preview --stack production --save-plan preview-plan.json > /dev/null
+        run: pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null
 
       - name: Fingerprint the state after the previews
         id: after
@@ -445,7 +445,7 @@ jobs:
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
           python3 -I ../scripts/pulumi_drift_verdict.py check --stack network --preview preview.json --filtered preview-no-refresh.json \
-            --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
+            --plan preview-plan.json --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   estate:
     name: Drift (hetzner estate, pulumi preview --refresh)
@@ -560,7 +560,8 @@ jobs:
           AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
         run: pulumi preview --stack production --refresh --json > preview.json
 
-      # See mail.
+      # See mail, but with no second try: this plan names the changed outputs, and a plan saved
+      # without a refresh cannot name one that changed at the supplier. No plan file is red.
       - name: Save the update plan for the no-change check
         continue-on-error: true
         env:
@@ -569,9 +570,7 @@ jobs:
           HCLOUD_TOKEN: ${{ secrets.HCLOUD_TOKEN_ESTATE }}
           AWS_ACCESS_KEY_ID: ${{ secrets.HETZNER_S3_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.HETZNER_S3_SECRET_ACCESS_KEY }}
-        run: |
-          pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null \
-            || pulumi preview --stack production --save-plan preview-plan.json > /dev/null
+        run: pulumi preview --stack production --refresh --save-plan preview-plan.json > /dev/null
 
       - name: Fingerprint the state after the previews
         id: after
@@ -615,7 +614,7 @@ jobs:
           STATE_AFTER: ${{ steps.after.outputs.sha }}
         run: |
           python3 -I ../../scripts/pulumi_drift_verdict.py check --stack estate --preview preview.json --filtered preview-no-refresh.json \
-            --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
+            --plan preview-plan.json --github-output "$GITHUB_OUTPUT" --github-summary "$GITHUB_STEP_SUMMARY"
 
   dns:
     name: Drift (hetzner dns, pulumi preview --refresh)

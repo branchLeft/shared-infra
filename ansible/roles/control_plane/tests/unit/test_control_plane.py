@@ -1616,7 +1616,7 @@ FRONTDOOR_LOOK = "Look at the front door's database credential and the identity 
 FRONTDOOR_READ = "Read the identity outputs file, which names the prospect application"
 FRONTDOOR_UNSAFE = "Work out whether the front door's credential is readable to the image user"
 FRONTDOOR_WORK = "Work out which of the front door's inputs are missing"
-FRONTDOOR_HELD = "Hold the front door alone while one of its inputs is missing"
+FRONTDOOR_HELD = "Hold the front door alone while its switch is off or one of its inputs is missing"
 FRONTDOOR_SAY = "Say in one line what holds the front door, which no value appears in"
 SECRETS_MISSING_FACT = (
     "Work out which secret files the stack names are absent, less the front door's while it is held"
@@ -1808,6 +1808,25 @@ class FrontDoorInputTests(unittest.TestCase):
         self.assertTrue(held(outputs_text=NO_PROSPECT_OUTPUTS))
         self.assertFalse(held())
 
+    def test_the_front_door_stays_held_while_its_switch_is_off_even_with_both_inputs(self) -> None:
+        # With the switch off, both inputs present is not enough to start the front door.
+        self.assertTrue(self._held(switch_on=False))
+        self.assertTrue(
+            self._held(credential={"exists": True, "gid": 1000, "mode": "0640"}, switch_on=False)
+        )
+
+    def test_the_front_door_switch_defaults_to_off(self) -> None:
+        defaults = _load(ROLE / "defaults" / "main.yml")
+        if not isinstance(defaults, dict):
+            self.fail("defaults/main.yml is not a mapping")
+        self.assertIs(defaults["control_plane_frontdoor_switch_on"], False)
+
+    def test_the_front_door_switch_is_not_in_role_vars(self) -> None:
+        # A role's vars outrank the owner's vars_files, so a switch there would hold the front
+        # door on ops1 whatever owner_vars/ops1.yml sets (the 29 Dec 2026 hold).
+        # It stays in defaults/.
+        self.assertNotIn("control_plane_frontdoor_switch_on", _vars())
+
     def test_an_unsafe_credential_does_not_hold_the_front_door_alone(self) -> None:
         # It is refused, which stops the apply before it writes; it is not a missing input.
         self.assertFalse(self._held(credential={"exists": True, "gid": 0, "mode": "0600"}))
@@ -1818,8 +1837,10 @@ class FrontDoorInputTests(unittest.TestCase):
         credential: Mapping[str, object] | None = None,
         outputs: Mapping[str, object] | None = None,
         outputs_text: str = GOOD_OUTPUTS,
+        switch_on: bool = True,
     ) -> bool:
-        """Evaluate the held decision the way the role does: any missing input holds it."""
+        """Evaluate the held decision the way the role does: any missing input holds it, and so does
+        a switch that is off."""
         task = self.by_name[FRONTDOOR_HELD]
         expression = str(_section(task, "ansible.builtin.set_fact")["control_plane_frontdoor_held"])
         unconfigured = self._evaluate(
@@ -1828,66 +1849,66 @@ class FrontDoorInputTests(unittest.TestCase):
         rendered = (
             _frontdoor_environment()
             .from_string(expression)
-            .render(control_plane_frontdoor_unconfigured=unconfigured)
+            .render(
+                control_plane_frontdoor_unconfigured=unconfigured,
+                control_plane_frontdoor_switch_on=switch_on,
+            )
         )
         return rendered.strip() == "True"
 
-    def test_the_front_door_is_not_rendered_in_the_interpolation_file_whatever_the_inputs(
-        self,
-    ) -> None:
-        # Removed until switch-on (owner ruling): the line is FRONTDOOR_SCALE=0 whatever the inputs.
-        expression = str(_vars()["control_plane_project_env_frontdoor"])
-        self.assertEqual(expression, "FRONTDOOR_SCALE=0")
-        environment = _frontdoor_environment()
-        for held in (True, False):
-            with self.subTest(held=held):
-                rendered = environment.from_string(expression).render(
-                    control_plane_frontdoor_held=held
+    def test_the_switch_file_is_the_held_or_the_on_source_by_the_held_decision(self) -> None:
+        for name, source, held in (
+            (
+                "Deliver the front door's replica count file while it is held",
+                "stack/frontdoor.held.yml",
+                True,
+            ),
+            (
+                "Deliver the front door's replica count file once it runs",
+                "stack/frontdoor.on.yml",
+                False,
+            ),
+        ):
+            with self.subTest(source=source):
+                task = self.by_name[name]
+                copy = _section(task, "ansible.builtin.copy")
+                self.assertEqual(copy["src"], source)
+                self.assertEqual(
+                    copy["dest"],
+                    "{{ control_plane_project_dir }}/{{ control_plane_frontdoor_switch_file }}",
                 )
-                self.assertEqual(rendered, "FRONTDOOR_SCALE=0")
-        content = (
-            "{{ control_plane_project_env_disabled }}{{ control_plane_project_env_frontdoor }}"
-            '{{ "\\n" }}'
-        )
-        rendered = environment.from_string(content).render(
-            control_plane_project_env_disabled=str(_vars()["control_plane_project_env_disabled"]),
-            control_plane_project_env_frontdoor="FRONTDOOR_SCALE=0",
-        )
-        self.assertTrue(rendered.endswith("PROVISIONING_SCALE=0\nFRONTDOOR_SCALE=0\n"), rendered)
+                self.assertIs(copy["backup"], True)
+                want = "control_plane_frontdoor_held | ansible.builtin.bool"
+                self.assertEqual(str(task["when"]), want if held else f"not ({want})")
 
-    def test_the_env_content_puts_the_front_door_line_on_its_own_line_with_no_space(self) -> None:
+    def test_the_interpolation_file_carries_no_front_door_line(self) -> None:
         copy = _section(self.by_name[WRITE_INTERPOLATION], "ansible.builtin.copy")
         content = str(copy["content"])
-        console_line = "CONSOLE_PROVISIONING_CREDENTIAL_FILE=/run/provisioning/owner/credential"
-        for enabled, held, expected in (
-            (False, True, "PROVISIONING_SCALE=0\nFRONTDOOR_SCALE=0\n"),
-            (True, False, console_line + "\nFRONTDOOR_SCALE=0\n"),
-        ):
-            with self.subTest(enabled=enabled, held=held):
-                rendered = (
-                    _frontdoor_environment()
-                    .from_string(content)
-                    .render(
-                        control_plane_provisioning_enabled=enabled,
-                        control_plane_project_env_enabled=str(
-                            self.variables["control_plane_project_env_enabled"]
-                        ),
-                        control_plane_project_env_disabled=str(
-                            self.variables["control_plane_project_env_disabled"]
-                        ),
-                        control_plane_project_env_frontdoor="FRONTDOOR_SCALE=0",
-                    )
-                )
-                self.assertTrue(rendered.endswith(expected), repr(rendered))
-                self.assertNotIn(" FRONTDOOR", rendered)
+        self.assertNotIn("FRONTDOOR", content)
+        self.assertNotIn("frontdoor_", content)
+        disabled = str(self.variables["control_plane_project_env_disabled"])
+        rendered = (
+            _frontdoor_environment()
+            .from_string(content)
+            .render(
+                control_plane_provisioning_enabled=False,
+                control_plane_project_env_enabled=str(
+                    self.variables["control_plane_project_env_enabled"]
+                ),
+                control_plane_project_env_disabled=disabled,
+            )
+        )
+        self.assertEqual(rendered, disabled)
 
-    def test_the_front_door_is_pinned_to_zero_replicas_and_not_read_from_the_env_file(self) -> None:
-        compose = _load(STACK / "compose.yml")
-        if not isinstance(compose, Mapping):
-            self.fail("compose.yml is not a mapping")
-        # Removed until switch-on: zero replicas, so the service is defined but runs no container.
-        self.assertEqual(compose["services"]["frontdoor"]["scale"], 0)
-        self.assertNotIn("FRONTDOOR_SCALE", (STACK / "compose.yml").read_text())
+    def test_the_switch_file_is_kept_beside_the_old_one_so_the_rescue_puts_it_back(self) -> None:
+        self.assertIn(
+            "control_plane_frontdoor_switch_held_delivery",
+            str(self.variables["control_plane_kept_stack_copies"]),
+        )
+        self.assertIn(
+            "control_plane_frontdoor_switch_on_delivery",
+            str(self.variables["control_plane_kept_stack_copies"]),
+        )
 
     def test_a_held_front_door_leaves_its_own_credential_out_of_the_secret_refusal(self) -> None:
         task = self.by_name[SECRETS_MISSING_FACT]
@@ -1961,7 +1982,10 @@ class FrontDoorInputTests(unittest.TestCase):
             self.variables["control_plane_frontdoor_outputs_file"],
         )
         frontdoor = compose["services"]["frontdoor"]
-        self.assertEqual(frontdoor["secrets"], ["identity-outputs", "prospect-database-url"])
+        self.assertEqual(
+            frontdoor["secrets"],
+            ["identity-outputs", "prospect-database-url", "frontdoor-accounts"],
+        )
 
     def test_the_outputs_pattern_reads_the_keys_the_front_door_reads(self) -> None:
         """ghost-platform portal/apps src/shell/config.ts: prospectOrgId, and clientIds.prospect."""

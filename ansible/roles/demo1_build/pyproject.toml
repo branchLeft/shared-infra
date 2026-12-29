@@ -9,10 +9,16 @@ strict = true
 disallow_any_explicit = true
 python_version = "3.13"
 # The role's own program is a single file in files/, imported by the tests by its own name.
-mypy_path = "$MYPY_CONFIG_FILE_DIR/files"
+mypy_path = "$MYPY_CONFIG_FILE_DIR/files/ghost-platform/demo-host/provision:$MYPY_CONFIG_FILE_DIR/files"
 # files/ghost-platform holds another repository's programs, copied byte for byte and held
 # to their pins. They are that repository's to type and lint, and are never edited here.
 exclude = ["^files/ghost-platform/"]
+
+# The vendored programs the tests import from files/ghost-platform are type-checked by that repository,
+# so their errors are not reported here; the tests still see their names and types.
+[[tool.mypy.overrides]]
+module = ["demo_go_live", "render_demo_edge", "render_slot_sudoers", "branchleft_slot"]
+follow_imports = "silent"
 
 # PyYAML ships no type information. This names the one module; it is not a blanket ignore.
 [[tool.mypy.overrides]]

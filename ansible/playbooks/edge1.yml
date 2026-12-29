@@ -50,6 +50,10 @@
         hosts: [demo1]
         route: push
         check: digest
+      - image: branchleft/demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d
+        hosts: [demo1]
+        route: push
+        check: digest
       - image: docker.io/binwiederhier/ntfy:v2.28.0@sha256:6ef4b819f722fccdc036af611c4774cfdc2de821ab74fdd48bbf4c9d6f8973da
         hosts: [edge1]
         route: push

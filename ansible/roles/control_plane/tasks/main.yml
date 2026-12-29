@@ -232,7 +232,7 @@
 # login's connection file (the control_plane_db role's delivery makes it and sets it readable to the image's
 # user, and runs before this role) and the identity outputs file naming the prospect application (the owner's
 # identity step writes it). A service that cannot start fails the whole stack's start, so while either input
-# is missing the front door is held: the interpolation file gets FRONTDOOR_SCALE=0, that service runs no
+# is missing the front door is held: frontdoor.switch.yml gets scale 0, that service runs no
 # container, and every other service plans and applies as before. The held state is one line that names what
 # is missing, never a value. A credential the image user cannot read (a wrong group or mode) is not a missing
 # input: an apply refuses on it, and a plan only warns, because control_plane_db sets the group and mode earlier
@@ -287,14 +287,20 @@
       {{ missing }}
   no_log: true
 
-- name: Hold the front door alone while one of its inputs is missing
+# The front door is held while its switch is off, whatever its inputs say. Both inputs present was not enough
+# to start it on ops1 (the apply that followed failed at the stack start): it stays held after that failed start,
+# and comes back by a reviewed change once the cause is fixed.
+- name: Hold the front door alone while its switch is off or one of its inputs is missing
   ansible.builtin.set_fact:
-    control_plane_frontdoor_held: '{{ control_plane_frontdoor_unconfigured | default([]) | length > 0 }}'
+    control_plane_frontdoor_held: >-
+      {{ (not (control_plane_frontdoor_switch_on | ansible.builtin.bool))
+         or (control_plane_frontdoor_unconfigured | default([]) | length > 0) }}
 
 - name: Say in one line what holds the front door, which no value appears in
   ansible.builtin.debug:
     msg: >-
-      control_plane[frontdoor-held]: the front door is not started, until {{ control_plane_frontdoor_unconfigured | join('; ') }}.
+      control_plane[frontdoor-held]: the front door is not started, until
+      {{ (control_plane_frontdoor_unconfigured | default([]) | join('; ')) or 'its switch is turned on' }}.
       Every other service of the stack is applied as usual.
   when: control_plane_frontdoor_held | ansible.builtin.bool
 
@@ -742,6 +748,40 @@
     - control_plane_override_stat.stat.exists
     - control_plane_override_stat.stat.checksum in control_plane_override_shipped_checksums
 
+# The front door's account list, written before the secret check below so the file is there when that check
+# looks. Always written (empty unless the identity switch is listed); owner root, group and mode as the
+# outputs file's. Never printed, never diffed.
+- name: Write the front door's account list, empty unless the identity switch is listed
+  ansible.builtin.copy:
+    content: '{{ control_plane_frontdoor_accounts_text | default("", true) }}'
+    dest: '{{ control_plane_frontdoor_accounts_file }}'
+    owner: root
+    group: '{{ control_plane_frontdoor_credential_gid | string }}'
+    mode: '{{ control_plane_frontdoor_credential_mode }}'
+  diff: false
+  no_log: true
+  register: control_plane_frontdoor_accounts_write
+
+# A changed list is read only at the front door's start, so a running front door is restarted onto it. The
+# restart is due on this run's change alone; a restart that failed here is not retried on a later run.
+# Held while the front door is held, when it has no container to restart.
+- name: Restart the front door on a changed account list, only where it runs
+  ansible.builtin.command:
+    argv:
+      - docker
+      - restart
+      - '{{ control_plane_frontdoor_container }}'
+  register: control_plane_frontdoor_restart
+  changed_when: true
+  failed_when: >-
+    control_plane_frontdoor_restart.rc != 0
+    and 'No such container' not in (control_plane_frontdoor_restart.stderr | default(''))
+  when:
+    - control_plane_frontdoor_accounts_write.changed | default(false) | ansible.builtin.bool
+    - not (control_plane_frontdoor_held | default(true) | ansible.builtin.bool)
+    - control_plane_start_units | ansible.builtin.bool
+    - not ansible_check_mode
+
 # Every file the compose file mounts as a secret must be on the host before anything of this
 # run is delivered. On 8 Dec a compose file mounted a file the host did not have, the start
 # failed inside the deploy wrapper, which put back only the image pin, and the console was down
@@ -869,6 +909,32 @@
   register: control_plane_other_delivery
   loop: '{{ control_plane_stack_files | difference(control_plane_stack_files_hidden) | difference(control_plane_stack_files_in_block) }}'
 
+# The front door's replica count, read by compose.yml's `frontdoor` service through `extends`. The file is
+# held (scale 0) or on (scale 1), by the held decision above, and is kept beside the old one like the other stack
+# files, so the block's rescue puts the old one back on a failed start. It holds no secret. One task per state,
+# each with a literal source, so the plan's secret scan can read the file it copies.
+- name: Deliver the front door's replica count file while it is held
+  ansible.builtin.copy:
+    src: stack/frontdoor.held.yml
+    dest: '{{ control_plane_project_dir }}/{{ control_plane_frontdoor_switch_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  register: control_plane_frontdoor_switch_held_delivery
+  when: control_plane_frontdoor_held | ansible.builtin.bool
+
+- name: Deliver the front door's replica count file once it runs
+  ansible.builtin.copy:
+    src: stack/frontdoor.on.yml
+    dest: '{{ control_plane_project_dir }}/{{ control_plane_frontdoor_switch_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+    backup: true
+  register: control_plane_frontdoor_switch_on_delivery
+  when: not (control_plane_frontdoor_held | ansible.builtin.bool)
+
 # Compose reads this file from the project directory. It sets whether the provisioning API runs
 # and where the portal and the console find it, from the one switch, and holds no secret, so the
 # plan shows its diff. It is written after the compose file it is read with and before the unit
@@ -878,8 +944,6 @@
     content: >-
       {{ control_plane_project_env_enabled if (control_plane_provisioning_enabled | ansible.builtin.bool)
          else control_plane_project_env_disabled }}
-      {{- control_plane_project_env_frontdoor -}}
-      {{- "\n" }}
     dest: '{{ control_plane_project_env_file }}'
     owner: root
     group: root

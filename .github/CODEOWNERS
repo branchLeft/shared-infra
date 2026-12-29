@@ -1,74 +1,95 @@
-# The owner reviews only what is truly the owner's (owner ruling, 2 Dec 2026): a path whose silent
-# change could do real harm that cannot be undone and that nothing else prevents. Every other path
-# merges on the reviewer App's approval and green CI, and a host change that merges still reaches a
-# host only through the gated apply. Nine kinds of path are listed:
-#   (a) GitHub workflows, actions and scripts: the lines are unchanged by this trim, a directory
-#       line each and the workflow lines beside them (interim, until repo-level secrets move
-#       into environments). There is no /.github/ blanket: the Dependabot settings and every
-#       other file under .github have no owner. The shared set below adds this file.
-#   (b) Trust roots and the never-list: the pull-signer allowlists and the signer include
-#       (ansible/trust/, require_signers.yml), the image verifier and its trusted root, the values
-#       sealed to a host's key (encrypted, so no reviewer can read what one holds), mail
-#       (all of /mail/: live mail is the owner's, with its mx1 playbook and variables), and
-#       Hetzner DNS (hetzner/dns/).
-#   (c) Scan exemptions: .image-scan-exemptions.json, and the standards mode and ignore files and
-#       the docs-lint settings in the shared set below.
-#   (d) Agent instructions: every CLAUDE.md, and /.claude/.
-#   (e) Human-facing documents: README, the licences, and the launch page copy.
-#   (f) This file, in the shared set below.
-#   (g) The service register and its checker: its `live` flag is the owner's declaration.
-#   (h) The roles that can lock the owner out of a host or lose data: the eight lock-out roles and
-#       the four data roles.
-#   (i) The release programs in ansible/checks/: they decide what a release contains, so the whole
-#       directory is owned, its Markdown released.
-# Lint, format, type and test configuration, the floors, the gate scripts outside ansible/checks/
-# and their tests, the guard tests, the apply-gate allowlists and all application and
-# infrastructure source are not listed: CI checks them. The last matching line wins and there is no catch-all, and the only
-# releases are the ownerless rows after the owned block. The shared standards lines are last
-# (SYNC-1). `codeowners_match.py --against OLD` lists every tracked file that lost or gained an
-# owner.
+# The owner reviews only what is truly the owner's (owner ruling, 27 Dec 2026, branchLeft/workspace#5315
+# comment 8110762920): paths that weaken a physical guardrail, touch secrets or access, or are prose the owner
+# must approve. Everything else merges on the reviewer App's approval and green CI. A path stays owned only if
+# it is one of these kinds:
+#   K1 a CODEOWNERS file, or the file that decides who may merge (may.py, reviewer_approve.py,
+#      ci_deploy_approve.py, actor_ledger.py) and the test that proves this file
+#   K2 a ruleset or branch-protection definition (none is held in this repository)
+#   K3 secrets or access: sealed values, owner-supplied variables, signer and trust roots, keys, and roles
+#      or files that grant or widen what a person, program or agent can reach (firewall, jump host,
+#      break-glass, database grants, token minting, signer requirements)
+#   K4 every file under /.github/actions/ and /.github/scripts/, by folder (they run inside jobs that
+#      hold secrets), and every workflow that is not ordinary, one line per file. A workflow is ordinary
+#      only if it parses as YAML; names no secret but GITHUB_TOKEN and no job has a secrets key; no job
+#      names an environment; it has a top-level permissions block and no block grants more than read; it
+#      does not trigger on pull_request_target or workflow_run; it calls only ordinary reusable
+#      workflows and none that is not ordinary calls it; and it runs no standards gate. The standards
+#      gate "workflow owner scope" judges this (standards.yml and docs-lint.yml are owned by the shared
+#      lines at the end)
+#   K5 standards enforcement: checks, guards, hooks, gates and their configuration whose job is to refuse
+#      a change (including a release check that fails a pipeline)
+#   K6 prose the public or a customer reads, or that the owner must approve as their words
+# The last matching line wins. Owned paths come first; the ownerless lines after them release Markdown and
+# test legs that the owned directories would otherwise hold; the owner lines that follow those releases keep
+# the few tests that are K1 or K5. The shared standards lines are last (SYNC-1).
+# `codeowners_match.py --against OLD` lists every tracked file that lost or gained an owner.
 
 **/CLAUDE.md                                                 @branchLeft/branchleft-admin
 /.claude/                                                    @branchLeft/branchleft-admin
 /.github/actions/                                            @branchLeft/branchleft-admin
 /.github/scripts/                                            @branchLeft/branchleft-admin
-/.github/workflows/                                           @branchLeft/branchleft-admin
 /.github/workflows/ansible-drift-check.yml                   @branchLeft/branchleft-admin
-/.github/workflows/ansible-environment-probe.yml             @branchLeft/branchleft-admin
-/.github/workflows/ansible.yml                               @branchLeft/branchleft-admin
-/.github/workflows/ci-config-validate.yml                    @branchLeft/branchleft-admin
+/.github/workflows/ansible-step.yml                          @branchLeft/branchleft-admin
+/.github/workflows/broker-carry.yml                          @branchLeft/branchleft-admin
 /.github/workflows/ci.yml                                    @branchLeft/branchleft-admin
+/.github/workflows/copy-secrets-to-environments.yml          @branchLeft/branchleft-admin
 /.github/workflows/crowdsec-hub-pin-check.yml                @branchLeft/branchleft-admin
+/.github/workflows/hetzner-host-release.yml                  @branchLeft/branchleft-admin
 /.github/workflows/host-look.yml                             @branchLeft/branchleft-admin
 /.github/workflows/ovh-copy2-probe.yml                       @branchLeft/branchleft-admin
 /.github/workflows/publish-edge-caddy.yml                    @branchLeft/branchleft-admin
 /.github/workflows/publish-hetzner-host.yml                  @branchLeft/branchleft-admin
 /.github/workflows/pulumi-drift-check.yml                    @branchLeft/branchleft-admin
+/.github/workflows/release-failure-page.yml                  @branchLeft/branchleft-admin
+/.github/workflows/release.yml                               @branchLeft/branchleft-admin
 /.github/workflows/secret-alert-pager.yml                    @branchLeft/branchleft-admin
 /.github/workflows/tenants-preview.yml                       @branchLeft/branchleft-admin
 /.github/workflows/tenants-state-rewrap.yml                  @branchLeft/branchleft-admin
-/.github/workflows/verify-package-attestations.yml           @branchLeft/branchleft-admin
 /.image-scan-exemptions.json                                 @branchLeft/branchleft-admin
 /LICENSE                                                     @branchLeft/branchleft-admin
 /README.md                                                   @branchLeft/branchleft-admin
-# The programs in ansible/checks decide what a release contains (kind (i) above), and the list of what is never returned automatically is one of their files. The whole directory is the owner's to review.
-/ansible/checks/                         @branchLeft/branchleft-admin
-/ansible/checks/go_live.py                    @branchLeft/branchleft-admin
-/ansible/owner_vars/mx1.yml                                  @branchLeft/branchleft-admin
+/ansible/checks/                                             @branchLeft/branchleft-admin
+/ansible/checks/go_live.py                                   @branchLeft/branchleft-admin
+/ansible/owner_vars/                                         @branchLeft/branchleft-admin
 /ansible/playbooks/includes/require_signers.yml              @branchLeft/branchleft-admin
 /ansible/playbooks/mx1.yml                                   @branchLeft/branchleft-admin
-/ansible/roles/backup_restore/                               @branchLeft/branchleft-admin
-/ansible/roles/backup_worker/                                @branchLeft/branchleft-admin
+/ansible/roles/backup_restore/tasks/_read_secret.yml         @branchLeft/branchleft-admin
+/ansible/roles/backup_restore/tasks/main.yml                 @branchLeft/branchleft-admin
+/ansible/roles/backup_restore/templates/restore-drill-registry-key.conf.j2 @branchLeft/branchleft-admin
+/ansible/roles/backup_restore/templates/restore-drill.env.j2 @branchLeft/branchleft-admin
+/ansible/roles/backup_restore/templates/state-copy.env.j2    @branchLeft/branchleft-admin
+/ansible/roles/backup_restore/vars/main.yml                  @branchLeft/branchleft-admin
+/ansible/roles/backup_worker/tasks/main.yml                  @branchLeft/branchleft-admin
+/ansible/roles/backup_worker/templates/backup-worker-recipients.j2 @branchLeft/branchleft-admin
+/ansible/roles/backup_worker/templates/backup-worker.env.j2  @branchLeft/branchleft-admin
+/ansible/roles/backup_worker/vars/main.yml                   @branchLeft/branchleft-admin
 /ansible/roles/breakglass_mint_host/                         @branchLeft/branchleft-admin
 /ansible/roles/ci_jump/                                      @branchLeft/branchleft-admin
-/ansible/roles/control_plane_db/                             @branchLeft/branchleft-admin
+/ansible/roles/ci_step_login/tasks/                          @branchLeft/branchleft-admin
+/ansible/roles/ci_step_login/templates/                      @branchLeft/branchleft-admin
+/ansible/roles/ci_step_login/vars/                           @branchLeft/branchleft-admin
+/ansible/roles/control_plane_db/                            @branchLeft/branchleft-admin
 /ansible/roles/db1_grants/                                   @branchLeft/branchleft-admin
 /ansible/roles/deploy_tooling/                               @branchLeft/branchleft-admin
 /ansible/roles/deploy_verifier/files/trusted_root.jsonl      @branchLeft/branchleft-admin
 /ansible/roles/edge_firewall/                                @branchLeft/branchleft-admin
 /ansible/roles/egress_nat/                                   @branchLeft/branchleft-admin
 /ansible/roles/host_age_identity/files/sealed/               @branchLeft/branchleft-admin
-/ansible/roles/host_baseline/                                @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/defaults/main.yml               @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/files/01-branchleft-hardening.conf @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/files/20auto-upgrades           @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/files/51branchleft-unattended-origins @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/files/docker.asc                @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/filter_plugins/ignoreip.py      @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/tasks/_docker.yml               @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/tasks/_ssh.yml                  @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/tasks/_ssh_retire.yml           @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/tasks/_updates_fail2ban.yml     @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/tasks/main.yml                  @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/templates/docker.list.j2        @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/templates/jail.local.j2         @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/tests/unit/test_kex_gate.py     @branchLeft/branchleft-admin
+/ansible/roles/host_baseline/vars/main.yml                   @branchLeft/branchleft-admin
 /ansible/roles/pull_trigger/                                 @branchLeft/branchleft-admin
 /ansible/roles/tunnel_account/                               @branchLeft/branchleft-admin
 /ansible/service_register.yml                                @branchLeft/branchleft-admin
@@ -76,20 +97,24 @@
 /ansible/tools/service_register.py                           @branchLeft/branchleft-admin
 /ansible/trust/                                              @branchLeft/branchleft-admin
 /hetzner-host/LICENSE                                        @branchLeft/branchleft-admin
-/hetzner/dns/                                                @branchLeft/branchleft-admin
+/hetzner/dns/Pulumi.production.yaml                          @branchLeft/branchleft-admin
+/hetzner/dns/acme_hijack.py                                  @branchLeft/branchleft-admin
+/hetzner/dns/publicpress.co.uk.json                          @branchLeft/branchleft-admin
+/hetzner/dns/test_acme_hijack.py                             @branchLeft/branchleft-admin
+/hetzner/dns/test_zonecheck.py                               @branchLeft/branchleft-admin
+/hetzner/dns/trypublicpress.co.uk.json                       @branchLeft/branchleft-admin
+/hetzner/dns/zone.json                                       @branchLeft/branchleft-admin
+/hetzner/dns/zonecheck.py                                    @branchLeft/branchleft-admin
 /hetzner/edge/publicpress/                                   @branchLeft/branchleft-admin
-/mail/                                                       @branchLeft/branchleft-admin
+/hetzner/provision/fixtures/docker-apt-key.asc               @branchLeft/branchleft-admin
+/mail/                                                      @branchLeft/branchleft-admin
 /scripts/pulumi_drift_verdict.py                             @branchLeft/branchleft-admin
 branchleft-verify-image*                                     @branchLeft/branchleft-admin
 
-# Released, with no owner: the Markdown in the owned directories that merged on the reviewer App's
-# approval before this file was trimmed (the runbooks under mail/ and hetzner/dns/, the workflows'
-# document, the trust README). Owning a directory must not add a gate to what was agent-mergeable.
-# Non-Markdown files under /mail/ are the owner's.
-/.github/**/*.md
+# Released, with no owner: the Markdown in the owned directories (runbooks and READMEs), which is prose for
+# engineers and merges on the reviewer App's approval. Non-Markdown files under /mail/ are the owner's
+# (kind K3).
 /ansible/checks/**/*.md
-/ansible/roles/backup_restore/**/*.md
-/ansible/roles/backup_worker/**/*.md
 /ansible/roles/breakglass_mint_host/**/*.md
 /ansible/roles/ci_jump/**/*.md
 /ansible/roles/control_plane_db/**/*.md
@@ -97,12 +122,66 @@ branchleft-verify-image*                                     @branchLeft/branchl
 /ansible/roles/deploy_tooling/**/*.md
 /ansible/roles/edge_firewall/**/*.md
 /ansible/roles/egress_nat/**/*.md
-/ansible/roles/host_baseline/**/*.md
 /ansible/roles/pull_trigger/**/*.md
 /ansible/roles/tunnel_account/**/*.md
 /ansible/trust/**/*.md
 /hetzner/dns/**/*.md
 /mail/**/*.md
+
+# Released files inside owned directories: the release bookkeeping scripts, the unit tests of helper and
+# bookkeeping code, the molecule scenarios and tests of the owned roles, and the ordinary unit tests under
+# /mail/. None of those role legs is itself the check that refuses a change.
+# Every other test under ansible/checks/ stays owned: a test that pins, baselines, or refuses a change is
+# a guard (kind K5). The lines are explicit so that a new test in the directory is owned until it is listed.
+/ansible/checks/daily_red_issue.py
+/ansible/checks/pip-requirements.txt
+/ansible/checks/release_record.py
+/ansible/checks/test_ci_durations.py
+/ansible/checks/test_delivery_select.py
+/ansible/checks/test_release_record.py
+/ansible/checks/test_shard_results.py
+/ansible/roles/breakglass_mint_host/molecule/
+/ansible/roles/breakglass_mint_host/tests/
+/ansible/roles/ci_jump/molecule/
+/ansible/roles/ci_jump/tests/
+/ansible/roles/control_plane_db/molecule/
+/ansible/roles/control_plane_db/tests/
+/ansible/roles/db1_grants/molecule/
+/ansible/roles/db1_grants/tests/
+/ansible/roles/deploy_tooling/molecule/
+/ansible/roles/deploy_tooling/tests/
+/ansible/roles/edge_firewall/molecule/
+/ansible/roles/edge_firewall/tests/
+/ansible/roles/egress_nat/molecule/
+/ansible/roles/egress_nat/tests/
+/ansible/roles/pull_trigger/molecule/
+/ansible/roles/pull_trigger/tests/
+/ansible/roles/tunnel_account/molecule/
+/ansible/roles/tunnel_account/tests/
+/mail/mta-sts/test_mta_sts.py
+/mail/provision/test_configure_stalwart.py
+/mail/provision/test_dnsbl_alert_forwarding.py
+/mail/provision/test_install_local_resolver.py
+/mail/provision/test_lane_metrics.py
+/mail/provision/test_list_and_clear_blocked_ips.py
+/mail/provision/test_provision_collector_submission_credential.py
+/mail/provision/test_provision_diagnostic_credential.py
+/mail/provision/test_provision_mailboxes.py
+/mail/provision/test_provision_sending_domain.py
+/mail/provision/test_provision_website_submission_credential.py
+/mail/provision/test_provision_zitadel_submission_credential.py
+/mail/provision/test_read_sending_state.py
+/mail/provision/test_render_shim_env.py
+/mail/provision/test_rotate_admin_credential.py
+/mail/provision/test_runbook_scp_commands.py
+/mail/provision/test_shim_compose_healthcheck.py
+/mail/source-ip-spike/test_run_spike.py
+
+# Owner lines after the releases above: the tests that are K1 (the rule's proof) or K5 (a pin or a guard
+# that refuses a change). They must come after the release lines to win.
+/ansible/checks/test_codeowners.py                           @branchLeft/branchleft-admin
+/ansible/checks/test_edge_single_home.py                     @branchLeft/branchleft-admin
+/ansible/roles/deploy_tooling/tests/unit/test_app1_policy_unchanged.py @branchLeft/branchleft-admin
 
 # The shared set from branchLeft/standards templates/codeowners at the tag the Standards job is pinned to (SYNC-1), copied unchanged, in order, as the final lines of this file: GitHub applies the last matching pattern, so nothing may follow them. It covers the standards mode and ignore files, the docs-lint settings, the standards tooling pin, this file, and the standards and docs-lint callers, which are the required Standards gates and docs-lint checks.
 /.standardsignore        @branchLeft/branchleft-admin

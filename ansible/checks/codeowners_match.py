@@ -67,8 +67,11 @@ SAMPLES: tuple[Sample, ...] = (
     Sample(".github/workflows/standards.yml", "rule: the required Standards gates", True),
     Sample(".github/workflows/docs-lint.yml", "rule: the required docs-lint", True),
     Sample(".github/actions/ci-skip/action.yml", "github: an action", True),
-    Sample(".github/workflows/ghost-pin-lag.yml", "github: a workflow", True),
-    Sample(".github/scripts/secret_alert_pager.py", "github: run by the secret pager", True),
+    Sample(".github/workflows/ghost-pin-lag.yml", "released: an ordinary workflow", False),
+    Sample(".github/workflows/release.yml", "github: a secret-bearing workflow", True),
+    Sample(".github/workflows/ansible.yml", "released: an ordinary workflow", False),
+    Sample(".github/workflows/ansible-step.yml", "github: calls a secret-bearing workflow", True),
+    Sample(".github/scripts/secret_alert_pager.py", "github: a script", True),
     Sample(".github/scripts/test_secret_alert_pager.py", "github: a script test", True),
     # Scan and standards exemptions.
     Sample(".image-scan-exemptions.json", "scan: an exemption file", True),
@@ -88,7 +91,7 @@ SAMPLES: tuple[Sample, ...] = (
         True,
     ),
     # The never-list: DNS and mail (all of /mail/, and the mx1 playbook and variables).
-    Sample("hetzner/dns/zone.json", "never: zone data", True),
+    Sample("hetzner/dns/zone.json", "trust: DNS records", True),
     Sample("hetzner/dns/zonecheck.py", "never: the DNS checker", True),
     Sample("mail/index.ts", "never: the mail stack program", True),
     Sample("mail/provision/provision_mailboxes.py", "never: a program run on mx1", True),
@@ -97,9 +100,67 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("ansible/owner_vars/mx1.yml", "never: the mx1 variables, should the file be made", True),
     # The lock-out and data roles: a host or a database the owner could be locked out of or lose.
     Sample("ansible/roles/ci_jump/tasks/main.yml", "lockout: ssh key options", True),
-    Sample("ansible/roles/host_baseline/tasks/_ssh.yml", "lockout: sshd", True),
     Sample("ansible/roles/pull_trigger/tasks/main.yml", "lockout: a pull role", True),
-    Sample("ansible/roles/backup_worker/defaults/main.yml", "data: backup settings", True),
+    Sample("ansible/roles/backup_worker/defaults/main.yml", "released: backup settings", False),
+    Sample(
+        "ansible/roles/backup_worker/templates/backup-worker-recipients.j2",
+        "trust: backup encryption keys",
+        True,
+    ),
+    Sample("ansible/roles/backup_worker/tasks/main.yml", "trust: writes secret files", True),
+    Sample("ansible/roles/backup_worker/vars/main.yml", "trust: secret file modes", True),
+    Sample("ansible/roles/host_baseline/tasks/_ssh.yml", "lockout: sshd", True),
+    Sample(
+        "ansible/roles/host_baseline/tasks/_docker.yml",
+        "trust: docker apt key install and digest refusal",
+        True,
+    ),
+    Sample("ansible/roles/host_baseline/files/docker.asc", "trust: docker apt signing key", True),
+    Sample(
+        "ansible/roles/host_baseline/templates/journald-retention.conf.j2",
+        "released: journal retention",
+        False,
+    ),
+    Sample(
+        "ansible/roles/deploy_tooling/molecule/default/verify.yml",
+        "released: a molecule test leg",
+        False,
+    ),
+    Sample("ansible/checks/test_release_gate.py", "checks: a release gate's own test", True),
+    Sample("mail/mta-sts/test_mta_sts.py", "released: a unit test of the mail module", False),
+    Sample(
+        "mail/provision/test_check_dkim_signature_scope.py", "checks: a mail guard's own test", True
+    ),
+    Sample(
+        "ansible/roles/ci_step_login/tasks/_sudoers.yml",
+        "lockout: the step account's sudoers",
+        True,
+    ),
+    Sample("ansible/owner_vars/ops1.yml", "trust: the ops1 owner-supplied values", True),
+    Sample("ansible/checks/release_record.py", "released: release bookkeeping", False),
+    Sample("ansible/roles/host_baseline/tasks/_updates_fail2ban.yml", "lockout: fail2ban", True),
+    Sample("ansible/roles/ci_jump/molecule/default/verify.yml", "released: a role test leg", False),
+    Sample(
+        "ansible/roles/ci_step_login/molecule/default/verify.yml", "released: a test leg", False
+    ),
+    Sample(
+        "ansible/roles/backup_restore/templates/state-copy.env.j2", "trust: state-copy keys", True
+    ),
+    Sample(
+        "ansible/roles/backup_restore/templates/restore-drill.env.j2",
+        "trust: the drill's key",
+        True,
+    ),
+    Sample("ansible/roles/host_baseline/files/20auto-upgrades", "lockout: security updates", True),
+    Sample(
+        ".github/scripts/test_copy_secrets_to_environments.py", "checks: the secret map's pin", True
+    ),
+    Sample("hetzner/dns/test_zonecheck.py", "checks: a zone refusal", True),
+    Sample(
+        "ansible/roles/deploy_tooling/tests/unit/test_app1_policy_unchanged.py",
+        "checks: the firewall pin",
+        True,
+    ),
     # Human-facing documents and the owner's words.
     Sample("README.md", "doc: the readme", True),
     Sample("LICENSE", "doc: the licence", True),
@@ -144,7 +205,7 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("hetzner/package.json", "released: a package manifest", False),
     Sample("ovh/copy2/stack.ts", "released: object storage", False),
     Sample("ansible/inventories/production/hosts.yml", "released: the host inventory", False),
-    Sample("ansible/owner_vars/edge1.yml", "released: host values", False),
+    Sample("ansible/owner_vars/edge1.yml", "trust: owner-supplied host values", True),
     Sample("ansible/roles/ci_login/tasks/_sudoers.yml", "released: sudoers", False),
     Sample("hetzner/provision/branchleft_deploy.py", "released: the deploy account command", False),
     Sample("hetzner/control-plane/stack/postgres/pg_hba.conf", "released: database access", False),

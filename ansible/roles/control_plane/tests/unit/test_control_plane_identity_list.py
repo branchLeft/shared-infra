@@ -44,6 +44,11 @@ class FrontdoorListFromSealedAddress(unittest.TestCase):
         self.assertEqual(copy["group"], '{{ control_plane_identity_image_user.split(":")[1] }}')
         self.assertIs(task.get("no_log"), True)
 
+    def test_the_list_write_reports_no_change_as_the_scratch_directory_is_per_run(self) -> None:
+        # The scratch directory is removed and made again each run, so the write always creates
+        # the file. Like the other scratch writes, it must not report a change on a second apply.
+        self.assertIs(_by_name()[WRITE_LIST].get("changed_when"), False)
+
     def test_the_list_is_written_only_for_listed_with_no_list_file_and_a_plain_address(
         self,
     ) -> None:

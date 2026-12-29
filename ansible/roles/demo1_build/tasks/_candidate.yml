@@ -73,3 +73,8 @@
 # _site_candidates.yml.
 - name: Stage the production candidate of every slot the owner has an edge input for
   ansible.builtin.include_tasks: _site_candidates.yml
+
+# The front door's candidate: the one static site for the slot list (demo1_build_edge_slots). After
+# the per-slot candidate, which it reads the Caddy image and the DNS token state from. See _front_door.yml.
+- name: Stage the front door candidate for the slot list
+  ansible.builtin.include_tasks: _front_door.yml

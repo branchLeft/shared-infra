@@ -551,6 +551,18 @@
     - '{{ provisioning_controller_host_escrow_dir }}'
   when: provisioning_controller_host_account_present
 
+# The textfile directory the pass writes its stopped-run sample to. The account owns it and it is
+# readable by everyone (0755), because node_exporter reads the file as its own account.
+- name: Make the node_exporter textfile directory the pass writes to, the account's and readable by all
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_metrics_dir }}'
+    state: directory
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0755'
+    follow: false
+  when: provisioning_controller_host_account_present
+
 # The hand-over directory the controller reads db-t1's password from: the account's, group-readable
 # by the account's group and closed to others, as dbHandOver.ts requires (no group write, no other access).
 - name: Make the database hand-over directory the account's and closed to others
@@ -621,6 +633,99 @@
     msg: >-
       Provisioning controller ssh public half (authorized_keys line):
       {{ provisioning_controller_host_ssh_key_result.public_key | default('not yet made', true) }}
+
+# --- The promotion route (off by default). The controller's broker key is made once, root-only,
+# beside the ssh key, and is never reused: the lifecycle worker keeps its own key. Its public half is
+# a world-readable file; the owner's demo1 file carries it, read by a host look, never typed.
+- name: Stop unless the promotion route's inputs are all set
+  ansible.builtin.assert:
+    that:
+      - demo_lifecycle_broker_url | default("") | length > 0
+      - provisioning_controller_host_demo1_address | length > 0
+      - provisioning_controller_host_demo1_host_key | length > 0
+    fail_msg: >-
+      The promotion route is on, but demo_lifecycle_broker_url, demo1_address or demo1_host_key is
+      unset. The route stays off until all three are set.
+    quiet: true
+  when: provisioning_controller_host_promotion_enabled | bool
+
+- name: Stop unless the pinned controller bundle reads the promotion route
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_promotion_route_supported | bool
+    fail_msg: >-
+      The promotion route is on, but the pinned controller bundle does not read it yet (its entry point
+      passes no promotion requests). The switch stays off until a bundle that reads the route is pinned.
+    quiet: true
+  when: provisioning_controller_host_promotion_enabled | bool
+
+# The promotion ledger's folder: the account's, closed to others, made only with the route on. The unit
+# may write it (ReadWritePaths in the service files), so without this folder the first write fails.
+- name: Make the promotion route's folder, the account's and closed to everyone else
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_promotion_dir }}'
+    state: directory
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0700'
+    follow: false
+  when:
+    - provisioning_controller_host_promotion_enabled | bool
+    - provisioning_controller_host_account_present
+
+# The broker key's directory: root's, the account can traverse and not write, so the key is the account's alone.
+- name: Make the promotion route's broker key directory, root's and not writable by the account
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_promotion_broker_key_directory }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+    follow: false
+  when:
+    - provisioning_controller_host_promotion_enabled | bool
+    - provisioning_controller_host_key_ready
+
+- name: Make the promotion route's broker key if absent
+  provisioning_controller_host_broker_key:
+    path: '{{ provisioning_controller_host_promotion_broker_key_file }}'
+    public_file: '{{ provisioning_controller_host_promotion_broker_public_file }}'
+  register: provisioning_controller_host_broker_key_result
+  failed_when: false
+  no_log: true
+  diff: false
+  when:
+    - provisioning_controller_host_promotion_enabled | bool
+    - provisioning_controller_host_key_ready
+
+# The key is the account's own, mode 0400: the controller reads it by path as its account.
+- name: Hand the promotion route's broker key to the controller's account, mode 0400
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_promotion_broker_key_file }}'
+    owner: '{{ provisioning_controller_host_account }}'
+    group: '{{ provisioning_controller_host_account }}'
+    mode: '0400'
+    follow: false
+  no_log: true
+  diff: false
+  when:
+    - provisioning_controller_host_promotion_enabled | bool
+    - provisioning_controller_host_key_ready
+    - provisioning_controller_host_account_present
+    - provisioning_controller_host_broker_key_result.msg is not defined
+
+# failed_when: false makes the failed flag false, so a refusal is read from the message: only a
+# failure carries one. The message is a fixed code and a path, so it is safe to show.
+- name: Stop if the broker key module refused
+  ansible.builtin.assert:
+    that:
+      - provisioning_controller_host_broker_key_result.msg is not defined
+    fail_msg: >-
+      {{ provisioning_controller_host_broker_key_result.msg | default('the broker key module returned no result') }}
+    quiet: true
+  when:
+    - provisioning_controller_host_promotion_enabled | bool
+    - provisioning_controller_host_key_ready
 
 # --- The storage gateway's admin key. It is made on every apply, whether or not the gateway is set:
 # the key is the controller's account's, mode 0400, in a directory the account cannot write, and it
@@ -893,6 +998,7 @@
   vars:
     provisioning_controller_host_database_password_runtime_path: '{{ provisioning_controller_host_rollout_database_password_runtime_path }}'
     provisioning_controller_host_ssh_key_runtime_path: '{{ provisioning_controller_host_rollout_ssh_key_runtime_path }}'
+    provisioning_controller_host_promotion_broker_key_runtime_path: '{{ provisioning_controller_host_rollout_broker_key_runtime_path }}'
     provisioning_controller_host_ssh_config_file: '{{ provisioning_controller_host_rollout_ssh_config_file }}'
   no_log: true
   diff: false
@@ -1227,3 +1333,12 @@
     name: '{{ provisioning_controller_host_relay_service_unit }}'
     enabled: true
   when: provisioning_controller_host_relay_stats.results[1].stat.exists
+
+# The rollout's sample lives in that directory. With the rollout switched off nothing rewrites it, so a
+# stop still standing when the switch goes off would repeat RolloutStopped until someone deleted it by
+# hand. Removing it here ends the alert with the switch.
+- name: Remove the rollout's metrics file on a host where the rollout switch is off
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_metrics_dir }}/rollout.prom'
+    state: absent
+  when: not (provisioning_controller_host_rollout_enabled | bool)

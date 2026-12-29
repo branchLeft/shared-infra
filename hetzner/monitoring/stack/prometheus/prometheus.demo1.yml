@@ -13,6 +13,7 @@ alerting:
 
 rule_files:
   - /etc/prometheus/alerts.yml
+  - /etc/prometheus/rules.d/*.yml
 
 # The demo wildcard TLS probe: rendered on the host from monitoring.env, see
 # stack/render_alertmanager_config.py. An empty list until its base is set.
@@ -188,6 +189,13 @@ scrape_configs:
     scrape_interval: 2m
     scheme: https
     metrics_path: /branchLeft/ghost-platform/state/tenant-image/tenant-image.prom
+    static_configs:
+      - targets: ['raw.githubusercontent.com:443']
+        labels: {host: github}
+  - job_name: release_held
+    scrape_interval: 2m
+    scheme: https
+    metrics_path: /branchLeft/ghost-platform/state/release-held/release-held.prom
     static_configs:
       - targets: ['raw.githubusercontent.com:443']
         labels: {host: github}

@@ -142,19 +142,25 @@ APPLIED_ON_MAIN = {
         "deploy_verifier",
         "deploy_tooling",
         "control_plane_db",
+        "erasure_late_textfile",
         "nextcloud_stack",
+        "nextcloud_backup",
         "control_plane",
         "status_page",
         "backup_worker",
+        "media_backup",
         "backup_restore",
+        "binlog_pull",
         "control_plane_backup",
         "node_exporter",
         "mail_collector_inputs",
         "mail_collector",
+        "mail_collector_metrics",
         "spool_paths",
         "node_runtime",
         "ring_controller_host",
         "provisioning_controller_host",
+        "warmup_controller",
         "tenant_backup_enrol",
         "ops1_image_push",
         "tenants_paths",
@@ -198,6 +204,7 @@ APPLIED_ON_MAIN = {
     "demo1": [
         "host_inputs",
         "broker_deploy",
+        "verdict_hop",
         "demo1_build",
         "demo1_egress_spool",
         "demo1_gate",
@@ -660,19 +667,25 @@ class HostRoleLists(unittest.TestCase):
                 "deploy_verifier",
                 "deploy_tooling",
                 "control_plane_db",
+                "erasure_late_textfile",
                 "nextcloud_stack",
+                "nextcloud_backup",
                 "control_plane",
                 "status_page",
                 "backup_worker",
+                "media_backup",
                 "backup_restore",
+                "binlog_pull",
                 "control_plane_backup",
                 "node_exporter",
                 "mail_collector_inputs",
                 "mail_collector",
+                "mail_collector_metrics",
                 "spool_paths",
                 "node_runtime",
                 "ring_controller_host",
                 "provisioning_controller_host",
+                "warmup_controller",
                 "tenant_backup_enrol",
                 "ops1_image_push",
                 "tenants_paths",
@@ -838,6 +851,7 @@ class HostRoleLists(unittest.TestCase):
                 "pull_trigger",
                 "host_inputs",
                 "broker_deploy",
+                "verdict_hop",
                 "demo1_build",
                 "demo1_egress_spool",
                 "demo1_gate",
@@ -1135,10 +1149,15 @@ class HostRoleLists(unittest.TestCase):
     # Rule: a host with no entry in the list gets the pull roles and nothing else.
     def test_a_host_with_no_list_gets_only_the_pull_roles(self) -> None:
         trust = "---\npull_trigger_signers: []\n"
-        # Built on app1, which has no owner_vars file; ops1's play loads one, and mx9 has none.
-        # app1's pinned play vars come out too: mx9 has no row in HOST_PLAY_VARS, so its vars must
-        # be exactly enrolled_host, and this test is about the roles.
-        new = self.original["app1"].replace(PINNED_PLAY_VARS["app1"], "").replace("app1", "mx9")
+        # Built on app1, minus its owner_vars line: mx9 has no owner_vars file, and R2 would refuse
+        # a copy that names owner_vars/mx9.yml. app1's pinned play vars come out too: mx9 has no
+        # row in HOST_PLAY_VARS, so its vars must be exactly enrolled_host; this test is roles only.
+        new = (
+            self.original["app1"]
+            .replace("    - '{{ playbook_dir }}/../owner_vars/app1.yml'\n", "")
+            .replace(PINNED_PLAY_VARS["app1"], "")
+            .replace("app1", "mx9")
+        )
         for extra, passes in (("", True), (_entry("host_baseline"), False)):
             with self.subTest(extra=extra):
                 (self.ansible / "playbooks" / "mx9.yml").write_text(new + extra, encoding="utf-8")

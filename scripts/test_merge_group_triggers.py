@@ -17,6 +17,23 @@ WORKFLOWS = ROOT / ".github" / "workflows"
 
 # Every context ruleset 20952655 requires, with the workflow file that
 # produces it. A caller's context reads "<workflow name> / <job key>".
+# A plan or apply job runs on a push to main, or on a dispatch of ci.yml from main.
+EVENT_OPERAND = "contains(fromJSON('[\"push\", \"workflow_dispatch\"]'), github.event_name)"
+
+# A job-level `if:` a dispatch of ci.yml may carry: it is false only on a workflow_dispatch, and
+# only when the dispatched stack does not need the job. A pull request or merge queue run
+# evaluates it true, so it can never skip a required check there.
+DISPATCH_ONLY_IF = re.compile(r"^github\.event_name != 'workflow_dispatch'( \|\| inputs\.stack == '[a-z_]+')*$")
+
+
+def pull_request_if(text: str, key: str) -> str | None:
+    """The job-level `if:`, unless it is one a dispatch alone can make false."""
+    found = job_if(job_block(text, key))
+    if found is None or DISPATCH_ONLY_IF.match(found):
+        return None
+    return found
+
+
 REQUIRED = {
     "Type check": "ci.yml",
     "Type check (mail)": "ci.yml",
@@ -93,10 +110,27 @@ class MergeGroupTriggerTests(unittest.TestCase):
             assert match, f"no top-level {top_key}"
             return [line for line in match.group(1).splitlines() if line.strip() and not line.lstrip().startswith("#")]
 
+        def without_dispatch(lines: list[str]) -> list[str]:
+            # ci.yml's `workflow_dispatch` (a stack rollback) is ci.yml's alone: it deploys
+            # through ci.yml's own gates, so a file split out of it never listens to it.
+            kept, skipping = [], False
+            for line in lines:
+                if line == "  workflow_dispatch:":
+                    skipping = True
+                elif skipping and line.startswith("    "):
+                    continue
+                else:
+                    skipping = False
+                    kept.append(line)
+            return kept
+
         for workflow in CHECK_WORKFLOWS[1:]:
             for key in ("on", "permissions", "concurrency"):
                 with self.subTest(workflow=workflow, key=key):
-                    self.assertEqual(code(read("ci.yml"), key), code(read(workflow), key))
+                    ci_code = code(read("ci.yml"), key)
+                    if key == "on":
+                        ci_code = without_dispatch(ci_code)
+                    self.assertEqual(ci_code, code(read(workflow), key))
 
     def test_workflows_that_publish_or_poll_do_not_run_on_merge_group(self):
         for name in (
@@ -121,7 +155,7 @@ class MergeGroupTriggerTests(unittest.TestCase):
             for context in [n for n, f in REQUIRED.items() if f == workflow]:
                 with self.subTest(workflow=workflow, context=context):
                     self.assertIn(context, by_name, f"no job named {context!r} in {workflow}")
-                    self.assertIsNone(job_if(job_block(text, by_name[context])))
+                    self.assertIsNone(pull_request_if(text, by_name[context]))
 
     def test_every_plan_and_apply_job_runs_on_push_to_main_only(self):
         text = read("ci.yml")
@@ -129,7 +163,9 @@ class MergeGroupTriggerTests(unittest.TestCase):
             with self.subTest(job=job):
                 condition = job_if(job_block(text, job))
                 self.assertIsNotNone(condition, f"{job} has no `if:`")
-                self.assertIn("github.event_name == 'push'", condition)
+                # A push, or a dispatch, and only from main. The operand is one `&&` operand with
+                # no `||`, so the shared no-op gate check can still read it.
+                self.assertIn(EVENT_OPERAND, condition)
                 self.assertIn("github.ref == 'refs/heads/main'", condition)
 
     def test_the_change_detector_runs_on_push_to_main_only(self):

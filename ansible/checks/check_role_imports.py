@@ -98,6 +98,8 @@ def _include_problem(scan: Scan, args: object, task: dict[object, object]) -> st
     if "vars" in args:
         return f"{scan.where}: include_role takes vars as a task keyword, not inside its mapping"
     name = args.get("name")
+    if isinstance(name, str):
+        name = name.removeprefix("../roles/")
     role = _role_dir(scan.root, name)
     if role is None:
         return f"{scan.where}: include_role names {name!r}, which is not a role in this repository"

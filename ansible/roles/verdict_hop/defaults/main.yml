@@ -1,0 +1,3 @@
+---
+# The UIDs whose slot directories the role makes. The including role passes them; none on demo1.
+verdict_hop_uids: []

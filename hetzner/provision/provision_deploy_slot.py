@@ -17,18 +17,14 @@ import stat
 import sys
 import tempfile
 
-# Mirrors `branchleft_deploy.py`'s STACK_NAME. The same string becomes a
-# systemd instance name there and a `command=` argument here, and a name valid
-# in one and not the other produces a slot key that authenticates and then
-# cannot deploy.
+# Mirrors `branchleft_deploy.py`'s STACK_NAME: a name valid in one and not the other yields a key that authenticates but cannot deploy.
 STACK_NAME = re.compile(r"\A[a-z][a-z0-9-]{0,31}\Z")
 
 SLOT_DIR = "/etc/branchleft/deploy-slots"
 SLOT_DIR_MODE = 0o700
 SLOT_FILE_MODE = 0o600
 
-# Mirrors `branchleft_deploy.py`'s STACK_DIR. Read only to answer "does this
-# host already run a stack of that name"; nothing here writes to it.
+# Mirrors `branchleft_deploy.py`'s STACK_DIR. Read only; nothing here writes to it.
 STACK_DIR = "/opt/branchleft"
 
 DEPLOY_ACCOUNT = "deploy"
@@ -36,23 +32,17 @@ DEPLOY_HOME = "/home/deploy"
 DEPLOY_SSH_DIR = os.path.join(DEPLOY_HOME, ".ssh")
 AUTHORIZED_KEYS = os.path.join(DEPLOY_SSH_DIR, "authorized_keys")
 
-# Root-owned, group-readable by the deploy account, writable by neither. sshd's StrictModes accepts
-# an authorized_keys owned by root or the account, and some builds read it as the account, so
-# `root:deploy` at 0640 satisfies both readers without making the home world-readable.
+# root:deploy at 0640 satisfies sshd's StrictModes whether it reads the file as root or as the account.
 AUTHORIZED_KEYS_MODE = 0o640
 DEPLOY_DIR_MODE = 0o750
 
-# Cleared from every path under the deploy home. Ownership alone is not the
-# whole property: a file arriving group- or world-writable stays writable by
-# the account whoever owns it.
+# Cleared from every path under the deploy home: a group- or world-writable file stays writable by the account whatever its owner.
 FORBIDDEN_WRITE_BITS = 0o022
 
 SUDO = "/usr/bin/sudo"
 WRAPPER = "/usr/local/sbin/branchleft-deploy"
 
-# The last field of every line this script owns. Lines without it belong to
-# somebody else -- the host-level key cloud-init installed, an operator's
-# break-glass entry -- and are copied through untouched.
+# The last field of every line this script owns. Other lines (cloud-init's key, an operator's break-glass entry) are copied through untouched.
 MANAGED_MARKER = "branchleft-slot:"
 
 KEY_TYPES = (
@@ -65,17 +55,13 @@ KEY_TYPES = (
     "sk-ecdsa-sha2-nistp256@openssh.com",
 )
 
-# Same closed type list as `hetzner-host/cloudInit.ts`, and closed for the same
-# reason: what is being validated is less "is this a key" than "can this end
-# the line it is on".
+# Closed, like the type list in `hetzner-host/cloudInit.ts`: the question is whether the text can end its line.
 PUBLIC_KEY = re.compile(
     r"\A(" + "|".join(re.escape(t) for t in KEY_TYPES) + r")"
     r" ([A-Za-z0-9+/]+={0,3})(?: [^\n\r]*)?\Z"
 )
 
-# An ed25519 blob is 68 base64 characters and an RSA-4096 one about 725. The
-# bound is generous against both and still refuses a file that is not a key at
-# all -- this value becomes one line in a file sshd parses on every connection.
+# Generous for ed25519 (68 chars) and RSA-4096 (~725), yet refuses non-keys: this becomes one sshd-parsed line.
 MAX_KEY_BLOB = 4096
 
 
@@ -97,10 +83,7 @@ def validate_stack_name(stack: str) -> str:
 
 
 def normalise_public_key(text: str) -> str:
-    """Return `<type> <blob>` from one OpenSSH public key, comment discarded.
-
-    Rejects multi-line input: a second line would be a second authorized_keys entry carrying a forced command.
-    """
+    """Return `<type> <blob>`, comment dropped. Rejects multi-line input: a second line could carry a forced command."""
     lines = [line for line in text.splitlines() if line.strip()]
     if len(lines) != 1:
         raise ProvisionError(
@@ -131,10 +114,7 @@ def fingerprint(public_key: str) -> str:
 
 
 def key_in_line(line: str) -> str | None:
-    """The `<type> <blob>` of an authorized_keys line this script does not own, options and all.
-
-    Anchors on a known key type, not a field position: a quoted forced command may contain spaces.
-    """
+    """The `<type> <blob>` of a foreign authorized_keys line. Anchors on the key type: a quoted command may hold spaces."""
     fields = line.split()
     for index, field in enumerate(fields[:-1]):
         if field in KEY_TYPES:
@@ -149,10 +129,7 @@ def slot_path(stack: str, slot_dir: str = SLOT_DIR) -> str:
 
 
 def slot_line(stack: str, public_key: str, *, sudo: str = SUDO, wrapper: str = WRAPPER) -> str:
-    """The authorized_keys entry for one slot.
-
-    See provision_deploy_slot.comments.md, block 2.
-    """
+    """The authorized_keys entry for one slot. See provision_deploy_slot.comments.md, block 2."""
     validate_stack_name(stack)
     if PUBLIC_KEY.fullmatch(public_key) is None:
         raise ProvisionError(f"refusing to emit an unvalidated public key: {public_key!r}")
@@ -172,10 +149,7 @@ def managed_slot(line: str) -> str | None:
 
 def reconcile(slots: dict[str, str], authorized_text: str, *, authorized_keys: str = AUTHORIZED_KEYS,
               slot_dir: str = SLOT_DIR) -> None:
-    """The single arbiter of whether authorized_keys and the register agree.
-
-    See provision_deploy_slot.comments.md, block 3.
-    """
+    """The arbiter of whether authorized_keys and the register agree. See provision_deploy_slot.comments.md, block 3."""
     expected = {stack: slot_line(stack, key) for stack, key in slots.items()}
     seen: set[str] = set()
     for line in authorized_text.splitlines():
@@ -207,10 +181,7 @@ def reconcile(slots: dict[str, str], authorized_text: str, *, authorized_keys: s
 
 def assert_key_is_unused(stack: str, public_key: str, slots: dict[str, str],
                          authorized_text: str) -> None:
-    """Refuse a key that already authenticates as something else on this host.
-
-    See provision_deploy_slot.comments.md, block 4.
-    """
+    """Refuse a key that already authenticates as something else here. See provision_deploy_slot.comments.md, block 4."""
     for other_stack, other_key in sorted(slots.items()):
         if other_stack != stack and other_key == public_key:
             raise ProvisionError(
@@ -233,10 +204,7 @@ def assert_key_is_unused(stack: str, public_key: str, slots: dict[str, str],
 
 
 def render_authorized_keys(existing: str, slots: dict[str, str]) -> str:
-    """Unmanaged lines verbatim and in order, then one line per registered slot.
-
-    Drops marked lines only because `reconcile()` has already checked the file; never call it unreconciled.
-    """
+    """Unmanaged lines verbatim, then one line per slot. Call only after `reconcile()`."""
     kept = [line for line in existing.splitlines() if managed_slot(line) is None]
     while kept and not kept[-1].strip():
         kept.pop()
@@ -293,18 +261,14 @@ class _RealFs:
         os.makedirs(path, mode=mode, exist_ok=True)
 
     def chown(self, path: str, uid: int, gid: int) -> None:
-        # follow_symlinks=False so a symlink planted in the account's own home
-        # before this ran cannot redirect a root chown onto a file outside it.
+        # follow_symlinks=False: a symlink planted in the deploy home cannot redirect a root chown outside it.
         os.chown(path, uid, gid, follow_symlinks=False)
 
     def chmod(self, path: str, mode: int) -> None:
         os.chmod(path, mode)
 
     def replace_text(self, path: str, text: str, mode: int, uid: int, gid: int) -> None:
-        """Replace a file atomically, ownership and mode set before it is visible.
-
-        An in-place rewrite opens a truncate window that fails deploys; the temp file sits beside the target.
-        """
+        """Replace atomically, ownership and mode set before the file is visible (no truncate window)."""
         directory = os.path.dirname(path)
         handle_fd, temporary = tempfile.mkstemp(dir=directory, prefix=".branchleft-slot-")
         try:
@@ -322,11 +286,7 @@ class _RealFs:
 
 
 def read_slots(*, slot_dir: str = SLOT_DIR, fs=None) -> dict[str, str]:
-    """Every slot granted on this host, keyed by stack name.
-
-    Raises:
-        on: an invalid name or non-key content rather than skipping: omitting an entry would revoke a deploy key.
-    """
+    """Every slot on this host, keyed by stack. Raises rather than skips: a skipped entry would revoke a key."""
     fs = fs or _RealFs()
     slots: dict[str, str] = {}
     for name in sorted(fs.listdir(slot_dir)):
@@ -356,10 +316,7 @@ def existing_stacks(*, fs=None, stack_dir: str = STACK_DIR) -> set[str]:
 
 def harden_deploy_paths(*, fs=None, home: str = DEPLOY_HOME, ssh_dir: str = DEPLOY_SSH_DIR,
                         account: str = DEPLOY_ACCOUNT) -> list[str]:
-    """Take the deploy account's whole home to root.
-
-    See provision_deploy_slot.comments.md, block 5.
-    """
+    """Take the deploy account's whole home to root. See provision_deploy_slot.comments.md, block 5."""
     fs = fs or _RealFs()
     for path in (home, ssh_dir):
         if not fs.exists(path):
@@ -484,10 +441,7 @@ def revoke(stack: str, *, fs=None, slot_dir: str = SLOT_DIR,
 
 def list_slots(*, fs=None, slot_dir: str = SLOT_DIR, authorized_keys: str = AUTHORIZED_KEYS,
                home: str = DEPLOY_HOME) -> list[str]:
-    """Report every slot, after checking the host still holds what it should.
-
-    See provision_deploy_slot.comments.md, block 6.
-    """
+    """Report every slot, after checking the host still holds what it should. See provision_deploy_slot.comments.md, block 6."""
     fs = fs or _RealFs()
     slots = read_slots(slot_dir=slot_dir, fs=fs)
     authorized_text = fs.read_text(authorized_keys)

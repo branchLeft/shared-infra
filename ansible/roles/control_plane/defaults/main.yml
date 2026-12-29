@@ -21,6 +21,12 @@ control_plane_allow_unhealthy_nextcloud: false
 # (control_plane_db_identity_hostnames) the reconciler is configured with.
 control_plane_identity_enabled: false
 
+# The front door's switch. Off: the front door is held whatever its inputs say, so it runs no container and the
+# stack starts without it. On: the held rule in tasks/main.yml applies. Held after the failed start; a reviewed change turns it back on.
+# This switch picks frontdoor.switch.yml's scale (held 0, on 1): compose.yml reads that file, so the switch alone sets it.
+# It lives in defaults/ so that owner_vars/ops1.yml (loaded by vars_files) can turn it on.
+control_plane_frontdoor_switch_on: false
+
 # Whether a plan runs the reconciler's read-only --check and prints what differs in the sign-in service, and
 # whether an apply with the reconciler off runs it and leaves the kinds it named for host-look.
 # On exactly while control_plane_identity_enabled is off, so the list can be read before the reconciler is
@@ -56,6 +62,10 @@ control_plane_approval_signing_public_file: /etc/branchleft/approval-signing.pub
 # this role's, so the lint rule that wants the role's prefix is waived on each line.
 demo_lifecycle_broker_url: '' # noqa: var-naming[no-role-prefix]
 demo_lifecycle_image_digest: '' # noqa: var-naming[no-role-prefix]
+# The promotion controller's bindings file: which demo holds which slot. Off by default: until the owner
+# sets this switch the worker writes no file, so an apply that lands the program changes nothing. Defined
+# here and nowhere in vars/: a role's vars/ outranks the owner's vars_files, so only defaults/ can be set.
+control_plane_lifecycle_demo_bindings_enabled: false
 # The worker's own request-signing key. On, by the owner's decision: the role makes the key once on the
 # host (its private half never leaves it) and publishes the public half. The demo host accepts the key
 # only once that half is merged into broker_deploy and delivered. Off, the role leaves the key's files

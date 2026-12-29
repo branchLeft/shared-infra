@@ -1,0 +1,23 @@
+# Nightly take and proof of the Nextcloud stack's on-host backup: take, verify by restore
+# into a throwaway database, then prune older on-host copies. Counts only; nothing is
+# sealed, copied off the host or printed. Installed by the nextcloud_backup role.
+[Unit]
+Description=branchLeft Nextcloud on-host backup (take, prove by restore, prune)
+Wants=network-online.target
+After=network-online.target docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -I /opt/branchleft/nextcloud-backup/nextcloud_backup.py run
+UMask=0077
+# A take and a restore into a throwaway server, bounded so a hung run cannot pile up
+# behind the next night's.
+TimeoutStartSec=2h
+
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes

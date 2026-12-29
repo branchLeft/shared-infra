@@ -56,19 +56,24 @@ on:
           - demo-egress-chain
           - demo-export-manifest
           - docker-user-chain
+          - edge-entry-key
           - edge-live-colour
+          - edge-nat-counter
           - edge-rootfs-readonly
           - edget-caddy-upstreams
           - edget-cert-check
           - etc-branchleft
           - file-stat
           - files-sha256
+          - ghost-services
+          - grafana-health
           - host-age-key
           - identity-counts
           - image-digests
           - journal-broker
           - journal-deploy
           - journal-docker
+          - journal-egress-revert
           - journal-health
           - journal-relay
           - journal-ring
@@ -76,6 +81,7 @@ on:
           - journal-ssh-keys
           - listeners
           - mail-spool-queue
+          - portal-accounts
           - portal-billing
           - portal-controller-grants
           - portal-db-look
@@ -83,14 +89,17 @@ on:
           - portal-placement
           - portal-settings
           - portal-trial-states
+          - prometheus-series
           - resources
           - secret-file-mode
           - ssh-effective
           - status-uptime
           - tenant-routers
+          - trial-broker-listen
           - unit-status
           - units
           - uptime-independent-count
+          - warmup-ledger
 
 permissions:
   contents: read

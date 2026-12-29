@@ -2108,6 +2108,8 @@ class FrozenSettingTests(EntryTestCase):
                 "hostSettings__settingsOverrides__codeinjection_foot",
                 "hostSettings__settingsOverrides__codeinjection_head",
                 "hostSettings__settingsOverrides__firstpromoter",
+                "hostSettings__settingsOverrides__portal_signup_checkbox_required",
+                "hostSettings__settingsOverrides__portal_signup_terms_html",
                 "hostSettings__settingsOverrides__transistor",
                 "portal__url",
                 "signupForm__url",

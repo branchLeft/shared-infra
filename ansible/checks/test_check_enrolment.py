@@ -16,12 +16,14 @@ import yaml  # type: ignore[import-untyped]
 from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
+    BACKUP_WORKER_TIMER_KEY,
     BROKER_TUNNEL_CONTAINER_BIND_KEY,
     CONTROL_PLANE_BACKUP_TIMER_KEY,
     CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
     CONTROL_PLANE_PROVISIONING_KEY,
     DEMO_LIFECYCLE_BROKER_URL_KEY,
     DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
+    FRONTDOOR_SWITCH_KEY,
     HEALTH_COLLECTOR_HOSTS_KEY,
     HOST_AGE_IDENTITY_HOSTS,
     HOST_AGE_IDENTITY_KEY,
@@ -1399,15 +1401,32 @@ class Sabotage(unittest.TestCase):
         self.assertEqual(check(self.root), [])
         self.assertEqual(
             OWNER_VARS_KEYS["demo1"],
-            frozenset((HOST_TLS_KEY, "demo1_build_tunnel_ops1_public_key")),
+            frozenset(
+                (
+                    HOST_TLS_KEY,
+                    "demo1_build_tunnel_ops1_public_key",
+                    "spool_path_account_public_key",
+                    "spool_path_account_from_address",
+                )
+            ),
         )
 
     def test_r10_demo1_owner_vars_lacks_the_peer_certificate(self) -> None:
         self._edit("owner_vars/demo1.yml", "host_tls_identity_peer_cert: ''\n", "")
         self._assert_one(
             "R10 owner_vars/demo1.yml: must hold exactly "
-            "['demo1_build_tunnel_ops1_public_key', 'host_tls_identity_peer_cert']"
+            "['demo1_build_tunnel_ops1_public_key', 'host_tls_identity_peer_cert', "
+            "'spool_path_account_from_address', 'spool_path_account_public_key']"
         )
+
+    def test_r10_demo1_owner_vars_lacks_the_spool_account_key(self) -> None:
+        self._edit(
+            "owner_vars/demo1.yml",
+            "spool_path_account_public_key: 'ssh-ed25519 "
+            "AAAAC3NzaC1lZDI1NTE5AAAAIP00I/peS3z2FVAgz20haweY7bRxD/nkhnS2cncxOKWq'\n",
+            "",
+        )
+        self._assert_one("R10 owner_vars/demo1.yml: must hold exactly")
 
     def test_r10_demo1_owner_vars_peer_certificate_is_not_text(self) -> None:
         self._edit(
@@ -1748,10 +1767,12 @@ class Sabotage(unittest.TestCase):
                     "broker_tunnel_client_demo1_host_key",
                     "tenants_paths_enabled",
                     "tenants_paths_micros1_host_key",
+                    BACKUP_WORKER_TIMER_KEY,
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
                     CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
                     CONTROL_PLANE_PROVISIONING_KEY,
                     DEMO_LIFECYCLE_BROKER_URL_KEY,
+                    FRONTDOOR_SWITCH_KEY,
                     HEALTH_COLLECTOR_HOSTS_KEY,
                     HOST_AGE_IDENTITY_KEY,
                     IDENTITY_SWITCH_KEY,
@@ -1835,22 +1856,41 @@ class Sabotage(unittest.TestCase):
         )
         self._assert_one("R10 owner_vars/edge1.yml: must hold exactly")
 
+    def _set_bind_address(self, value: str) -> None:
+        """Set the value on the line ops1 holds. Its value is read, not spelled: the trial
+        network's own test refuses the gateway's address in this file."""
+        key = "broker_tunnel_client_container_bind_address: "
+        held = (self.ansible / "owner_vars/ops1.yml").read_text(encoding="utf-8").splitlines()
+        lines = [each for each in held if each.startswith(key)]
+        if lines:
+            [line] = lines
+            self._edit("owner_vars/ops1.yml", line, key + value)
+            return
+        url = "demo_lifecycle_broker_url: 'http"
+        self._edit("owner_vars/ops1.yml", url, f"{key}{value}\n{url}")
+
+    def test_r10_ops1_tunnel_bind_address_is_judged_after_its_line_was_deleted(self) -> None:
+        """The way back from the trial network deletes the line; the two tests below still hold."""
+        path = self.ansible / "owner_vars/ops1.yml"
+        key = "broker_tunnel_client_container_bind_address: "
+        kept = [
+            each
+            for each in path.read_text(encoding="utf-8").splitlines(keepends=True)
+            if not each.startswith(key)
+        ]
+        path.write_text("".join(kept), encoding="utf-8")
+        self._set_bind_address("7")
+        self._assert_one(
+            "R10 owner_vars/ops1.yml: broker_tunnel_client_container_bind_address must be text"
+        )
+
     def test_r10_ops1_may_hold_the_tunnel_container_bind_address(self) -> None:
         self.assertEqual(check(self.root), [])
-        self._edit(
-            "owner_vars/ops1.yml",
-            "demo_lifecycle_broker_url: 'http",
-            "broker_tunnel_client_container_bind_address: '172.17.0.1'\n"
-            "demo_lifecycle_broker_url: 'http",
-        )
+        self._set_bind_address("'172.17.0.1'")
         self.assertEqual(check(self.root), [])
 
     def test_r10_ops1_tunnel_container_bind_address_must_be_text(self) -> None:
-        self._edit(
-            "owner_vars/ops1.yml",
-            "demo_lifecycle_broker_url: 'http",
-            "broker_tunnel_client_container_bind_address: 7\ndemo_lifecycle_broker_url: 'http",
-        )
+        self._set_bind_address("7")
         self._assert_one(
             "R10 owner_vars/ops1.yml: broker_tunnel_client_container_bind_address must be text"
         )
@@ -1998,9 +2038,11 @@ class Sabotage(unittest.TestCase):
                 "ops1": frozenset(
                     (
                         "control_plane_app_image",
+                        BACKUP_WORKER_TIMER_KEY,
                         CONTROL_PLANE_BACKUP_TIMER_KEY,
                         CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
+                        FRONTDOOR_SWITCH_KEY,
                         HEALTH_COLLECTOR_HOSTS_KEY,
                         "demo_lifecycle_image_digest",
                         "broker_tunnel_client_container_bind_address",
@@ -2222,6 +2264,70 @@ class Sabotage(unittest.TestCase):
                 self._assert_one(
                     f"R10 owner_vars/ops1.yml: {CONTROL_PLANE_PROVISIONING_KEY} must be a bool"
                 )
+
+    # The backup worker's timer switch is an optional bool on ops1 alone. The real file passes
+    # without the key and with it as true, and a non-bool is refused by name.
+    def test_r10_ops1_backup_worker_timer_is_an_optional_bool(self) -> None:
+        self.assertEqual(check(self.root), [])
+        self.assertIn(BACKUP_WORKER_TIMER_KEY, self._ops1_keys())
+        for value in ("'true'", "1", "[true]"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    f"{BACKUP_WORKER_TIMER_KEY}: true\n",
+                    f"{BACKUP_WORKER_TIMER_KEY}: {value}\n",
+                )
+                self._assert_one(
+                    f"R10 owner_vars/ops1.yml: {BACKUP_WORKER_TIMER_KEY} must be a bool"
+                )
+        with self.subTest(absent=True):
+            self._reset()
+            self._edit("owner_vars/ops1.yml", f"{BACKUP_WORKER_TIMER_KEY}: true\n", "")
+            self.assertEqual(check(self.root), [])
+
+    def _set_frontdoor_switch(self, line: str | None) -> None:
+        """Make the copy's ops1 switch exactly `line` (None: the key absent), whatever main holds,
+        so these tests do not move when the owner's real value does."""
+        self._reset()
+        path = self.ansible / "owner_vars" / "ops1.yml"
+        kept = [
+            text
+            for text in path.read_text(encoding="utf-8").splitlines(keepends=True)
+            if not text.startswith(f"{FRONTDOOR_SWITCH_KEY}:")
+        ]
+        if kept and not kept[-1].endswith("\n"):
+            kept[-1] += "\n"
+        if line is not None:
+            kept.append(f"{FRONTDOOR_SWITCH_KEY}: {line}\n")
+        path.write_text("".join(kept), encoding="utf-8")
+
+    # The front door's switch is an optional bool on ops1 alone: the control_plane role starts the
+    # front door from it, and an absent key keeps it held. Each case writes its own value first, so
+    # the test reads the check, not the owner's file; the positive control runs before each refusal.
+    def test_r10_ops1_frontdoor_switch_is_an_optional_bool_on_ops1_alone(self) -> None:
+        for value in ("true", "false"):
+            with self.subTest(value=value):
+                self._set_frontdoor_switch(value)
+                self.assertEqual(check(self.root), [])
+        with self.subTest(absent=True):
+            self._set_frontdoor_switch(None)
+            self.assertEqual(check(self.root), [])
+        for host in ("edge1", "edget"):
+            with self.subTest(host=host):
+                self._reset()
+                path = self.ansible / "owner_vars" / f"{host}.yml"
+                path.write_text(
+                    path.read_text(encoding="utf-8") + f"{FRONTDOOR_SWITCH_KEY}: true\n",
+                    encoding="utf-8",
+                )
+                self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
+
+    def test_r10_ops1_frontdoor_switch_must_be_a_bool(self) -> None:
+        for value in ("'true'", "1", "'no'", "[true]"):
+            with self.subTest(value=value):
+                self._set_frontdoor_switch(value)
+                self._assert_one(f"R10 owner_vars/ops1.yml: {FRONTDOOR_SWITCH_KEY} must be a bool")
 
     def test_r10_ops1_other_unknown_keys_are_still_refused(self) -> None:
         for key in ("control_plane_provisioning_scale", "control_plane_provisioning_enable"):

@@ -1,0 +1,37 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  vars:
+    nextcloud_backup_vf: '{{ playbook_dir }}/../../files'
+  tasks:
+    - name: Read the installed units
+      ansible.builtin.slurp:
+        src: '{{ item }}'
+      loop:
+        - /etc/systemd/system/branchleft-nextcloud-backup.service
+        - /etc/systemd/system/branchleft-nextcloud-backup.timer
+      register: nextcloud_backup_vi
+
+    - name: Assert the two units are the role's own, byte for byte
+      ansible.builtin.assert:
+        that:
+          - >-
+            (nextcloud_backup_vi.results[0].content | b64decode)
+            == lookup('ansible.builtin.file', nextcloud_backup_vf + '/branchleft-nextcloud-backup.service', rstrip=False)
+          - >-
+            (nextcloud_backup_vi.results[1].content | b64decode)
+            == lookup('ansible.builtin.file', nextcloud_backup_vf + '/branchleft-nextcloud-backup.timer', rstrip=False)
+        quiet: true
+
+    - name: Read the timer's enabled state
+      ansible.builtin.systemd_service:
+        name: branchleft-nextcloud-backup.timer
+      register: nextcloud_backup_enabled
+      failed_when: false
+
+    - name: Assert the timer is off by default
+      ansible.builtin.assert:
+        that:
+          - (nextcloud_backup_enabled.status.UnitFileState | default('')) != 'enabled'
+        quiet: true

@@ -17,6 +17,20 @@ overrides:
   deploy_tooling_policy_db_host_effective:
     type: str
     value: 192.0.2.20
+  # binlog_pull's database host and account are host inputs with no route yet (db-t1's TLS listener is
+  # not built), so no owner file carries them. The template writes them whether or not the switch is
+  # on; the render needs a value of the right shape. The address is a documentation address.
+  binlog_pull_db_host:
+    type: str
+    value: 192.0.2.20
+  binlog_pull_db_user:
+    type: str
+    value: offline-render-dummy
+  # The login value is read from the sealed file at run time, so the render has no value for it. A
+  # throwaway of the pattern's shape stands in; it is never written anywhere.
+  binlog_pull_login_value:
+    type: str
+    value: offline-render-dummy
   host_baseline_docker_arch:
     type: str
     value: amd64
@@ -98,6 +112,11 @@ overrides:
   storage_gateway_gid:
     type: str
     value: '992'
+  # The group id of the answer socket's group, read from the host's group database while the role
+  # runs. A throwaway id, and getent gives it as text.
+  safety_service_answer_gid:
+    type: str
+    value: '993'
   # The group id of the picture reader's socket group, read from the host's group database while
   # the role runs. A throwaway id, and getent gives it as text.
   storage_gateway_reader_gid:

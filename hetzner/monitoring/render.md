@@ -413,11 +413,12 @@ target's `job="node"`, `host` and `expected_up` labels plus the adapter's
 `metricCrosscheck.ts` lists them under `EXTERNAL_METRICS` for that reason, since
 this repository cannot scan JavaScript in another one.
 
-| Alert                          | Fires when                                                              | Severity |
-| ------------------------------ | ----------------------------------------------------------------------- | -------- |
-| `ScannerNotConfigured`         | an adapter has no verdict source for 10m (fresh file only)              | warning  |
-| `ScannerUploadsRefused`        | an upload was refused for want of a verdict source in the last 15m      | warning  |
-| `ScannerVerdictChannelFailing` | verdict requests time out or throw in every 5m window for 10m, per kind | warning  |
+| Alert                          | Fires when                                                                                                        | Severity |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------- | -------- |
+| `ScannerNotConfigured`         | an adapter has no verdict source for 10m (fresh file only)                                                        | warning  |
+| `ScannerUploadsRefused`        | an upload was refused for want of a verdict source in the last 15m                                                | warning  |
+| `ScannerVerdictChannelFailing` | verdict requests time out or throw in every 5m window for 10m, per kind                                           | warning  |
+| `ScannerFreezeIncomplete`      | a copy a freeze could not take out of the served location: any increase in 15m, or a series first seen above zero | page     |
 
 Why nothing here can fire from absence. Every rule selects
 `job="node", expected_up="true"`, so a host whose exporter is not yet confirmed

@@ -1,0 +1,21 @@
+---
+# One stranger in the role's two directories, in no manifest: the role must never remove it. The
+# container has no database, so the reader is only placed and timed here, never run.
+- name: Prepare an instance that holds a file the role never placed
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Write the stranger
+      ansible.builtin.copy:
+        dest: '{{ item.dest }}'
+        content: '{{ item.content }}'
+        owner: root
+        group: root
+        mode: '0644'
+      loop:
+        - dest: /etc/systemd/system/other-tool-stranger.service
+          content: "[Unit]\nDescription=A unit this role never placed\n\n[Service]\nType=oneshot\nExecStart=/bin/true\n"
+        - dest: /usr/local/sbin/other-tool-stranger
+          content: "stranger\n"
+      loop_control:
+        label: '{{ item.dest }}'

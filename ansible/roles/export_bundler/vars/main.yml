@@ -6,8 +6,10 @@
 export_bundler_sha_pattern: '^[0-9a-f]{40}$'
 export_bundler_checksum_pattern: '^[0-9a-f]{64}$'
 # The only files the bundler is made of: its package.json, which says the output is a
-# module, and the flat directory of compiled files tsc writes.
-export_bundler_release_path_pattern: '^(package\.json|dist/[A-Za-z0-9]+\.js)$'
+# module, and the compiled files tsc writes, directly under dist/ or one folder below it.
+# A name starts with a letter or digit and holds only letters, digits, dot, underscore and
+# hyphen; a folder name follows the same rule. \Z, not $, so a trailing line break does not match.
+export_bundler_release_path_pattern: '^(package\.json|dist/[A-Za-z0-9][A-Za-z0-9._-]*\.js|dist/[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*\.js)\Z'
 # An absolute path of letters, digits, dot, underscore, hyphen and slash.
 export_bundler_path_pattern: '^/[A-Za-z0-9._-]+(/[A-Za-z0-9._-]+)*$'
 export_bundler_path_dots_pattern: '(^|/)\.{1,2}(/|$)'
@@ -25,14 +27,30 @@ export_bundler_state_subdirs:
   - '{{ export_bundler_state_dir }}/flags'
   - '{{ export_bundler_state_dir }}/out'
 
-# The files the host's dist directory may hold, as host paths: the release files under
-# dist/ and nothing else.
-export_bundler_dist_paths: >-
+# The folders under dist/ that hold a pinned file, derived from the pins: dist/FOLDER. A folder
+# that no pin names is not in this list, so the vendored check refuses it and the host removes it.
+export_bundler_dist_subdirs: >-
   {{ export_bundler_release_files
      | map(attribute='path')
-     | select('match', '^dist/')
+     | select('match', '^dist/[^/]+/')
+     | map('dirname')
+     | unique
+     | list }}
+
+# The same folders as host paths.
+export_bundler_dist_subdir_paths: >-
+  {{ export_bundler_dist_subdirs
      | map('regex_replace', '^', export_bundler_dir ~ '/')
      | list }}
+
+# The files and folders the host's dist directory may hold, as host paths: the release files
+# under dist/, and the folders that hold them. Nothing else.
+export_bundler_dist_paths: >-
+  {{ ((export_bundler_release_files
+       | map(attribute='path')
+       | select('match', '^dist/')
+       | map('regex_replace', '^', export_bundler_dir ~ '/')
+       | list) + export_bundler_dist_subdir_paths) | unique | list }}
 
 # ----- The restricted export account (tasks/_entry.yml) -----
 # Constants, not inputs: a caller's variables cannot move any of them. The only input is the

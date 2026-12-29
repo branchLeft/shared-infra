@@ -127,6 +127,7 @@ route inputs are unset. With the inputs empty, the rendered configuration is byt
 | `/etc/branchleft/provisioning-controller/secrets.json`             | root, group `provisioning-controller` | `0640` | Template and owner address; only with the address set |
 | `/var/lib/branchleft/provisioning-controller`, `inputs`, `escrow`  | `provisioning-controller`             | `0700` | State, the controller's inputs, escrow                |
 | `/opt/branchleft/provisioning-controller`, `releases`              | root                                  | `0755` | Base and releases directories                         |
+| `/var/lib/branchleft/provisioning-controller-exporter`             | `provisioning-controller`             | `0755` | The stopped-run sample, read by node_exporter         |
 | `.../provisioning-controller-pass`, `-steps`                       | root                                  | `0755` | The two programs this role ships                      |
 | `.../releases/<sha256>`, `.../current`                             | root                                  | link   | Only when a digest is set                             |
 | `/etc/systemd/system/provisioning-controller.{service,path,timer}` | root                                  | `0644` | The three units                                       |
@@ -204,7 +205,7 @@ controller then stops at the secrets step for a paying tenant with no entry, nam
 `provisioning_controller_host_owners_key_enabled` is true (`vars/main.yml`, true). The controller
 refuses the whole run configuration on an unknown key in `sshEntry.inputs` (its parser names
 `sshEntry.inputs has unknown keys: ownersFile`), so the key goes on only with a bundle that reads it. The
-bundle pinned in `owner_vars/ops1.yml` is `provisioning-controller-v0.3.0` (sha256 `95fac38c…`, its
+bundle pinned in `owner_vars/ops1.yml` is `provisioning-controller-v0.4.0` (sha256 `fc46c271…`, its
 parser reads `ownersFile`, as v0.1.4's did); v0.1.2 predates the key and would refuse every run. The
 flag and the digest move in one change. The role runs the relay service once before the controller is
 pointed at the file, because the path unit copies only when the API changes its file (`no_log`, so the
@@ -235,7 +236,7 @@ waited no more than 36 hours is waiting, and the pass ends 0; any other outcome,
 that has waited longer, a `step-failed`, `run-halted` or `digest-mismatch` record, no new record, or
 a state file refused after the run, is stopped, and the pass ends 1. The journal line for a waiting
 or stopped run gives the word and the step key (`TENANT/STEP`, printed only when it has that shape),
-and never the record's reason. A service run is the account's, never root's, with
+and never the record's reason. The pass also rewrites `provisioning_controller_run_stopped.prom` in the node_exporter textfile directory on every run: one sample per stopped run, each carrying its tenant and step (`TENANT/STEP`), so a shared cause that stops two customers names both; a distinct tenant and step is written once, and a stop with no step key is written only when no stop names a tenant. An empty file when none stopped. `ProvisioningRunStopped` joins every sample to the controller's failed unit, so each alert names its customer and step. A service run is the account's, never root's, with
 `NoNewPrivileges`, `ProtectSystem=strict`, `ProtectHome` and `PrivateTmp`; the one writable path is
 the state directory, and `PATH` is fixed.
 

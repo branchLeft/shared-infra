@@ -11,6 +11,7 @@ import {
   MEDIA_SITES_GLOB,
   assertShards,
   renderMediaInternalBlocks,
+  renderMediaShardsFile,
   renderMediaSnippet,
   type MediaShard,
 } from './media';
@@ -55,6 +56,18 @@ function nginxConfig(): string {
     .join('\n')
     .replaceAll('$$', '$');
 }
+
+describe('the bucket-to-shard file the entry program reads', () => {
+  it('is what media.ts renders for the shard list the edge serves', async () => {
+    await expect(renderMediaShardsFile(MEDIA_SHARDS)).toMatchFileSnapshot('./media-shards.json');
+  });
+
+  it('names each bucket once, with its shard name and nothing else', () => {
+    const text = renderMediaShardsFile(SHARDS);
+    expect(JSON.parse(text)).toEqual({ 'shard-bucket-a': 'a', 'shard-bucket-b': 'b' });
+    expect(text).not.toContain('objects-a.example.test');
+  });
+});
 
 describe('a shard list is checked before it reaches a Caddyfile', () => {
   it('accepts the shards the repository holds', () => {
@@ -111,9 +124,14 @@ describe('the media snippet refuses before it asks the cache', () => {
 
   it('refuses a request with no folder, and one with a folder and no object name', () => {
     expect(snippet).toContain(
-      '@media_object path_regexp media_object ^/([A-Za-z0-9_-]{8,64})/[^/]'
+      '@media_object path_regexp media_object ^/([A-Za-z0-9_-]{16,128})/[^/]'
     );
     expect(at(snippet, 'handle @media_object {')).toBeGreaterThan(at(snippet, '@media_object'));
+  });
+
+  it('bounds a folder by the gateway rule, 16 to 128, the rule the entry program also holds', () => {
+    expect(snippet).not.toContain('{8,64}');
+    expect(snippet).toContain('{16,128}');
   });
 
   it('answers only GET and HEAD, and refuses a dot segment', () => {
@@ -218,7 +236,7 @@ describe('the shard blocks read each bucket and nothing else', () => {
 
 describe('the tenant Caddyfile carries the media address', () => {
   const caddyfile = renderTenantCaddyfile(TENANT_POSTURE, SHARDS);
-  const empty = renderTenantCaddyfile();
+  const empty = renderTenantCaddyfile(TENANT_POSTURE, []);
 
   it('defines the snippet before it imports the host’s sites, which Caddy requires', () => {
     expect(at(caddyfile, '(tenant_media) {')).toBeLessThan(
@@ -233,8 +251,12 @@ describe('the tenant Caddyfile carries the media address', () => {
     expect(caddyfile).toContain('metrics {\n\t\t\tper_host');
   });
 
-  it('holds no shard until the buckets exist, and so reaches no bucket', () => {
-    expect(MEDIA_SHARDS).toEqual([]);
+  it('declares the three shared buckets as shards, and reaches a bucket only through a shard block', () => {
+    expect(MEDIA_SHARDS.map((shard) => shard.bucket)).toEqual([
+      'branchleft-shared-media-1',
+      'branchleft-shared-media-2',
+      'branchleft-shared-media-3',
+    ]);
     expect(empty).not.toMatch(/reverse_proxy https:/);
   });
 

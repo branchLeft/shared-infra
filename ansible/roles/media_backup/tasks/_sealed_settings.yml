@@ -1,0 +1,27 @@
+---
+# The settings file is sealed to the host's key (host_age_identity) and arrives at the path the role takes.
+# The role refuses, naming it, when it is switched on and the file is absent. The role never reads its
+# content; the unit reads it at run time.
+#
+# Check mode writes nothing, so the sealed file of a release that adds the entry and turns the switch on
+# together is not on the host yet. Check mode accepts an absent file only when host_age_identity_sealed
+# declares its name (the file's basename). A real apply accepts only a file that is on the host.
+- name: Look at the sealed settings file
+  ansible.builtin.stat:
+    path: '{{ media_backup_settings_file }}'
+    get_checksum: false
+  register: media_backup_settings_stat
+
+- name: Refuse a switched-on role while the sealed settings file is not on the host
+  ansible.builtin.assert:
+    that:
+      - >-
+        media_backup_settings_stat.stat.exists
+        or (ansible_check_mode and (media_backup_settings_file | basename)
+        in (host_age_identity_sealed | default([]) | map(attribute='name') | list))
+      - not media_backup_settings_stat.stat.exists or media_backup_settings_stat.stat.isreg
+    quiet: true
+    fail_msg: >-
+      media_backup is switched on but the sealed settings file {{ media_backup_settings_file }}
+      is not on the host. It arrives sealed to the host's key (host_age_identity); nothing was
+      changed.

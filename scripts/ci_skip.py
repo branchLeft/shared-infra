@@ -38,6 +38,7 @@ UNITS: dict[str, tuple[str, ...]] = {
         "hetzner/dns/publicpress.co.uk.json",
         "hetzner/dns/trypublicpress.co.uk.json",
         "hetzner/status/stack/config.yaml",
+        ".github/workflows/ci-config-validate.yml",
     ),
     "nextcloud1-config-validate": ("hetzner/nextcloud1/",),
     "shim-image-starts": ("mail/provision/",),

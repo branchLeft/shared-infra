@@ -85,8 +85,8 @@ def _switch_expression(text: str) -> str:
 
 
 class SwitchTests(unittest.TestCase):
-    def test_the_switch_is_off_by_default(self) -> None:
-        self.assertEqual(_resolved_vars()["control_plane_lifecycle_arrival_accounts"], "")
+    def test_the_switch_is_listed_for_release_7b(self) -> None:
+        self.assertEqual(_resolved_vars()["control_plane_lifecycle_arrival_accounts"], "listed")
 
     def test_only_empty_and_listed_pass_and_everyone_is_refused(self) -> None:
         expression = _switch_expression(_text(MAIN_TASKS))

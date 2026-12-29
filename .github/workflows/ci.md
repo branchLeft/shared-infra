@@ -48,6 +48,10 @@ unchanged for them.
 5. The apply job re-runs preview and the guard immediately before `pulumi up`:
    what was approved and what is applied can diverge only inside one run's window,
    and never past the guard.
+   Every `pulumi up` job runs the deploy-order action first: it fails the job when a
+   newer commit's run of the same deploy has already begun, so a job that queued late
+   cannot put an older commit back. Going back to an older commit on purpose is a
+   revert on main.
 6. The two Hetzner applies are routed by the spend gate (github-workflows'
    `spend-gate` action). A plan whose every change is a free resource type runs
    its apply in `production-free`, which only the reviewer App's protection rule
@@ -218,6 +222,31 @@ Three things the machinery cannot enforce, on the approver:
   approval, and its cancel-in-progress is false for every such run (pinned by
   `scripts/test_workflow_concurrency.py`).
 
+### Rolling a stack back
+
+A dispatch of `ci.yml` from `main` plans and applies one stack at one commit, through the same
+gates and approval as a push:
+
+```sh
+gh workflow run ci.yml --ref main -f stack=<stack> -f commit=<sha> -f allow-older-commit=true
+```
+
+`stack` is one of the eight `changes` outputs, and `commit` must be on `main`. Set
+`allow-older-commit` only for a commit older than the head of `main`; it is off by default. The
+program at `commit` is planned and applied as it was, not reverted, so read the plan closely
+before approving: an older program deletes whatever was added since. Ansible releases do not use
+this.
+
+A person approves every rollback: `ci_deploy_approve.py` does not approve a dispatch run, so a
+dispatch never uses `production-free`, even for a free plan. The checks that run on a dispatch
+test the head of `main`, not the named commit, which passed them on its own push. A dispatch cancels older push runs of the same stack that are still waiting for approval.
+`tenants-preview.yml` applies the head of `main`, not a named commit, so a run of it puts the
+newer tenants version back over a tenants rollback.
+
+A rollback does not last by itself. An apply of `main`'s head that is still waiting, or is
+re-run later, puts the rolled-back change back. Reject any waiting apply first, do not re-run
+one afterwards, and revert the change on `main` before the next merge to that stack.
+
 ### Planning the tenants stack on demand
 
 `tenants-preview.yml` is a plan job and an apply job for the tenants stack that start
@@ -272,7 +301,9 @@ that began after the guard read, would be seen. The verdict of a stack, by
 - `DRIFT`: a create, update, replace or delete is listed (the `Why` cell names the resource, its
   type, and the names of the properties that differ), or, for `network` and `estate` only, which
   other stacks read through a StackReference, `plan-has-changes` says a change and no step shows one:
-  the rule is by stack, so that stack's next apply may change a server. The reason says so.
+  the saved plan names the changed outputs, and it is drift only when one of them is an output another
+  stack reads. The reason names it. Otherwise the `Why` cell lists the outputs and says no other stack
+  reads them.
 - `SKIPPED`: the guard found an apply or state change for the stack in flight. The overview names the
   run it deferred to. Not red.
 - `UNREADABLE`: the preview failed or reported an error diagnostic (its first line is shown), the state

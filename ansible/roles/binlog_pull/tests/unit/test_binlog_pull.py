@@ -1110,7 +1110,9 @@ class RoleContractTests(unittest.TestCase):
         refusal = next(
             t for t in self.tasks() if str(t["name"]).startswith("Refuse the timer while")
         )
-        self.assertEqual(refusal["when"], "binlog_pull_timer_enabled | bool")
+        self.assertEqual(
+            refusal["when"], ["binlog_pull_enabled | bool", "binlog_pull_timer_enabled | bool"]
+        )
         assert isinstance(refusal["ansible.builtin.assert"], dict)
         self.assertIn(
             "state-copy environment file", str(refusal["ansible.builtin.assert"]["fail_msg"])
@@ -1129,15 +1131,28 @@ class RoleContractTests(unittest.TestCase):
             "Refuse a login value that is empty or cannot be one line of the environment file"
         ]
         self.assertIs(login["no_log"], True)
-        # The value appears in no other task than the ones above and the argument spec's own.
-        holders = [
+        for name in (
+            "Read the sealed login value",
+            "Hold the login value for the environment file, with its line break removed",
+        ):
+            self.assertIs(by_name[name]["no_log"], True, name)
+            self.assertIs(by_name[name]["diff"], False, name)
+        # The login value is held in one fact only, and that fact is read by no other task but the
+        # environment file's writer and the login check.
+        holders = sorted(
             name
             for name, task in by_name.items()
-            if "binlog_pull_db_password" in yaml.safe_dump(task)
-        ]
+            if "binlog_pull_login_value" in yaml.safe_dump(task)
+        )
         self.assertEqual(
             holders,
-            ["Refuse a login value that is empty or cannot be one line of the environment file"],
+            sorted(
+                [
+                    "Hold the login value for the environment file, with its line break removed",
+                    "Refuse a login value that is empty or cannot be one line of the environment "
+                    "file",
+                ]
+            ),
         )
 
     def test_the_environment_file_is_closed_before_the_value_is_written(self) -> None:
@@ -1174,20 +1189,27 @@ class RoleContractTests(unittest.TestCase):
                 [
                     "binlog_pull_db_host",
                     "binlog_pull_db_user",
-                    "binlog_pull_db_password",
+                    "binlog_pull_db_password_file",
                     "binlog_pull_db_ca_pem",
                     "binlog_pull_db_port",
+                    "binlog_pull_enabled",
                     "binlog_pull_flush",
                     "binlog_pull_timer_enabled",
                     "binlog_pull_timer_may_disable",
                 ]
             ),
         )
-        for private in ("host", "user", "password", "ca_pem"):
-            self.assertIs(options[f"binlog_pull_db_{private}"]["required"], True)
-            self.assertNotIn("default", options[f"binlog_pull_db_{private}"])
-        self.assertIs(options["binlog_pull_db_password"]["no_log"], True)
+        # Nothing the switch needs is required by the argument spec: a switched-off role takes no
+        # variable at all. The private inputs are checked inside the switched-on tasks instead.
+        for option in options.values():
+            self.assertIsNot(option.get("required"), True)
+        self.assertEqual(
+            options["binlog_pull_db_password_file"]["default"],
+            "/etc/branchleft/sealed/binlog-pull-db-password",
+        )
+        self.assertIs(options["binlog_pull_enabled"]["default"], False)
         defaults = self.load("defaults/main.yml")
+        self.assertIs(defaults["binlog_pull_enabled"], False)
         for name in (
             "binlog_pull_db_host",
             "binlog_pull_db_user",

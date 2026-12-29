@@ -77,7 +77,7 @@ class Ledger:
 
 @dataclasses.dataclass(frozen=True)
 class SlotState:
-    """What the host remembers about one slot. See branchleft_promote.md, "State"."""
+    """What the host remembers about one slot (branchleft_promote.md, "State")."""
 
     applied_image: str | None = None
     applied_version: str | None = None
@@ -112,7 +112,7 @@ class Refused:
 
 @dataclasses.dataclass(frozen=True)
 class Judgement:
-    """The whole decision for one ledger. `ledger_refusal` set means do nothing."""
+    """The decision for one ledger. `ledger_refusal` set means do nothing."""
 
     ledger_refusal: str | None = None
     up_to_date: bool = False
@@ -195,10 +195,7 @@ def parse_ledger(body: bytes) -> Ledger:
 def verify_signature(
     body: bytes, signature: bytes, allowed_signers: str, *, run=subprocess.run
 ) -> None:
-    """Raise LedgerRefused unless `signature` is a good signature over `body`.
-
-    Fails closed: a missing ssh-keygen, a timeout or any non-zero exit refuses.
-    """
+    """Raise LedgerRefused unless `signature` verifies `body`. Fails closed on any error or timeout."""
     with tempfile.TemporaryDirectory(prefix="branchleft-promote-") as scratch:
         signature_path = os.path.join(scratch, "ledger.sig")
         with open(signature_path, "wb") as handle:
@@ -227,10 +224,7 @@ def judge(
     now: datetime,
     wrapper: ModuleType,
 ) -> Judgement:
-    """Decide what to do with a verified ledger. No effects, no clock, no files.
-
-    `wrapper` supplies the image grammar and attested-image register; see branchleft_promote.md, "What is refused".
-    """
+    """Decide a verified ledger. Pure: no effects, clock or files. `wrapper` supplies the grammar and register."""
     if now >= ledger.expires:
         return Judgement(ledger_refusal="the ledger has expired")
     if ledger.issued > now + MAX_ISSUED_SKEW:
@@ -276,9 +270,7 @@ def judge(
 
 
 def _image_problem(image: str, wrapper: ModuleType) -> str | None:
-    """Why an image cannot be acted on, or None. Spellings the wrapper accepts but
-    this route does not (a tag, a registry port) are refused: the ledger names
-    `name@sha256:...` exactly."""
+    """Why an image cannot be acted on, or None. Tags and registry ports are refused."""
     try:
         wrapper.validate_image_ref(image)
     except wrapper.DeployError:
@@ -322,8 +314,7 @@ def _state_from_json(text: str) -> State:
 
 
 def require_trusted(path: str, *, uid: int, directory: bool = False) -> None:
-    """The file or directory is what the role installed: not a link, owned by
-    `uid`, not writable by group or others."""
+    """Not a link, owned by `uid`, not writable by group or others."""
     try:
         info = os.lstat(path)
     except OSError as error:
@@ -348,7 +339,7 @@ def load_state(state_dir: str) -> State:
 
 
 def save_state(state_dir: str, state: State) -> None:
-    """Replace the state file atomically, as the wrapper replaces a pin file."""
+    """Replace the state file atomically."""
     path = os.path.join(state_dir, _STATE_FILE)
     handle_fd, temporary = tempfile.mkstemp(dir=state_dir, prefix=".state-")
     try:
@@ -365,10 +356,7 @@ def save_state(state_dir: str, state: State) -> None:
 
 
 def load_wrapper(path: str, *, trusted_uid: int = 0) -> ModuleType:
-    """Read the wrapper's register and grammar from the installed wrapper itself.
-
-    Executed from source, not imported, so no bytecode lands in the wrapper's directory.
-    """
+    """Read the wrapper's register and grammar from it. Run from source: no bytecode lands beside it."""
     require_trusted(path, uid=trusted_uid)
     with open(path, encoding="utf-8") as handle:
         source = handle.read()
@@ -430,8 +418,7 @@ def fetch_url(url: str, *, timeout: float = FETCH_TIMEOUT, limit: int = MAX_LEDG
 
 
 def apply_action(action: Action, *, wrapper_path: str = WRAPPER, run=subprocess.run) -> bool:
-    """Hand one move to the wrapper. Its exit status is the whole answer; the wrapper
-    verifies the attestation itself, before it pins or restarts anything."""
+    """Hand one move to the wrapper; its exit status is the answer. The wrapper verifies attestation itself."""
     argv = [wrapper_path, action.stack, action.image]
     try:
         result = run(argv, check=False, stdin=subprocess.DEVNULL)
@@ -441,7 +428,7 @@ def apply_action(action: Action, *, wrapper_path: str = WRAPPER, run=subprocess.
 
 
 def write_metrics(path: str, state: State, now: datetime) -> None:
-    """Prometheus textfile: when the run happened, when it last succeeded, drift per uid."""
+    """Prometheus textfile: last run, last success, drift per uid."""
     lines = [
         "branchleft_promote_last_run_timestamp_seconds " + str(int(now.timestamp())),
         "branchleft_promote_last_success_timestamp_seconds " + str(state.last_success),
@@ -471,7 +458,7 @@ class Config:
     state_dir: str = STATE_DIR
     wrapper: str = WRAPPER
     metrics_file: str | None = None
-    # Not a command-line option: root is the only owner the trust anchors may have.
+    # Not a CLI option: root is the only permitted owner of the trust anchors.
     trusted_uid: int = 0
 
 
@@ -496,8 +483,7 @@ def run_once(
     now: Callable[[], datetime] = _utcnow,
     log: Callable[[str], None] = _log,
 ) -> int:
-    """One timer tick. 0: nothing wrong. 1: something was refused or failed. Never raises
-    for an input problem; every refusal happens before any wrapper call."""
+    """One timer tick. 0: ok. 1: refused or failed. Refusals happen before any wrapper call."""
     try:
         require_trusted(config.state_dir, uid=config.trusted_uid, directory=True)
         lock_fd = os.open(os.path.join(config.state_dir, _LOCK_FILE), os.O_CREAT | os.O_RDWR, 0o600)
@@ -556,8 +542,7 @@ def _locked_run(config: Config, *, fetch, run, now, log) -> int:
         log(f"slot {refusal.uid} refused: {refusal.reason}")
     for action in judgement.actions:
         slot = state.slots.get(action.uid, SlotState())
-        # Written before the call: a crash mid-move leaves this digest blocked, so a
-        # digest that kills the run is not retried every tick.
+        # Written before the call: a crash mid-move blocks this digest, so it is not retried every tick.
         state = _revise(state, action.uid, pending_image=action.image)
         save_state(config.state_dir, state)
         if apply_action(action, wrapper_path=config.wrapper, run=run):

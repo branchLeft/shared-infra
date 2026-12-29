@@ -24,6 +24,14 @@
         create_home: false
         shell: /usr/sbin/nologin
 
+    - name: Create the directory of sealed values, traverse only, as host_age_identity makes it
+      ansible.builtin.file:
+        path: /etc/branchleft/sealed
+        state: directory
+        owner: root
+        group: root
+        mode: '0711'
+
     - name: Create the configuration directory
       ansible.builtin.file:
         path: /etc/branchleft

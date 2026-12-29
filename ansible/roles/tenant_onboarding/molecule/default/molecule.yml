@@ -36,6 +36,10 @@ provisioner:
     # appears nowhere in it (see the README, "The log").
     ANSIBLE_LOG_PATH: '${MOLECULE_EPHEMERAL_DIRECTORY}/ansible.log'
     ANSIBLE_VERBOSITY: '1'
+    # The hop include names the shared role as ../roles/verdict_hop, so ansible/roles must be
+    # on the path. Setting the path replaces the one Molecule's runtime builds, so the second
+    # entry keeps the directory it links branchleft.tenant_onboarding into.
+    ANSIBLE_ROLES_PATH: '${MOLECULE_PROJECT_DIRECTORY}/..:${ANSIBLE_HOME}/roles'
   inventory:
     # Placeholder values only. The canary is the one tenant whose name and UID the log
     # must never show. The holder, the refused names and the ranges are other placeholders.

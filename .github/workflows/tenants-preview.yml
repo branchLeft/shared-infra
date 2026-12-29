@@ -190,6 +190,10 @@ jobs:
 
   apply:
     name: Apply (hetzner tenants, pulumi up)
+    permissions:
+      actions: read
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     timeout-minutes: 30
     needs: [plan]
@@ -214,6 +218,13 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      - name: Refuse to deploy over a newer commit
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
+        with:
+          workflows: |
+            ci.yml
+            tenants-preview.yml
+          job-name: 'Apply (hetzner tenants, pulumi up)'
       # The environment must pause this job: a required-reviewer rule, or an
       # enabled custom deployment protection rule of the reviewer App
       # (integration id 5090756), either of which holds the job until

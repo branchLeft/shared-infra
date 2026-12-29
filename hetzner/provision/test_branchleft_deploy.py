@@ -943,7 +943,7 @@ PERCONA = f"ghcr.io/branchleft/percona-server@sha256:{PERCONA_DIGEST}"
 # sha256 of the program the deploy_verifier role installs, the Python port of
 # ghost-platform's scripts/verify-image-attestation.sh. Change the program and this
 # constant in the same change, and carry the change to ghost-platform's script.
-VERIFIER_SHA256 = "e4ea42757d48571146645a42523bad2eef4d502dd7c802920a758ba771d8b59a"
+VERIFIER_SHA256 = "b8a1a243c85c7634a4763052b6b22b50536120be536a93d32933c48f95a58895"
 
 # The verifier's whole environment, exactly. Nothing is inherited from the host.
 # No GitHub API credential is in it; the one credential path is DOCKER_CONFIG,
@@ -2179,6 +2179,15 @@ def yaml_render(directory, **_render_options):
             return yaml.safe_load(handle)
 
     model = load("compose.yml") or {}
+    # The one `extends` the control-plane stack uses: Compose takes the file's `scale` and drops the key.
+    front_door = (model.get("services") or {}).get("frontdoor")
+    if isinstance(front_door, dict) and front_door.get("extends") == {
+        "file": "frontdoor.switch.yml",
+        "service": "frontdoor",
+    }:
+        switch = load("frontdoor.switch.yml") or {}
+        del front_door["extends"]
+        front_door.update((switch.get("services") or {}).get("frontdoor") or {})
     override = load(OVERRIDE)
     if override:
         services = model.setdefault("services", {})
@@ -2888,6 +2897,12 @@ class CommittedStackTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         with open(os.path.join(directory.name, "compose.yml"), "w", encoding="utf-8") as handle:
             handle.write(committed_compose_text(relative))
+        # A stack that takes its replica count from a switch file ships with the held one, as the role delivers it.
+        held = REPO_ROOT / os.path.dirname(relative) / "frontdoor.held.yml"
+        if held.exists():
+            pathlib.Path(directory.name, "frontdoor.switch.yml").write_text(
+                held.read_text(encoding="utf-8"), encoding="utf-8"
+            )
         return directory.name
 
     def sidecars_of(self, stack):

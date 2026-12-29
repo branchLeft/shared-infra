@@ -14,8 +14,15 @@ export interface MediaShard {
   readonly bucket: string;
 }
 
-/** The three shared buckets, once they exist. Empty: every media request is refused until then. */
-export const MEDIA_SHARDS: readonly MediaShard[] = [];
+/**
+ * The three shared buckets (`SHARED_BUCKET_NAMES` in `hetzner/mediaBuckets.ts`), in `nbg1`.
+ * With no folder mapped to a shard, every media request is still refused.
+ */
+export const MEDIA_SHARDS: readonly MediaShard[] = [
+  { name: 'one', host: 'nbg1.your-objectstorage.com', bucket: 'branchleft-shared-media-1' },
+  { name: 'two', host: 'nbg1.your-objectstorage.com', bucket: 'branchleft-shared-media-2' },
+  { name: 'three', host: 'nbg1.your-objectstorage.com', bucket: 'branchleft-shared-media-3' },
+];
 
 const SHARD_NAME = /^[a-z][a-z0-9]{0,15}$/;
 const BUCKET_NAME = /^(?!-)[a-z0-9-]{3,63}(?<!-)$/;
@@ -40,8 +47,11 @@ export const MEDIA_SHARD_PORT = 18080;
 export const MEDIA_SHARD_SERVER = 'media_shard';
 const SHARD_HOST_SUFFIX = 'media-shard.invalid';
 
-/** A folder is the tenant's opaque prefix. The register is the real gate; this only bounds the shape. */
-const FOLDER_PATTERN = '[A-Za-z0-9_-]{8,64}';
+/**
+ * A folder is the tenant's opaque prefix: the gateway's rule (16 to 128 of letters, digits, `_` and `-`),
+ * the same rule the entry program holds in FOLDER. The register is the real gate; this only bounds the shape.
+ */
+const FOLDER_PATTERN = '[A-Za-z0-9_-]{16,128}';
 const MEDIA_RATE_LIMIT_EVENTS = 1200;
 const MEDIA_RATE_LIMIT_ZONE = 'media_per_ip';
 
@@ -121,6 +131,17 @@ export function assertShards(shards: readonly MediaShard[]): void {
     names.add(shard.name);
     buckets.add(`${shard.host}/${shard.bucket}`);
   }
+}
+
+/**
+ * The bucket-to-shard file the entry program reads (`{"bucket": "shard", ...}`, nothing else), committed as
+ * hetzner/edge-t/media-shards.json and held equal to this by media.test.ts. One source for the shard list.
+ */
+export function renderMediaShardsFile(shards: readonly MediaShard[]): string {
+  assertShards(shards);
+  const pairs = shards.map((shard): [string, string] => [shard.bucket, shard.name]);
+  pairs.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return `${JSON.stringify(Object.fromEntries(pairs), null, 2)}\n`;
 }
 
 const tab = (lines: readonly string[], depth = 1): string[] =>

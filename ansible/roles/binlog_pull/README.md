@@ -111,13 +111,13 @@ on copy 1 is the completion mark of its log.
 
 Each is a thing only the owner can place or decide. The role takes the results as inputs.
 
-| Step                                                                                                                                       | Why the role does not                                                                                               |
-| ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| Make the account on `db-t1` (SQL below), as MySQL root through the socket                                                                  | Needs the database host's root. The role never creates or alters an account.                                        |
-| Place the four inputs for `ops1` (database host, account, login value, CA certificate) in `ops1`'s host inputs, with `seed_host_inputs.py` | A secret's source is the owner's. Wiring the role and its inputs is a separate owner-merged change.                 |
-| Make a network path from `ops1` to `db-t1`'s MySQL port, and open the port on `db-t1` to it                                                | The tenants project is its own network and its database listens on loopback only (below).                           |
-| Keep the estate age identity (the private half) in the password manager, and give `replay` its drill key                                   | Key custody is the owner's (PRIN-6).                                                                                |
-| Turn the timer on, by setting `binlog_pull_timer_enabled`                                                                                  | Starts a pull of every tenant's data off the database host: a production apply through the gated workflow (ANS-17). |
+| Step                                                                                                                                       | Why the role does not                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| Make the account on `db-t1` (SQL below), as MySQL root through the socket                                                                  | Needs the database host's root. The role never creates or alters an account.                                               |
+| No route yet for the database host, the account and the CA certificate: `db-t1`'s TLS listener is not built, so there is no value to give. | The switch stays off until the `db-t1` listener work provides them. The login value is still the owner's, sealed as below. |
+| Make a network path from `ops1` to `db-t1`'s MySQL port, and open the port on `db-t1` to it                                                | The tenants project is its own network and its database listens on loopback only (below).                                  |
+| Keep the estate age identity (the private half) in the password manager, and give `replay` its drill key                                   | Key custody is the owner's (PRIN-6).                                                                                       |
+| Turn the timer on, by setting `binlog_pull_timer_enabled`                                                                                  | Starts a pull of every tenant's data off the database host: a production apply through the gated workflow (ANS-17).        |
 
 The account (rights are the least that `pull` needs: `SHOW BINARY LOGS` and the dump thread
 need replication client and slave, and `FLUSH BINARY LOGS` needs reload):
@@ -138,16 +138,17 @@ which is why the account is host-restricted and TLS-only and the host holds the 
 [`meta/argument_specs.yml`](meta/argument_specs.yml) declares every variable and
 [`defaults/main.yml`](defaults/main.yml) holds the public ones.
 
-| Variable                        | Default | Meaning                                                                          |
-| ------------------------------- | ------- | -------------------------------------------------------------------------------- |
-| `binlog_pull_db_host`           | none    | Required, private. The database host, as `ops1` reaches it.                      |
-| `binlog_pull_db_user`           | none    | Required, private. The account above.                                            |
-| `binlog_pull_db_password`       | none    | Required, private, `no_log`. The account's login value.                          |
-| `binlog_pull_db_ca_pem`         | none    | Required, private. The CA that signed the database host's TLS certificate.       |
-| `binlog_pull_db_port`           | `3306`  | The server's port, or the local port of a tunnel to it.                          |
-| `binlog_pull_flush`             | `true`  | Flush the server's log at the start of each pull (needs the reload right).       |
-| `binlog_pull_timer_enabled`     | `false` | True enables and starts the timer (refused without the two files above).         |
-| `binlog_pull_timer_may_disable` | `false` | True, with the first false, stops and disables the timer. False leaves it alone. |
+| Variable                        | Default                                          | Meaning                                                                                             |
+| ------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `binlog_pull_enabled`           | `false`                                          | Master switch. Off: the role does nothing on the host and needs no other variable.                  |
+| `binlog_pull_db_host`           | none                                             | Required when on, private. The database host, as `ops1` reaches it.                                 |
+| `binlog_pull_db_user`           | none                                             | Required when on, private. The account above.                                                       |
+| `binlog_pull_db_password_file`  | `/etc/branchleft/sealed/binlog-pull-db-password` | The sealed login value (see Sealed values). Read with `no_log`; refused by name when on and absent. |
+| `binlog_pull_db_ca_pem`         | none                                             | Required when on, private. The CA that signed the database host's TLS certificate.                  |
+| `binlog_pull_db_port`           | `3306`                                           | The server's port, or the local port of a tunnel to it.                                             |
+| `binlog_pull_flush`             | `true`                                           | Flush the server's log at the start of each pull (needs the reload right).                          |
+| `binlog_pull_timer_enabled`     | `false`                                          | True enables and starts the timer (refused without the two files above, when on).                   |
+| `binlog_pull_timer_may_disable` | `false`                                          | True, with the first false, stops and disables the timer. False leaves it alone.                    |
 
 `vars/main.yml` holds the constants (paths, unit names, patterns). A caller cannot override
 them: role variables outrank play and inventory values (an `include_role` parameter still
@@ -292,13 +293,29 @@ One row per edit to the program or role, with the unit suite run over it.
 - **No `absent()` alert.** Like the control plane's backup, a pull nobody has switched on is not
   an alert. A pull that has run once and stopped is `BinlogPullStale`.
 
+## Switch and sealed values
+
+The role is switched off by default (`binlog_pull_enabled: false`). Switched off, every task is
+skipped, no variable is needed, and the host is not changed: the molecule-independent test
+`tests/unit/test_switch_off.py` proves this by running the role on localhost with no variables.
+
+The login value is never a variable. It is sealed to the host's key by `host_age_identity` (see
+its README, "Sealed values") and lands at `/etc/branchleft/sealed/binlog-pull-db-password`
+(`root`, `0600`). The role reads it with `no_log` and `diff: false`, and refuses by name when the
+role is on and the file is absent. The host, the account and the CA certificate have no route yet:
+`db-t1`'s TLS listener is not built, so there is no value to place. The switch stays off until
+the `db-t1` listener work provides them.
+
+**Still by hand:** the owner seals the login value on the owner's machine (`seal_host_value.py`)
+and commits the `.age` entry; nothing in this role does that.
+
 ## Not in this role
 
-- **The wiring into `ops1`'s playbook and the host-role map**, and the four inputs in the host
-  inputs loader. All are owner-merged files (`ansible/playbooks/ops1.yml`,
-  `ansible/checks/host_roles/ops1.yml`, `ansible/roles/host_inputs/`,
-  `ansible/tools/seed_host_inputs.py`); the role is in none of them yet. It goes after
-  `backup_worker` and `backup_restore`, so their files and client are in place.
+- **The sealed entry for the login value.** `host_age_identity_sealed` lists no entry for it yet;
+  the owner adds one when the value is sealed. Until then the switch stays off.
+- **The wiring into `ops1`'s playbook and the host-role map** is in `ansible/playbooks/ops1.yml`
+  and `ansible/checks/host_roles/ops1.yml`. The role goes after `backup_restore`, so the
+  backup worker's files and client are in place.
 - **The listener and firewall on `db-t1`, and the path from `ops1`.** See the named limits.
 - **Per-tenant log encryption.** The log is one stream of every tenant, so it is encrypted to
   one recipient (page 20). Erasure of a tenant's rows from the logs is bounded by retention

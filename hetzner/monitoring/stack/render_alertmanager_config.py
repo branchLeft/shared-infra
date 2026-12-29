@@ -60,6 +60,46 @@ NTFY_OUTPUT_NAME = "server.yml"
 PROMETHEUS_PASSWORD_VAR = "STALWART_PROMETHEUS_SECRET"
 PROMETHEUS_PASSWORD_PATH = ("prometheus", "mx1-metrics-password")
 
+# The mail-path heartbeat. One always-firing alert, routed alone to a receiver that mails a
+# Healthchecks check's own address (a mail to it counts as a ping). If mail stops leaving mx1 the
+# pings stop and Healthchecks tells the owner by its own route. The address is host-supplied, so
+# the route, the receiver and the rule are added at render time only; unset, nothing is added and
+# the committed files are used as they are. Its value is never logged and never committed.
+MAIL_HEARTBEAT_VAR = "MAIL_HEARTBEAT_ADDRESS"
+MAIL_HEARTBEAT_ALERT = "MailPathHeartbeat"
+MAIL_HEARTBEAT_RECEIVER = "mail-heartbeat"
+MAIL_HEARTBEAT_PATTERN = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}@hc-ping\.com"
+)
+# Each anchor occurs exactly once in alertmanager.yml.tmpl; checked before anything is added.
+MAIL_HEARTBEAT_ROUTE_ANCHOR = '    - matchers:\n        - alertname = "Watchdog"\n'
+MAIL_HEARTBEAT_RECEIVER_ANCHOR = "  - name: heartbeat\n"
+# No `continue`, and first in the routes: the heartbeat stops here and reaches no other receiver.
+MAIL_HEARTBEAT_ROUTE = (
+    "    - matchers:\n"
+    f'        - alertname = "{MAIL_HEARTBEAT_ALERT}"\n'
+    f"      receiver: {MAIL_HEARTBEAT_RECEIVER}\n"
+    "      group_wait: 0s\n"
+    "      group_interval: 1m\n"
+    "      repeat_interval: 15m\n"
+)
+MAIL_HEARTBEAT_GROUP = (
+    "  - name: mail_path\n"
+    "    rules:\n"
+    f"      - alert: {MAIL_HEARTBEAT_ALERT}\n"
+    "        expr: vector(1)\n"
+    "        labels:\n"
+    "          severity: none\n"
+    "          mail_path: heartbeat\n"
+    "        annotations:\n"
+    '          summary: "Heartbeat: the mail path from mx1 is alive."\n'
+    "          description: >-\n"
+    "            Always firing. Alertmanager mails it to the mail-heartbeat receiver, whose\n"
+    "            address is a Healthchecks check. A late check means mail is not leaving mx1.\n"
+)
+RULES_DIR_REL_PATH = ("prometheus", "rules.d")
+MAIL_HEARTBEAT_RULES_NAME = "mail-heartbeat.yml"
+
 
 def render(template: str, env: dict[str, str]) -> str:
     """Pure substitution -- no I/O, so this is what the unit tests exercise."""
@@ -268,6 +308,97 @@ def write_prometheus_password(stack_dir: pathlib.Path, env: dict[str, str]) -> p
     return path
 
 
+def mail_heartbeat_address(env: dict[str, str]) -> str | None:
+    """The heartbeat's check address when it is set and well formed, else None.
+
+    Unset or blank is simply off. A malformed value is off too; `mail_heartbeat_problem` says why,
+    without echoing the value.
+    """
+    address = env.get(MAIL_HEARTBEAT_VAR)
+    if not address or MAIL_HEARTBEAT_PATTERN.fullmatch(address) is None:
+        return None
+    return address
+
+
+def mail_heartbeat_problem(env: dict[str, str]) -> str | None:
+    """Why a set heartbeat address cannot be used, or None when it can or is unset."""
+    if not env.get(MAIL_HEARTBEAT_VAR) or mail_heartbeat_address(env) is not None:
+        return None
+    return (
+        f"{MAIL_HEARTBEAT_VAR} is not a Healthchecks mail address "
+        "(a check's uuid at hc-ping.com) -- the mail heartbeat is disabled"
+    )
+
+
+def add_mail_heartbeat_route(rendered: str, address: str) -> str:
+    """The alertmanager config with the heartbeat's route and receiver added.
+
+    Raises:
+        ValueError: when an anchor is not present exactly once, so the template has drifted.
+    """
+    if (
+        rendered.count(MAIL_HEARTBEAT_ROUTE_ANCHOR) != 1
+        or rendered.count(MAIL_HEARTBEAT_RECEIVER_ANCHOR) != 1
+    ):
+        raise ValueError("alertmanager template lacks the anchor for the mail heartbeat")
+    receiver = (
+        f"  - name: {MAIL_HEARTBEAT_RECEIVER}\n"
+        "    email_configs:\n"
+        f"      - to: '{address}'\n"
+        "        send_resolved: false\n"
+    )
+    rendered = rendered.replace(
+        MAIL_HEARTBEAT_ROUTE_ANCHOR, MAIL_HEARTBEAT_ROUTE + MAIL_HEARTBEAT_ROUTE_ANCHOR
+    )
+    return rendered.replace(
+        MAIL_HEARTBEAT_RECEIVER_ANCHOR, receiver + MAIL_HEARTBEAT_RECEIVER_ANCHOR
+    )
+
+
+def render_alertmanager(template: str, env: dict[str, str]) -> str:
+    """The alertmanager config: `render`, plus the heartbeat when its address is set."""
+    rendered = render(template, env)
+    address = mail_heartbeat_address(env)
+    if address is None:
+        return rendered
+    return add_mail_heartbeat_route(rendered, address)
+
+
+def mail_heartbeat_rules_file(enabled: bool) -> str | None:
+    """The rule file that holds the heartbeat group, or None when the rule is off.
+
+    It is a file of its own in prometheus/rules.d/, which the role never delivers, so the committed
+    prometheus/alerts.yml stays byte-identical and a check-mode run reports nothing changed.
+    """
+    if not enabled:
+        return None
+    return "groups:\n" + MAIL_HEARTBEAT_GROUP
+
+
+def write_mail_heartbeat_rules(stack_dir: pathlib.Path, env: dict[str, str]) -> pathlib.Path | None:
+    """Writes or removes prometheus/rules.d/mail-heartbeat.yml. Never fatal.
+
+    The rule has no address in it, so the file holds nothing private.
+    """
+    path = stack_dir.joinpath(*RULES_DIR_REL_PATH, MAIL_HEARTBEAT_RULES_NAME)
+    content = mail_heartbeat_rules_file(mail_heartbeat_address(env) is not None)
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if content is None:
+            path.unlink(missing_ok=True)
+            print(f"render_alertmanager_config: mail heartbeat rule absent ({path})")
+            return None
+        path.write_text(content, encoding="utf-8")
+    except OSError as exc:
+        print(
+            f"render_alertmanager_config: could not set the mail heartbeat rule in {path}: {exc}",
+            file=sys.stderr,
+        )
+        return None
+    print(f"render_alertmanager_config: mail heartbeat rule present in {path}")
+    return path
+
+
 def main(argv: list[str]) -> int:
     del argv
     stack_dir = pathlib.Path(__file__).resolve().parent
@@ -276,10 +407,13 @@ def main(argv: list[str]) -> int:
     output_path = alertmanager_dir / OUTPUT_NAME
 
     try:
-        rendered = render(template_path.read_text(), dict(os.environ))
+        rendered = render_alertmanager(template_path.read_text(), dict(os.environ))
     except ValueError as exc:
         print(f"render_alertmanager_config: {exc}", file=sys.stderr)
         return 1
+    heartbeat_problem = mail_heartbeat_problem(dict(os.environ))
+    if heartbeat_problem:
+        print(f"render_alertmanager_config: WARNING {heartbeat_problem}", file=sys.stderr)
 
     # 0600: the output carries the SMTP password and the heartbeat URL in
     # plaintext, unlike the template beside it. The mode alone is not enough --
@@ -324,6 +458,7 @@ def main(argv: list[str]) -> int:
 
     write_prometheus_password(stack_dir, dict(os.environ))
     write_demo_tls_probe(stack_dir, dict(os.environ))
+    write_mail_heartbeat_rules(stack_dir, dict(os.environ))
     return 0
 
 

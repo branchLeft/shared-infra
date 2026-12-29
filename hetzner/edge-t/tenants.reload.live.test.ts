@@ -424,6 +424,33 @@ describe.skipIf(!engine.up)(
         30_000
       );
       if (started.status !== 0) throw new Error(`no backends: ${started.stderr}`);
+      // `docker run -d` returns before the backends listen. Caddy answers 502 for a backend that
+      // is not up yet, and the readiness loop in startCaddy takes any answer, so wait here for
+      // every backend port to serve before any test sends a request.
+      const listening = await docker(
+        [
+          'exec',
+          names.backends,
+          'python',
+          '-c',
+          [
+            'import time, urllib.request',
+            `ports = [p for base in (40000, 40100) for p in range(base, base + ${LETTERS.length})]`,
+            'deadline = time.time() + 60',
+            'for port in ports:',
+            '    while True:',
+            '        try:',
+            "            urllib.request.urlopen(f'http://127.0.0.1:{port}/', timeout=2).read()",
+            '            break',
+            '        except Exception:',
+            '            if time.time() > deadline:',
+            "                raise SystemExit(f'backend port {port} did not answer')",
+            '            time.sleep(0.2)',
+          ].join('\n'),
+        ],
+        90_000
+      );
+      if (listening.status !== 0) throw new Error(`backends did not listen: ${listening.stderr}`);
       await startCaddy();
     }, 240_000);
 

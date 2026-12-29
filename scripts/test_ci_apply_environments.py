@@ -15,6 +15,9 @@ import unittest
 
 import test_workflow_concurrency as concurrency_rules
 
+# A push, or a dispatch of ci.yml from main: one `&&` operand, with no `||` for the no-op gate.
+EVENT_OPERAND = "contains(fromJSON('[\"push\", \"workflow_dispatch\"]'), github.event_name)"
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CI_YML = ROOT / ".github" / "workflows" / "ci.yml"
 
@@ -143,7 +146,11 @@ DRIFT_DNS_JOB = "dns"
 REVIEWER_APP_ID = 5090756
 
 GATE_NAME = "Refuse to apply through an ungated environment"
+# The deploy-order step runs before the gate, so the gate is the second step of each apply job.
+DEPLOY_ORDER_NAME = "Refuse to deploy over a newer commit"
 CANCEL_NAME = "Cancel older runs that are still waiting for approval"
+# Right after Checkout, before the cancel step runs any code from the checked-out commit.
+VERIFY_NAME = "Refuse a checkout that is not the commit named"
 
 # A stand-in for `gh api`: logs every call, answers from fixture files named
 # by the environment, applies --jq with jq, and mimics gh's failure mode (the
@@ -446,7 +453,7 @@ class StructureTests(unittest.TestCase):
         self.assertEqual(
             and_operands(job_if(plan)),
             [
-                "github.event_name == 'push'",
+                EVENT_OPERAND,
                 "github.ref == 'refs/heads/main'",
                 "needs.changes.outputs.hetzner_dns == 'true'",
             ],
@@ -502,7 +509,7 @@ class StructureTests(unittest.TestCase):
         for job in APPLY_JOBS:
             with self.subTest(job=job):
                 steps = step_blocks(job_block(self.text, job))
-                self.assertEqual(steps[0][0], GATE_NAME)
+                self.assertEqual([steps[0][0], steps[1][0]], [DEPLOY_ORDER_NAME, GATE_NAME])
 
     def test_gate_names_the_job_s_own_environment(self):
         mail = run_script(step(job_block(self.text, "mail-apply"), GATE_NAME))
@@ -748,7 +755,9 @@ class CancelStepStructureTests(unittest.TestCase):
             with self.subTest(job=job):
                 block = job_block(self.text, job)
                 names = [n for n, _ in step_blocks(block)]
-                self.assertEqual(names[names.index("Checkout") + 1], CANCEL_NAME)
+                # The HEAD check follows Checkout, and the cancel step runs only after it.
+                self.assertEqual(names[names.index("Checkout") + 1], VERIFY_NAME)
+                self.assertEqual(names[names.index("Checkout") + 2], CANCEL_NAME)
                 bodies.append(step(block, CANCEL_NAME))
         self.assertEqual(len(bodies), 8)
         self.assertEqual(len(set(bodies)), 1, "the eight copies must not drift")
@@ -1181,7 +1190,7 @@ class NoOpGateStructureTests(unittest.TestCase):
         for job in gated_apply_jobs(self.text):
             with self.subTest(job=job):
                 operands = and_operands(job_if(job_block(self.text, job)))
-                expected = ["github.event_name == 'push'", "github.ref == 'refs/heads/main'"]
+                expected = [EVENT_OPERAND, "github.ref == 'refs/heads/main'"]
                 expected += STATUS_GATED_APPLY_OPERANDS.get(job, [])
                 self.assertEqual(
                     sorted(o for o in operands if "has_changes" not in o),
@@ -1277,6 +1286,19 @@ def resolve_environment(expression: str, outputs: dict[str, str]) -> str:
     return "production"
 
 
+PUBLISHED_ROUTE = (
+    "      apply_environment: ${{ github.event_name == 'push' "
+    "&& steps.route.outputs.environment || 'production' }}\n"
+)
+
+
+def published_route(plan_block: str, event: str, chosen: str) -> str:
+    """What the plan job publishes when its route step chose ``chosen``, as GitHub evaluates it."""
+    if PUBLISHED_ROUTE not in plan_block:
+        raise AssertionError("not the push-only route output")
+    return (chosen if event == "push" else "") or "production"
+
+
 class RouteStructureTests(unittest.TestCase):
     def setUp(self):
         self.text = workflow_text()
@@ -1310,10 +1332,11 @@ class RouteStructureTests(unittest.TestCase):
     def test_each_routed_plan_job_publishes_the_route_step_output(self):
         for job in ROUTED_PLAN_JOBS:
             with self.subTest(job=job):
-                self.assertIn(
-                    "      apply_environment: ${{ steps.route.outputs.environment }}\n",
-                    job_block(self.text, job),
+                # On a dispatch the output is `production` whatever the route step chose.
+                published = re.findall(
+                    r"^ +apply_environment: .*\n", job_block(self.text, job), re.M
                 )
+                self.assertEqual(published, [PUBLISHED_ROUTE])
 
     def test_the_route_step_binds_exactly_the_four_inputs(self):
         for job in ROUTED_PLAN_JOBS:
@@ -1579,6 +1602,23 @@ class RouteReplayTests(unittest.TestCase):
         # A plan job that published nothing at all (skipped or failed).
         self.assertEqual(resolve_environment(expression, {}), "production")
 
+    def test_a_dispatched_rollback_never_takes_the_free_environment(self):
+        # Only the reviewer App answers there, and it answers no dispatch run.
+        for job in ROUTED_APPLY_JOBS:
+            plan = PLAN_OF_ROUTED_APPLY[job]
+            expression = environment_of(job_block(self.text, job))
+            for event, expected in (("workflow_dispatch", "production"), ("push", "production-free")):
+                with self.subTest(job=job, event=event):
+                    published = published_route(job_block(self.text, plan), event, "production-free")
+                    self.assertEqual(resolve_environment(expression, {plan: published}), expected)
+
+    def test_a_plan_that_publishes_the_route_on_a_dispatch_is_caught(self):
+        block = job_block(self.text, "hetzner-network-plan")
+        unguarded = block.replace("github.event_name == 'push' && steps.route", "steps.route")
+        self.assertNotEqual(unguarded, block)
+        with self.assertRaisesRegex(AssertionError, "not the push-only route output"):
+            published_route(unguarded, "workflow_dispatch", "production-free")
+
 
 # See test_ci_apply_environments.comments.md, block 4.
 
@@ -1693,7 +1733,7 @@ def plan_environment_violations(text: str) -> list[str]:
     if text.count("environment: dns-plan") != 1:
         found.append("`environment: dns-plan` must appear exactly once in ci.yml")
     operands = and_operands(job_if(job_block(text, DNS_PLAN)))
-    for required in ("github.event_name == 'push'", "github.ref == 'refs/heads/main'"):
+    for required in (EVENT_OPERAND, "github.ref == 'refs/heads/main'"):
         if required not in operands:
             found.append(f"{DNS_PLAN}: the job must start only when {required}")
     for job in all_jobs(text):
@@ -1822,8 +1862,8 @@ class DnsApplyIsolationTests(unittest.TestCase):
             "(9) the dns plan may start on a branch": self.mutate(
                 text,
                 DNS_PLAN,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(10) dns-plan is also given to the network plan": self.mutate(
                 text,
@@ -1985,7 +2025,7 @@ class DnsFilterTests(unittest.TestCase):
 
     def test_the_changes_job_publishes_the_dns_output(self):
         self.assertIn(
-            "      hetzner_dns: ${{ steps.filter.outputs.hetzner_dns }}\n",
+            "      hetzner_dns: ${{ steps.filter.outputs.hetzner_dns || steps.pick.outputs.hetzner_dns }}\n",
             job_block(self.text, "changes"),
         )
 
@@ -2124,7 +2164,7 @@ def tenants_violations(text: str) -> list[str]:
         found.append(f"{TENANTS_PLAN}: does not wait for {', '.join(missing)}")
     plan_if = and_operands(job_if(plan))
     for required in (
-        "github.event_name == 'push'",
+        EVENT_OPERAND,
         "github.ref == 'refs/heads/main'",
         "needs.changes.outputs.hetzner_tenants == 'true'",
         "!failure()",
@@ -2134,7 +2174,7 @@ def tenants_violations(text: str) -> list[str]:
             found.append(f"{TENANTS_PLAN}: the condition lacks {required}")
     apply_if = and_operands(job_if(apply))
     for required in (
-        "github.event_name == 'push'",
+        EVENT_OPERAND,
         "github.ref == 'refs/heads/main'",
         "needs.hetzner-tenants-plan.outputs.has_changes != 'false'",
     ):
@@ -2151,6 +2191,7 @@ def tenants_violations(text: str) -> list[str]:
     # neither skippable.
     names = [n for n, _ in step_blocks(apply)]
     expected = [
+        DEPLOY_ORDER_NAME,
         GATE_NAME,
         "Verify the deploy secrets are present",
         SALT_STEP,
@@ -2162,8 +2203,8 @@ def tenants_violations(text: str) -> list[str]:
         found.append(f"{TENANTS_APPLY}: a guard step is missing: {[n for n in expected if n not in names]}")
     else:
         positions = [names.index(n) for n in expected]
-        if names[0] != GATE_NAME:
-            found.append(f"{TENANTS_APPLY}: the environment gate must be the first step")
+        if names[:2] != [DEPLOY_ORDER_NAME, GATE_NAME]:
+            found.append(f"{TENANTS_APPLY}: the environment gate must follow deploy-order as the first two steps")
         if positions != sorted(positions) or positions[4] + 1 != positions[5]:
             found.append(f"{TENANTS_APPLY}: guard steps are out of order or something sits before Apply")
         guard = step(apply, TENANTS_DELETE_GUARD_APPLY)
@@ -2321,7 +2362,7 @@ class TenantsFilterTests(unittest.TestCase):
 
     def test_the_changes_job_publishes_the_tenants_output(self):
         self.assertIn(
-            "      hetzner_tenants: ${{ steps.filter.outputs.hetzner_tenants }}\n",
+            "      hetzner_tenants: ${{ steps.filter.outputs.hetzner_tenants || steps.pick.outputs.hetzner_tenants }}\n",
             job_block(self.text, "changes"),
         )
 
@@ -2453,14 +2494,14 @@ class TenantsSabotageTests(unittest.TestCase):
             "(13) the tenants plan may start on a branch": self.mutate(
                 text,
                 TENANTS_PLAN,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(14) the tenants apply may start on a branch": self.mutate(
                 text,
                 TENANTS_APPLY,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(15) the tenants apply can be cancelled part-way": self.mutate(
                 text, TENANTS_APPLY, "      cancel-in-progress: false\n", "      cancel-in-progress: true\n"
@@ -2615,7 +2656,7 @@ def release_records_violations(text: str) -> list[str]:
         found.append(f"{RR_PLAN}: does not wait for {', '.join(missing)}")
     plan_if = and_operands(job_if(plan))
     for required in (
-        "github.event_name == 'push'",
+        EVENT_OPERAND,
         "github.ref == 'refs/heads/main'",
         "needs.changes.outputs.hetzner_release_records == 'true'",
         "!failure()",
@@ -2625,7 +2666,7 @@ def release_records_violations(text: str) -> list[str]:
             found.append(f"{RR_PLAN}: the condition lacks {required}")
     apply_if = and_operands(job_if(apply))
     for required in (
-        "github.event_name == 'push'",
+        EVENT_OPERAND,
         "github.ref == 'refs/heads/main'",
         "needs.hetzner-release-records-plan.outputs.has_changes != 'false'",
     ):
@@ -2642,6 +2683,7 @@ def release_records_violations(text: str) -> list[str]:
     # read-back straight after it, and none of them skippable.
     names = [n for n, _ in step_blocks(apply)]
     expected = [
+        DEPLOY_ORDER_NAME,
         GATE_NAME,
         "Verify the deploy secrets are present",
         SALT_STEP,
@@ -2655,8 +2697,8 @@ def release_records_violations(text: str) -> list[str]:
         found.append(f"{RR_APPLY}: a guard step is missing: {[n for n in expected if n not in names]}")
     else:
         positions = [names.index(n) for n in expected]
-        if names[0] != GATE_NAME:
-            found.append(f"{RR_APPLY}: the environment gate must be the first step")
+        if names[:2] != [DEPLOY_ORDER_NAME, GATE_NAME]:
+            found.append(f"{RR_APPLY}: the environment gate must follow deploy-order as the first two steps")
         if positions != sorted(positions) or positions[5] + 1 != positions[6]:
             found.append(f"{RR_APPLY}: guard steps are out of order or something sits before Apply")
         if positions[6] + 1 != positions[7]:
@@ -2843,7 +2885,7 @@ class ReleaseRecordsFilterTests(unittest.TestCase):
 
     def test_the_changes_job_publishes_the_release_records_output(self):
         self.assertIn(
-            "      hetzner_release_records: ${{ steps.filter.outputs.hetzner_release_records }}\n",
+            "      hetzner_release_records: ${{ steps.filter.outputs.hetzner_release_records || steps.pick.outputs.hetzner_release_records }}\n",
             job_block(self.text, "changes"),
         )
 
@@ -2952,14 +2994,14 @@ class ReleaseRecordsSabotageTests(unittest.TestCase):
             "(14) the plan may start on a branch": self.mutate(
                 text,
                 RR_PLAN,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(15) the apply may start on a branch": self.mutate(
                 text,
                 RR_APPLY,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(16) the apply can be cancelled part-way": self.mutate(
                 text, RR_APPLY, "      cancel-in-progress: false\n", "      cancel-in-progress: true\n"
@@ -3158,7 +3200,7 @@ class MediaFilterTests(unittest.TestCase):
 
     def test_the_changes_job_publishes_the_media_output(self):
         self.assertIn(
-            "      hetzner_media: ${{ steps.filter.outputs.hetzner_media }}\n",
+            "      hetzner_media: ${{ steps.filter.outputs.hetzner_media || steps.pick.outputs.hetzner_media }}\n",
             job_block(self.text, "changes"),
         )
 
@@ -3316,7 +3358,7 @@ def promotion_ledger_violations(text: str) -> list[str]:
         found.append(f"{PL_PLAN}: does not wait for {', '.join(missing)}")
     plan_if = and_operands(job_if(plan))
     for required in (
-        "github.event_name == 'push'",
+        EVENT_OPERAND,
         "github.ref == 'refs/heads/main'",
         "needs.changes.outputs.hetzner_promotion_ledger == 'true'",
         "!failure()",
@@ -3326,7 +3368,7 @@ def promotion_ledger_violations(text: str) -> list[str]:
             found.append(f"{PL_PLAN}: the condition lacks {required}")
     apply_if = and_operands(job_if(apply))
     for required in (
-        "github.event_name == 'push'",
+        EVENT_OPERAND,
         "github.ref == 'refs/heads/main'",
         "needs.hetzner-promotion-ledger-plan.outputs.has_changes != 'false'",
     ):
@@ -3343,6 +3385,7 @@ def promotion_ledger_violations(text: str) -> list[str]:
     # read-back straight after it, and none of them skippable.
     names = [n for n, _ in step_blocks(apply)]
     expected = [
+        DEPLOY_ORDER_NAME,
         GATE_NAME,
         "Verify the deploy secrets are present",
         SALT_STEP,
@@ -3356,8 +3399,8 @@ def promotion_ledger_violations(text: str) -> list[str]:
         found.append(f"{PL_APPLY}: a guard step is missing: {[n for n in expected if n not in names]}")
     else:
         positions = [names.index(n) for n in expected]
-        if names[0] != GATE_NAME:
-            found.append(f"{PL_APPLY}: the environment gate must be the first step")
+        if names[:2] != [DEPLOY_ORDER_NAME, GATE_NAME]:
+            found.append(f"{PL_APPLY}: the environment gate must follow deploy-order as the first two steps")
         if positions != sorted(positions) or positions[5] + 1 != positions[6]:
             found.append(f"{PL_APPLY}: guard steps are out of order or something sits before Apply")
         if positions[6] + 1 != positions[7]:
@@ -3544,7 +3587,7 @@ class PromotionLedgerFilterTests(unittest.TestCase):
 
     def test_the_changes_job_publishes_the_promotion_ledger_output(self):
         self.assertIn(
-            "      hetzner_promotion_ledger: ${{ steps.filter.outputs.hetzner_promotion_ledger }}\n",
+            "      hetzner_promotion_ledger: ${{ steps.filter.outputs.hetzner_promotion_ledger || steps.pick.outputs.hetzner_promotion_ledger }}\n",
             job_block(self.text, "changes"),
         )
 
@@ -3677,14 +3720,14 @@ class PromotionLedgerSabotageTests(unittest.TestCase):
             "(14) the plan may start on a branch": self.mutate(
                 text,
                 PL_PLAN,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(15) the apply may start on a branch": self.mutate(
                 text,
                 PL_APPLY,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(16) the apply can be cancelled part-way": self.mutate(
                 text, PL_APPLY, "      cancel-in-progress: false\n", "      cancel-in-progress: true\n"

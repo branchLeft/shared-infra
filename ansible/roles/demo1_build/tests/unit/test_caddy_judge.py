@@ -52,6 +52,8 @@ RENDERER = FILES / "ghost-platform" / "demo-host" / "provision" / "render_demo_s
 JUDGE = FILES / "judge_caddy_config.py"
 VARS = ROLE / "vars" / "main.yml"
 DEFAULTS = ROLE / "defaults" / "main.yml"
+# The role's own default: the renderer refuses to render without it.
+TRIAL_FORM = yaml.safe_load(DEFAULTS.read_text())["demo1_build_trial_form_url"]
 
 sys.path.insert(0, str(FILES))
 import judge_caddy_config  # noqa: E402
@@ -438,6 +440,8 @@ def render_good() -> str:
                 "--base",
                 BASE,
                 *flags,
+                "--trial-form",
+                TRIAL_FORM,
                 "--dns-directive",
                 DNS,
             ],
@@ -445,6 +449,38 @@ def render_good() -> str:
             text=True,
             check=True,
         )
+    return done.stdout
+
+
+FRONT_DOOR_BASE = "trypublicpress.co.uk"
+FRONT_DOOR_POLICY = FILES / "front_door_policy.json"
+
+
+def render_front_door_good() -> str:
+    """The front door's candidate, rendered as the role renders it: slot list, fixed policy."""
+    done = subprocess.run(
+        [
+            sys.executable,
+            "-E",
+            "-s",
+            "-B",
+            str(RENDERER),
+            "--front-door",
+            "--base",
+            FRONT_DOOR_BASE,
+            "--slots",
+            "0,1",
+            "--policy",
+            str(FRONT_DOOR_POLICY),
+            "--trial-form",
+            TRIAL_FORM,
+            "--dns-directive",
+            DNS,
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
     return done.stdout
 
 
@@ -816,13 +852,14 @@ class FixtureTests(unittest.TestCase):
             self.assertFalse(re.match(pattern, image), image)
 
     def test_the_shipped_pin_is_a_digest_under_a_name_that_holds_no_registry(self) -> None:
-        # demo1 reaches no registry, so the name it looks the image up by is a local label.
+        # demo1 reaches no registry, so the name it looks the image up by is a local label: a path
+        # of plain names, with no registry host (a first part holding a dot or a port) in front.
         pattern = yaml.safe_load(VARS.read_text())["demo1_build_caddy_image_pattern"]
         image = yaml.safe_load(DEFAULTS.read_text())["demo1_build_caddy_image"]
         self.assertTrue(re.match(pattern, image), image)
         name = image.split("@", 1)[0]
-        self.assertNotIn("/", name, image)
-        self.assertNotIn(".", name, image)
+        self.assertNotIn(".", name.split("/")[0], image)
+        self.assertNotIn(":", name.split("/")[0], image)
 
     def test_only_one_image_whose_repo_digests_hold_the_pinned_digest_is_verified(self) -> None:
         digest = "sha256:" + "0123456789abcdef" * 4
@@ -1029,6 +1066,14 @@ class RealCaddyTests(unittest.TestCase):
             self.assertEqual(argv[argv.index(flag) + 1], value)
         self.assertIn("--read-only", argv)
         self.assertEqual(argv[argv.index("--cap-drop") + 1], "ALL")
+
+    def test_the_front_door_candidate_adapts_in_real_caddy_and_the_judge_accepts_it(self) -> None:
+        # The front door is judged as the per-slot candidates are: real Caddy adapts the rendered
+        # file, and the judge reads the JSON Caddy printed, for the base the front door renders for.
+        text = render_front_door_good()
+        done = self.adapt(text)
+        self.assertEqual(done.returncode, 0, done.stderr[:300])
+        self.assertIsNone(judge_caddy_config.judge(json.loads(done.stdout), FRONT_DOOR_BASE, TOKEN))
 
     def test_every_case_adapts_to_its_recorded_fixture_and_is_judged_as_expected(self) -> None:
         record = os.environ.get("DEMO1_BUILD_RECORD") == "1"

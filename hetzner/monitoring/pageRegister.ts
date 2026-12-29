@@ -140,6 +140,29 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     tenantScoped: false,
   },
   {
+    id: 'incomplete-freeze',
+    name: 'A refused file not fully taken out of public view',
+    reason:
+      'A copy of a refused file still served from a place the adapter cannot reach is live ' +
+      'exposure, so it cannot wait for a digest. The page names only the tenant.',
+    alertName: 'ScannerFreezeIncomplete',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: true,
+  },
+  {
+    id: 'safety-hash-source-down',
+    name: 'The picture-safety service is not judging uploads',
+    reason:
+      'With no answer from its hash source, or with the service stopped or running without ' +
+      'its gauge, the picture-safety service cannot judge a new upload, so every upload is ' +
+      'held. The owner has to know before the held queue grows; the page resolves when it is back.',
+    alertName: 'SafetyHashSourceDown',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
+  {
     id: 'secret-scanning-alert',
     name: 'A secret-scanning alert',
     reason:
@@ -152,11 +175,62 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     dormant: false,
     tenantScoped: false,
   },
+  {
+    id: 'ghost-release-held',
+    name: 'A Ghost release held back',
+    reason:
+      'A held Ghost release is a tenant rollout stopped on a refused candidate, and the ' +
+      'old version keeps serving, so the first sighting cannot wait for a digest. ' +
+      'GhostReleaseHeldNew is severity page and fires only in the 45 minutes after the hold is ' +
+      'first recorded, so its own route sends one page per held version; the hold after ' +
+      'that is a daily email from the warning GhostReleaseHeld.',
+    alertName: 'GhostReleaseHeldNew',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
+  {
+    id: 'sweego-newsletter-wait-28-days',
+    name: 'A Sweego newsletter has waited 28 days behind the cap',
+    reason:
+      'A newsletter held behind the Sweego account cap is given up at 35 days. At 28 days only ' +
+      'the owner can raise the cap or accept the loss, and that takes the week that is left.',
+    alertName: 'SweegoNewsletterWaitOver28Days',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
+  {
+    id: 'rollout-stopped',
+    name: 'A Ghost site rollout stopped',
+    reason:
+      'A site rollout the provisioning controller stopped: the sites keep their version and ' +
+      'nothing moves, so nobody else would know. RolloutStoppedNew is severity page and fires ' +
+      'only in the 45 minutes after the stop is first seen, so its own route sends one page per ' +
+      'stop; the stop after that is a daily email from the warning RolloutStopped.',
+    alertName: 'RolloutStoppedNew',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
 ] as const;
 
 /** The receiver Alertmanager route-tree tests and CI's `amtool` step verify
  * against: the self-hosted ntfy instance in this stack. */
 export const PAGE_RECEIVER_NAME = 'ntfy-page';
+
+/** The receiver for GhostReleaseHeldNew alone: the same phone topic, but no
+ * resolved push. Its recovery, 45 minutes on, would be a second page for one
+ * held release. */
+export const PAGE_NO_RESOLVE_RECEIVER_NAME = 'ntfy-page-no-resolve';
+
+/** The alerts that page once from the no-resolve receiver and have their own route in the
+ * render: a held release and a stopped site rollout. Each is a 45-minute page, and its recovery
+ * would be a second page for the same stop. */
+export const NO_RESOLVE_PAGE_ALERT_NAMES: readonly string[] = [
+  'GhostReleaseHeldNew',
+  'RolloutStoppedNew',
+];
 
 /** The one topic pages are published to. Not a secret: the instance denies
  * all access by default, so knowing the name grants nothing -- only the
@@ -215,7 +289,10 @@ export function pageAlertNames(register: readonly PageRegisterEntry[]): string[]
 
 /** See pageRegister.comments.md, block 10. */
 export function renderPageRoute(register: readonly PageRegisterEntry[]): string {
-  const names = pageAlertNames(register);
+  const names = pageAlertNames(register).filter(
+    (name) =>
+      !UNRESOLVED_PAGE_ALERT_NAMES.includes(name) && !NO_RESOLVE_PAGE_ALERT_NAMES.includes(name)
+  );
   if (names.length === 0) return '';
   return [
     '    - matchers:',
@@ -242,6 +319,28 @@ export function renderOwnedEdgeBanRoute(register: readonly PageRegisterEntry[]):
     "      group_by: ['alertname', 'reason']",
     '      group_wait: 30s',
     '      group_interval: 5m',
+  ].join('\n');
+}
+
+/** The content-safety alert that is re-sent at most once a day. The gauge changes only when an upload is
+ * looked up, so with no uploads its page would repeat every half hour and say nothing new. See
+ * pageRegister.comments.md. */
+export const SAFETY_HASH_SOURCE_ALERT_NAME = 'SafetyHashSourceDown';
+export const SAFETY_HASH_SOURCE_REPEAT_INTERVAL = '24h';
+
+/** The child route for SafetyHashSourceDown alone, before the generic page route. It has no `continue`,
+ * so the alert takes this route and the generic route's 30-minute repeat never applies to it. */
+export function renderSafetyHashSourceRoute(register: readonly PageRegisterEntry[]): string {
+  if (!pageAlertNames(register).includes(SAFETY_HASH_SOURCE_ALERT_NAME)) return '';
+  return [
+    '    - matchers:',
+    '        - severity = "page"',
+    `        - alertname = "${SAFETY_HASH_SOURCE_ALERT_NAME}"`,
+    `      receiver: ${PAGE_RECEIVER_NAME}`,
+    "      group_by: ['tenant']",
+    `      group_wait: ${PAGE_GROUP_WAIT}`,
+    `      group_interval: ${PAGE_GROUP_INTERVAL}`,
+    `      repeat_interval: ${SAFETY_HASH_SOURCE_REPEAT_INTERVAL}`,
   ].join('\n');
 }
 
@@ -278,16 +377,54 @@ export function renderDiscardReceiverBlock(): string {
 }
 
 /** See pageRegister.comments.md, block 14. */
-export function renderPageReceiverBlock(): string {
+export function renderPageReceiverBlock(
+  name: string = PAGE_RECEIVER_NAME,
+  sendResolved = true
+): string {
+  return renderNtfyPageReceiver(name, sendResolved);
+}
+
+/**
+ * Pages whose clearing is never sent. A resolved notice reads "Alert resolved"
+ * on the phone, which is false while a copy is still served: the alert stops
+ * firing 15 minutes after its rise, but the copy stays where it is. Each of these
+ * alerts routes to its own receiver with `send_resolved: false`, so the phone
+ * shows the page once and never a clearing message.
+ */
+export const UNRESOLVED_PAGE_RECEIVER_NAME = 'ntfy-page-unresolved';
+export const UNRESOLVED_PAGE_ALERT_NAMES: readonly string[] = ['ScannerFreezeIncomplete'];
+
+/** See pageRegister.comments.md, block 14. */
+export function renderUnresolvedPageReceiverBlock(): string {
+  return renderNtfyPageReceiver(UNRESOLVED_PAGE_RECEIVER_NAME, false);
+}
+
+function renderNtfyPageReceiver(name: string, sendResolved: boolean): string {
   return [
-    `  - name: ${PAGE_RECEIVER_NAME}`,
+    `  - name: ${name}`,
     '    webhook_configs:',
     `      - url: '${NTFY_PAGE_URL}'`,
-    '        send_resolved: true',
+    `        send_resolved: ${sendResolved}`,
     '        http_config:',
     '          authorization:',
     '            type: Bearer',
     `            credentials: '${NTFY_PAGER_TOKEN_PLACEHOLDER}'`,
+  ].join('\n');
+}
+
+/** The route for the unresolved pages: the same matchers and timing as the page route, and its own receiver. */
+export function renderUnresolvedPageRoute(register: readonly PageRegisterEntry[]): string {
+  const names = pageAlertNames(register).filter((name) =>
+    UNRESOLVED_PAGE_ALERT_NAMES.includes(name)
+  );
+  if (names.length === 0) return '';
+  return [
+    '    - matchers:',
+    '        - severity = "page"',
+    `        - alertname =~ "^(${names.join('|')})$"`,
+    `      receiver: ${UNRESOLVED_PAGE_RECEIVER_NAME}`,
+    "      group_by: ['tenant']",
+    ...renderPageTimingLines(6),
   ].join('\n');
 }
 

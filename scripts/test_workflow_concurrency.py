@@ -284,6 +284,21 @@ FOLLOW_ON_STEP = "python3 ansible/checks/release_steps.py follow-on"
 DELIVER_SUCCESS = "needs.deliver.result == 'success'"
 
 
+# The one job whose group is an expression and which keeps every waiting job: the Molecule shards,
+# which hold one of a fixed number of runner slots across all runs. Accepted only as this exact value.
+SHARD_FILE = "ansible.yml"
+SHARD_JOB = "shard"
+SHARD_CONCURRENCY = {
+    "group": "molecule-slot-${{ fromJSON(needs.discover.outputs.slots)[strategy.job-index] }}",
+    "queue": "max",
+}
+
+
+def is_shard_slot(name: str, job_name: str, config: object) -> bool:
+    """True for ansible.yml's shard job with exactly the slot group and `queue: max`."""
+    return name == SHARD_FILE and job_name == SHARD_JOB and config == SHARD_CONCURRENCY
+
+
 def group_of(config: object) -> object:
     """The group a job or workflow concurrency value names, or ABSENT."""
     if isinstance(config, str):
@@ -466,7 +481,7 @@ def violations(
     for job_name, job in jobs.items():
         if not isinstance(job, dict):
             found.append(f"{name}: job {job_name} is not a mapping")
-        elif "concurrency" in job:
+        elif "concurrency" in job and not is_shard_slot(name, job_name, job["concurrency"]):
             may_cancel = (
                 documents is not None
                 and isinstance(job["concurrency"], dict)
@@ -1784,6 +1799,29 @@ class ReleaseStepsActionsTests(unittest.TestCase):
             with self.subTest(form=label):
                 findings = gh_api_findings(self.script() + appended)
                 self.assertTrue(findings, f"{label} was not refused")
+
+
+class ShardSlotTests(unittest.TestCase):
+    """The Molecule shards' slot group is accepted as one exact value, on one job."""
+
+    def text(self) -> str:
+        return (WORKFLOWS / SHARD_FILE).read_text(encoding="utf-8")
+
+    def test_the_shard_job_holds_a_slot_and_is_accepted(self):
+        job = load(self.text())["jobs"][SHARD_JOB]
+        self.assertEqual(job["concurrency"], SHARD_CONCURRENCY)
+        self.assertEqual(violations(SHARD_FILE, self.text()), [])
+
+    def test_sabotage_a_shard_slot_that_drops_waiting_shards_is_refused(self):
+        self.assertIn("      queue: max\n", self.text())
+        for replacement in ("", "      queue: single\n", "      queue: max\n      cancel-in-progress: true\n"):
+            with self.subTest(replacement=replacement):
+                broken = self.text().replace("      queue: max\n", replacement)
+                self.assertTrue(violations(SHARD_FILE, broken))
+
+    def test_sabotage_the_slot_on_another_job_or_in_another_file_is_refused(self):
+        self.assertTrue(violations("ci.yml", self.text()))
+        self.assertFalse(is_shard_slot(SHARD_FILE, "roles", SHARD_CONCURRENCY))
 
 
 class ScriptsSuiteDependencyTests(unittest.TestCase):

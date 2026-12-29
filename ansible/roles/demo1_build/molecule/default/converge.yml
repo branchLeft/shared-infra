@@ -42,6 +42,8 @@
   vars:
     demo1_build_wildcard_base: site-fixture.invalid
     demo1_build_caddy_image: 'demo-edge-test@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+    # The front door lists slot 0 only; slot 1 has an edge input and must not be routed by it.
+    demo1_build_edge_slots: ['0']
     converge_sudoers_path: /etc/sudoers.d/branchleft-slot
     converge_slots_dir: /var/lib/branchleft/broker-slots
     converge_flag: /var/lib/branchleft-broker/drain-flags/0-a.drain

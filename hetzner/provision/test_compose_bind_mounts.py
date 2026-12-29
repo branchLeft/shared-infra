@@ -38,6 +38,7 @@ DEPLOY_TIME_SOURCES = {
         "./ntfy/server.yml",
         "./prometheus/mx1-metrics-password",
         "./prometheus/demo_tls_probe.yml",
+        "./prometheus/rules.d",
     },
 }
 
