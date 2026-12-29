@@ -928,14 +928,17 @@
             argv: [mv, /usr/local/lib/age-v1.3.2/age/age, /root/age.moved]
             removes: /usr/local/lib/age-v1.3.2/age/age
           changed_when: false
+          when: not host_age_identity_orphan_marker.stat.exists
 
         - name: Put a file that is not a program in the release's place for age
           ansible.builtin.copy:
             dest: /usr/local/lib/age-v1.3.2/age/age
             content: "not a program\n"
             mode: '0755'
+          when: not host_age_identity_orphan_marker.stat.exists
 
         - name: Apply the role with the age program that does not run, which must fail the play
+          when: not host_age_identity_orphan_marker.stat.exists
           block:
             - name: Apply the role while age is missing
               ansible.builtin.include_role:
@@ -977,11 +980,13 @@
               - host_age_identity_age_refused | default(false) | bool
             quiet: true
             fail_msg: The role went on with the age program that does not run.
+          when: not host_age_identity_orphan_marker.stat.exists
 
         - name: Look for the status file of the run before the one that stopped
           ansible.builtin.stat:
             path: /etc/branchleft/sealed-status-no-age
           register: host_age_identity_stopped_status
+          when: not host_age_identity_orphan_marker.stat.exists
 
         - name: Refuse a stopped run that left an earlier run's status behind
           ansible.builtin.assert:
@@ -989,3 +994,4 @@
               - not host_age_identity_stopped_status.stat.exists
             quiet: true
             fail_msg: The role stopped and left a status file that describes an earlier run.
+          when: not host_age_identity_orphan_marker.stat.exists

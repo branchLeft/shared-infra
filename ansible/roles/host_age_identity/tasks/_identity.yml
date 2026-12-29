@@ -37,6 +37,8 @@
     dest: '{{ host_age_identity_install_dir }}'
     remote_src: true
     creates: '{{ host_age_identity_install_dir }}/age/age-keygen'
+    extra_opts:
+      - --no-same-owner
   when: not ansible_check_mode
 
 - name: Put age and age-keygen on the PATH
