@@ -5122,9 +5122,7 @@ def _caddy_line_is_private_recent(raw_line: bytes, cutoff: float) -> bool:
         return False
 
 
-def caddy_access_private_summary(
-    path: str, now: Callable[[], float] = time.time
-) -> Raw:
+def caddy_access_private_summary(path: str, now: Callable[[], float] = time.time) -> Raw:
     """The count of the access log's lines of the last day whose client address is private, as `ok`
     and the count. Otherwise the state word alone: `absent`, `not-regular` or `unreadable`. The file
     is opened without following a link and read once, line by line; no line, address or path is

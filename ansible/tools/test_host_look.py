@@ -10354,9 +10354,7 @@ class CaddyAccessPrivateTests(unittest.TestCase):
         self.assertNotIn("192.168", text)
 
     def test_the_access_log_is_the_edge_volume_file(self) -> None:
-        self.assertTrue(
-            look.CADDY_ACCESS_LOG_PATH.endswith("/edge_caddy-logs/_data/access.log")
-        )
+        self.assertTrue(look.CADDY_ACCESS_LOG_PATH.endswith("/edge_caddy-logs/_data/access.log"))
         compose = (ROOT / "hetzner" / "edge" / "stack" / "compose.yml").read_text(encoding="utf-8")
         self.assertIn("caddy-logs:/var/log/caddy", compose)
 
