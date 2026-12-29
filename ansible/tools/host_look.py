@@ -596,6 +596,10 @@ BACKUP_FAILED_FILE: Final = f"{BACKUP_METRICS_DIR}/control_plane_backup_failed.p
 # The mail collector's decision on its last run: one line, `<decision> <reason>`, written by the
 # mail_collector role (ansible/roles/mail_collector, vars). A test pins the path to the role's own.
 MAIL_COLLECTOR_STATE_FILE: Final = "/etc/branchleft/mail-collector/state"
+# The time of the collector's last successful drain, written by the collector on each drain poll
+# that returns (services/mail-collector `lastDrain.ts`). Its state directory is mounted at /state in
+# the container, so the default `last-drain.json` beside `/state/dedupe.json` is this host file.
+MAIL_COLLECTOR_LAST_DRAIN_FILE: Final = "/var/lib/branchleft/mail-collector/last-drain.json"
 MAIL_COLLECTOR_DECISIONS: Final = ("on", "off", "left-running")
 MAIL_COLLECTOR_REASONS: Final = ("ready", "not-configured", "no-host-listed", "value-not-usable")
 # The 90-day uptime report the status page's collector writes on ops1 (`ansible/roles/status_page`,
@@ -776,6 +780,8 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # Every host that runs the mail collector: its decision and reason, one line. Only the two
     # closed words are printed, and only when the line is exactly those two.
     "mail-collector-state": (MAIL_COLLECTOR_STATE_FILE,),
+    # ops1: the collector's last successful drain, read whole and printed only as its UTC time.
+    "mail-collector-last-drain": (MAIL_COLLECTOR_LAST_DRAIN_FILE,),
     # ops1: the 90-day uptime report, read whole and printed only as the fixed numbers below.
     "status-uptime": (STATUS_UPTIME_REPORT_FILE,),
     # ops1: the sign-in settings the control_plane_db identity step writes. Read whole for whether
@@ -845,6 +851,29 @@ GHOST_SERVICES_ARGV: Final[tuple[str, ...]] = (
     '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}',
 )
 GHOST_SERVICE_NAMES: Final[tuple[str, str]] = ("ghost-a", "ghost-b")
+
+# The one `docker ps` of the mail spool's compose project, for `mail-spool-running`: every container
+# of the project, stopped ones included, as its service name and state. Nothing else is read.
+MAIL_SPOOL_SERVICE: Final = "mail-spool"
+# The container states docker reports (`State` in `docker ps`); any other word prints `unknown`.
+_SPOOL_RUNNING_WORDS: Final[tuple[str, ...]] = (
+    "running",
+    "created",
+    "restarting",
+    "removing",
+    "paused",
+    "exited",
+    "dead",
+)
+MAIL_SPOOL_ARGV: Final[tuple[str, ...]] = (
+    "/usr/bin/docker",
+    "ps",
+    "-a",
+    "--filter",
+    "label=com.docker.compose.project=mail-spool",
+    "--format",
+    '{{.Label "com.docker.compose.service"}}\t{{.State}}',
+)
 
 # The only `docker inspect --format` texts. None reads `.Config.Env`, a label, a container name or
 # an image name: the image is its id (a digest). Of the mounts it reads only a volume's name and its
@@ -2035,6 +2064,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "portal-accounts": (Run(PORTAL_ACCOUNTS_ARGV),),
     # The compose stacks with a Ghost service, and how many run both (`fmt_ghost_services`).
     "ghost-services": (Run(GHOST_SERVICES_ARGV),),
+    # The mail spool's compose service state on demo1: one word, from the project's labels.
+    "mail-spool-running": (Run(MAIL_SPOOL_ARGV),),
+    "mail-collector-last-drain": (Fact("mail-collector-last-drain"),),
     # The warm-up ledger's counts and position (`fmt_warmup_ledger`). One fixed file.
     "warmup-ledger": (Fact("warmup-ledger"),),
     # The approvals relay's own journal on ops1: its add, unchange and refusal lines, and how many
@@ -2277,6 +2309,9 @@ def _assert_command(argv: Sequence[str]) -> None:
     if tuple(argv) == GHOST_SERVICES_ARGV:
         # The one `docker ps` of the two compose labels, by exact match.
         return
+    if tuple(argv) == MAIL_SPOOL_ARGV:
+        # The one `docker ps` of the mail spool's compose project, by exact match.
+        return
     for word in argv[1:]:
         if not _word_ok(word):
             raise NotReadOnly("word-not-allowed")
@@ -2435,6 +2470,8 @@ _SHA256: Final = re.compile(
 _COMMIT: Final = re.compile(r"[0-9a-f]{40}|absent|unreadable|malformed|none")
 _SHORT_COMMIT: Final = re.compile(r"[0-9a-f]{12}|absent|malformed")
 _INT_OR_NONE: Final = re.compile(r"\d{1,9}|none")
+# A UTC time as the collector writes it (`Date.toISOString()`): millisecond precision, `Z`.
+_UTC_TIME: Final = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z")
 _KEY: Final = re.compile(r"[a-z][a-z0-9_]{0,63}\Z")
 _INDEX: Final = re.compile(r"_\d{1,3}(?=_|\Z)")
 _MODE_OR_NONE: Final = re.compile(r"[0-7]{4}|none")
@@ -2923,6 +2960,15 @@ _MAIL_COLLECTOR_STATE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     ),
     "mail_collector_decision": _enum(*MAIL_COLLECTOR_DECISIONS),
     "mail_collector_reason": _enum(*MAIL_COLLECTOR_REASONS),
+}
+_MAIL_COLLECTOR_LAST_DRAIN_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "mail_collector_last_drain_status": _enum(
+        "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
+    ),
+    "mail_collector_last_drain_at": _UTC_TIME,
+}
+_MAIL_SPOOL_RUNNING_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "mail_spool_running": _enum(*_SPOOL_RUNNING_WORDS, "absent", "unreadable", "unknown"),
 }
 _SLOT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"slot_#_colour_{colour}_load": _enum(*UNIT_LOAD, "unknown") for colour in COLOURS},
@@ -3884,6 +3930,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "edget-caddy-upstreams": _schema(_EDGET_CADDY_SCHEMA),
     "uptime-independent-count": _schema(_UPTIME_INDEPENDENT_SCHEMA),
     "mail-spool-queue": _schema(_SPOOL_QUEUE_SCHEMA),
+    "mail-collector-last-drain": _schema(_MAIL_COLLECTOR_LAST_DRAIN_SCHEMA),
+    "mail-spool-running": _schema(_MAIL_SPOOL_RUNNING_SCHEMA),
     "portal-settings": _schema(_PORTAL_SETTINGS_SCHEMA),
     "portal-db-look": _schema(_PORTAL_DB_LOOK_SCHEMA),
     "portal-billing": _schema(_PORTAL_BILLING_SCHEMA),
@@ -7899,6 +7947,46 @@ def fmt_ghost_services(out: Out, results: Sequence[Raw]) -> None:
     out.put("ghost_stacks_one_up", len(stacks) - both)
 
 
+def fmt_mail_collector_last_drain(out: Out, results: Sequence[Raw]) -> None:
+    """The collector's last successful drain, as its UTC time, when the file holds exactly that one
+    key with a time in the collector's format. Any other file prints its state word alone."""
+    lines = results[0].lines
+    state = lines[0] if lines else "absent"
+    value: object = None
+    if state == "ok" and len(lines) > 1:
+        try:
+            value = json.loads(lines[1])
+        except ValueError:
+            value = None
+    at = value.get("lastDrainAt") if isinstance(value, dict) and len(value) == 1 else None
+    if state == "ok" and isinstance(at, str) and _UTC_TIME.fullmatch(at):
+        out.put("mail_collector_last_drain_status", "ok")
+        out.put("mail_collector_last_drain_at", at)
+        return
+    out.put(
+        "mail_collector_last_drain_status",
+        _pick(state, ("absent", "unreadable", "not-regular", "too-large"), "malformed"),
+    )
+
+
+def fmt_mail_spool_running(out: Out, results: Sequence[Raw]) -> None:
+    """The mail spool's compose service state, one word: the state docker reports for the service
+    `MAIL_SPOOL_SERVICE`, `absent` when no container of the project has that service."""
+    if results[0].code != 0:
+        out.put("mail_spool_running", "unreadable")
+        return
+    states = {
+        service: state
+        for service, separator, state in (line.partition("\t") for line in results[0].lines)
+        if separator
+    }
+    if MAIL_SPOOL_SERVICE not in states:
+        out.put("mail_spool_running", "absent")
+        return
+    state = states[MAIL_SPOOL_SERVICE]
+    out.put("mail_spool_running", _pick(state, _SPOOL_RUNNING_WORDS, "unknown"))
+
+
 def _ledger_rows(text: str) -> list[tuple[str, date, str, int, int]] | None:
     """(kind, day, action, stage, real sent) of each row, or None if any row is not one."""
     rows: list[tuple[str, date, str, int, int]] = []
@@ -8955,6 +9043,8 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "edget-caddy-upstreams": fmt_edge_upstreams,
     "uptime-independent-count": fmt_uptime_independent,
     "mail-spool-queue": fmt_mail_spool_queue,
+    "mail-collector-last-drain": fmt_mail_collector_last_drain,
+    "mail-spool-running": fmt_mail_spool_running,
     "portal-settings": fmt_portal_settings,
     "portal-db-look": fmt_portal_db_look,
     "portal-billing": fmt_portal_billing,

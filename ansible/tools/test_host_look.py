@@ -1003,6 +1003,7 @@ class HostileFiles(look.Files):
             "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
             "mail-collector-state": ("ok", f"on ready {SECRET_PATH}\n"),
+            "mail-collector-last-drain": ("ok", f'{{"lastDrainAt": "{SECRET_PATH}"}}\n'),
             "status-uptime": ("ok", STATUS_UPTIME_TEXT),
             "signin-settings": ("ok", SIGNIN_PLANTED),
             "identity-outcome": ("ok", _outcome_text(OUTCOME_CANARY, [OUTCOME_CANARY], 3)),
@@ -2276,7 +2277,14 @@ class PortalDatabaseTests(unittest.TestCase):
 # Checks the program has and the workflow does not offer yet: the menu is the owner's merge, in a
 # pull request of its own. An entry here is only needed until the menu offers that check.
 AWAITING_THE_WORKFLOW = frozenset(
-    {"ghost-services", "journal-egress-revert", "portal-accounts", "warmup-ledger"}
+    {
+        "ghost-services",
+        "journal-egress-revert",
+        "mail-collector-last-drain",
+        "mail-spool-running",
+        "portal-accounts",
+        "warmup-ledger",
+    }
 )
 
 
@@ -3466,6 +3474,7 @@ class NamedReadGuardTests(unittest.TestCase):
         ),
         "resources": ("/proc/meminfo", "/", "/var/backups", "/var/lib/docker"),
         "mail-collector-state": ("/etc/branchleft/mail-collector/state",),
+        "mail-collector-last-drain": ("/var/lib/branchleft/mail-collector/last-drain.json",),
         "status-uptime": ("/var/lib/branchleft/status-uptime/report.json",),
         "signin-settings": ("/etc/branchleft/control-plane/identity-outputs.json",),
         "identity-outcome": ("/var/lib/branchleft/control-plane/identity-outcome.json",),
@@ -11461,3 +11470,53 @@ class NewLookChecksTests(unittest.TestCase):
                 files = LedgerFiles(state, body)
                 text = look.run_check("warmup-ledger", hostile_runner, files)
                 self.assertEqual(text, f"warmup_ledger_status: {word}\n")
+
+
+class MailCollectorLastDrainAndSpoolTests(unittest.TestCase):
+    """The collector's last drain (ops1) and the mail spool's compose state (demo1): one word or one
+    UTC time each, and anything else is named as the state it is, never as a value."""
+
+    STAMP = "2026-12-29T10:25:40.123Z"
+
+    def _drain(self, state: str, text: str) -> str:
+        out = look.Out(look.SCHEMAS["mail-collector-last-drain"])
+        look.fmt_mail_collector_last_drain(out, [look.Raw(0, (state, text))])
+        return out.text()
+
+    def _running(self, code: int, *lines: str) -> str:
+        out = look.Out(look.SCHEMAS["mail-spool-running"])
+        look.fmt_mail_spool_running(out, [look.Raw(code, lines)])
+        return out.text()
+
+    def test_a_drain_time_is_printed_only_as_its_one_key(self) -> None:
+        good = f'{{"lastDrainAt": "{self.STAMP}"}}\n'
+        self.assertIn(f"mail_collector_last_drain_at: {self.STAMP}", self._drain("ok", good))
+        self.assertIn("mail_collector_last_drain_status: ok", self._drain("ok", good))
+        extra = f'{{"lastDrainAt": "{self.STAMP}", "target": "x"}}'
+        self.assertNotIn("lastDrainAt", self._drain("ok", extra))
+        self.assertIn("mail_collector_last_drain_status: malformed", self._drain("ok", extra))
+        self.assertIn("mail_collector_last_drain_status: malformed", self._drain("ok", "not json"))
+        self.assertIn("mail_collector_last_drain_status: absent", self._drain("absent", ""))
+
+    def test_a_drain_time_in_another_format_is_not_printed(self) -> None:
+        self.assertNotIn("lastDrainAt", self._drain("ok", '{"lastDrainAt": "yesterday"}'))
+        self.assertNotIn("lastDrainAt", self._drain("ok", '{"lastDrainAt": "2026-12-29T10:25Z"}'))
+
+    def test_the_spool_state_is_the_service_state_or_a_named_absence(self) -> None:
+        self.assertIn(
+            "mail_spool_running: running",
+            self._running(0, "mail-spool\trunning", "branchleft-mail-spool-drain\texited"),
+        )
+        self.assertIn("mail_spool_running: exited", self._running(0, "mail-spool\texited"))
+        self.assertIn("mail_spool_running: absent", self._running(0, "other\trunning"))
+        self.assertIn("mail_spool_running: absent", self._running(0))
+        self.assertIn("mail_spool_running: unreadable", self._running(1))
+        self.assertIn("mail_spool_running: unknown", self._running(0, "mail-spool\tweird"))
+
+    def test_the_spool_listing_is_the_one_fixed_argument_list(self) -> None:
+        look.assert_read_only(look.Run(look.MAIL_SPOOL_ARGV))
+        widened = (*look.MAIL_SPOOL_ARGV[:-1], "{{.Names}}")
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_read_only(look.Run(widened))
+        self.assertIn("mail-spool-running", look.CHECKS)
+        self.assertIn("mail-collector-last-drain", look.CHECKS)
