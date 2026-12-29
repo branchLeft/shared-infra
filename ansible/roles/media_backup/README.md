@@ -26,7 +26,7 @@ the order the standard sets for a role README (ANS-14).
 3. **Creates the one file the owner fills**, empty when absent, and sets its owner,
    group and mode on every run: `/etc/branchleft/backup-worker-media-folders`
    (`root:backup-worker` `0640`). The settings file is not this role's: it arrives sealed to
-   the host's key at `/etc/branchleft/sealed/media-backup.env` (see Switch and sealed values).
+   the host's key at `/etc/branchleft/sealed/media-backup` (see Switch and sealed values).
 4. **Makes the manifest signing key on the host, once.** It installs
    `openssh-client` (for `ssh-keygen`), then makes
    `/etc/branchleft/media-backup-manifest-signing-key` (ed25519, no passphrase)
@@ -54,7 +54,7 @@ settings file. `tests/unit/test_switch_off.py` proves the switched-off role chan
 
 The settings file holds nine secret values. It is sealed to the host's key by
 `host_age_identity` (see its README, "Sealed values") and lands at
-`/etc/branchleft/sealed/media-backup.env`. The role takes that path as `media_backup_settings_file`
+`/etc/branchleft/sealed/media-backup`. The role takes that path as `media_backup_settings_file`
 and never reads its content; the unit reads it at run time.
 
 **Still by hand before the timer can be on:** the owner seals the settings file (sealed, not
@@ -68,7 +68,7 @@ weekly timer until each file the program needs is in place.
 Each is a one-time step on the host as root. The role refuses to enable the
 timer until each is done.
 
-1. The sealed settings file `/etc/branchleft/sealed/media-backup.env` holds the nine
+1. The sealed settings file `/etc/branchleft/sealed/media-backup` holds the nine
    names the program reads (sealed by the owner; see Switch and sealed values): `MEDIA_LIVE_ENDPOINT`, `MEDIA_LIVE_REGION`, `MEDIA_LIVE_ACCESS_KEY_ID`,
    `MEDIA_LIVE_SECRET_ACCESS_KEY` (the shared read-and-list key), and
    `MEDIA_BACKUP_ENDPOINT`, `MEDIA_BACKUP_REGION`, `MEDIA_BACKUP_BUCKET`,
@@ -118,7 +118,7 @@ that applies it.
 - `/opt/branchleft/media-backup/` and the release below it, and the `current` link.
 - `/etc/systemd/system/branchleft-media-backup.service` and `.timer`.
 - `/etc/branchleft/backup-worker-media-folders`, created empty if absent, and its attributes.
-  The settings file `/etc/branchleft/sealed/media-backup.env` is read, never written.
+  The settings file `/etc/branchleft/sealed/media-backup` is read, never written.
 - `/etc/branchleft/media-backup-manifest-signing-key` (made once, kept) and its
   `.pub` (published every run), and the `openssh-client` package.
 - The timer's enabled and active state, only as the two variables ask.

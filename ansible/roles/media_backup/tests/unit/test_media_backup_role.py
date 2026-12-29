@@ -134,7 +134,7 @@ class GateTests(unittest.TestCase):
         self.assertNotIn("{{ media_backup_settings_file }}", paths)
         self.assertNotIn("media_backup_env_file", VARS)
         self.assertEqual(
-            DEFAULTS["media_backup_settings_file"], "/etc/branchleft/sealed/media-backup.env"
+            DEFAULTS["media_backup_settings_file"], "/etc/branchleft/sealed/media-backup"
         )
         self.assertIs(DEFAULTS["media_backup_enabled"], False)
 

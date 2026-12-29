@@ -111,13 +111,13 @@ on copy 1 is the completion mark of its log.
 
 Each is a thing only the owner can place or decide. The role takes the results as inputs.
 
-| Step                                                                                                                                       | Why the role does not                                                                                               |
-| ------------------------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------- |
-| Make the account on `db-t1` (SQL below), as MySQL root through the socket                                                                  | Needs the database host's root. The role never creates or alters an account.                                        |
-| Place the four inputs for `ops1` (database host, account, login value, CA certificate) in `ops1`'s host inputs, with `seed_host_inputs.py` | A secret's source is the owner's. Wiring the role and its inputs is a separate owner-merged change.                 |
-| Make a network path from `ops1` to `db-t1`'s MySQL port, and open the port on `db-t1` to it                                                | The tenants project is its own network and its database listens on loopback only (below).                           |
-| Keep the estate age identity (the private half) in the password manager, and give `replay` its drill key                                   | Key custody is the owner's (PRIN-6).                                                                                |
-| Turn the timer on, by setting `binlog_pull_timer_enabled`                                                                                  | Starts a pull of every tenant's data off the database host: a production apply through the gated workflow (ANS-17). |
+| Step                                                                                                                                       | Why the role does not                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------- |
+| Make the account on `db-t1` (SQL below), as MySQL root through the socket                                                                  | Needs the database host's root. The role never creates or alters an account.                                               |
+| No route yet for the database host, the account and the CA certificate: `db-t1`'s TLS listener is not built, so there is no value to give. | The switch stays off until the `db-t1` listener work provides them. The login value is still the owner's, sealed as below. |
+| Make a network path from `ops1` to `db-t1`'s MySQL port, and open the port on `db-t1` to it                                                | The tenants project is its own network and its database listens on loopback only (below).                                  |
+| Keep the estate age identity (the private half) in the password manager, and give `replay` its drill key                                   | Key custody is the owner's (PRIN-6).                                                                                       |
+| Turn the timer on, by setting `binlog_pull_timer_enabled`                                                                                  | Starts a pull of every tenant's data off the database host: a production apply through the gated workflow (ANS-17).        |
 
 The account (rights are the least that `pull` needs: `SHOW BINARY LOGS` and the dump thread
 need replication client and slave, and `FLUSH BINARY LOGS` needs reload):
@@ -302,8 +302,9 @@ skipped, no variable is needed, and the host is not changed: the molecule-indepe
 The login value is never a variable. It is sealed to the host's key by `host_age_identity` (see
 its README, "Sealed values") and lands at `/etc/branchleft/sealed/binlog-pull-db-password`
 (`root`, `0600`). The role reads it with `no_log` and `diff: false`, and refuses by name when the
-role is on and the file is absent. The host, the account and the CA certificate are not secrets
-and stay ordinary inputs.
+role is on and the file is absent. The host, the account and the CA certificate have no route yet:
+`db-t1`'s TLS listener is not built, so there is no value to place. The switch stays off until
+the `db-t1` listener work provides them.
 
 **Still by hand:** the owner seals the login value on the owner's machine (`seal_host_value.py`)
 and commits the `.age` entry; nothing in this role does that.
