@@ -493,6 +493,10 @@ class Paths:
     judge_module: str = "/usr/local/lib/branchleft-tenant-entry/tenant_compose_check.py"
     systemctl: str = "/usr/bin/systemctl"
     docker: str = "/usr/bin/docker"
+    # The tenant health router's env files and unit template. The claim's enable step writes the
+    # env file and starts the router; a host whose release has not installed the template has none.
+    router_env_dir: str = "/etc/branchleft/tenant-health"
+    router_unit_file: str = "/etc/systemd/system/branchleft-tenant-health@.service"
     env: str = "/usr/bin/env"
     # The registry read key's directory, the one the compose unit reads as DOCKER_CONFIG.
     registry_config: str = "/etc/branchleft/registry/docker"
@@ -975,13 +979,64 @@ def step_secrets(host: Host, slug: str) -> list[str]:
     return [detail_of(Outcome(0, outcome.stdout, ""), hidden) or "written"]
 
 
+def router_unit_name(uid: int) -> str:
+    return f"branchleft-tenant-health@{uid}.service"
+
+
+def router_env_text(port: int, bind_address: str) -> str:
+    """The router's env file. The role writes these same bytes at release, so neither rewrites."""
+    return (
+        "# Written by the tenant entry point and by Ansible: the same bytes. "
+        "The tenant's app port, "
+        "its health port (app port + 2) and this host's address.\n"
+        f"APP_PORT={port}\nHEALTH_PORT={port + 2}\nBIND_ADDRESS={bind_address}\n"
+    )
+
+
+def start_router(host: Host, marker: dict[str, int]) -> str:
+    """Write the claim's router env file and start its router unit. Never starts the tenant's unit.
+
+    Answers `absent` when the release has not installed the router's unit template or env directory,
+    so a host with the router off writes nothing. Otherwise the env file is replaced in one rename,
+    the unit is enabled and started, and it must read `active`. Stopping the router of a tenant that
+    has left stays with the role, at the next release.
+    """
+    paths = host.paths
+    if not os.path.lexists(paths.router_unit_file) or not os.path.isdir(paths.router_env_dir):
+        return "absent"
+    bind_address = read_bind_address(host)
+    uid = marker["uid"]
+    final = os.path.join(paths.router_env_dir, f"{uid}.env")
+    temp = stage_file(final, router_env_text(marker["port"], bind_address), 0o644, paths.root_uid)
+    try:
+        os.replace(temp, final)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(temp)
+        raise
+    unit = router_unit_name(uid)
+    enabled = host.runner([paths.systemctl, "enable", unit], None)
+    if enabled.returncode != 0:
+        fail("router", detail_of(enabled))
+    started = host.runner([paths.systemctl, "start", unit], None)
+    if started.returncode != 0:
+        fail("router", detail_of(started))
+    state = host.runner([paths.systemctl, "is-active", unit], None).stdout.strip()
+    if state != "active":
+        fail("router", state or "unknown")
+    return "started"
+
+
 def step_enable(host: Host, slug: str) -> list[str]:
-    """Enable the tenant's unit, never start it: it has no image pin until its first deploy."""
-    require_secrets(host, slug)
+    """Enable the tenant's unit, never start it: it has no image pin until its first deploy.
+
+    The claim's health router is started here too, so it runs from the claim, not the next release.
+    """
+    marker = require_secrets(host, slug)
     outcome = host.runner([host.paths.systemctl, "enable", unit_name(slug)], None)
     if outcome.returncode != 0 or not unit_enabled(host, slug):
         fail("enable", detail_of(outcome))
-    return ["enabled"]
+    return ["enabled", f"router={start_router(host, marker)}"]
 
 
 class VerdictLike(Protocol):
