@@ -52,7 +52,7 @@ class ByteTests(unittest.TestCase):
                     tmp = Path(tempfile.mkdtemp())
                     self.addCleanup(shutil.rmtree, tmp, True)
                     identity = tmp / "identity.txt"
-                    run_tool(["age-keygen", "-o", str(identity)])
+                    run_tool(["age-keygen", "-pq", "-o", str(identity)])
                     pub = run_tool(["age-keygen", "-y", str(identity)]).decode("ascii").strip()
                     folder = tmp / "sealed"
                     folder.mkdir()
