@@ -213,6 +213,19 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     dormant: false,
     tenantScoped: false,
   },
+  {
+    id: 'secret-alert-pager-stale',
+    name: 'The secret-alert pager has stopped running',
+    reason:
+      'The pager that pages the owner when a secret-scanning alert lands on a public repository ' +
+      'has had no successful run for 15 minutes, so a new exposed credential would go unpaged. ' +
+      'The monitoring Prometheus on edge1 watches the pager on ops1 from another host, so a dead ' +
+      'timer cannot silence its own check.',
+    alertName: 'SecretAlertPagerStale',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
 ] as const;
 
 /** The receiver Alertmanager route-tree tests and CI's `amtool` step verify
