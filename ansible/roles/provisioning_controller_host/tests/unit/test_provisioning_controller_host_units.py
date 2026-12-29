@@ -785,7 +785,13 @@ class ConfigTests(unittest.TestCase):
         config = self.rendered(RELEASE_ON)
         self.assertLessEqual(set(config), TOP_LEVEL_KEYS)
         self.assertEqual(
-            config["rollout"], {"enabled": True, "sites": ["alpha-site"], "controllerUid": 1001}
+            config["rollout"],
+            {
+                "enabled": True,
+                "sites": ["alpha-site"],
+                "controllerUid": 1001,
+                "metricsFile": "/var/lib/branchleft/provisioning-controller-exporter/rollout.prom",
+            },
         )
         ssh = cast(dict[str, object], config["sshEntry"])
         self.assertLessEqual(set(ssh), SSH_ENTRY_KEYS)
@@ -1555,6 +1561,10 @@ class RolloutTimerTests(unittest.TestCase):
             "ConditionPathExists=/opt/branchleft/provisioning-controller/current/bin/provisioning-controller",
             text,
         )
+
+    def test_the_rollout_service_can_write_its_metrics_file(self) -> None:
+        text = ROLLOUT_SERVICE.read_text(encoding="utf-8")
+        self.assertIn("ReadWritePaths=/var/lib/branchleft/provisioning-controller-exporter\n", text)
 
     def test_the_rollout_timer_starts_the_rollout_service_periodically(self) -> None:
         text = ROLLOUT_TIMER.read_text(encoding="utf-8")
