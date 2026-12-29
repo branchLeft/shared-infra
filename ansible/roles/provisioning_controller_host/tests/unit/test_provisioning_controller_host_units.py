@@ -1584,7 +1584,8 @@ class RolloutTimerTests(unittest.TestCase):
         removals: list[dict[str, object]] = []
         for task in tasks():
             spec = cast(dict[str, object], task.get("ansible.builtin.file", {}))
-            if spec.get("state") == "absent" and str(spec.get("path", "")).endswith("/rollout.prom"):
+            path = str(spec.get("path", ""))
+            if spec.get("state") == "absent" and path.endswith("/rollout.prom"):
                 removals.append(task)
         self.assertEqual(len(removals), 1, "exactly one task removes rollout.prom")
         when = str(removals[0]["when"])
