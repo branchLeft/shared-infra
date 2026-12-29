@@ -15,6 +15,9 @@ import unittest
 
 import test_workflow_concurrency as concurrency_rules
 
+# A push, or a dispatch of ci.yml from main: one `&&` operand, with no `||` for the no-op gate.
+EVENT_OPERAND = "contains(fromJSON('[\"push\", \"workflow_dispatch\"]'), github.event_name)"
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 CI_YML = ROOT / ".github" / "workflows" / "ci.yml"
 
@@ -146,6 +149,8 @@ GATE_NAME = "Refuse to apply through an ungated environment"
 # The deploy-order step runs before the gate, so the gate is the second step of each apply job.
 DEPLOY_ORDER_NAME = "Refuse to deploy over a newer commit"
 CANCEL_NAME = "Cancel older runs that are still waiting for approval"
+# Right after Checkout, before the cancel step runs any code from the checked-out commit.
+VERIFY_NAME = "Refuse a checkout that is not the commit named"
 
 # A stand-in for `gh api`: logs every call, answers from fixture files named
 # by the environment, applies --jq with jq, and mimics gh's failure mode (the
@@ -448,7 +453,7 @@ class StructureTests(unittest.TestCase):
         self.assertEqual(
             and_operands(job_if(plan)),
             [
-                "github.event_name == 'push'",
+                EVENT_OPERAND,
                 "github.ref == 'refs/heads/main'",
                 "needs.changes.outputs.hetzner_dns == 'true'",
             ],
@@ -750,7 +755,9 @@ class CancelStepStructureTests(unittest.TestCase):
             with self.subTest(job=job):
                 block = job_block(self.text, job)
                 names = [n for n, _ in step_blocks(block)]
-                self.assertEqual(names[names.index("Checkout") + 1], CANCEL_NAME)
+                # The HEAD check follows Checkout, and the cancel step runs only after it.
+                self.assertEqual(names[names.index("Checkout") + 1], VERIFY_NAME)
+                self.assertEqual(names[names.index("Checkout") + 2], CANCEL_NAME)
                 bodies.append(step(block, CANCEL_NAME))
         self.assertEqual(len(bodies), 8)
         self.assertEqual(len(set(bodies)), 1, "the eight copies must not drift")
@@ -1183,7 +1190,7 @@ class NoOpGateStructureTests(unittest.TestCase):
         for job in gated_apply_jobs(self.text):
             with self.subTest(job=job):
                 operands = and_operands(job_if(job_block(self.text, job)))
-                expected = ["github.event_name == 'push'", "github.ref == 'refs/heads/main'"]
+                expected = [EVENT_OPERAND, "github.ref == 'refs/heads/main'"]
                 expected += STATUS_GATED_APPLY_OPERANDS.get(job, [])
                 self.assertEqual(
                     sorted(o for o in operands if "has_changes" not in o),
@@ -1695,7 +1702,7 @@ def plan_environment_violations(text: str) -> list[str]:
     if text.count("environment: dns-plan") != 1:
         found.append("`environment: dns-plan` must appear exactly once in ci.yml")
     operands = and_operands(job_if(job_block(text, DNS_PLAN)))
-    for required in ("github.event_name == 'push'", "github.ref == 'refs/heads/main'"):
+    for required in (EVENT_OPERAND, "github.ref == 'refs/heads/main'"):
         if required not in operands:
             found.append(f"{DNS_PLAN}: the job must start only when {required}")
     for job in all_jobs(text):
@@ -1824,8 +1831,8 @@ class DnsApplyIsolationTests(unittest.TestCase):
             "(9) the dns plan may start on a branch": self.mutate(
                 text,
                 DNS_PLAN,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(10) dns-plan is also given to the network plan": self.mutate(
                 text,
@@ -1987,7 +1994,7 @@ class DnsFilterTests(unittest.TestCase):
 
     def test_the_changes_job_publishes_the_dns_output(self):
         self.assertIn(
-            "      hetzner_dns: ${{ steps.filter.outputs.hetzner_dns }}\n",
+            "      hetzner_dns: ${{ steps.filter.outputs.hetzner_dns || steps.pick.outputs.hetzner_dns }}\n",
             job_block(self.text, "changes"),
         )
 
@@ -2126,7 +2133,7 @@ def tenants_violations(text: str) -> list[str]:
         found.append(f"{TENANTS_PLAN}: does not wait for {', '.join(missing)}")
     plan_if = and_operands(job_if(plan))
     for required in (
-        "github.event_name == 'push'",
+        EVENT_OPERAND,
         "github.ref == 'refs/heads/main'",
         "needs.changes.outputs.hetzner_tenants == 'true'",
         "!failure()",
@@ -2136,7 +2143,7 @@ def tenants_violations(text: str) -> list[str]:
             found.append(f"{TENANTS_PLAN}: the condition lacks {required}")
     apply_if = and_operands(job_if(apply))
     for required in (
-        "github.event_name == 'push'",
+        EVENT_OPERAND,
         "github.ref == 'refs/heads/main'",
         "needs.hetzner-tenants-plan.outputs.has_changes != 'false'",
     ):
@@ -2324,7 +2331,7 @@ class TenantsFilterTests(unittest.TestCase):
 
     def test_the_changes_job_publishes_the_tenants_output(self):
         self.assertIn(
-            "      hetzner_tenants: ${{ steps.filter.outputs.hetzner_tenants }}\n",
+            "      hetzner_tenants: ${{ steps.filter.outputs.hetzner_tenants || steps.pick.outputs.hetzner_tenants }}\n",
             job_block(self.text, "changes"),
         )
 
@@ -2456,14 +2463,14 @@ class TenantsSabotageTests(unittest.TestCase):
             "(13) the tenants plan may start on a branch": self.mutate(
                 text,
                 TENANTS_PLAN,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(14) the tenants apply may start on a branch": self.mutate(
                 text,
                 TENANTS_APPLY,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(15) the tenants apply can be cancelled part-way": self.mutate(
                 text, TENANTS_APPLY, "      cancel-in-progress: false\n", "      cancel-in-progress: true\n"
@@ -2618,7 +2625,7 @@ def release_records_violations(text: str) -> list[str]:
         found.append(f"{RR_PLAN}: does not wait for {', '.join(missing)}")
     plan_if = and_operands(job_if(plan))
     for required in (
-        "github.event_name == 'push'",
+        EVENT_OPERAND,
         "github.ref == 'refs/heads/main'",
         "needs.changes.outputs.hetzner_release_records == 'true'",
         "!failure()",
@@ -2628,7 +2635,7 @@ def release_records_violations(text: str) -> list[str]:
             found.append(f"{RR_PLAN}: the condition lacks {required}")
     apply_if = and_operands(job_if(apply))
     for required in (
-        "github.event_name == 'push'",
+        EVENT_OPERAND,
         "github.ref == 'refs/heads/main'",
         "needs.hetzner-release-records-plan.outputs.has_changes != 'false'",
     ):
@@ -2847,7 +2854,7 @@ class ReleaseRecordsFilterTests(unittest.TestCase):
 
     def test_the_changes_job_publishes_the_release_records_output(self):
         self.assertIn(
-            "      hetzner_release_records: ${{ steps.filter.outputs.hetzner_release_records }}\n",
+            "      hetzner_release_records: ${{ steps.filter.outputs.hetzner_release_records || steps.pick.outputs.hetzner_release_records }}\n",
             job_block(self.text, "changes"),
         )
 
@@ -2956,14 +2963,14 @@ class ReleaseRecordsSabotageTests(unittest.TestCase):
             "(14) the plan may start on a branch": self.mutate(
                 text,
                 RR_PLAN,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(15) the apply may start on a branch": self.mutate(
                 text,
                 RR_APPLY,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(16) the apply can be cancelled part-way": self.mutate(
                 text, RR_APPLY, "      cancel-in-progress: false\n", "      cancel-in-progress: true\n"
@@ -3162,7 +3169,7 @@ class MediaFilterTests(unittest.TestCase):
 
     def test_the_changes_job_publishes_the_media_output(self):
         self.assertIn(
-            "      hetzner_media: ${{ steps.filter.outputs.hetzner_media }}\n",
+            "      hetzner_media: ${{ steps.filter.outputs.hetzner_media || steps.pick.outputs.hetzner_media }}\n",
             job_block(self.text, "changes"),
         )
 
@@ -3320,7 +3327,7 @@ def promotion_ledger_violations(text: str) -> list[str]:
         found.append(f"{PL_PLAN}: does not wait for {', '.join(missing)}")
     plan_if = and_operands(job_if(plan))
     for required in (
-        "github.event_name == 'push'",
+        EVENT_OPERAND,
         "github.ref == 'refs/heads/main'",
         "needs.changes.outputs.hetzner_promotion_ledger == 'true'",
         "!failure()",
@@ -3330,7 +3337,7 @@ def promotion_ledger_violations(text: str) -> list[str]:
             found.append(f"{PL_PLAN}: the condition lacks {required}")
     apply_if = and_operands(job_if(apply))
     for required in (
-        "github.event_name == 'push'",
+        EVENT_OPERAND,
         "github.ref == 'refs/heads/main'",
         "needs.hetzner-promotion-ledger-plan.outputs.has_changes != 'false'",
     ):
@@ -3549,7 +3556,7 @@ class PromotionLedgerFilterTests(unittest.TestCase):
 
     def test_the_changes_job_publishes_the_promotion_ledger_output(self):
         self.assertIn(
-            "      hetzner_promotion_ledger: ${{ steps.filter.outputs.hetzner_promotion_ledger }}\n",
+            "      hetzner_promotion_ledger: ${{ steps.filter.outputs.hetzner_promotion_ledger || steps.pick.outputs.hetzner_promotion_ledger }}\n",
             job_block(self.text, "changes"),
         )
 
@@ -3682,14 +3689,14 @@ class PromotionLedgerSabotageTests(unittest.TestCase):
             "(14) the plan may start on a branch": self.mutate(
                 text,
                 PL_PLAN,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(15) the apply may start on a branch": self.mutate(
                 text,
                 PL_APPLY,
-                "github.event_name == 'push' && github.ref == 'refs/heads/main' &&\n",
-                "github.event_name == 'push' &&\n",
+                EVENT_OPERAND + " && github.ref == 'refs/heads/main' &&\n",
+                EVENT_OPERAND + " &&\n",
             ),
             "(16) the apply can be cancelled part-way": self.mutate(
                 text, PL_APPLY, "      cancel-in-progress: false\n", "      cancel-in-progress: true\n"

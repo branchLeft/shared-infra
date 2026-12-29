@@ -16,7 +16,8 @@ import unittest
 
 import ci_skip
 from test_ci_apply_environments import CHECK_WORKFLOWS, ci_jobs_text, job_block, job_names, step_blocks
-from test_merge_group_triggers import REQUIRED, job_if
+from test_merge_group_triggers import REQUIRED, job_if, pull_request_if
+
 
 SCRIPTS = pathlib.Path(__file__).resolve().parent
 ROOT = SCRIPTS.parent
@@ -168,8 +169,8 @@ def check_workflow(text: str, m) -> None:
     classified = set(m.UNITS) | set(m.ALWAYS_RUN)
     for key in sorted(classified):
         assert key in names, f"{key} is in the path map but is not a job of ci.yml"
-        assert job_if(job_block(text, key)) is None, f"{key} has a job-level `if:` that could skip its required check"
-    reachable = [k for k in names if job_if(job_block(text, k)) is None]
+        assert pull_request_if(text, key) is None, f"{key} has a job-level `if:` that could skip its required check"
+    reachable = [k for k in names if pull_request_if(text, k) is None]
     unclassified = [k for k in reachable if k not in classified]
     assert not unclassified, f"jobs on pull_request/merge_group in neither UNITS nor ALWAYS_RUN: {unclassified}"
 
