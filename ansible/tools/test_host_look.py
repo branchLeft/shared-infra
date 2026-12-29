@@ -8159,12 +8159,17 @@ class HolderOfUidAndGidOneThousandTests(unittest.TestCase):
             raw = look.Files().fact("owners")
         return raw.lines[-2], raw.lines[-1]
 
-    def test_a_plain_name_is_printed_for_each_holder(self) -> None:
+    def test_a_listed_public_name_is_printed_for_each_holder(self) -> None:
         self.assertEqual(self._holders("ops-agent", "ops"), ("ops-agent", "ops"))
+
+    def test_an_outside_name_is_never_printed(self) -> None:
+        # Planted names: a person's login and a group held out of logs must not reach the output.
+        self.assertEqual(self._holders("jsmith", "secretjump"), ("other", "other"))
+        self.assertEqual(self._holders("ops-agent-x", "root"), ("other", "root"))
 
     def test_no_holder_prints_none_and_a_name_that_is_not_plain_prints_unknown(self) -> None:
         self.assertEqual(self._holders(KeyError("1000"), KeyError("1000")), ("none", "none"))
-        self.assertEqual(self._holders("Bad Name", "ok"), ("unknown", "ok"))
+        self.assertEqual(self._holders("Bad Name", "root"), ("unknown", "root"))
 
     def test_the_fields_are_in_the_output_of_the_check(self) -> None:
         with (

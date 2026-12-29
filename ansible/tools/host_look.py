@@ -15,8 +15,9 @@ shell is used, and before a check runs every step is held to the read-only rules
 
 The job log is world-readable (the repository is public), so a check prints only `name: value`
 fields (counts, booleans, closed words, UTC times, digests), never a name, id, address, path or
-error text, with one exception the owner asked for: the account and group names holding uid and gid
-1000 (`uid_1000_holder`, `gid_1000_holder`). See `ansible/tools/README.md`, "What it prints".
+error text, and the account and group holding uid and gid 1000 only as one of a closed list of names
+already public here (`uid_1000_holder`, `gid_1000_holder`; any other name is `other`). See
+`ansible/tools/README.md`, "What it prints".
 """
 
 from __future__ import annotations
@@ -2775,16 +2776,20 @@ _OWNER_PREFIXES: Final = (
     "pull_trigger_config",
 )
 HOLDER_ID: Final = 1000
-_ACCOUNT_NAME: Final = re.compile(r"[a-z_][a-z0-9_-]{0,31}")
+# The only account or group names the check prints for uid or gid 1000: names already public in
+# this repository. Any other plain name prints as `other`, so a person's login never reaches the log.
+HOLDER_PUBLIC_NAMES: Final = ("root", "ubuntu", "ops", "ops-agent")
+_HOLDER_WORDS: Final = (*HOLDER_PUBLIC_NAMES, "none", "unknown", "other")
 _OWNERS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"{prefix}_state": _enum(*DIR_STATE) for prefix in _OWNER_PREFIXES},
     **{f"{prefix}_kind": _enum(*PATH_KIND) for prefix in _OWNER_PREFIXES},
     **{f"{prefix}_mode": _MODE_OR_NONE for prefix in _OWNER_PREFIXES},
     **{f"{prefix}_owner_uid": _INT_OR_NONE for prefix in _OWNER_PREFIXES},
     **{f"{prefix}_owner_gid": _INT_OR_NONE for prefix in _OWNER_PREFIXES},
-    # The account and group holding uid and gid 1000 here: a plain name, `none` or `unknown`.
-    "uid_1000_holder": _ACCOUNT_NAME,
-    "gid_1000_holder": _ACCOUNT_NAME,
+    # The account and group holding uid and gid 1000 here: a listed public name, `none`, `unknown`
+    # (not a plain name) or `other` (a plain name not listed).
+    "uid_1000_holder": _enum(*_HOLDER_WORDS),
+    "gid_1000_holder": _enum(*_HOLDER_WORDS),
 }
 _TENANT_IDS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "tenant_ids_controller_status": _enum(*READ_STATUS),
@@ -3971,12 +3976,16 @@ def _stat_name(name: str) -> str:
 
 
 def _holder_name(lookup: Callable[[], str]) -> str:
-    """The name the lookup returns for uid or gid `HOLDER_ID` (plain or `unknown`), or `none` when
-    no account or group has that id. Only this one id is ever looked up."""
+    """The name the lookup returns for uid or gid `HOLDER_ID`: the name itself only when it is one
+    of `HOLDER_PUBLIC_NAMES`; else `other` (a plain name not listed), `unknown` (not plain), or
+    `none` when no account or group has that id. Only this one id is ever looked up."""
     try:
-        return _stat_name(lookup())
+        name = lookup()
     except KeyError:
         return "none"
+    if name in HOLDER_PUBLIC_NAMES:
+        return name
+    return "other" if re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", name) else "unknown"
 
 
 def _regular_digest(path: str, size: int) -> str:
