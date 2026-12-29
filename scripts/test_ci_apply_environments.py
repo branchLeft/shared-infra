@@ -25,7 +25,7 @@ def routed(plan_job: str) -> str:
     """The `environment:` value of an apply the spend gate routes: the free
     environment only on the exact string, `production` for anything else."""
     return (
-        "${{ needs.%s.outputs.apply_environment == 'production-free' "
+        "${{ github.event_name == 'push' && needs.%s.outputs.apply_environment == 'production-free' "
         "&& 'production-free' || 'production' }}" % plan_job
     )
 
@@ -1268,20 +1268,20 @@ PLAN_OF_ROUTED_APPLY = {
 }
 
 
-def resolve_environment(expression: str, outputs: dict[str, str]) -> str:
+def resolve_environment(expression: str, outputs: dict[str, str], event: str = "push") -> str:
     """Evaluate a routed `environment:` value the way GitHub does.
 
     See test_ci_apply_environments.comments.md, block 3.
     """
     match = re.fullmatch(
-        r"\$\{\{ needs\.([A-Za-z0-9_-]+)\.outputs\.apply_environment == 'production-free' "
+        r"\$\{\{ github\.event_name == 'push' && needs\.([A-Za-z0-9_-]+)\.outputs\.apply_environment == 'production-free' "
         r"&& 'production-free' \|\| 'production' \}\}",
         expression,
     )
     if not match:
         raise AssertionError(f"not the routed environment expression: {expression!r}")
     # `a == b && c || d` is `(a == b && c) || d`; c is a non-empty string.
-    if outputs.get(match.group(1), "") == "production-free":
+    if event == "push" and outputs.get(match.group(1), "") == "production-free":
         return "production-free"
     return "production"
 
@@ -1587,6 +1587,15 @@ class RouteReplayTests(unittest.TestCase):
                 )
         # A plan job that published nothing at all (skipped or failed).
         self.assertEqual(resolve_environment(expression, {}), "production")
+
+    def test_a_dispatched_rollback_never_takes_the_free_environment(self):
+        # Only the reviewer App answers there, and it answers no dispatch run.
+        for job in ROUTED_APPLY_JOBS:
+            with self.subTest(job=job):
+                expression = environment_of(job_block(self.text, job))
+                free = {PLAN_OF_ROUTED_APPLY[job]: "production-free"}
+                self.assertEqual(resolve_environment(expression, free, "workflow_dispatch"), "production")
+                self.assertEqual(resolve_environment(expression, free), "production-free")
 
 
 # See test_ci_apply_environments.comments.md, block 4.

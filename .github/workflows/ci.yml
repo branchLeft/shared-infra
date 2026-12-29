@@ -1661,7 +1661,8 @@ jobs:
     # mail apply is in `production-mail`, so an approval here cannot release it.
     # The same expression is the job's APPLY_ENVIRONMENT below, which the steps
     # read (pinned equal by scripts/test_ci_apply_environments.py).
-    environment: ${{ needs.hetzner-network-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
+    # A dispatch never takes the free environment: a person approves every rollback.
+    environment: ${{ github.event_name == 'push' && needs.hetzner-network-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
 
     concurrency:
       group: pulumi-hetzner-network-deploy
@@ -1672,7 +1673,7 @@ jobs:
         working-directory: hetzner
 
     env:
-      APPLY_ENVIRONMENT: ${{ needs.hetzner-network-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
+      APPLY_ENVIRONMENT: ${{ github.event_name == 'push' && needs.hetzner-network-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
       AWS_REGION: hel1
 
     steps:
@@ -2162,7 +2163,8 @@ jobs:
 
     # See hetzner-network-apply: `production`, or `production-free` only when
     # the plan job routed this free. The same expression is APPLY_ENVIRONMENT.
-    environment: ${{ needs.hetzner-estate-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
+    # A dispatch never takes the free environment: a person approves every rollback.
+    environment: ${{ github.event_name == 'push' && needs.hetzner-estate-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
 
     concurrency:
       group: pulumi-hetzner-estate-deploy
@@ -2173,7 +2175,7 @@ jobs:
         working-directory: hetzner/estate
 
     env:
-      APPLY_ENVIRONMENT: ${{ needs.hetzner-estate-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
+      APPLY_ENVIRONMENT: ${{ github.event_name == 'push' && needs.hetzner-estate-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
       AWS_REGION: hel1
 
     steps:

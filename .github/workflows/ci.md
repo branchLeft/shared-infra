@@ -237,8 +237,9 @@ program at `commit` is planned and applied as it was, not reverted, so read the 
 before approving: an older program deletes whatever was added since. Ansible releases do not use
 this.
 
-A person approves every rollback: `ci_deploy_approve.py` does not approve a dispatch run. A
-dispatch cancels older push runs of the same stack that are still waiting for approval.
+A person approves every rollback: `ci_deploy_approve.py` does not approve a dispatch run, so a
+dispatch never uses `production-free`, even for a free plan. The checks that run on a dispatch
+test the head of `main`, not the named commit, which passed them on its own push. A dispatch cancels older push runs of the same stack that are still waiting for approval.
 `tenants-preview.yml` applies the head of `main`, not a named commit, so a run of it puts the
 newer tenants version back over a tenants rollback.
 
