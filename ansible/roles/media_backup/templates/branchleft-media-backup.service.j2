@@ -10,7 +10,7 @@ After=network-online.target
 Type=oneshot
 User={{ media_backup_account }}
 Group={{ media_backup_account }}
-EnvironmentFile={{ media_backup_env_file }}
+EnvironmentFile={{ media_backup_settings_file }}
 Environment=MEDIA_BACKUP_MAX_REQUESTS_PER_SECOND={{ media_backup_max_requests_per_second }}
 Environment=MEDIA_BACKUP_MANIFEST_SIGNING_KEY_FILE={{ media_backup_signing_key_file }}
 ExecStartPre=/usr/bin/python3 {{ media_backup_program }} --check

@@ -18,5 +18,9 @@ media_backup_test_files:
     sha256: e203e886f0d49b81d0d8925a8de14a2c06a718514d4e898db7f2840838d3204d
 media_backup_max_requests_per_second: 25
 
+# The role is switched on here. The settings file is sealed to the host: prepare.yml makes its
+# directory and the converge places a stand-in at its path.
+media_backup_enabled: true
+
 # Stand-in contents for the files the owner places. Not settings and not keys.
 media_backup_test_placeholder: placeholder text, not a setting and not a key

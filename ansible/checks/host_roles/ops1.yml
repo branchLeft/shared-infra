@@ -15,8 +15,10 @@
 - nextcloud_stack
 - nextcloud_backup
 - backup_worker
+- media_backup
 - tenant_backup_enrol
 - backup_restore
+- binlog_pull
 - control_plane_backup
 - control_plane_db
 - erasure_late_textfile

@@ -14,24 +14,31 @@ argument_specs:
       a bucket or a firewall rule, and never starts a pull.
     author: branchLeft
     options:
+      binlog_pull_enabled:
+        type: bool
+        default: false
+        description: >-
+          Master switch. False: the role does nothing on the host and needs no other
+          variable. True: the role installs the program, its units and the environment file,
+          and checks the private inputs and the sealed login value first, naming any one that
+          is missing.
       binlog_pull_db_host:
         type: str
-        required: true
         description: The tenant database host's address or name, as ops1 reaches it. Private.
       binlog_pull_db_user:
         type: str
-        required: true
         description: >-
           The account only ops1 may use (host-restricted, TLS required) with the
           replication-client, replication-slave and reload rights. Private.
-      binlog_pull_db_password:
-        type: str
-        required: true
-        no_log: true
-        description: The account's login value, set by the owner. One line of letters, digits and / + = _ . - .
+      binlog_pull_db_password_file:
+        type: path
+        default: /etc/branchleft/sealed/binlog-pull-db-password
+        description: >-
+          The path of the sealed login value (letters, digits and / + = _ . -, one line). It
+          arrives sealed to the host's key. Read with no_log; refused by name when switched on
+          and absent.
       binlog_pull_db_ca_pem:
         type: str
-        required: true
         no_log: true
         description: The certificate authority that signed the database host's TLS certificate. Public data, held out of the repository.
       binlog_pull_db_port:

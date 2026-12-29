@@ -1,0 +1,24 @@
+---
+# Test scaffolding, not role tasks. It makes the directory host_age_identity makes for sealed values
+# and writes the test login value there, as the sealing step would. The value is documentation only.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Create the directory of sealed values, traverse only
+      ansible.builtin.file:
+        path: /etc/branchleft/sealed
+        state: directory
+        owner: root
+        group: root
+        mode: '0711'
+
+    - name: Place the test login value as a sealed value would be placed
+      ansible.builtin.copy:
+        content: EXAMPLEONLYloginvalue00000000000000000
+        dest: /etc/branchleft/sealed/binlog-pull-db-password
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+      diff: false

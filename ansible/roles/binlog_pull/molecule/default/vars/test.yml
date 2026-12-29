@@ -4,7 +4,9 @@
 # one. These are the role's own inputs, set as play variables by converge.yml and verify.yml.
 binlog_pull_db_host: 192.0.2.20
 binlog_pull_db_user: binlog_example
-binlog_pull_db_password: EXAMPLEONLYloginvalue00000000000000000
+# The role is switched on here. The login value is not a variable: it is a sealed file at the
+# default path, which prepare.yml writes (the test value is documentation only).
+binlog_pull_enabled: true
 binlog_pull_db_ca_pem: |
   -----BEGIN CERTIFICATE-----
   TEST_PLACEHOLDER_NOT_A_CERTIFICATE
