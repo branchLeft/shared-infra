@@ -2300,6 +2300,21 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            at source {{ $labels.source }}, for: {{ $labels.reason }}. This page is sent once,',
     '            in the first 45 minutes after the hold was first recorded. The daily email',
     '            GhostReleaseHeld carries the hold from then on.',
+    // The secret-alert pager on ops1 writes its last successful run to the node_exporter textfile
+    // directory there; edge1's Prometheus scrapes that exporter, so a dead timer on ops1 is seen
+    // from another host. With no gauge yet written the expression is empty, so the rule is silent.
+    '  - name: secret-alert-pager',
+    '    rules:',
+    '      - alert: PagerRunStale',
+    '        expr: (time() - secret_alert_pager_last_success_timestamp_seconds) > 900',
+    '        labels:',
+    '          severity: page',
+    '        annotations:',
+    '          summary: "The secret-alert pager has not run successfully for over 15 minutes."',
+    '          description: >-',
+    '            No secret-scanning alert is being checked for a new exposed credential until it',
+    '            runs again. On ops1, `systemctl status branchleft-secret-alert-pager.timer` and',
+    '            `journalctl -u branchleft-secret-alert-pager` say why.',
     // A stopped tenant rollout (the provisioning controller's textfile, read by the node job).
     // Mirrors release-held: a warning email for as long as the stop lasts, and one page in the first
     // 45 minutes after the stop was first seen (the time the controller keeps across restarts).

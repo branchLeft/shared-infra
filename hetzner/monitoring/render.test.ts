@@ -1316,7 +1316,11 @@ describe('the tenant hosts', () => {
   const rules = renderAlertRules();
   // The memory cases are their own file (a 24h `for` needs a coarser evaluation
   // interval), so a host's cases are read across both.
-  const promtoolCases = ['alert_rules_test.yml', 'alert_rules_memory_test.yml']
+  const promtoolCases = [
+    'alert_rules_test.yml',
+    'alert_rules_memory_test.yml',
+    'alert_rules_secret_pager_test.yml',
+  ]
     .map((file) => readFileSync(join(__dirname, file), 'utf8'))
     .join('\n');
 
@@ -1423,7 +1427,11 @@ describe('demo1, scraped over its public address with a verified client certific
   const promConfig = renderPrometheusConfig(sites, { demo1Scrape: true });
   const rules = renderAlertRules();
   const compose = readFileSync(join(__dirname, 'stack', 'compose.yml'), 'utf8');
-  const promtoolCases = ['alert_rules_test.yml', 'alert_rules_memory_test.yml']
+  const promtoolCases = [
+    'alert_rules_test.yml',
+    'alert_rules_memory_test.yml',
+    'alert_rules_secret_pager_test.yml',
+  ]
     .map((file) => readFileSync(join(__dirname, file), 'utf8'))
     .join('\n');
 
