@@ -610,9 +610,10 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
     (node) => !ownedNodes.includes(node) && !safetyNodes.includes(node)
   );
 
-  it('has exactly five route nodes that send to the phone: the held-release one, the critical one, the owned-ban one, the safety-hash one, and the page one', () => {
+  it('has exactly six route nodes that send to the phone: the held-release one, the rollout-stopped one, the critical one, the owned-ban one, the safety-hash one, and the page one', () => {
     expect(pageNodes.map((node) => node.matchers[0])).toEqual([
       'alertname = "GhostReleaseHeldNew"',
+      'alertname = "RolloutStoppedNew"',
       'severity = "critical"',
       'severity = "page"',
       'severity = "page"',
