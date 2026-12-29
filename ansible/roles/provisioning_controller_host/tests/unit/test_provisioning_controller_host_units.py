@@ -785,7 +785,13 @@ class ConfigTests(unittest.TestCase):
         config = self.rendered(RELEASE_ON)
         self.assertLessEqual(set(config), TOP_LEVEL_KEYS)
         self.assertEqual(
-            config["rollout"], {"enabled": True, "sites": ["alpha-site"], "controllerUid": 1001}
+            config["rollout"],
+            {
+                "enabled": True,
+                "sites": ["alpha-site"],
+                "controllerUid": 1001,
+                "metricsFile": "/var/lib/branchleft/provisioning-controller-exporter/rollout.prom",
+            },
         )
         ssh = cast(dict[str, object], config["sshEntry"])
         self.assertLessEqual(set(ssh), SSH_ENTRY_KEYS)
@@ -1556,6 +1562,10 @@ class RolloutTimerTests(unittest.TestCase):
             text,
         )
 
+    def test_the_rollout_service_can_write_its_metrics_file(self) -> None:
+        text = ROLLOUT_SERVICE.read_text(encoding="utf-8")
+        self.assertIn("ReadWritePaths=/var/lib/branchleft/provisioning-controller-exporter\n", text)
+
     def test_the_rollout_timer_starts_the_rollout_service_periodically(self) -> None:
         text = ROLLOUT_TIMER.read_text(encoding="utf-8")
         self.assertIn("Unit=provisioning-controller-rollout.service\n", text)
@@ -1569,6 +1579,18 @@ class RolloutTimerTests(unittest.TestCase):
         self.assertIn("provisioning-controller-rollout.timer", units)
         hidden = cast(list[str], values["provisioning_controller_host_units_hidden"])
         self.assertIn("provisioning-controller-rollout.service", hidden)
+
+    def test_a_task_removes_the_rollout_metrics_file_when_the_switch_is_off(self) -> None:
+        removals: list[dict[str, object]] = []
+        for task in tasks():
+            spec = cast(dict[str, object], task.get("ansible.builtin.file", {}))
+            path = str(spec.get("path", ""))
+            if spec.get("state") == "absent" and path.endswith("/rollout.prom"):
+                removals.append(task)
+        self.assertEqual(len(removals), 1, "exactly one task removes rollout.prom")
+        when = str(removals[0]["when"])
+        self.assertIn("not", when)
+        self.assertIn("provisioning_controller_host_rollout_enabled", when)
 
     def test_a_task_holds_the_rollout_timer_to_the_rollout_switch(self) -> None:
         holds = [t for t in tasks() if "rollout timer" in str(t.get("name", "")).lower()]
