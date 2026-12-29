@@ -502,3 +502,49 @@ class CheckFileHygiene(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+KEY_BODY = "AAAAC3NzaC1lZDI1NTE5AAAAIHOSTKEYBODYFORTESTSONLYxxxxxxxxxxxxxxxxxxx"
+
+
+def _known_hosts_text(names: Sequence[str]) -> str:
+    return "".join(f"{name} ssh-ed25519 {KEY_BODY}\n" for name in names)
+
+
+class FactsBuiltWithoutAFile(unittest.TestCase):
+    def test_keys_come_from_the_committed_lines_and_addresses_from_resolve(self) -> None:
+        text = _known_hosts_text(host_look.HOSTS)
+        facts = phs.facts_from_committed(text, lambda name: f"addr-{name}")
+        self.assertEqual({fact.name for fact in facts}, set(host_look.HOSTS))
+        self.assertTrue(all(fact.host_key == f"ssh-ed25519 {KEY_BODY}" for fact in facts))
+        self.assertTrue(all(fact.address == f"addr-{fact.name}" for fact in facts))
+
+    def test_a_host_with_no_committed_line_is_refused_by_name(self) -> None:
+        text = _known_hosts_text([name for name in host_look.HOSTS if name != "dbt1"])
+        with self.assertRaises(hsv.HostSecretError) as caught:
+            phs.facts_from_committed(text, lambda name: name)
+        self.assertIn("dbt1", str(caught.exception))
+        self.assertNotIn(KEY_BODY, str(caught.exception))
+
+    def test_a_malformed_committed_line_is_refused(self) -> None:
+        with self.assertRaises(hsv.HostSecretError):
+            phs.facts_from_committed("app1 ssh-rsa AAAA\n", lambda name: name)
+
+    def test_main_without_facts_refuses_when_keys_are_missing_and_calls_no_gh(self) -> None:
+        gh = FakeGh()
+        with tempfile.TemporaryDirectory() as tmp:
+            known = Path(tmp) / "look_known_hosts"
+            known.write_text(_known_hosts_text(["app1"]))
+            saved = phs.KNOWN_HOSTS_PATH
+            phs.KNOWN_HOSTS_PATH = known
+            try:
+                code = phs.main(
+                    ["--login", LOGIN, "--via", VIA],
+                    ssh=FakeSsh({}),
+                    gh=gh,
+                    resolve=lambda name: name,
+                )
+            finally:
+                phs.KNOWN_HOSTS_PATH = saved
+        self.assertEqual(code, phs.EXIT_LISTS_REFUSED)
+        self.assertEqual(gh.calls, [])

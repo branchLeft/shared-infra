@@ -1796,8 +1796,12 @@ written unless every host passes.
 
 Run with `python3 -I`, from any folder:
 
-    python3 -I publish_host_secrets.py --facts FACTS.json --login USER --via USER
+    python3 -I publish_host_secrets.py --login USER --via USER
 
+- Nothing else to make: without `--facts`, the facts are built here. Each host's key is its line
+  in the committed `look_known_hosts` (the plan checks each one against its host). Each address is
+  what `ssh -G NAME` gives in the operator's own ssh config. A host with no committed line, or an
+  address that does not resolve, stops the run before any write. `--facts FACTS.json` still works.
 - `--login` is the pipeline account on each host. `--via` is the operator's own login on the
   two hops: edge1 first, then edget for the hosts behind it. The operator's keys for the hops
   must be in ssh-agent (run `ssh-add` first). The checked host is offered no key at all.
