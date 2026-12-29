@@ -701,7 +701,7 @@ jobs:
       # The no-op gate's contract is checked by the shared action, which reads
       # only this workflow file, so this repo keeps no test of its own for it.
       - name: Check the no-op gate contract
-        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@bbe80d9cb286c42a88da610aca6e9893dc841c6b # v1.8.0
+        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           workflow: .github/workflows/ci.yml
           pairs: mail-plan:mail-apply hetzner-network-plan:hetzner-network-apply hetzner-estate-plan:hetzner-estate-apply hetzner-dns-plan:hetzner-dns-apply hetzner-tenants-plan:hetzner-tenants-apply hetzner-release-records-plan:hetzner-release-records-apply hetzner-media-plan:hetzner-media-apply hetzner-promotion-ledger-plan:hetzner-promotion-ledger-apply
@@ -1013,7 +1013,7 @@ jobs:
       # until the pin moves to the release that reads them.
       - name: Refuse to deploy over a newer commit
         if: github.event_name == 'workflow_dispatch'
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: Apply (mail, pulumi up)
           commit: ${{ inputs.commit }}
@@ -1236,7 +1236,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (mail, pulumi up)'
           commit: ${{ inputs.commit }}
@@ -1421,7 +1421,7 @@ jobs:
       # until the pin moves to the release that reads them.
       - name: Refuse to deploy over a newer commit
         if: github.event_name == 'workflow_dispatch'
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: Apply (hetzner network, pulumi up)
           commit: ${{ inputs.commit }}
@@ -1677,7 +1677,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (hetzner network, pulumi up)'
           commit: ${{ inputs.commit }}
@@ -1923,7 +1923,7 @@ jobs:
       # until the pin moves to the release that reads them.
       - name: Refuse to deploy over a newer commit
         if: github.event_name == 'workflow_dispatch'
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: Apply (hetzner estate, pulumi up)
           commit: ${{ inputs.commit }}
@@ -2178,7 +2178,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (hetzner estate, pulumi up)'
           commit: ${{ inputs.commit }}
@@ -2410,7 +2410,7 @@ jobs:
       # until the pin moves to the release that reads them.
       - name: Refuse to deploy over a newer commit
         if: github.event_name == 'workflow_dispatch'
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: Apply (hetzner dns, pulumi up)
           commit: ${{ inputs.commit }}
@@ -2626,7 +2626,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (hetzner dns, pulumi up)'
           commit: ${{ inputs.commit }}
@@ -2835,7 +2835,7 @@ jobs:
       # until the pin moves to the release that reads them.
       - name: Refuse to deploy over a newer commit
         if: github.event_name == 'workflow_dispatch'
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: Apply (hetzner tenants, pulumi up)
           commit: ${{ inputs.commit }}
@@ -3059,7 +3059,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           workflows: |
             ci.yml
@@ -3281,7 +3281,7 @@ jobs:
       # until the pin moves to the release that reads them.
       - name: Refuse to deploy over a newer commit
         if: github.event_name == 'workflow_dispatch'
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: Apply (hetzner release-records, pulumi up)
           commit: ${{ inputs.commit }}
@@ -3562,7 +3562,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (hetzner release-records, pulumi up)'
           commit: ${{ inputs.commit }}
@@ -3891,7 +3891,7 @@ jobs:
       # until the pin moves to the release that reads them.
       - name: Refuse to deploy over a newer commit
         if: github.event_name == 'workflow_dispatch'
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: Apply (hetzner media, pulumi up)
           commit: ${{ inputs.commit }}
@@ -4139,7 +4139,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (hetzner media, pulumi up)'
           commit: ${{ inputs.commit }}
@@ -4484,7 +4484,7 @@ jobs:
       # until the pin moves to the release that reads them.
       - name: Refuse to deploy over a newer commit
         if: github.event_name == 'workflow_dispatch'
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: Apply (hetzner promotion-ledger, pulumi up)
           commit: ${{ inputs.commit }}
@@ -4732,7 +4732,7 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (hetzner promotion-ledger, pulumi up)'
           commit: ${{ inputs.commit }}

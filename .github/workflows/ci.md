@@ -242,6 +242,10 @@ dispatch cancels older push runs of the same stack that are still waiting for ap
 `tenants-preview.yml` applies the head of `main`, not a named commit, so a run of it puts the
 newer tenants version back over a tenants rollback.
 
+A rollback does not last by itself. An apply of `main`'s head that is still waiting, or is
+re-run later, puts the rolled-back change back. Reject any waiting apply first, do not re-run
+one afterwards, and revert the change on `main` before the next merge to that stack.
+
 ### Planning the tenants stack on demand
 
 `tenants-preview.yml` is a plan job and an apply job for the tenants stack that start
