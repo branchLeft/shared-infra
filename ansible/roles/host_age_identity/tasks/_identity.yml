@@ -3,12 +3,55 @@
 # age-keygen with -o, which refuses to overwrite a file, and the creates: guard skips the task
 # whenever the file is already there, of any content. Nothing here prints a value: the tasks that
 # touch the key are no_log and diff: false (ANS-16).
-- name: Install age, the key tool
-  ansible.builtin.apt:
-    name: '{{ host_age_identity_package }}'
-    state: present
-    update_cache: true
-    cache_valid_time: 3600
+# age comes from its upstream release, not the distro: the distro's 1.1.1 cannot make or open
+# post-quantum keys (age1pq1, from 1.3.0). The archive is held to its sha256 before it is unpacked.
+- name: Make the root-only folder that holds the age release archive
+  ansible.builtin.file:
+    path: '{{ host_age_identity_archive_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Hold the age release archive to its checksum
+  ansible.builtin.get_url:
+    url: '{{ host_age_identity_release_url }}'
+    dest: '{{ host_age_identity_archive_file }}'
+    checksum: 'sha256:{{ host_age_identity_archive_sha256 }}'
+    owner: root
+    group: root
+    mode: '0600'
+  when: not ansible_check_mode
+
+- name: Make the folder the age release unpacks into
+  ansible.builtin.file:
+    path: '{{ host_age_identity_install_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Unpack the age release into its own folder
+  ansible.builtin.unarchive:
+    src: '{{ host_age_identity_archive_file }}'
+    dest: '{{ host_age_identity_install_dir }}'
+    remote_src: true
+    creates: '{{ host_age_identity_install_dir }}/age/age-keygen'
+    extra_opts:
+      - --no-same-owner
+  when: not ansible_check_mode
+
+- name: Put age and age-keygen on the PATH
+  ansible.builtin.copy:
+    src: '{{ host_age_identity_install_dir }}/age/{{ item }}'
+    dest: '/usr/local/bin/{{ item }}'
+    remote_src: true
+    owner: root
+    group: root
+    mode: '0755'
+  loop:
+    - age
+    - age-keygen
   when: not ansible_check_mode
 
 - name: Make the directory of the identity, closed to every other account
