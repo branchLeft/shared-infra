@@ -66,7 +66,7 @@
 
         - name: Add the rows this case adds to the holder list (none for the control)
           ansible.builtin.set_fact:
-            demo1_build_secret_holders: "{{ demo1_build_secret_holders + (converge_extra_rows | default([])) }}"
+            demo1_build_secret_holders: '{{ demo1_build_secret_holders + (converge_extra_rows | default([])) }}'
 
         - name: Run the role's host scan on its own
           ansible.builtin.include_role:
@@ -94,7 +94,7 @@
               Holder list: {{ demo1_build_standin_listed }} row(s) checked, {{ demo1_build_standin_missing }} not found by
               the scan. Verdict: FAIL
           register: demo1_build_verdict
-          ignore_errors: "{{ (converge_extra_rows | default([])) | length > 0 }}"
+          ignore_errors: '{{ (converge_extra_rows | default([])) | length > 0 }}'
 
       always:
         - name: Remove only the stand-ins this play made
