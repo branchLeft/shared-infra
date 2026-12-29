@@ -44,24 +44,37 @@
 # The settings file is sealed to the host's key (host_age_identity) and arrives at the path the
 # role takes. The role refuses, naming it, when it is switched on and the file is absent. The role
 # never reads its content; the unit reads it at run time.
-- name: Look at the sealed settings file
-  ansible.builtin.stat:
-    path: '{{ media_backup_settings_file }}'
-    get_checksum: false
-  register: media_backup_settings_stat
+# The check is in its own file so a test can run it alone. Check mode accepts an absent file only when
+# host_age_identity_sealed declares it (the release that adds the entry and turns the switch on together);
+# a real apply still refuses an absent file.
+- name: Look at and check the sealed settings file
+  ansible.builtin.include_tasks: _sealed_settings.yml
   when: media_backup_enabled | bool
 
-- name: Refuse a switched-on role while the sealed settings file is not on the host
-  ansible.builtin.assert:
-    that:
-      - media_backup_settings_stat.stat.exists
-      - media_backup_settings_stat.stat.isreg
-    quiet: true
-    fail_msg: >-
-      media_backup is switched on but the sealed settings file {{ media_backup_settings_file }}
-      is not on the host. It arrives sealed to the host's key (host_age_identity); nothing was
-      changed.
-  when: media_backup_enabled | bool
+# The switch is off: the units this role installed are stopped and disabled if the host has them, so a switch
+# turned off after on really stops the timer. A host that never had them has no unit file and changes nothing.
+- name: Look at the role's units while the switch is off
+  ansible.builtin.stat:
+    path: '{{ media_backup_unit_dir }}/{{ item }}'
+    get_checksum: false
+  loop:
+    - '{{ media_backup_timer_unit }}'
+    - '{{ media_backup_service_unit }}'
+  register: media_backup_off_stat
+  when: not (media_backup_enabled | bool)
+
+# The timer is listed first, so it is stopped before the service it starts.
+- name: Stop and disable the role's timer and service on a switched-off host that has them
+  ansible.builtin.systemd_service:
+    name: '{{ item.item }}'
+    enabled: false
+    state: stopped
+  loop: '{{ media_backup_off_stat.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when:
+    - not (media_backup_enabled | bool)
+    - item.stat.exists
 
 # The service account is the nightly worker's. This role does not make it: the
 # files below name it as a group, so it must exist before they are written.

@@ -59,10 +59,13 @@ class SwitchOffTests(unittest.TestCase):
         ok, changed, unreachable, failed, skipped = (int(g) for g in recap.groups())
         self.assertEqual(result.returncode, 0, output[-2000:])
         # ok=1 is Ansible's own argument-spec check of the role, which runs before any role task.
-        self.assertEqual((ok, changed, unreachable, failed), (1, 0, 0, 0), output[-2000:])
-        # A meta task (flush_handlers) is not counted as skipped by Ansible.
+        self.assertGreaterEqual(ok, 1, output[-2000:])
+        self.assertEqual((changed, unreachable, failed), (0, 0, 0), output[-2000:])
+        # A meta task (flush_handlers) is not counted as skipped by Ansible. The one task that runs
+        # while the switch is off is the look at the role's units (a stat, which changes nothing);
+        # the stop task is skipped because no unit file is there.
         counted = [t for t in tasks if "ansible.builtin.meta" not in t]
-        self.assertEqual(skipped, len(counted), output[-2000:])
+        self.assertEqual(skipped, len(counted) - 1, output[-2000:])
 
 
 if __name__ == "__main__":

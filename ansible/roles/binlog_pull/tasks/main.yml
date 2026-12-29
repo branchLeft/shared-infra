@@ -22,8 +22,9 @@
       - 'vars[item] is defined'
     quiet: true
     fail_msg: >-
-      binlog_pull is switched on but {{ item }} is not set. Set it in the host's inputs; it is
-      a plain input, not a secret, and the switch stays off until it is set.
+      binlog_pull is switched on but {{ item }} is not set. The role has no route for it yet:
+      db-t1's TLS listener is not built, so no value exists to give. Keep the switch off until
+      that listener work provides it. Nothing was changed.
   loop:
     - binlog_pull_db_host
     - binlog_pull_db_user
@@ -55,39 +56,31 @@
 # The login value is sealed to the host (host_age_identity). The role takes the path of that
 # file and refuses, naming it, when the file is not on the host. It reads the file with no_log and
 # no diff, so the value is in no log, no result and no diff.
-- name: Look at the sealed login value file
-  ansible.builtin.stat:
-    path: '{{ binlog_pull_db_password_file }}'
-    get_checksum: false
-  register: binlog_pull_login_file_stat
+# The check of the file is in its own file so a test can run it alone. Check mode accepts an absent file only
+# when host_age_identity_sealed declares its name; a real apply refuses an absent file.
+- name: Look at and check the sealed login value file
+  ansible.builtin.include_tasks: _login_file.yml
   when: binlog_pull_enabled | bool
 
-- name: Refuse a switched-on role while the sealed login value file is not on the host
-  ansible.builtin.assert:
-    that:
-      - binlog_pull_login_file_stat.stat.exists
-      - binlog_pull_login_file_stat.stat.isreg
-    quiet: true
-    fail_msg: >-
-      binlog_pull is switched on but the sealed login value file {{ binlog_pull_db_password_file }}
-      is not on the host. It arrives sealed to the host's key (host_age_identity); nothing was
-      changed.
-  when: binlog_pull_enabled | bool
-
+# In check mode an absent (declared) file has no value to read; the value is read only when the file is there.
 - name: Read the sealed login value
   ansible.builtin.slurp:
     src: '{{ binlog_pull_db_password_file }}'
   register: binlog_pull_login_slurp
   no_log: true
   diff: false
-  when: binlog_pull_enabled | bool
+  when:
+    - binlog_pull_enabled | bool
+    - binlog_pull_login_file_stat.stat.exists
 
 - name: Hold the login value for the environment file, with its line break removed
   ansible.builtin.set_fact:
     binlog_pull_login_value: '{{ binlog_pull_login_slurp.content | b64decode | trim }}'
   no_log: true
   diff: false
-  when: binlog_pull_enabled | bool
+  when:
+    - binlog_pull_enabled | bool
+    - binlog_pull_login_file_stat.stat.exists
 
 - name: Refuse a login value that is empty or cannot be one line of the environment file
   ansible.builtin.assert:
@@ -99,7 +92,9 @@
       The sealed login value is empty or holds a character outside letters, digits and the
       symbols / + = _ . - . It is not shown here.
   no_log: true
-  when: binlog_pull_enabled | bool
+  when:
+    - binlog_pull_enabled | bool
+    - binlog_pull_login_file_stat.stat.exists
 
 - name: Create the directories the program, its ledger and its configuration live in
   ansible.builtin.file:
@@ -186,7 +181,10 @@
     backup: false
   no_log: true
   diff: false
-  when: binlog_pull_enabled | bool
+  # Check mode with the login file not yet on the host has no value to write; the real apply writes it.
+  when:
+    - binlog_pull_enabled | bool
+    - not ansible_check_mode or binlog_pull_login_file_stat.stat.exists
 
 - name: Install the service and the timer units
   ansible.builtin.copy:
@@ -253,3 +251,28 @@
     - binlog_pull_enabled | bool
     - binlog_pull_timer_stat.stat.exists
     - binlog_pull_timer_enabled | bool or binlog_pull_timer_may_disable | bool
+
+# The switch is off: the units this role installed are stopped and disabled if the host has them, so a switch
+# turned off after on really stops the pull. A host that never had them has no unit file and changes nothing.
+- name: Look at the role's units while the switch is off
+  ansible.builtin.stat:
+    path: '{{ binlog_pull_unit_dir }}/{{ item }}'
+    get_checksum: false
+  loop:
+    - '{{ binlog_pull_timer_unit }}'
+    - '{{ binlog_pull_service_unit }}'
+  register: binlog_pull_off_stat
+  when: not (binlog_pull_enabled | bool)
+
+# The timer is listed first, so it is stopped before the service it starts.
+- name: Stop and disable the role's timer and service on a switched-off host that has them
+  ansible.builtin.systemd_service:
+    name: '{{ item.item }}'
+    enabled: false
+    state: stopped
+  loop: '{{ binlog_pull_off_stat.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when:
+    - not (binlog_pull_enabled | bool)
+    - item.stat.exists
