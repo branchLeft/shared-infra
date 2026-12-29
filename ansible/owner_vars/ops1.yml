@@ -198,6 +198,11 @@ mail_collector_hosts:
     kind: demo
     app_host_ip: '10.233.0.1'
 mail_collector_demo_mail_domain: 'trypublicpress.co.uk'
+# The collector's sending server: mx1's submission host, the transactional identity (the owner's ruling of 24 Dec
+# 2026 on mail identities, branchLeft/workspace#5996). Port and secure keep the role's defaults: 587, STARTTLS.
+# Held until the spool path above is built (see the comment on mail_collector_hosts): this line on its own
+# would make the collector dial an address nothing answers on. Public text, not a secret.
+mail_collector_smtp_host: 'mx1.branchleft.co.uk'
 #
 # The container forward's bind address: the trial broker network's gateway, one private address. Set, the
 # broker_tunnel_client role makes that network (internal, its own bridge) and the rule that holds it to the
