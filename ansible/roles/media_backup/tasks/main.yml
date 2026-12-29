@@ -1,7 +1,8 @@
 ---
-# Inputs first, refused before any task changes anything. No message names a
-# value. The argument spec has already run; it coerces a wrong type rather than
-# rejecting it, so these reject it.
+# Every task is held by the master switch. Switched off, none of them runs and none needs a
+# variable: the role does nothing on the host. Switched on, the inputs are checked first, before
+# any task changes anything. No message names a value. The argument spec has already run; it
+# coerces a wrong type rather than rejecting it, so these reject it.
 - name: Refuse a setting that is the wrong shape
   ansible.builtin.assert:
     that:
@@ -19,6 +20,7 @@
       A setting is the wrong shape: the timer switches are true or false, the
       calendar is plain systemd calendar text, the request ceiling is a whole
       number from 1 to 400, and the memory limit is a whole number then M or G.
+  when: media_backup_enabled | bool
 
 - name: Refuse a release that is not pinned to a commit and a checksum for every file
   ansible.builtin.assert:
@@ -37,6 +39,29 @@
       The release needs a full 40-character commit, a 64-character sha256 for
       every file, plain file paths with none twice, and must list the program and
       the four files it imports.
+  when: media_backup_enabled | bool
+
+# The settings file is sealed to the host's key (host_age_identity) and arrives at the path the
+# role takes. The role refuses, naming it, when it is switched on and the file is absent. The role
+# never reads its content; the unit reads it at run time.
+- name: Look at the sealed settings file
+  ansible.builtin.stat:
+    path: '{{ media_backup_settings_file }}'
+    get_checksum: false
+  register: media_backup_settings_stat
+  when: media_backup_enabled | bool
+
+- name: Refuse a switched-on role while the sealed settings file is not on the host
+  ansible.builtin.assert:
+    that:
+      - media_backup_settings_stat.stat.exists
+      - media_backup_settings_stat.stat.isreg
+    quiet: true
+    fail_msg: >-
+      media_backup is switched on but the sealed settings file {{ media_backup_settings_file }}
+      is not on the host. It arrives sealed to the host's key (host_age_identity); nothing was
+      changed.
+  when: media_backup_enabled | bool
 
 # The service account is the nightly worker's. This role does not make it: the
 # files below name it as a group, so it must exist before they are written.
@@ -45,6 +70,7 @@
     database: passwd
     key: '{{ media_backup_account }}'
     fail_key: false
+  when: media_backup_enabled | bool
 
 - name: Refuse a host with no service account
   ansible.builtin.assert:
@@ -54,6 +80,7 @@
     fail_msg: >-
       The service account does not exist. Apply backup_worker earlier in the same
       play: it makes the account.
+  when: media_backup_enabled | bool
 
 - name: Create the directories above the releases
   ansible.builtin.file:
@@ -66,6 +93,7 @@
     - '{{ media_backup_base_dir }}'
     - '{{ media_backup_releases_dir }}'
     - '{{ media_backup_release_dir }}'
+  when: media_backup_enabled | bool
 
 - name: Create the directories of the release
   ansible.builtin.file:
@@ -75,6 +103,7 @@
     group: root
     mode: '0755'
   loop: '{{ media_backup_release_subdirs }}'
+  when: media_backup_enabled | bool
 
 # Each file comes from the one home of the programs, at the pinned commit, and
 # the download fails unless it has the pinned sha256. Root owns it and no one
@@ -85,6 +114,7 @@
   ansible.builtin.stat:
     path: '{{ media_backup_release_dir }}/infra/provisioning/scripts'
   register: media_backup_release_stat
+  when: media_backup_enabled | bool
 
 - name: Download the release files and hold each to its checksum
   ansible.builtin.get_url:
@@ -97,7 +127,9 @@
   loop: '{{ media_backup_release_files }}'
   loop_control:
     label: '{{ item.path }}'
-  when: media_backup_release_stat.stat.exists
+  when:
+    - media_backup_enabled | bool
+    - media_backup_release_stat.stat.exists
 
 - name: Point current at this release
   ansible.builtin.file:
@@ -106,7 +138,9 @@
     state: link
     owner: root
     group: root
-  when: media_backup_release_stat.stat.exists
+  when:
+    - media_backup_enabled | bool
+    - media_backup_release_stat.stat.exists
 
 - name: Install the service unit
   ansible.builtin.template:
@@ -116,6 +150,7 @@
     group: root
     mode: '0644'
   notify: Reload systemd manager
+  when: media_backup_enabled | bool
 
 - name: Install the timer unit
   ansible.builtin.template:
@@ -125,17 +160,18 @@
     group: root
     mode: '0644'
   notify: Reload systemd manager
+  when: media_backup_enabled | bool
 
 # Without this the handler runs at the end of the play, and the timer task
 # below would meet a unit systemd has not read.
 - name: Load the units before the timer is handled
   ansible.builtin.meta: flush_handlers
+  when: media_backup_enabled | bool
 
-# The two files the owner fills. Each is created empty when absent, with the
-# owner, group and mode it must have, and has those set again on every run, so a
-# value the owner places later never sits in a wider file. The role never writes
-# their content and never reads it. The tasks say no_log and diff: false because
-# the file holds settings and keys once the owner has placed them (ANS-16).
+# The owner-placed folders file. Created empty when absent, with the owner, group and mode it
+# must have, and set again on every run, so a value the owner places later never sits in a wider
+# file. The role never writes its content and never reads it. The tasks say no_log and diff: false
+# because the file holds settings once the owner has placed them (ANS-16).
 - name: Create each owner-placed file empty when absent
   ansible.builtin.copy:
     content: ''
@@ -149,6 +185,7 @@
     label: '{{ item.path }}'
   no_log: true
   diff: false
+  when: media_backup_enabled | bool
 
 # The manifest signing key is made on the host, once, and never leaves it (IAC-4), so
 # the owner no longer runs ssh-keygen by hand. The package that provides ssh-keygen is
@@ -159,7 +196,9 @@
     state: present
     update_cache: true
     cache_valid_time: 3600
-  when: not ansible_check_mode
+  when:
+    - media_backup_enabled | bool
+    - not ansible_check_mode
 
 # The arguments are a list, not a shell line, and the command runs only while the key
 # is absent, so an existing key is never replaced. The private half is root-owned; the
@@ -178,6 +217,7 @@
       - -f
       - '{{ media_backup_signing_key_file }}'
     creates: '{{ media_backup_signing_key_file }}'
+  when: media_backup_enabled | bool
 
 # The service account reads the key through its group and no one else may, set on
 # every run. Check mode makes no key, so the file is skipped there.
@@ -188,7 +228,9 @@
     owner: root
     group: '{{ media_backup_account }}'
     mode: '0640'
-  when: not ansible_check_mode
+  when:
+    - media_backup_enabled | bool
+    - not ansible_check_mode
 
 # The public half is the file ssh-keygen writes beside the key when it makes it, at the
 # fixed path. It is not derived again: ssh-keygen -y refuses a private key the service
@@ -200,6 +242,7 @@
     path: '{{ media_backup_signing_public_file }}'
     get_checksum: false
   register: media_backup_signing_public_stat
+  when: media_backup_enabled | bool
 
 - name: Refuse a signing key with no public half beside it
   ansible.builtin.assert:
@@ -210,7 +253,9 @@
       The manifest signing key has no public half at {{ media_backup_signing_public_file }}.
       Nothing was changed. Restore that file from the backup; do not remove the key, because a
       new key would orphan every manifest signed by the old one.
-  when: not ansible_check_mode
+  when:
+    - media_backup_enabled | bool
+    - not ansible_check_mode
 
 - name: Publish the public half of the manifest signing key, root-owned and world-readable
   ansible.builtin.file:
@@ -219,7 +264,9 @@
     owner: root
     group: root
     mode: '0644'
-  when: not ansible_check_mode
+  when:
+    - media_backup_enabled | bool
+    - not ansible_check_mode
 
 # The stat comes first because check mode creates nothing, so a file still
 # absent there is skipped.
@@ -231,6 +278,7 @@
   loop_control:
     label: '{{ item.path }}'
   register: media_backup_private_stat
+  when: media_backup_enabled | bool
 
 - name: Set the owner, group and mode of each owner-placed file on every run
   ansible.builtin.file:
@@ -242,7 +290,9 @@
   loop: '{{ media_backup_private_stat.results }}'
   loop_control:
     label: '{{ item.item.path }}'
-  when: not ansible_check_mode or item.stat.exists
+  when:
+    - media_backup_enabled | bool
+    - not ansible_check_mode or item.stat.exists
 
 # The timer is held off unless the variable turns it on, and turning it on is
 # refused until each file the program needs is in place. The role looks at the
@@ -253,12 +303,14 @@
     path: '{{ item }}'
     get_checksum: false
   loop:
-    - '{{ media_backup_env_file }}'
+    - '{{ media_backup_settings_file }}'
     - '{{ media_backup_folders_file }}'
     - '{{ media_backup_recipients_file }}'
     - '{{ media_backup_signing_key_file }}'
   register: media_backup_needed_stat
-  when: media_backup_timer_enabled | bool
+  when:
+    - media_backup_enabled | bool
+    - media_backup_timer_enabled | bool
 
 - name: Refuse the timer while a file the program needs is not placed
   ansible.builtin.assert:
@@ -275,7 +327,9 @@
   loop: '{{ media_backup_needed_stat.results }}'
   loop_control:
     label: '{{ item.item }}'
-  when: media_backup_timer_enabled | bool
+  when:
+    - media_backup_enabled | bool
+    - media_backup_timer_enabled | bool
 
 # The service account reads the signing key through its group, and no one else
 # may. A key the account cannot read fails every run at 05:00.
@@ -288,7 +342,9 @@
     fail_msg: >-
       The manifest signing key must be owned by root, group-owned by the service
       account and mode 0640, so the account can read it and no one else can.
-  when: media_backup_timer_enabled | bool
+  when:
+    - media_backup_enabled | bool
+    - media_backup_timer_enabled | bool
 
 # A timer the host already has on is left alone unless media_backup_timer_may_disable
 # is true: with the defaults this task does nothing, so a first apply cannot stop
@@ -300,5 +356,6 @@
     enabled: '{{ media_backup_timer_enabled | bool }}'
     state: "{{ 'started' if media_backup_timer_enabled | bool else 'stopped' }}"
   when:
+    - media_backup_enabled | bool
     - media_backup_release_stat.stat.exists
     - media_backup_timer_enabled | bool or media_backup_timer_may_disable | bool

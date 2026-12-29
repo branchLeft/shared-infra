@@ -3,6 +3,13 @@
 # two keys are in a root-only file the owner places (README, "Owner steps").
 # What is here is public and safe to commit.
 
+# The master switch. Off, the role does nothing on the host and needs no variable (README).
+media_backup_enabled: false
+
+# The path of the sealed settings file (host_age_identity puts it there). The unit reads it at run
+# time; the role refuses, naming it, when switched on and the file is absent.
+media_backup_settings_file: /etc/branchleft/sealed/media-backup.env
+
 # The timer stays off. Turning it on is a production apply (README).
 media_backup_timer_enabled: false
 
