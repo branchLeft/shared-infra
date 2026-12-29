@@ -2,11 +2,11 @@
   "backup_worker_release_files": [
     {
       "path": "infra/provisioning/scripts/nightly_dump_loop.py",
-      "sha256": "e7379e25883f34934b4c98f898332bcaf4ee1ab97f4a37bd3a1a462ff177c56f"
+      "sha256": "5cd528aedffb952e98d853a85c5d3c3a844e671243824f6c7473919d6a232c03"
     },
     {
       "path": "infra/provisioning/scripts/backup_worker.py",
-      "sha256": "83953e95133086d85aca8e0bed6434328025a0d3b7ac4d1c12f461a2f2507f70"
+      "sha256": "3b41edf37d9df2d982f0aa1b1d10391e706ae8b4c7f9cc15d708969686e20a2a"
     },
     {
       "path": "infra/provisioning/scripts/backup_recipients.py",
@@ -34,7 +34,7 @@
     },
     {
       "path": "infra/provisioning/scripts/enrol_tenant_backup.py",
-      "sha256": "a192e2ec1bc5ea8a0bb3d2e98218928a221a56695944b1d229318c92ee056083"
+      "sha256": "00892d115d634e75d4f741333b6648c7e7c48cd31b22498ea45b4fe6c4581a59"
     },
     {
       "path": "infra/provisioning/scripts/erase_tenant_backup_identity.py",
@@ -42,7 +42,7 @@
     },
     {
       "path": "db/provision/bounded_snapshot.py",
-      "sha256": "b7d64424cc578b36cb624ff5e2ddf13d87c9d0b9f32bdbb953fbbe9c4e17b3a9"
+      "sha256": "0d3816115e18ed1eb607f0bfb1c86536f845d3ae2f3dcc0a9e4c7c3ba7e4cd59"
     },
     {
       "path": "db/provision/gtid_snapshot.py",
@@ -82,7 +82,7 @@
     },
     {
       "path": "infra/provisioning/scripts/restore_drill.py",
-      "sha256": "f3d94271bee4186d5d25af8554bbb2701427402914cd7493989fe4619bd2f44e"
+      "sha256": "4d8a31e09313ccd57b72507c9dbdd1d5abd30338021daf8374287fe28e99b9a0"
     },
     {
       "path": "infra/provisioning/scripts/state_copy.py",
@@ -119,16 +119,6 @@
     {
       "path": "control/provision/branchleft-state-copy.timer",
       "sha256": "b103be112e14e3ac69c0565e2e23fd7c2a652d44e56322e3eeea1c67cfcafa0a"
-    }
-  ],
-  "backup_worker_tenants": [
-    {
-      "slug": "tenant-one",
-      "recipient": "age1m9pkjy4xqeww35cnjt9vtd00t0rlvmksnwwtagjjqeylcnwma3zst09jra"
-    },
-    {
-      "slug": "tenant-two",
-      "recipient": "age1n30kczr05m8zkfs4s09shw4umwultd8h4985kjw6pezygwmcu5tqlgyuu0"
     }
   ]
 }
