@@ -111,7 +111,9 @@
       ansible.builtin.assert:
         that:
           - demo1_build_verdict is failed
-          - "('Holder list: ' ~ (demo1_build_secret_holders | rejectattr('reaches_other_host') | list | length) ~ ' row(s) checked, 1 not found') in demo1_build_verdict.msg"
+          - >-
+            ('Holder list: ' ~ (demo1_build_secret_holders | rejectattr('reaches_other_host') | list | length)
+            ~ ' row(s) checked, 1 not found') in demo1_build_verdict.msg
           - "'Verdict: FAIL' in demo1_build_verdict.msg"
         quiet: true
         fail_msg: 'The holder list passed a row no file is found for, or failed for another reason: {{ demo1_build_verdict.msg | default("no verdict") }}'
