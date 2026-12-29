@@ -2777,7 +2777,7 @@ _OWNER_PREFIXES: Final = (
 )
 HOLDER_ID: Final = 1000
 # The only account or group names the check prints for uid or gid 1000: names already public in
-# this repository. Any other plain name prints as `other`, so a person's login never reaches the log.
+# this repository. Any other plain name prints as `other`, so no login reaches the log.
 HOLDER_PUBLIC_NAMES: Final = ("root", "ubuntu", "ops", "ops-agent")
 _HOLDER_WORDS: Final = (*HOLDER_PUBLIC_NAMES, "none", "unknown", "other")
 _OWNERS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
