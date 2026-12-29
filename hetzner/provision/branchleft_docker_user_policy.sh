@@ -126,7 +126,6 @@ ensure_spool_rules() {
         return 1
     }
     if "$tool" -t filter -S DOCKER-USER >/dev/null 2>&1; then
-        ensure_rule_at "$tool" "$forward_pos" filter DOCKER-USER -i "$MAIL_SPOOL_BRIDGE" ! -o "$MAIL_SPOOL_BRIDGE" -j DROP
     else
         echo "branchleft-docker-user-policy: no $tool DOCKER-USER chain, so Docker forwards no such traffic yet; forward drop skipped"
     fi
