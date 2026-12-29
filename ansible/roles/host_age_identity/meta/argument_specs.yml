@@ -34,7 +34,7 @@ argument_specs:
         type: str
         required: false
         default: v1.3.2
-        description: The upstream age release that is installed; the first with post-quantum keys.
+        description: The upstream age release that is installed; it can make and open post-quantum keys (added in 1.3.0).
       host_age_identity_archive_sha256:
         type: str
         required: false

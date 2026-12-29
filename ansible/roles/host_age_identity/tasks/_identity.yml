@@ -5,13 +5,31 @@
 # touch the key are no_log and diff: false (ANS-16).
 # age comes from its upstream release, not the distro: the distro's 1.1.1 cannot make or open
 # post-quantum keys (age1pq1, from 1.3.0). The archive is held to its sha256 before it is unpacked.
+- name: Make the root-only folder that holds the age release archive
+  ansible.builtin.file:
+    path: '{{ host_age_identity_archive_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
 - name: Hold the age release archive to its checksum
   ansible.builtin.get_url:
     url: '{{ host_age_identity_release_url }}'
     dest: '{{ host_age_identity_archive_file }}'
     checksum: 'sha256:{{ host_age_identity_archive_sha256 }}'
+    owner: root
+    group: root
     mode: '0600'
   when: not ansible_check_mode
+
+- name: Make the folder the age release unpacks into
+  ansible.builtin.file:
+    path: '{{ host_age_identity_install_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
 
 - name: Unpack the age release into its own folder
   ansible.builtin.unarchive:

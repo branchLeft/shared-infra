@@ -9,12 +9,17 @@ host_age_identity_file: /etc/branchleft/host-age/identity.txt
 # The public half only, world-readable, at the fixed path host-look reads (ansible/tools/host_look.py,
 # check host-age-key). It is a public key, not a secret.
 host_age_identity_public_file: /etc/branchleft/host-age.pub
-# age, from its upstream release: v1.3.2 is the first line that makes post-quantum keys by default.
-# Pinned by version and sha256 (linux-amd64); the CI pin in .github/workflows/ansible.yml uses the same digest.
+# age, from its upstream release: v1.3.2 can make and open post-quantum keys (added in 1.3.0). age-keygen
+# still makes classic X25519 keys unless -pq is given. Pinned by version and sha256 (linux-amd64); the CI
+# pin in .github/workflows/ansible.yml uses the same digest.
 host_age_identity_version: v1.3.2
 host_age_identity_archive_sha256: cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10
-host_age_identity_release_url: https://github.com/FiloSottile/age/releases/download/{{ host_age_identity_version }}/age-{{ host_age_identity_version }}-linux-amd64.tar.gz
-host_age_identity_archive_file: /var/tmp/age-{{ host_age_identity_version }}-linux-amd64.tar.gz
+host_age_identity_release_base: https://github.com/FiloSottile/age/releases/download/{{ host_age_identity_version }}
+host_age_identity_release_url: '{{ host_age_identity_release_base }}/age-{{ host_age_identity_version }}-linux-amd64.tar.gz'
+# The archive is kept in a root-only folder, so no other account can replace it between the checksum
+# and the unpack.
+host_age_identity_archive_dir: /etc/branchleft/age-release
+host_age_identity_archive_file: '{{ host_age_identity_archive_dir }}/age-{{ host_age_identity_version }}-linux-amd64.tar.gz'
 host_age_identity_install_dir: /usr/local/lib/age-{{ host_age_identity_version }}
 # Where sealed values are decrypted while the role runs: root-only, in memory (/run), and removed
 # before the role ends, whether it passed or failed.
