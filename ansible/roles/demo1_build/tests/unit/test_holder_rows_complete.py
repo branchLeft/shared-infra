@@ -1,4 +1,4 @@
-"""Every holder row says where the file is, who holds it, what it reaches and what a copy is worth."""
+"""Every holder row says where the file is, who holds it, what it reaches and what a copy is."""
 
 from __future__ import annotations
 
