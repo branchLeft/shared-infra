@@ -313,7 +313,11 @@ class LockoutGapTest(unittest.TestCase):
 
 
 def pull_request_outputs(module: ModuleType, changed: str, event: str) -> dict[str, str]:
-    """Return what the discover job's split step would output for one changed file, real tree."""
+    """Return what the discover job's split step would output for one changed file, real tree.
+
+    Raises:
+        AssertionError: The split refused the tree.
+    """
     every = real_shards()
     selected = ci_select.gate_shards(event, [changed], every, ROOT)
     with tempfile.TemporaryDirectory() as folder:
