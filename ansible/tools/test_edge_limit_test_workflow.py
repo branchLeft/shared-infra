@@ -58,7 +58,7 @@ class EdgeLimitTestWorkflow(unittest.TestCase):
     def test_runs_only_the_sender_and_passes_no_secret(self) -> None:
         text = _code()
         self.assertNotIn("secrets.", text)
-        runs = re.findall(r"^\s+run: (.*)$", text, re.MULTILINE)
+        runs = re.findall(r"^\s+(?:- )?run: (.*)$", text, re.MULTILINE)
         self.assertEqual(runs, ["python3 ansible/tools/edge_limit_sender.py edge"])
         self.assertNotIn("upload", text)
 
