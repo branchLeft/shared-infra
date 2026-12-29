@@ -9,3 +9,10 @@
 # no line yet shows its own key in the plan log as the look fact NAME-ssh-host-key; copy it here. See the host_look README, "Host
 # keys".
 app1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIMEnCgLmnyfTbqF7XUIXgCAQ3up5D6CyoYavliQQRwcz
+appt1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQahQopfKbFgJ7gHiuTIJXTbW/tAdZvTsTxg0BovtiQ
+db1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICbOQ3MnsNbcQuy5lRjGcioNuzSHJFCq5TdhMqSTnh5g
+dbt1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGtnwEJSQAQinpY+CCwotXhrPZJwbuSdn5KPbgqjd6AI
+demo1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYvp0Y4zUS8B8npr/KbVmhiC0DGziZt3NK0CsKyhx
+edge1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIE1TuOBLF5S73X0aIm0kpnj+YYcc2tuuGckmkOPjnpbY
+edget ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIgjReiZTc5t23ewIP5/bRtv8RzE8tI+V4VbNA2v2Ro5
+ops1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAgEVLdcJM8xj85w5dTwf5Ulenr9F2U6XurgvNOo9Bzr
