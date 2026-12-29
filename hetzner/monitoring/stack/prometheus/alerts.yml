@@ -1685,7 +1685,7 @@ groups:
             GhostReleaseHeld carries the hold from then on.
   - name: secret-alert-pager
     rules:
-      - alert: SecretAlertPagerStale
+      - alert: PagerRunStale
         expr: (time() - secret_alert_pager_last_success_timestamp_seconds) > 900
         labels:
           severity: page

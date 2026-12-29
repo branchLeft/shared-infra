@@ -151,7 +151,7 @@ describe('the secret-scanning-alert entry', () => {
   const withoutSecretEntry = PAGE_REGISTER.filter((entry) => entry.id !== SECRET_ENTRY_ID);
   const secretEntries = PAGE_REGISTER.filter((entry) => entry.id === SECRET_ENTRY_ID);
   const alertmanagerRouteMatcher =
-    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days)$"';
+    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|PagerRunStale)$"';
 
   it('is delivered by a workflow, with no Alertmanager alertname, live and not tenant-scoped', () => {
     const entry = PAGE_REGISTER.find((candidate) => candidate.id === SECRET_ENTRY_ID);
@@ -257,7 +257,7 @@ describe('renderPageRoute', () => {
     const route = renderPageRoute(PAGE_REGISTER);
     expect(route).toContain('severity = "page"');
     expect(route).toContain(
-      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|SecretAlertPagerStale)$"'
+      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|PagerRunStale)$"'
     );
     // An edge ban is a warning now (owner ruling 26 Nov): no page route names it.
     expect(route).not.toContain('EdgeBanIssued');
@@ -768,7 +768,7 @@ describe('renderAlertmanagerTemplate wired to the page register', () => {
   it('renders every live register entry into the page route while the classifier is installed', () => {
     const rendered = renderAlertmanagerTemplate(PAGE_REGISTER, true);
     expect(rendered).toContain(
-      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|SecretAlertPagerStale)$"'
+      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|PagerRunStale)$"'
     );
     expect(rendered).toContain(`name: ${PAGE_RECEIVER_NAME}`);
   });

@@ -2305,7 +2305,7 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     // from another host. With no gauge yet written the expression is empty, so the rule is silent.
     '  - name: secret-alert-pager',
     '    rules:',
-    '      - alert: SecretAlertPagerStale',
+    '      - alert: PagerRunStale',
     '        expr: (time() - secret_alert_pager_last_success_timestamp_seconds) > 900',
     '        labels:',
     '          severity: page',

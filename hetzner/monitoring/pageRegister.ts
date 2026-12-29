@@ -221,7 +221,7 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
       'has had no successful run for 15 minutes, so a new exposed credential would go unpaged. ' +
       'The monitoring Prometheus on edge1 watches the pager on ops1 from another host, so a dead ' +
       'timer cannot silence its own check.',
-    alertName: 'SecretAlertPagerStale',
+    alertName: 'PagerRunStale',
     deliveryPath: 'alertmanager',
     dormant: false,
     tenantScoped: false,
