@@ -2,9 +2,9 @@
 # Every input is public data. None is a secret: the sending credential, the drain token and the
 # heartbeat URL are a root-only file that mail_collector_inputs makes (vars/main.yml names it), never a value here.
 #
-# The image is a placeholder that refuses to run: the right shape, a digest of all zeros. The role
-# installs everything and holds the unit disabled and stopped until the owner replaces it with the
-# digest the collector's image workflow printed. A bump is a change to this one line.
+# The image defaults to the digest the collector's image workflow pushed for ghost-platform main 52497caca.
+# An all-zero digest is the placeholder that refuses to run: the role installs everything and holds the
+# unit disabled and stopped until a real digest is set. A bump is a change to this one line.
 #
 # The sending target is an input and is not chosen here. Empty keeps the collector off. Port and
 # secure follow the collector's own defaults (587, STARTTLS).
