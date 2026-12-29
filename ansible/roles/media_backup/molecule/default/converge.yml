@@ -5,6 +5,14 @@
   vars_files:
     - vars/test.yml
   tasks:
+    # The check-mode run writes no file, so the role judges the settings file on the entry that
+    # declares it, as the owner's card does. The real run finds the file itself.
+    - name: Declare the settings file as sealed, as the owner's card does # noqa: var-naming[no-role-prefix]
+      ansible.builtin.set_fact:
+        host_age_identity_sealed:
+          - name: media-backup
+            dest: /etc/branchleft/sealed/media-backup
+
     # The test setup below is not role tasks, so each reports no change: the
     # idempotence step measures the role.
     - name: Empty the files the owner places, as they are before the owner acts
