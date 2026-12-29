@@ -409,7 +409,7 @@ demo1_build_secret_holders:
     reaches:
       "every record of the company DNS project's zones (the company and platform domains), and that
       project's billable resources and the account-wide server cap"
-    off_host: "not worthless: it works from any host, so this host may not hold it"
+    off_host: 'not worthless: it works from any host, so this host may not hold it'
     owner: root
     mode: '0640'
     reaches_other_host: true
@@ -421,7 +421,7 @@ demo1_build_secret_holders:
       host (not verified by this role). If it comes from any other project, this row reaches another host.
       Writing the challenge record needs a Read & Write token, which can also create billable resources in
       that project and use up the account-wide server cap"
-    off_host: "not worthless: it works from any host; the control is that it reaches the demo zone only and is held on this host only"
+    off_host: 'not worthless: it works from any host; the control is that it reaches the demo zone only and is held on this host only'
     owner: root
     mode: '0640'
     reaches_other_host: false
@@ -449,14 +449,14 @@ demo1_build_secret_holders:
   - name: Spool path account's authorised key
     path_regex: '/etc/ssh/branchleft-spool-path/authorized_keys'
     reaches: "the spool path account's login from ops1; the private half is on ops1 only"
-    off_host: "public key only; a copy lets nobody log in without the private half, which is not on this host"
+    off_host: 'public key only; a copy lets nobody log in without the private half, which is not on this host'
     owner: root
     mode: '0644'
     reaches_other_host: false
   - name: This host's sshd host key
     path_regex: '/etc/ssh/ssh_host_[a-z0-9]+_key'
     reaches: "this host's own sshd identity; clients trust it through their known_hosts, and it authenticates nothing outward"
-    off_host: "a copy could pose as this host to a client that trusts it; it gives no login to any other host"
+    off_host: 'a copy could pose as this host to a client that trusts it; it gives no login to any other host'
     owner: root
     mode: '0600'
     reaches_other_host: false
@@ -467,7 +467,7 @@ demo1_build_secret_holders:
   - name: Broker tunnel account's authorised key
     path_regex: '/etc/ssh/branchleft-broker-tunnel/authorized_keys'
     reaches: "the brokertunnel login from ops1, forwarding only to the broker's port here; ops1's public key, private half on ops1 only"
-    off_host: "public key only; a copy lets nobody log in without the private half, which is not on this host"
+    off_host: 'public key only; a copy lets nobody log in without the private half, which is not on this host'
     owner: root
     mode: '0644'
     reaches_other_host: false
@@ -478,7 +478,7 @@ demo1_build_secret_holders:
   - name: Broker request-signing verify key
     path_regex: '/etc/branchleft/broker-verify-key\.bin'
     reaches: "the broker's check of request signatures; the public key only (it verifies and cannot sign), written from broker_deploy's carried hex"
-    off_host: "public key: it verifies a signature and cannot sign one"
+    off_host: 'public key: it verifies a signature and cannot sign one'
     owner: root
     mode: '0640'
     reaches_other_host: false
@@ -517,7 +517,7 @@ demo1_build_secret_holders:
   - name: CI keys in the ansible-ci account's authorised keys
     path_regex: '/home/ansible-ci/\.ssh/authorized_keys'
     reaches: 'the forced-command pull trigger: each key runs one mode only (check or apply); the public key only, its private half in the CI secret'
-    off_host: "public key only; a copy lets nobody log in without the private half, which is not on this host"
+    off_host: 'public key only; a copy lets nobody log in without the private half, which is not on this host'
     owner: ansible-ci
     mode: '0600'
     reaches_other_host: false
@@ -527,7 +527,7 @@ demo1_build_secret_holders:
   - name: Root's authorised keys
     path_regex: '/root/\.ssh/authorized_keys'
     reaches: "root's SSH login on this host: the public keys that may log in as root"
-    off_host: "public key only; a copy lets nobody log in without the private half, which is not on this host"
+    off_host: 'public key only; a copy lets nobody log in without the private half, which is not on this host'
     owner: root
     mode: '0600'
     reaches_other_host: false
@@ -540,7 +540,7 @@ demo1_build_secret_holders:
     reaches:
       'the ansible-look login: a read-only, on-request look, run through one sudo rule on its program;
       the public key only, its private half on ops1 only'
-    off_host: "public key only; a copy lets nobody log in without the private half, which is not on this host"
+    off_host: 'public key only; a copy lets nobody log in without the private half, which is not on this host'
     owner: ansible-look
     mode: '0600'
     reaches_other_host: false
@@ -552,7 +552,7 @@ demo1_build_secret_holders:
     reaches:
       "ops1's login to start one export: the key carries forced-command and restriction options, so it runs
       the export program only; the public key only, its private half on ops1 only"
-    off_host: "public key only; a copy lets nobody log in without the private half, which is not on this host"
+    off_host: 'public key only; a copy lets nobody log in without the private half, which is not on this host'
     owner: root
     mode: '0644'
     reaches_other_host: false
