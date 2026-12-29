@@ -2782,7 +2782,7 @@ _OWNERS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"{prefix}_mode": _MODE_OR_NONE for prefix in _OWNER_PREFIXES},
     **{f"{prefix}_owner_uid": _INT_OR_NONE for prefix in _OWNER_PREFIXES},
     **{f"{prefix}_owner_gid": _INT_OR_NONE for prefix in _OWNER_PREFIXES},
-    # The account and group that hold uid and gid 1000 on this host: a plain name, `none` or `unknown`.
+    # The account and group holding uid and gid 1000 here: a plain name, `none` or `unknown`.
     "uid_1000_holder": _ACCOUNT_NAME,
     "gid_1000_holder": _ACCOUNT_NAME,
 }
