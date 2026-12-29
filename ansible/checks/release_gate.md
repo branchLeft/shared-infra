@@ -61,6 +61,11 @@ of `risk_class.py --host`) over the range from its tag to the target:
 - **day**: routine, whatever the class. The owner's merge was the approval.
 - **night**: routine only when the class is in `RETURNABLE` (`empty` or `proof`). `unprovable`
   goes to `later_hosts`, which the day run takes and nobody is asked about.
+- **night, attended expedite** (`split --expedite`, passed by `release_steps.py decide` for a manual
+  run by a person before `NIGHT_EXPEDITE_UNTIL`): `ops1` and `edge1` with commits since their tag
+  are held, whatever their class, so the owner approves them. Every other host keeps the night rule
+  above, and an `ops1` or `edge1` already at its target stays routine. The expedite lasts until
+  `NIGHT_EXPEDITE_UNTIL` (1 March 2027 00:00 UTC) and does not apply to a follow-on.
 
 A host already at the target has an empty range and is routine: the plan still runs, so drift is
 healed. Except an always-held host, which is held (below).

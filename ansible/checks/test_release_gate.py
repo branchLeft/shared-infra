@@ -196,6 +196,7 @@ def run_split(
     ref: str = rc.MAIN_REF,
     delivered: rc.Delivered = DELIVERED,
     classes: Mapping[str, str] = CLASSES,
+    expedite: bool = False,
 ) -> rg.Split:
     return rg.split(
         world.root,
@@ -205,6 +206,7 @@ def run_split(
         window,
         answers or answers_for(world),
         fixed_classes(classes),
+        expedite=expedite,
     )
 
 
@@ -1016,6 +1018,58 @@ class WorldCase(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         return Path(directory.name)
+
+
+class NightExpedite(WorldCase):
+    """An attended night expedite holds ops1 and edge1 for the owner; nothing else changes."""
+
+    def ops1_split(self, window: str, expedite: bool) -> rg.Split:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = self.base.copy_to(Path(tmp) / "w")
+            copy.repo.tag("ops1/2026.12.01.1", copy.c1, annotated=True)
+            delivered = rc.Delivered(
+                {**DELIVERED.routes, "ops1": "pull"}, {}, DELIVERED.not_enrolled
+            )
+            return run_split(
+                copy,
+                answers_for(copy),
+                window=window,
+                delivered=delivered,
+                classes={**CLASSES, "ops1": "unprovable"},
+                expedite=expedite,
+            )
+
+    def test_at_night_with_the_expedite_edge1_is_held_though_it_is_proven_returnable(self) -> None:
+        done = run_split(self.base, window=rg.NIGHT, expedite=True)
+        self.assertIn("edge1", done.held_hosts)
+        self.assertNotIn("edge1", done.routine_hosts)
+        self.assertIn("attended night expedite", done.render())
+
+    def test_at_night_with_the_expedite_ops1_is_held_though_unprovable(self) -> None:
+        done = self.ops1_split(rg.NIGHT, expedite=True)
+        self.assertIn("ops1", done.held_hosts)
+
+    def test_at_night_with_the_expedite_db1_still_waits_for_the_day(self) -> None:
+        done = run_split(self.base, window=rg.NIGHT, expedite=True)
+        self.assertIn("db1", done.later_hosts)
+        self.assertNotIn("db1", done.held_hosts)
+
+    def test_at_night_without_the_expedite_edge1_is_routine_and_ops1_later(self) -> None:
+        self.assertIn("edge1", run_split(self.base, window=rg.NIGHT).routine_hosts)
+        self.assertIn("ops1", self.ops1_split(rg.NIGHT, expedite=False).later_hosts)
+
+    def test_by_day_the_expedite_changes_nothing(self) -> None:
+        done = run_split(self.base, window=rg.DAY, expedite=True)
+        self.assertIn("edge1", done.routine_hosts)
+        self.assertNotIn("edge1", done.held_hosts)
+
+    def test_an_expedited_host_already_at_its_target_is_not_held(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = self.base.copy_to(Path(tmp) / "w")
+            copy.repo.tag("edge1/2026.12.02.1", copy.c4, annotated=True)
+            done = run_split(copy, answers_for(copy), window=rg.NIGHT, expedite=True)
+        self.assertNotIn("edge1", done.held_hosts, done.render())
+        self.assertIn("edge1", done.routine_hosts, done.render())
 
 
 class WhatIsRoutine(WorldCase):

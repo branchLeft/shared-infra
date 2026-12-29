@@ -480,6 +480,7 @@ class DecideTests(Quiet):
             {
                 "switch",
                 "changes",
+                "approvable",
                 "window",
                 "routine_only",
                 "held_only",
@@ -520,6 +521,54 @@ class DecideTests(Quiet):
             return self.decide(
                 fake, now=NIGHT, EVENT_NAME="workflow_dispatch", EXPEDITE="the fix must go out"
             )
+
+    def test_an_attended_expedite_at_night_hands_the_gate_the_flag_and_says_so(self) -> None:
+        fake = FakeRunner()
+        fake.sweep = {"workflow_runs": [sweep_run()]}
+        _, outputs = self.night(fake)
+        self.assertEqual(
+            ("night", "on", "yes"), (outputs["window"], outputs["switch"], outputs["approvable"])
+        )
+        gate = [c for c, _ in fake.calls if "split" in c]
+        self.assertEqual(1, len(gate), gate)
+        self.assertIn("--expedite", gate[0])
+
+    def test_a_night_run_after_the_expiry_is_no_expedite_and_the_gate_is_not_asked_for_one(
+        self,
+    ) -> None:
+        fake = FakeRunner()
+        fake.sweep = {"workflow_runs": [sweep_run()]}
+        after = datetime.datetime(2027, 3, 1, 4, 30, tzinfo=datetime.UTC)
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            _, outputs = self.decide(fake, now=after, EVENT_NAME="workflow_dispatch", EXPEDITE="x")
+        self.assertEqual("no", outputs["approvable"])
+        gate = [c for c, _ in fake.calls if "split" in c]
+        self.assertNotIn("--expedite", gate[0])
+
+    def test_a_follow_on_dispatch_at_night_is_never_an_expedite(self) -> None:
+        fake = FakeRunner()
+        fake.sweep = {"workflow_runs": [sweep_run()]}
+        with mock.patch.object(release_steps, "DELIVERY_ENABLED", True):
+            _, outputs = self.decide(
+                fake,
+                now=NIGHT,
+                EVENT_NAME="workflow_dispatch",
+                EXPEDITE="follow-on",
+                TRIGGERING_ACTOR=release_steps.BOT_ACTOR,
+            )
+        self.assertEqual("no", outputs["approvable"])
+
+    def test_the_expedite_is_only_for_a_person_at_night_before_the_expiry(self) -> None:
+        before = datetime.datetime(2027, 2, 28, 23, 59, 59, tzinfo=datetime.UTC)
+        expiry = datetime.datetime(2027, 3, 1, 0, 0, 0, tzinfo=datetime.UTC)
+        person = "someone"
+        self.assertTrue(release_steps.expedites_at_night("workflow_dispatch", person, before))
+        self.assertFalse(release_steps.expedites_at_night("workflow_dispatch", person, expiry))
+        self.assertFalse(release_steps.expedites_at_night("push", person, before))
+        self.assertFalse(release_steps.expedites_at_night("schedule", "", before))
+        self.assertFalse(
+            release_steps.expedites_at_night("workflow_dispatch", release_steps.BOT_ACTOR, before)
+        )
 
     def test_a_night_release_goes_ahead_when_the_sweep_of_this_commit_finished_green(self) -> None:
         fake = FakeRunner()

@@ -541,6 +541,7 @@ DECIDE_OUTPUTS = {
         "switch",
         "changes",
         "window",
+        "approvable",
         "routine_only",
         "held_only",
         "held_hosts",
@@ -591,7 +592,7 @@ RELEASE_CONDITIONS = {
         SWITCH_ON,
         CHANGED_YES,
         FIRST_ATTEMPT,
-        "needs.decide.outputs.window == 'day'",
+        "needs.decide.outputs.approvable == 'yes'",
         "needs.decide.outputs.held_hosts != 'none'",
         "needs.deliver.result == 'success'",
         "needs.deliver.outputs.unnamed_changing_hosts != ''",
@@ -622,7 +623,8 @@ RELEASE_IF = {
         " && needs.decide.outputs.routine_only != ''"
     ),
     "approve": (
-        f"{SWITCH_ON} && {FIRST_ATTEMPT} && {CHANGED_YES} && needs.decide.outputs.window == 'day'"
+        f"{SWITCH_ON} && {FIRST_ATTEMPT} && {CHANGED_YES}"
+        " && needs.decide.outputs.approvable == 'yes'"
         " && needs.decide.outputs.held_hosts != 'none'"
         " && needs.deliver.result == 'success'"
         " && needs.deliver.outputs.unnamed_changing_hosts != ''"

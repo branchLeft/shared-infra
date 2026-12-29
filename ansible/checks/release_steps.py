@@ -45,6 +45,12 @@ DELIVERY_ENABLED = True
 # switch): once live, every automatic start at night delivers nothing.
 NIGHT_DELIVERY = not go_live.GO_LIVE
 
+# The attended night expedite ends here: from 1 March 2027 00:00 UTC, the MVP go-live date, a manual
+# run is judged as it was before the expedite existed. Until then a manual run by a person, with its
+# expedite reason, may apply ops1 and edge1 at night, each only through the owner's approval (the
+# gate holds them; see release_gate.EXPEDITE_NIGHT_HOSTS). One name, tested either side of it.
+NIGHT_EXPEDITE_UNTIL = datetime.datetime(2027, 3, 1, tzinfo=datetime.UTC)
+
 # The window of every run is read from the clock when it starts: the day window is from
 # DAY_FROM_HOUR up to, not including, DAY_UNTIL_HOUR (UTC), the night window the rest. While
 # NIGHT_DELIVERY is False, a push, a scheduled start or a follow-on that starts outside the day
@@ -390,6 +396,15 @@ def choose_window(event: str, now: datetime.datetime) -> str:
     raise StepRefused(message)
 
 
+def expedites_at_night(event: str, triggering_actor: str, now: datetime.datetime) -> bool:
+    """Return whether this night run is an attended expedite: a person's manual run, before expiry.
+
+    A follow-on is a manual dispatch started by the bot, not by a person, so it is never attended.
+    """
+    attended = event == DISPATCH_EVENT and triggering_actor != BOT_ACTOR
+    return attended and now.astimezone(datetime.UTC) < NIGHT_EXPEDITE_UNTIL
+
+
 def check_expedite(event: str, text: str) -> str:
     """Return the justification of a manual release, or an empty string for a scheduled one.
 
@@ -579,10 +594,22 @@ def decide(
     clock = now or datetime.datetime.now(datetime.UTC)
     window = choose_window(event, clock)
     justification = check_expedite(event, env.get("EXPEDITE", ""))
+    expedite = window == NIGHT and expedites_at_night(event, env.get("TRIGGERING_ACTOR", ""), clock)
     if DELIVERY_ENABLED:
         check_approval_environment(run, env, repository)
     command = gate_command(
-        root, repository, ["split", "--target", target, "--ref", MAIN_REF, "--window", window]
+        root,
+        repository,
+        [
+            "split",
+            "--target",
+            target,
+            "--ref",
+            MAIN_REF,
+            "--window",
+            window,
+            *(["--expedite"] if expedite else []),
+        ],
     )
     done = run(command, env)
     if done.returncode != 0:
@@ -618,6 +645,11 @@ def decide(
             "Approve only the newest run's request; if a newer run has delivered without asking, "
             "start a day run by hand."
         )
+    if expedite:
+        summary.append(
+            "- night expedite: the held hosts among ops1 and edge1 wait for the owner's approval; "
+            "nothing is applied to them at night without it"
+        )
     if justification:
         summary.append(
             f"- expedited by {one_line(env.get('ACTOR', ''))}"
@@ -644,6 +676,7 @@ def decide(
             "switch": switch,
             "changes": changes,
             "window": window,
+            "approvable": "yes" if window == DAY or expedite else "no",
             "routine_only": only_hosts_value(answer.routine),
             "held_only": only_hosts_value(answer.held),
             "held_hosts": answer.held_hosts,

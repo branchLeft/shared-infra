@@ -56,6 +56,10 @@ OWNER_WAIT_DETAIL = "every change to this host waits for the owner"
 # What a night release may carry: the classes risk_class proves can be put back. `unprovable` is
 # left for the day run. This is the one place the choice is made.
 RETURNABLE = frozenset({risk_class.EMPTY, risk_class.PROOF})
+# The only hosts an attended night expedite may release. At night, with the expedite, a change to
+# one of them is held for the owner's approval instead of left for the day run. Nothing applies to
+# them at night without that approval. Every other host keeps its night rule.
+EXPEDITE_NIGHT_HOSTS = frozenset({"ops1", "edge1"})
 # A runaway guard, not a limit anyone meets: ci_deploy_approve reads the same length of range. A
 # host further behind than this is held and the owner looks.
 MAX_RANGE_COMMITS = 1000
@@ -642,8 +646,13 @@ def place_by_window(window: str, cls: str) -> str:
     return ROUTINE
 
 
-def _classify(
-    root: Path, pending: Sequence[_Pending], target: str, window: str, classify: Classifier
+def _classify(  # noqa: PLR0913 - the window and the expedite are each read from their own place
+    root: Path,
+    pending: Sequence[_Pending],
+    target: str,
+    window: str,
+    classify: Classifier,
+    expedite: bool = False,
 ) -> list[HostDecision]:
     by_base: dict[str, list[_Pending]] = {}
     for item in pending:
@@ -668,6 +677,14 @@ def _classify(
             # An always-held host's place is set by hold_always, and its reason names no merge.
             always = item.host in ALWAYS_HELD_HOSTS
             place = place_by_window(window, cls)
+            expedited = (
+                expedite
+                and window == NIGHT
+                and item.host in EXPEDITE_NIGHT_HOSTS
+                and item.commits > 0
+            )
+            if expedited:
+                place = HELD
             if item.commits and always:
                 since = f"{item.commits} commit(s) since its tag; who merged them was not read"
             elif item.commits:
@@ -679,6 +696,8 @@ def _classify(
                 detail += "; not proven returnable, so it goes with the day run"
             if place == HELD and go_live.GO_LIVE and not always:
                 detail += "; held for the owner's approval from go-live"
+            if expedited:
+                detail += "; held for the owner's approval: attended night expedite"
             decisions.append(HostDecision(item.host, place, detail, item.state))
     return decisions
 
@@ -721,6 +740,7 @@ def split(  # noqa: PLR0913 - the whole request, each part read from its own pla
     answers: Answers,
     classify: Classifier,
     repo: str = REPOSITORY,
+    expedite: bool = False,
 ) -> Split:
     """Return where each delivered host goes for a release of ``target``.
 
@@ -741,7 +761,7 @@ def split(  # noqa: PLR0913 - the whole request, each part read from its own pla
     for host in hosts:
         outcome = _read_host(root, host, target, history, reader)
         (pending if isinstance(outcome, _Pending) else held).append(outcome)  # type: ignore[arg-type]
-    decisions = hold_always([*held, *_classify(root, pending, target, window, classify)])
+    decisions = hold_always([*held, *_classify(root, pending, target, window, classify, expedite)])
     refuse_forbidden_hosts([d.host for d in decisions], delivered)
     refuse_unheld_always(decisions)
     if Counter(d.host for d in decisions) != Counter(hosts):
@@ -947,6 +967,7 @@ def main(
         command.add_argument("--ref", required=True)
         if name == "split":
             command.add_argument("--window", choices=WINDOWS, required=True)
+            command.add_argument("--expedite", action="store_true")
         else:
             command.add_argument("--held-tags", required=True)
             command.add_argument("--held-hosts", required=True)
@@ -976,6 +997,7 @@ def main(
             answers or GhApi(),
             classify or risk_classes,
             args.repo,
+            expedite=args.expedite,
         )
     except (GateRefused, release_cut.DeliveredError) as error:
         print(f"release_gate: refused: {error}", file=sys.stderr)
