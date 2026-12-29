@@ -26,10 +26,6 @@
       "service": "provisioning-controller.service"
     },
     {
-      "timer": "warmup-controller.timer",
-      "service": "warmup-controller.service"
-    },
-    {
       "timer": "branchleft-docker-image-prune.timer",
       "service": "branchleft-docker-image-prune.service"
     },
