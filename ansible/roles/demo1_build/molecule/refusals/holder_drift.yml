@@ -19,20 +19,32 @@
     converge_line: "STAND_IN_TOKEN=STAND-IN-NOT-A-CREDENTIAL\n"
     converge_public: "ssh-ed25519 STAND-IN-PUBLIC-KEY-NOT-A-CREDENTIAL stand-in\n"
     converge_standins:
-      - {path: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard, content: '{{ converge_line }}'}
-      - {path: /etc/branchleft/mail-spool.env, content: '{{ converge_line }}'}
-      - {path: /etc/branchleft/demo-0-a.env, content: '{{ converge_line }}'}
-      - {path: /var/lib/branchleft/broker-slots/admin-keys/stand-in, content: '{{ converge_line }}'}
-      - {path: /etc/ssh/branchleft-spool-path/authorized_keys, content: '{{ converge_public }}'}
-      - {path: /etc/ssh/ssh_host_ed25519_key, content: '{{ converge_key }}'}
-      - {path: /etc/ssh/branchleft-broker-tunnel/authorized_keys, content: '{{ converge_public }}'}
-      - {path: /etc/branchleft/broker-verify-key.bin, content: '{{ converge_public }}'}
-      - {path: /etc/branchleft/node-exporter-tls/server.key, content: '{{ converge_key }}'}
-      - {path: /opt/branchleft/mail-spool/compose.yml, content: "services:\n  s:\n    environment:\n      SHIM_DRAIN_TOKEN: '${SHIM_DRAIN_TOKEN}'\n"}
-      - {path: /home/ansible-ci/.ssh/authorized_keys, content: '{{ converge_public }}'}
-      - {path: /root/.ssh/authorized_keys, content: '{{ converge_public }}'}
-      - {path: /home/ansible-look/.ssh/authorized_keys, content: '{{ converge_public }}'}
-      - {path: /etc/ssh/branchleft-export-entry/authorized_keys, content: '{{ converge_public }}'}
+      - {
+          path: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard,
+          content: '{{ converge_line }}',
+        }
+      - { path: /etc/branchleft/mail-spool.env, content: '{{ converge_line }}' }
+      - { path: /etc/branchleft/demo-0-a.env, content: '{{ converge_line }}' }
+      - {
+          path: /var/lib/branchleft/broker-slots/admin-keys/stand-in,
+          content: '{{ converge_line }}',
+        }
+      - { path: /etc/ssh/branchleft-spool-path/authorized_keys, content: '{{ converge_public }}' }
+      - { path: /etc/ssh/ssh_host_ed25519_key, content: '{{ converge_key }}' }
+      - {
+          path: /etc/ssh/branchleft-broker-tunnel/authorized_keys,
+          content: '{{ converge_public }}',
+        }
+      - { path: /etc/branchleft/broker-verify-key.bin, content: '{{ converge_public }}' }
+      - { path: /etc/branchleft/node-exporter-tls/server.key, content: '{{ converge_key }}' }
+      - {
+          path: /opt/branchleft/mail-spool/compose.yml,
+          content: "services:\n  s:\n    environment:\n      SHIM_DRAIN_TOKEN: '${SHIM_DRAIN_TOKEN}'\n",
+        }
+      - { path: /home/ansible-ci/.ssh/authorized_keys, content: '{{ converge_public }}' }
+      - { path: /root/.ssh/authorized_keys, content: '{{ converge_public }}' }
+      - { path: /home/ansible-look/.ssh/authorized_keys, content: '{{ converge_public }}' }
+      - { path: /etc/ssh/branchleft-export-entry/authorized_keys, content: '{{ converge_public }}' }
   tasks:
     - name: Put the stand-ins on the host and compare the list with the scan
       when: not ansible_check_mode
