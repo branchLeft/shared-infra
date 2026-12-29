@@ -41,7 +41,7 @@ import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from itertools import islice
 from pathlib import Path
 from types import ModuleType
@@ -116,6 +116,8 @@ UNITS: Final[tuple[str, ...]] = (
     # back (a transient unit: `inactive` means no apply is waiting to be confirmed).
     "branchleft-demo-egress.service",
     "branchleft-demo-egress-revert.timer",
+    # The unit that timer starts, for its journal (`journal-egress-revert`).
+    "branchleft-demo-egress-revert.service",
     # demo1: the demo edge's unit (written by demo1_edge; it starts only once the owner's go-live
     # has placed the live Caddyfile, so it reads inactive until then).
     "branchleft-demo-edge.service",
@@ -709,6 +711,13 @@ STAT_PATHS: Final[Mapping[str, str]] = {
 }
 # The only owner and group names a stat prints. Any other name prints as `other`.
 STAT_OWNER_NAMES: Final[tuple[str, ...]] = ("root", "nobody")
+# The warm-up controller's ledger, at the path its unit's `ExecStart` gives it (the
+# `warmup_controller` role). Read for counts, a day, a stage and a closed action word only: a reason
+# string can name a receiver, so no other field of a row is ever printed.
+WARMUP_LEDGER_FILE: Final = "/var/lib/branchleft/warmup-controller/ledger.jsonl"
+WARMUP_ACTIONS: Final = ("advance", "hold", "wait", "step_down", "stop", "resume")
+WARMUP_EVENT_DAYS: Final = 7
+
 # The named reads: a fixed list of files whose text this program reads and prints only as counts,
 # booleans and closed words (never a line, an id, an address or a path). A read is a name; its files
 # are fixed here, one exact path each, never a directory and never a pattern. `assert_fact_path`
@@ -805,6 +814,7 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # edge-t: the live colour, routed port and live colour's port of each tenant name, one line
     # each. Read for the agreement of the two ports; only hashes, colours and ports are printed.
     "edge-live-colours": (EDGE_LIVE_COLOURS_FILE,),
+    "warmup-ledger": (WARMUP_LEDGER_FILE,),
 }
 # The named reads that may hold a path the secret rule would refuse, each with that exact path. The
 # jump keys' directory is named `authorized_keys.d`, and the certificate's name ends in `.pem`; both
@@ -823,6 +833,18 @@ FACT_READ_LIMITS: Final[Mapping[str, int]] = {
     "database-ca-certificate": 8192,
 }
 FOLLOWED_FACTS: Final[frozenset[str]] = frozenset({"resolver"})
+
+# The one `docker ps` of the compose labels, for `ghost-services`: the project (a tenant's stack,
+# counted and never printed) and the service name, of running containers only.
+GHOST_SERVICES_ARGV: Final[tuple[str, ...]] = (
+    "/usr/bin/docker",
+    "ps",
+    "--filter",
+    "status=running",  # plain `ps` also lists a container that is restarting
+    "--format",
+    '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}',
+)
+GHOST_SERVICE_NAMES: Final[tuple[str, str]] = ("ghost-a", "ghost-b")
 
 # The only `docker inspect --format` texts. None reads `.Config.Env`, a label, a container name or
 # an image name: the image is its id (a digest). Of the mounts it reads only a volume's name and its
@@ -1464,6 +1486,40 @@ PORTAL_DOCUMENTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
     PORTAL_DOCUMENTS_QUERY, PORTAL_STATEMENT_MS
 )
 
+# The account read (`portal-accounts`): the Professional enquiries, the accounts, the tenants with
+# no account, the tenants whose identity organisation is not their account's, the support-access
+# readings by state and the open support requests. One line, `|`-separated, counts only.
+PORTAL_ACCOUNTS_FIELDS: Final[tuple[str, ...]] = (
+    "portal_enquiries",
+    "portal_accounts",
+    "portal_tenants_without_account",
+    "portal_tenants_identity_org_differs",
+    "portal_support_access_open",
+    "portal_support_access_closed",
+    "portal_support_access_unknown",
+    "portal_support_requests_open",
+)
+_SUPPORT_STATE_COUNT: Final = (
+    "(SELECT count(*) FROM portal.support_access_reading WHERE state = '{state}')"
+)
+PORTAL_ACCOUNTS_QUERY: Final = (
+    "SELECT (SELECT count(*) FROM portal.professional_enquiry)"  # noqa: S608 (constant)
+    " || '|' || (SELECT count(*) FROM portal.account)"
+    " || '|' || (SELECT count(*) FROM portal.tenant_register WHERE account_id IS NULL)"
+    " || '|' || (SELECT count(*) FROM portal.tenant_register AS r"
+    " JOIN portal.account AS c ON c.account_id = r.account_id"
+    " WHERE r.zitadel_org_id IS DISTINCT FROM c.identity_org_id"
+    # An erasure leaves the two placeholders unequal by design (migration 0036).
+    " AND r.zitadel_org_id NOT LIKE 'erased:%')"
+    " || '|' || " + _SUPPORT_STATE_COUNT.format(state="open") + ""
+    " || '|' || " + _SUPPORT_STATE_COUNT.format(state="closed") + ""
+    " || '|' || " + _SUPPORT_STATE_COUNT.format(state="unknown") + ""
+    " || '|' || (SELECT count(*) FROM portal.support_access_request WHERE status = 'open')"
+)
+PORTAL_ACCOUNTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
+    PORTAL_ACCOUNTS_QUERY, PORTAL_STATEMENT_MS
+)
+
 # The controller role's grants on the approval tables (`portal-controller-grants`). The expected set
 # is what ghost-platform commit f6f9ea9e grants, the commit the ops1 portal image is built from
 # (`control_plane_app_image` in owner_vars/ops1.yml, digest 9919ea27). Its migrations 0031 and 0032
@@ -1649,6 +1705,7 @@ PORTAL_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
         PORTAL_DOCUMENTS_ARGV,
         PORTAL_CONTROLLER_GRANTS_ARGV,
         PORTAL_PLACEMENT_ARGV,
+        PORTAL_ACCOUNTS_ARGV,
         PORTAL_TRIAL_STATES_ARGV,
     }
 )
@@ -1972,6 +2029,14 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "journal-broker": (_journal_unit("branchleft-broker.service", 200),),
     "journal-health": (_journal_unit("branchleft-health-collect.service", 200),),
     "journal-ring": (_journal_unit("ring-controller.service", 200),),
+    # demo1: the dead-man revert's own journal, which shows whether the egress table was put back.
+    "journal-egress-revert": (_journal_unit("branchleft-demo-egress-revert.service", 200),),
+    # The portal's enquiry, account and support-access counts (`fmt_portal_accounts`).
+    "portal-accounts": (Run(PORTAL_ACCOUNTS_ARGV),),
+    # The compose stacks with a Ghost service, and how many run both (`fmt_ghost_services`).
+    "ghost-services": (Run(GHOST_SERVICES_ARGV),),
+    # The warm-up ledger's counts and position (`fmt_warmup_ledger`). One fixed file.
+    "warmup-ledger": (Fact("warmup-ledger"),),
     # The approvals relay's own journal on ops1: its add, unchange and refusal lines, and how many
     # departures it left out of the ledger. Counts only; the approvals themselves are never printed.
     "journal-relay": (_journal_unit("provisioning-controller-relay.service", 200),),
@@ -2208,6 +2273,9 @@ def _assert_command(argv: Sequence[str]) -> None:
     if tuple(argv) == VOLUME_LS_ARGV:
         # The one `docker volume` command: a listing of names, in exactly this shape. Every other
         # use of the word `volume` is still refused below.
+        return
+    if tuple(argv) == GHOST_SERVICES_ARGV:
+        # The one `docker ps` of the two compose labels, by exact match.
         return
     for word in argv[1:]:
         if not _word_ok(word):
@@ -3682,6 +3750,32 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         },
     ),
     "journal-broker": _schema(_journal_schema("journal_broker")),
+    "journal-egress-revert": _schema(_journal_schema("journal_egress_revert")),
+    "portal-accounts": _schema(
+        {"portal_accounts_status": _enum("read", "unreadable")},
+        dict.fromkeys(PORTAL_ACCOUNTS_FIELDS, _INT),
+    ),
+    "ghost-services": _schema(
+        {
+            "ghost_services_status": _enum("read", "unreadable"),
+            "ghost_stacks": _INT,
+            "ghost_stacks_both_up": _INT,
+            "ghost_stacks_one_up": _INT,
+        }
+    ),
+    "warmup-ledger": _schema(
+        {
+            "warmup_ledger_status": _enum(
+                "read", "absent", "not-regular", "too-large", "unreadable", "malformed"
+            ),
+            "warmup_ledger_day_rows": _INT,
+            "warmup_ledger_last_day": re.compile(r"\d{4}-\d{2}-\d{2}"),
+            "warmup_ledger_stage": _INT,
+            "warmup_ledger_last_action": _enum(*WARMUP_ACTIONS, "other"),
+            "warmup_ledger_previous_day_real_sent": _INT,
+            "warmup_ledger_events_7d": _INT,
+        }
+    ),
     "journal-health": _schema(_journal_schema("journal_health"), _HEALTH_RUN_SCHEMA),
     "journal-ring": _schema(_journal_schema("journal_ring")),
     "journal-relay": _schema(
@@ -7772,6 +7866,86 @@ def _single_answer(raw: Raw) -> str | None:
     return raw.lines[0] if raw.code == 0 and len(raw.lines) == 1 else None
 
 
+def fmt_portal_accounts(out: Out, results: Sequence[Raw]) -> None:
+    """The enquiry, account and support-access counts. A failed or odd answer prints
+    `portal_accounts_status: unreadable` and nothing of the answer."""
+    answer = _single_answer(results[0])
+    counts = answer.split("|") if answer is not None else []
+    if len(counts) != len(PORTAL_ACCOUNTS_FIELDS) or not all(
+        re.fullmatch(r"[0-9]{1,9}", count) for count in counts
+    ):
+        out.put("portal_accounts_status", "unreadable")
+        return
+    out.put("portal_accounts_status", "read")
+    for name, count in zip(PORTAL_ACCOUNTS_FIELDS, counts, strict=True):
+        out.put(name, count)
+
+
+def fmt_ghost_services(out: Out, results: Sequence[Raw]) -> None:
+    """The compose stacks that run a Ghost service, those running both colours and those running
+    one. A stack with neither up is not listed by docker, so it is not counted here."""
+    if results[0].code != 0:
+        out.put("ghost_services_status", "unreadable")
+        return
+    stacks: dict[str, set[str]] = {}
+    for line in results[0].lines:
+        project, separator, service = line.partition("\t")
+        if separator and project and service in GHOST_SERVICE_NAMES:
+            stacks.setdefault(project, set()).add(service)
+    both = sum(len(up) == len(GHOST_SERVICE_NAMES) for up in stacks.values())
+    out.put("ghost_services_status", "read")
+    out.put("ghost_stacks", len(stacks))
+    out.put("ghost_stacks_both_up", both)
+    out.put("ghost_stacks_one_up", len(stacks) - both)
+
+
+def _ledger_rows(text: str) -> list[tuple[str, date, str, int, int]] | None:
+    """(kind, day, action, stage, real sent) of each row, or None if any row is not one."""
+    rows: list[tuple[str, date, str, int, int]] = []
+    for line in text.splitlines():
+        try:
+            row = json.loads(line)
+            kind, action = row["kind"], row["action"]
+            stage, sent = row["stageAfter"], row["realSent"]
+            day = date.fromisoformat(row["day"])
+        except (ValueError, KeyError, TypeError, RecursionError):
+            return None
+        if kind not in ("daily", "event") or not isinstance(action, str):
+            return None
+        if type(stage) is not int or type(sent) is not int:
+            return None
+        rows.append((kind, day, action, stage, sent))
+    return rows
+
+
+def fmt_warmup_ledger(out: Out, results: Sequence[Raw]) -> None:
+    """The ledger's day rows, last day, stage, last action, the previous day's real sends and event
+    rows of its last seven days (counted back from the last day, so no clock is
+    read). No reason, alert, gate or receiver is ever taken from a row."""
+    state, text = results[0].lines[0], results[0].lines[1]
+    if state != "ok":
+        out.put("warmup_ledger_status", state)
+        return
+    rows = _ledger_rows(text)
+    if rows is None:
+        out.put("warmup_ledger_status", "malformed")
+        return
+    out.put("warmup_ledger_status", "read")
+    out.put("warmup_ledger_day_rows", sum(row[0] == "daily" for row in rows))
+    if not rows:
+        return
+    last_day = max(row[1] for row in rows)
+    _kind, _day, action, stage, _sent = rows[-1]
+    out.put("warmup_ledger_last_day", last_day.isoformat())
+    out.put("warmup_ledger_stage", stage)
+    out.put("warmup_ledger_last_action", action if action in WARMUP_ACTIONS else "other")
+    daily = [row for row in rows if row[0] == "daily" and row[1] == last_day]
+    if daily:
+        out.put("warmup_ledger_previous_day_real_sent", daily[-1][4])
+    events = [r for r in rows if r[0] == "event" and (last_day - r[1]).days < WARMUP_EVENT_DAYS]
+    out.put("warmup_ledger_events_7d", len(events))
+
+
 def fmt_portal_billing(out: Out, results: Sequence[Raw]) -> None:
     """Whether the billing migration is recorded, the billing table's row count, the customers
     marked overdue, the requests to erase on file, those with no approval, and the sign-ups the
@@ -8767,6 +8941,10 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "journal-ssh": _journal_formatter("journal_ssh", ssh=True),
     "journal-ssh-keys": fmt_journal_ssh_keys,
     "journal-broker": _journal_formatter("journal_broker"),
+    "journal-egress-revert": _journal_formatter("journal_egress_revert"),
+    "portal-accounts": fmt_portal_accounts,
+    "ghost-services": fmt_ghost_services,
+    "warmup-ledger": fmt_warmup_ledger,
     "journal-health": fmt_journal_health,
     "journal-ring": _journal_formatter("journal_ring"),
     "journal-relay": fmt_journal_relay,
