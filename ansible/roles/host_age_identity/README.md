@@ -41,7 +41,8 @@ Each host's playbook must set the switch, which the owner does per host.
 | `host_age_identity_dir`         | `/etc/branchleft/host-age`              | directory of the identity                |
 | `host_age_identity_file`        | `/etc/branchleft/host-age/identity.txt` | the private identity                     |
 | `host_age_identity_public_file` | `/etc/branchleft/host-age.pub`          | the public half, read by host-look       |
-| `host_age_identity_package`     | `age`                                   | the Debian package that has `age-keygen` |
+| `host_age_identity_version`     | `v1.3.2`                                | the upstream age release installed (linux-amd64) |
+| `host_age_identity_archive_sha256` | `cbe24006…ac10`                      | sha256 of that release archive           |
 
 ## Tests
 
