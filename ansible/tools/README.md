@@ -1809,8 +1809,10 @@ Run with `python3 -I`, from any folder:
   must be in ssh-agent (run `ssh-add` first). The checked host is offered no key at all.
 - The write order is `SSH_KNOWN_HOSTS` (ansible-plan, ansible-hosts, control-plane-step), then
   `SSH_HOSTS` (ansible-plan, ansible-hosts), then `SSH_JUMP2_HOSTS` (ansible-plan,
-  ansible-hosts). `SSH_JUMP2_HOSTS` holds the hosts behind edget: the names in
-  `host_look.PERMITOPEN_TARGETS` minus edget.
+  ansible-hosts). `SSH_JUMP2_HOSTS` holds the release hosts behind edget: appt1 and dbt1.
+- The facts must name exactly the release hosts: app1, appt1, db1, dbt1, demo1, edge1, edget and
+  ops1. A missing host or an extra one (micros1 is not a release host and has no host key) is
+  refused before any check.
 - Each check runs `ssh -F <config> target true` with a config written 0600 into a folder made
   for the run and removed when it ends. A check passes only when the host key was accepted and
   the login line is the checked host's own. A refused or changed key, an unreachable host, and a

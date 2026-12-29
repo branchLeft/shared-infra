@@ -43,7 +43,7 @@ DENIED_UNREACHABLE = phs.Probe(
 HOP_REFUSED = phs.Probe(
     returncode=255, stderr="via-user@10.0.0.5: Permission denied (publickey).\n"
 )
-SECOND_HOP_EXPECTED = {"appt1", "dbt1", "micros1"}
+SECOND_HOP_EXPECTED = {"appt1", "dbt1"}
 
 
 def key_line(seed: str) -> str:
@@ -56,7 +56,7 @@ def key_line(seed: str) -> str:
 def facts_for() -> list[hsv.HostFact]:
     return [
         hsv.HostFact(name, f"10.0.0.{index + 10}", key_line(name))
-        for index, name in enumerate(host_look.HOSTS)
+        for index, name in enumerate(phs.RELEASE_HOSTS)
     ]
 
 
@@ -402,7 +402,7 @@ class WritesAfterChecks(PublishTestCase):
             self.assertEqual(argv[:3], ["gh", "secret", "set"])
             self.assertEqual(argv[6:8], ["--repo", phs.REPOSITORY])
 
-    def test_the_second_hop_list_is_exactly_the_three_hosts_behind_edget(self) -> None:
+    def test_the_second_hop_list_is_exactly_the_two_release_hosts_behind_edget(self) -> None:
         gh = FakeGh()
         self.run_main(FakeSsh(), gh)
         jump2 = next(body for argv, body in gh.calls if argv[3] == "SSH_JUMP2_HOSTS")
@@ -478,21 +478,54 @@ class WritesAfterChecks(PublishTestCase):
 
 
 class ListsAreBuiltFromTheFacts(unittest.TestCase):
-    def test_the_second_hop_set_is_permit_open_targets_minus_edget(self) -> None:
+    def test_the_second_hop_set_is_the_release_hosts_behind_edget(self) -> None:
         derived = {target.partition(":")[0] for target in host_look.PERMITOPEN_TARGETS.values()} - {
             "edget"
         }
-        self.assertEqual(derived, SECOND_HOP_EXPECTED)
+        self.assertEqual(derived, SECOND_HOP_EXPECTED | {"micros1"})
         self.assertEqual(set(phs.SECOND_HOP_NAMES), SECOND_HOP_EXPECTED)
 
+    def test_the_required_hosts_are_exactly_the_release_hosts_without_micros1(self) -> None:
+        self.assertEqual(set(phs.RELEASE_HOSTS), set(host_look.HOSTS) - {"micros1"})
+        self.assertEqual(len(phs.RELEASE_HOSTS), len(set(phs.RELEASE_HOSTS)))
+
     def test_the_known_hosts_list_has_one_line_per_host(self) -> None:
-        values = phs.build_lists(hsv.checked_facts(facts_for()), LOGIN)
-        self.assertEqual(len(values["SSH_KNOWN_HOSTS"].splitlines()), len(host_look.HOSTS))
+        values = phs.build_lists(hsv.checked_facts(facts_for(), phs.RELEASE_HOSTS), LOGIN)
+        self.assertEqual(len(values["SSH_KNOWN_HOSTS"].splitlines()), len(phs.RELEASE_HOSTS))
 
     def test_a_missing_host_fact_is_refused_before_any_list_is_made(self) -> None:
         facts = facts_for()[:-1]
         with self.assertRaises(hsv.HostSecretError):
-            phs.build_lists(hsv.checked_facts(facts), LOGIN)
+            phs.build_lists(hsv.checked_facts(facts, phs.RELEASE_HOSTS), LOGIN)
+
+
+class RequiredHostSet(PublishTestCase):
+    def test_a_micros1_fact_is_refused_and_nothing_is_checked_or_written(self) -> None:
+        extra = [*self.facts, hsv.HostFact("micros1", "10.0.0.99", key_line("micros1"))]
+        path = self.root / "with_micros1.json"
+        path.write_text(
+            json.dumps(
+                [{"name": f.name, "address": f.address, "host_key": f.host_key} for f in extra]
+            )
+        )
+        # Committed lines for every host, micros1 included, so only the required-set rule refuses.
+        self.write_committed([(f.name, f.host_key) for f in extra])
+        ssh = FakeSsh()
+        gh = FakeGh()
+        code, _, _ = self.run_main(ssh, gh, facts_path=path)
+        self.assertEqual(code, phs.EXIT_LISTS_REFUSED)
+        self.assertEqual(ssh.argvs, [])
+        self.assertEqual(gh.calls, [])
+
+    def test_a_missing_release_host_is_refused_and_named(self) -> None:
+        facts = [fact for fact in facts_for() if fact.name != "ops1"]
+        with self.assertRaises(hsv.HostSecretError) as caught:
+            hsv.checked_facts(facts, phs.RELEASE_HOSTS)
+        self.assertIn("ops1", str(caught.exception))
+
+    def test_the_checked_set_is_exactly_the_release_hosts(self) -> None:
+        checked = hsv.checked_facts(facts_for(), phs.RELEASE_HOSTS)
+        self.assertEqual({fact.name for fact in checked}, set(phs.RELEASE_HOSTS))
 
 
 class CheckFileHygiene(unittest.TestCase):
@@ -530,7 +563,7 @@ class FactsAreRequired(PublishTestCase):
         code, _, _ = self.run_main(ssh, gh)
         self.assertEqual(code, phs.EXIT_WRITTEN)
         addresses = {fact.address for fact in self.facts}
-        self.assertEqual(len(ssh.configs), len(host_look.HOSTS))
+        self.assertEqual(len(ssh.configs), len(phs.RELEASE_HOSTS))
         for stanzas in ssh.configs:
             self.assertIn(stanzas["target"]["HostName"], addresses)
 

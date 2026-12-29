@@ -41,10 +41,23 @@ SECOND_HOP: Final = "edget"
 HOP_FIRST_ALIAS: Final = "hop-edge1"
 HOP_SECOND_ALIAS: Final = "hop-edget"
 TARGET_ALIAS: Final = "target"
-# The hosts behind the second hop: every host look's permit-open targets name, but not the hop.
-SECOND_HOP_NAMES: Final[frozenset[str]] = frozenset(
-    target.partition(":")[0] for target in look.PERMITOPEN_TARGETS.values()
-) - frozenset({SECOND_HOP})
+# The hosts the release workflows use: exactly these, no more and no fewer. Every name is a host
+# of look.HOSTS. micros1 is left out: the release lists do not name it and it has no host key.
+RELEASE_HOSTS: Final[tuple[str, ...]] = (
+    "app1",
+    "appt1",
+    "db1",
+    "dbt1",
+    "demo1",
+    "edge1",
+    "edget",
+    "ops1",
+)
+# The release hosts behind the second hop: the names look's permit-open targets give, minus edget.
+SECOND_HOP_NAMES: Final[frozenset[str]] = (
+    frozenset(target.partition(":")[0] for target in look.PERMITOPEN_TARGETS.values())
+    - frozenset({SECOND_HOP})
+) & frozenset(RELEASE_HOSTS)
 # ssh's own words for a refused host key. Either one is a failed check, whatever else ssh printed.
 HOST_KEY_REFUSED: Final = (
     "Host key verification failed",
@@ -133,7 +146,8 @@ def run_gh(argv: Sequence[str], body: bytes) -> int:
 def build_lists(checked: Sequence[hsv.HostFact], login: str) -> dict[str, str]:
     """The three lists the environments read, keyed by repository secret name.
 
-    `checked` must be the output of hsv.checked_facts, so every list holds all nine hosts.
+    `checked` must be the output of hsv.checked_facts(facts, RELEASE_HOSTS), so every list holds
+    exactly the release hosts.
     """
     return {
         "SSH_KNOWN_HOSTS": hsv.known_hosts(checked),
@@ -332,7 +346,7 @@ def main(
         drift = hsv.look_trust_drift(facts, KNOWN_HOSTS_PATH.read_text())
         if drift:
             hsv.refuse("the facts' host keys differ from look_known_hosts for: " + ", ".join(drift))
-        checked = hsv.checked_facts(facts)
+        checked = hsv.checked_facts(facts, RELEASE_HOSTS)
         values = build_lists(checked, args.login)
     except OSError:
         print("refused: the facts cannot be read", file=sys.stderr)
