@@ -2278,7 +2278,9 @@ class Sabotage(unittest.TestCase):
                     f"{BACKUP_WORKER_TIMER_KEY}: true\n",
                     f"{BACKUP_WORKER_TIMER_KEY}: {value}\n",
                 )
-                self._assert_one(f"R10 owner_vars/ops1.yml: {BACKUP_WORKER_TIMER_KEY} must be a bool")
+                self._assert_one(
+                    f"R10 owner_vars/ops1.yml: {BACKUP_WORKER_TIMER_KEY} must be a bool"
+                )
         with self.subTest(absent=True):
             self._reset()
             self._edit("owner_vars/ops1.yml", f"{BACKUP_WORKER_TIMER_KEY}: true\n", "")
