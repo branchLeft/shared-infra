@@ -1466,13 +1466,12 @@ describe('the fully enforcing posture', () => {
 });
 
 const IDENTITY_HOSTNAME = 'id.publicpress.co.uk';
-// The front door's entry is removed from sites.ts until it is switched on, so the edge renders
-// no route for its hostname and no ops1 port 8304 upstream.
 const FRONT_DOOR_HOSTNAME = 'start.publicpress.co.uk';
 const PORTAL_HOSTNAMES = [
   'portal.publicpress.co.uk',
   'console.branchleft.co.uk',
   IDENTITY_HOSTNAME,
+  FRONT_DOOR_HOSTNAME,
 ];
 
 const blockOf = (rendered: string, hostname: string): string =>
@@ -1861,6 +1860,7 @@ describe('the owner console and tenant portal routes', () => {
     expect(blockOf(rendered, 'console.branchleft.co.uk')).toContain(
       'reverse_proxy 10.20.1.50:8302'
     );
+    expect(blockOf(rendered, FRONT_DOOR_HOSTNAME)).toContain('reverse_proxy 10.20.1.50:8304');
     for (const name of PORTAL_HOSTNAMES) {
       expect(blockOf(rendered, name)).toContain('protocols tls1.2 tls1.3');
       expect(
@@ -1895,7 +1895,14 @@ describe('the owner console and tenant portal routes', () => {
   it('exposes no other upstream port on ops1 and gives each app its own port', () => {
     const ops1 = sites.filter((entry) => entry.privateUpstream?.host === 'ops1');
     const names = ops1.map((entry) => entry.name).sort();
-    expect(names).toEqual(['identity', 'nextcloud1', 'owner-console', 'status', 'tenant-portal']);
+    expect(names).toEqual([
+      'front-door',
+      'identity',
+      'nextcloud1',
+      'owner-console',
+      'status',
+      'tenant-portal',
+    ]);
     const ports = ops1.map((entry) => entry.privateUpstream?.port);
     expect(new Set(ports).size).toBe(ports.length);
   });
@@ -1908,10 +1915,12 @@ describe('the owner console and tenant portal routes', () => {
     expect(rendered).not.toContain('id.branchleft.co.uk');
   });
 
-  it('renders no route for the front door hostname or ops1 port 8304 until the front door is switched on', () => {
-    expect(blockOf(rendered, FRONT_DOOR_HOSTNAME)).toBe('');
-    expect(rendered).not.toContain(FRONT_DOOR_HOSTNAME);
-    expect(rendered).not.toContain('10.20.1.50:8304');
+  it('routes the front door hostname to the front door on ops1, port 8304, with the 2 MiB body its form needs, and no other port', () => {
+    const block = blockOf(rendered, FRONT_DOOR_HOSTNAME);
+    expect(block).toContain('reverse_proxy 10.20.1.50:8304');
+    expect(block.match(/reverse_proxy/g)).toHaveLength(1);
+    expect(block).toContain('max_size 2MiB');
+    expect(rendered).not.toContain('start.branchleft.co.uk');
   });
 
   it('routes the status hostname to the status page on ops1, port 8303, and no other port', () => {

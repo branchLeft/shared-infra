@@ -9,8 +9,10 @@ Each target's hostname is checked against the zone files the repo manages
 no DNS is queried here.
 
 A target fails when its address record is `hetzner_only` (declared for Hetzner
-and never served by the registrar, so public DNS cannot answer it), or when no
-public address record exists for it in any managed zone. The inventory has no
+and never served by the registrar) in a zone whose delegation is still at the
+registrar, or when no public address record exists for it in any managed zone.
+A zone whose file says `"delegated_to": "hetzner"` is served by Hetzner's own
+nameservers, so its `hetzner_only` records are public and may be probed. The inventory has no
 `held` field: sites.ts states a held service by removing its entry, so a held
 hostname that is still a target fails the same way, because it is not in public
 DNS. The one non-public name allowed is the status page's own compose target
@@ -54,6 +56,7 @@ class Zone:
     name: str
     rrsets: frozenset[tuple[str, str]]
     hetzner_only: frozenset[tuple[str, str]]
+    delegated_to_hetzner: bool = False
 
 
 def load_zone(data: dict[str, object]) -> Zone:
@@ -65,7 +68,8 @@ def load_zone(data: dict[str, object]) -> Zone:
         (str(entry["name"]), str(entry["type"]))
         for entry in data.get(HETZNER_ONLY, [])  # type: ignore[attr-defined]
     )
-    return Zone(str(data["zone"]), rrsets, hidden)
+    delegated = data.get("delegated_to") == "hetzner"
+    return Zone(str(data["zone"]), rrsets, hidden, delegated)
 
 
 def load_zones(paths: tuple[pathlib.Path, ...] = ZONE_FILES) -> list[Zone]:
@@ -111,10 +115,12 @@ def public_problem(host: str, zones: list[Zone]) -> str | None:
     zone = max(matches, key=lambda z: len(z.name))
     label = "@" if host == zone.name else host[: -len(zone.name) - 1]
     marked = [t for t in ADDRESS_TYPES if (label, t) in zone.hetzner_only]
-    if marked:
+    if marked and not zone.delegated_to_hetzner:
         return f"{host}: {'/'.join(marked)} is hetzner_only in {zone.name} (not served publicly)"
     if not any((label, t) in zone.rrsets for t in ADDRESS_TYPES):
         return f"{host}: no public address record in {zone.name}"
+    if marked and not any((label, t) in zone.rrsets for t in marked):
+        return f"{host}: {'/'.join(marked)} is hetzner_only but not declared in {zone.name}"
     return None
 
 
@@ -161,6 +167,24 @@ class ProbeTargetsArePublicTests(unittest.TestCase):
             }
         )
         self.assertIn("hetzner_only", public_problem("start.example.test", [zone]) or "")
+
+    def test_a_hetzner_only_record_is_public_once_the_zone_is_delegated(self) -> None:
+        data = {
+            "zone": "example.test",
+            "rrsets": [{"name": "start", "type": "A"}],
+            HETZNER_ONLY: [{"name": "start", "type": "A"}],
+            "delegated_to": "hetzner",
+        }
+        self.assertIsNone(public_problem("start.example.test", [load_zone(data)]))
+
+    def test_a_delegated_zone_still_refuses_a_name_with_no_record(self) -> None:
+        data = {
+            "zone": "example.test",
+            "rrsets": [{"name": "www", "type": "A"}],
+            HETZNER_ONLY: [{"name": "start", "type": "A"}],
+            "delegated_to": "hetzner",
+        }
+        self.assertIn("no public address record", public_problem("start.example.test", [load_zone(data)]) or "")
 
     def test_a_name_with_no_public_record_is_refused(self) -> None:
         zone = load_zone({"zone": "example.test", "rrsets": [{"name": "www", "type": "A"}]})
