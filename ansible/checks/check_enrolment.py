@@ -113,8 +113,8 @@ BACKUP_WORKER_TIMER_KEY = "backup_worker_timer_enabled"
 # the front door's scale. Absent or false keeps it held (scale 0). The role holds its default, so
 # only the type is read here. Optional, ops1 alone.
 FRONTDOOR_SWITCH_KEY = "control_plane_frontdoor_switch_on"
-# The erasure waiting-count reader on ops1 (erasure_late_textfile role). Off by default; true only once
-# the console image that carries dist/erasure/waitingMain.js is the one the stack runs.
+# The erasure waiting-count reader on ops1 (erasure_late_textfile role). Off by default; true only
+# once the console image that carries dist/erasure/waitingMain.js is the one the stack runs.
 ERASURE_LATE_TEXTFILE_KEY = "erasure_late_textfile_enabled"
 # The host_age_identity role's two owner values: the switch that makes the host's own key pair, and
 # the list of values sealed to that key. Both are optional, since the role's defaults are off and
