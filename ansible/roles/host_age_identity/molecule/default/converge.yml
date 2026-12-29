@@ -912,8 +912,10 @@
             quiet: true
             fail_msg: The sealed-value metric is still there after the list of sealed values is empty.
 
-        # Case three: the age program is missing. The identity's first check stops the play before any value is
-        # opened. The program is put back in the always section, so the next run has it again.
+        # Case three: the age program does not run. The role copies age from its unpacked release into
+        # /usr/local/bin on every run, so the test swaps the release's age for a file that cannot be executed.
+        # The copy then installs that file, and the first check (age --version) fails before any value is
+        # opened. The real program is put back in the always section, and copied again to /usr/local/bin.
         - name: Leave a status file, as an earlier good run would
           ansible.builtin.copy:
             dest: /etc/branchleft/sealed-status-no-age
@@ -921,13 +923,22 @@
             mode: '0644'
           when: not host_age_identity_orphan_marker.stat.exists
 
-        - name: Move the age program aside, so the first check finds no program
+        - name: Move the release's age program aside, so the role can install a file that does not run
           ansible.builtin.command:
-            argv: [mv, /usr/bin/age, /root/age.moved]
-            removes: /usr/bin/age
+            argv: [mv, /usr/local/lib/age-v1.3.2/age/age, /root/age.moved]
+            removes: /usr/local/lib/age-v1.3.2/age/age
           changed_when: false
+          when: not host_age_identity_orphan_marker.stat.exists
 
-        - name: Apply the role with the age program missing, which must fail the play
+        - name: Put a file that is not a program in the release's place for age
+          ansible.builtin.copy:
+            dest: /usr/local/lib/age-v1.3.2/age/age
+            content: "not a program\n"
+            mode: '0755'
+          when: not host_age_identity_orphan_marker.stat.exists
+
+        - name: Apply the role with the age program that does not run, which must fail the play
+          when: not host_age_identity_orphan_marker.stat.exists
           block:
             - name: Apply the role while age is missing
               ansible.builtin.include_role:
@@ -948,23 +959,34 @@
               ansible.builtin.set_fact:
                 host_age_identity_age_refused: true
           always:
-            - name: Put the age program back
+            - name: Put the real age program back where the release puts it
               ansible.builtin.command:
-                argv: [mv, /root/age.moved, /usr/bin/age]
+                argv: [mv, /root/age.moved, /usr/local/lib/age-v1.3.2/age/age]
                 removes: /root/age.moved
               changed_when: false
 
-        - name: Refuse a role that opened a value with the age program missing
+            - name: Copy the real age program back to the PATH
+              ansible.builtin.copy:
+                src: /usr/local/lib/age-v1.3.2/age/age
+                dest: /usr/local/bin/age
+                remote_src: true
+                owner: root
+                group: root
+                mode: '0755'
+
+        - name: Refuse a role that opened a value when the age program does not run
           ansible.builtin.assert:
             that:
               - host_age_identity_age_refused | default(false) | bool
             quiet: true
-            fail_msg: The role went on with the age program missing.
+            fail_msg: The role went on with the age program that does not run.
+          when: not host_age_identity_orphan_marker.stat.exists
 
         - name: Look for the status file of the run before the one that stopped
           ansible.builtin.stat:
             path: /etc/branchleft/sealed-status-no-age
           register: host_age_identity_stopped_status
+          when: not host_age_identity_orphan_marker.stat.exists
 
         - name: Refuse a stopped run that left an earlier run's status behind
           ansible.builtin.assert:
@@ -972,3 +994,4 @@
               - not host_age_identity_stopped_status.stat.exists
             quiet: true
             fail_msg: The role stopped and left a status file that describes an earlier run.
+          when: not host_age_identity_orphan_marker.stat.exists
