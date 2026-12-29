@@ -39,6 +39,7 @@ import stat
 import subprocess  # noqa: S404 (the one place a command is started, argument list only)
 import sys
 import time
+import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
@@ -405,6 +406,13 @@ DIGEST_FIELDS: Final[Mapping[str, str]] = {
     "/opt/branchleft/monitoring/alertmanager/alertmanager.yml.tmpl": "edge1_alertmanager_template",
     "/opt/branchleft/monitoring/prometheus/alerts.yml": "edge1_prometheus_alerts",
     "/opt/branchleft/monitoring/prometheus/prometheus.yml": "edge1_prometheus_config",
+    # edge1 and edget: two CrowdSec files the `edge_stack` role delivers by byte copy, the login
+    # brute-force scenario and the remediation simulation file. Compare with
+    # `hetzner/edge/stack/crowdsec/` (edge1) or `hetzner/edge-t/stack/crowdsec/` (edget).
+    "/opt/branchleft/edge/crowdsec/scenarios/ghost-admin-login-bruteforce.yaml": (
+        "edge_crowdsec_login_scenario"
+    ),
+    "/opt/branchleft/edge/crowdsec/remediation/simulation.yaml": "edge_crowdsec_simulation",
 }
 DIGEST_PATHS: Final[tuple[str, ...]] = tuple(DIGEST_FIELDS)
 # The export code the export_bundler role ships to app1 and demo1: the bundler's package.json, its
@@ -544,6 +552,10 @@ DIGEST_DIRECTORIES: Final[frozenset[str]] = frozenset(
         "/opt/branchleft/mail-spool",
         # edge-t's compose project directory: one exact directory; its env files are in /etc.
         "/opt/branchleft/edge",
+        # The edge's CrowdSec scenario and remediation directories: two exact directories, never
+        # `crowdsec` itself, which holds `config.yaml.local`.
+        "/opt/branchleft/edge/crowdsec/scenarios",
+        "/opt/branchleft/edge/crowdsec/remediation",
         # edge1's monitoring stack: two exact directories, never the stack's root or the siblings
         # that hold credentials (`ntfy`, `grafana`).
         "/opt/branchleft/monitoring/alertmanager",
@@ -563,6 +575,9 @@ SECRET_FILE_NAME: Final = re.compile(
 # The jump hosts' key file, one exact path. Its lines are public keys, but their options are the
 # estate's forwarding rules, so it is never read whole: see `FACT_FILES["jump-keys"]`.
 JUMP_KEY_FILE: Final = "/etc/ssh/authorized_keys.d/branchleft-jump"
+# The controller's key file on edget (the edge_entry role's `edge_entry_authorized_keys`). Its one
+# line holds a public key and the options that bound it; only the option word is printed.
+EDGE_ENTRY_KEY_FILE: Final = "/home/edge-entry/.ssh/authorized_keys"
 # Directories whose entries may be counted (the count, kinds, modes and owners; never a name or any
 # content). Never `break-glass`, which is not here and which a listing of the top level shows only
 # as a count.
@@ -698,6 +713,42 @@ TENANT_SCRAPE_BODY_LIMIT: Final = 64 * 1024
 TENANT_SCRAPE_WORDS: Final = ("up", "down", "absent", "refused", "timeout", "error")
 # The live colour of each tenant name on edge-t, written beside routes.map by branchleft-edge-entry
 # (hetzner/edge-t/entry). One exact path; a test pins it to the entry program's directory and name.
+# The series read (`prometheus-series`), from the same loopback Prometheus. Each query is a
+# constant; only a whole number or a closed word of each answer is kept. The mx1 counters are the
+# three `mail/provision/lane_metrics.py` reads, and a test holds them to it.
+PROMETHEUS_QUERIES: Final[tuple[tuple[str, str], ...]] = (
+    ("prometheus_config_reload_ok", "prometheus_config_last_reload_successful"),
+    ("prometheus_scrape_jobs", "count(count by (job) (up))"),
+    ("mx1_deferral_6h", "sum(increase(queue_rescheduled[6h]))"),
+    ("mx1_bounce_6h", "sum(increase(delivery_dsn_perm_fail[6h]))"),
+    ("mx1_rejection_6h", "sum(increase(delivery_rcpt_to_rejected[6h]))"),
+    ("snds_reputation_series", "count(snds_reputation_status)"),
+    ("snds_reputation_red", 'sum(snds_reputation_status{status="red"})'),
+    ("slot_image_series", "count(branchleft_slot_image_info)"),
+)
+# The loaded alert rules: their number, and one SHA-256 of their sorted names, to compare with the
+# `alert:` lines of the rule files on main. No name or expression is printed.
+PROMETHEUS_RULES_PATH: Final = "/api/v1/rules?type=alert"
+PROMETHEUS_RULE_FIELDS: Final = ("prometheus_alert_rules", "prometheus_alert_names_sha256")
+PROMETHEUS_FIELDS: Final[tuple[str, ...]] = (
+    *(field for field, _query in PROMETHEUS_QUERIES),
+    *PROMETHEUS_RULE_FIELDS,
+)
+PROMETHEUS_BODY_LIMIT: Final = 1024 * 1024
+PROMETHEUS_WORDS: Final = ("absent", "refused", "timeout", "error")
+# edge1's Grafana, on the private address its Compose file publishes (a test holds it there). Its
+# health path needs no sign-in, and no credential or header is sent.
+GRAFANA_ADDRESS: Final = "10.20.1.10"
+GRAFANA_PORT: Final = 3000
+GRAFANA_HEALTH_PATH: Final = "/api/health"
+GRAFANA_BODY_LIMIT: Final = 4096
+GRAFANA_WORDS: Final = ("ok", "failing", "refused", "timeout", "error")
+# The masquerade counter of the edge firewall's NAT table (the edge_firewall role's
+# `edge_firewall_nft_binary` and `edge_firewall_nat_table`): one fixed listing, of which only the
+# counter numbers are printed.
+NFT: Final = "/usr/sbin/nft"
+NFT_NAT_ARGV: Final[tuple[str, ...]] = (NFT, "-j", "list", "table", "ip", "branchleft_edge_nat")
+
 EDGE_ROUTES_DIR: Final = "/etc/branchleft/edge-tenants"
 EDGE_LIVE_COLOURS_FILE: Final = f"{EDGE_ROUTES_DIR}/live-colours.txt"
 # The paths the file-stat check reads the existence, kind, mode, owner and group names of, and the
@@ -815,6 +866,9 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # each. Read for the agreement of the two ports; only hashes, colours and ports are printed.
     "edge-live-colours": (EDGE_LIVE_COLOURS_FILE,),
     "warmup-ledger": (WARMUP_LEDGER_FILE,),
+    # edget: the controller's one key line (`fmt_edge_entry_key`). Never the key, the command or any
+    # other text of it: only the closed option word.
+    "edge-entry-key": (EDGE_ENTRY_KEY_FILE,),
 }
 # The named reads that may hold a path the secret rule would refuse, each with that exact path. The
 # jump keys' directory is named `authorized_keys.d`, and the certificate's name ends in `.pem`; both
@@ -825,12 +879,15 @@ FACT_PATH_EXEMPTIONS: Final[Mapping[str, str]] = {
     # The certificate's name ends in `.pem`, which `SECRET_FILE_NAME` matches. Its public text is
     # printed only as the certificate body (`_database_certificate`); only this name and path.
     "database-ca-certificate": DATABASE_CA_FILE,
+    # The file is named `authorized_keys`, which `SECRET_FILE_NAME` matches.
+    "edge-entry-key": EDGE_ENTRY_KEY_FILE,
 }
 # The most bytes a named read of these facts reads: a verifier is 70, a certificate body fits in
 # 8192. A file over the limit is `too-large`, and nothing past the limit is read.
 FACT_READ_LIMITS: Final[Mapping[str, int]] = {
     "database-login-verifier": 1024,
     "database-ca-certificate": 8192,
+    "edge-entry-key": 4096,
 }
 FOLLOWED_FACTS: Final[frozenset[str]] = frozenset({"resolver"})
 
@@ -1117,6 +1174,16 @@ class TenantScrapeUp:
     input; the one fixed query is `TENANT_SCRAPE_QUERY`, read by `_tenant_scrape_up`."""
 
 
+@dataclass(frozen=True)
+class PrometheusSeries:
+    """edge1's Prometheus: the fixed queries and the loaded alert rules. No input."""
+
+
+@dataclass(frozen=True)
+class GrafanaHealth:
+    """edge1's Grafana health answer, one word. No input."""
+
+
 Step = (
     CaddyConfig
     | DemoEdgeImage
@@ -1125,6 +1192,8 @@ Step = (
     | SpoolQueue
     | EdgeCertAsk
     | TenantScrapeUp
+    | PrometheusSeries
+    | GrafanaHealth
     | Run
     | EachContainer
     | EachContainerRootfs
@@ -2123,6 +2192,15 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The mode, owner, group and age of each listed secret file, from its metadata alone.
     "secret-file-mode": tuple(SecretStat(path) for _slug, path in SECRET_STAT_FILES),
     "demo-export-manifest": (ExportManifest(),),
+    # edge1: the loaded alert rules, the scrape jobs and the mx1 and reputation series
+    # (`fmt_prometheus_series`). Loopback GETs of constant queries.
+    "prometheus-series": (PrometheusSeries(),),
+    # edge1: the masquerade counter of the firewall's NAT table (`fmt_edge_nat_counter`).
+    "edge-nat-counter": (Run(NFT_NAT_ARGV),),
+    # edge1: Grafana's health word (`fmt_grafana_health`).
+    "grafana-health": (GrafanaHealth(),),
+    # edget: the option word of the controller's key line (`fmt_edge_entry_key`).
+    "edge-entry-key": (Fact("edge-entry-key"),),
 }
 
 # --- the read-only rules, held against every step before it runs -----------------------------
@@ -2250,6 +2328,8 @@ def assert_read_only(step: Step) -> None:
         return
     elif isinstance(step, EdgeUpstreams | UptimeSamples | EdgeCertAsk | TenantScrapeUp):
         return
+    elif isinstance(step, PrometheusSeries | GrafanaHealth):
+        return  # no input: the addresses, the paths and the method are constants
     elif isinstance(step, DemoEdgeImage):
         # The reference is a constant; when set it must be a name@sha256 pin, as the role's is.
         if DEMO_EDGE_IMAGE and not DEMO_EDGE_PIN.fullmatch(DEMO_EDGE_IMAGE):
@@ -2276,6 +2356,9 @@ def _assert_command(argv: Sequence[str]) -> None:
         return
     if tuple(argv) == GHOST_SERVICES_ARGV:
         # The one `docker ps` of the two compose labels, by exact match.
+        return
+    if tuple(argv) == NFT_NAT_ARGV:
+        # The one `nft` command, by exact match: it lists the NAT table and changes nothing.
         return
     for word in argv[1:]:
         if not _word_ok(word):
@@ -3776,6 +3859,35 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "warmup_ledger_events_7d": _INT,
         }
     ),
+    "prometheus-series": _schema(
+        {
+            field: re.compile(r"\d{1,9}|" + "|".join(PROMETHEUS_WORDS))
+            for field, _query in PROMETHEUS_QUERIES
+        },
+        {
+            "prometheus_alert_rules": re.compile(r"\d{1,9}|" + "|".join(PROMETHEUS_WORDS)),
+            "prometheus_alert_names_sha256": re.compile(
+                r"[0-9a-f]{64}|" + "|".join(PROMETHEUS_WORDS)
+            ),
+        },
+    ),
+    "edge-nat-counter": _schema(
+        {
+            "edge_nat_status": _enum("read", "no-counter", "no-masquerade", "unreadable"),
+            "edge_nat_masquerade_rules": _INT,
+            "edge_nat_masquerade_packets": re.compile(r"\d{1,20}"),
+            "edge_nat_masquerade_bytes": re.compile(r"\d{1,20}"),
+        }
+    ),
+    "grafana-health": _schema({"grafana_health": _enum(*GRAFANA_WORDS)}),
+    "edge-entry-key": _schema(
+        {
+            "edge_entry_key_status": _enum(
+                "read", "absent", "not-regular", "too-large", "unreadable", "not-one-line"
+            ),
+            "edge_entry_key_option": _enum("restrict", "none", "other"),
+        }
+    ),
     "journal-health": _schema(_journal_schema("journal_health"), _HEALTH_RUN_SCHEMA),
     "journal-ring": _schema(_journal_schema("journal_ring")),
     "journal-relay": _schema(
@@ -4307,6 +4419,135 @@ def _tenant_scrape_up_fields(out: Out, raw: Raw) -> None:
         out.put(f"tenant_scrape_up_{field}", words.get(host, "error"))
 
 
+def _loopback_get(
+    factory: type[http.client.HTTPConnection],
+    address: str,
+    port: int,
+    path: str,
+    limit: int,
+) -> tuple[str, int, bytes]:
+    """One GET of a constant path, with no header beyond the defaults and no redirect followed.
+    Returns a word (`ok`, `refused`, `timeout` or `error`), the status and the body."""
+    connection = factory(address, port, timeout=PROBE_SECONDS)
+    try:
+        connection.request("GET", path)
+        response = connection.getresponse()
+        status = response.status
+        body = response.read(limit + 1)
+    except ConnectionRefusedError:
+        return "refused", 0, b""
+    except TimeoutError:
+        return "timeout", 0, b""
+    except (OSError, http.client.HTTPException):
+        return "error", 0, b""
+    finally:
+        connection.close()
+    if len(body) > limit:
+        return "error", status, b""
+    return "ok", status, body
+
+
+def _prometheus_data(body: bytes) -> dict[str, object] | None:
+    """The `data` object of a successful Prometheus answer, or None."""
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(payload, dict) or payload.get("status") != "success":
+        return None
+    data = payload.get("data")
+    return data if isinstance(data, dict) else None
+
+
+def _prometheus_number(body: bytes) -> str:
+    """The one value of an instant query as a whole number, `absent` for no series, else `error`."""
+    data = _prometheus_data(body)
+    if data is None or data.get("resultType") != "vector":
+        return "error"
+    result = data.get("result")
+    if result == []:
+        return "absent"
+    if not isinstance(result, list) or len(result) != 1 or not isinstance(result[0], dict):
+        return "error"
+    value = result[0].get("value")
+    if not isinstance(value, list) or len(value) != 2 or not isinstance(value[1], str):
+        return "error"
+    try:
+        number = float(value[1])
+    except ValueError:
+        return "error"
+    if not 0 <= number < 999_999_999:  # also false for NaN and the infinities
+        return "error"
+    return str(round(number))
+
+
+def _prometheus_rules(body: bytes) -> tuple[str, str]:
+    """The number of loaded alert rules and the SHA-256 of their names, sorted, one per line."""
+    data = _prometheus_data(body)
+    groups = data.get("groups") if data is not None else None
+    if not isinstance(groups, list):
+        return "error", "error"
+    names: list[str] = []
+    for group in groups:
+        rules = group.get("rules") if isinstance(group, dict) else None
+        if not isinstance(rules, list):
+            return "error", "error"
+        for rule in rules:
+            name = rule.get("name") if isinstance(rule, dict) else None
+            if not isinstance(name, str):
+                return "error", "error"
+            names.append(name)
+    listing = "".join(f"{name}\n" for name in sorted(names))
+    return str(len(names)), hashlib.sha256(listing.encode("utf-8", "replace")).hexdigest()
+
+
+def _prometheus_series(
+    factory: type[http.client.HTTPConnection] = http.client.HTTPConnection,
+) -> dict[str, str]:
+    """A word or number per field of `PROMETHEUS_FIELDS`, by constant GETs of edge1's loopback
+    Prometheus. The first request that gets no connection or no answer gives its word to every
+    field still unread, so a dead Prometheus costs one timeout and not one per query."""
+    words: dict[str, str] = {}
+    reads: list[tuple[tuple[str, ...], str]] = [
+        (
+            (field,),
+            "/api/v1/query?" + urllib.parse.urlencode({"query": query}),
+        )
+        for field, query in PROMETHEUS_QUERIES
+    ]
+    reads.append((PROMETHEUS_RULE_FIELDS, PROMETHEUS_RULES_PATH))
+    for fields, path in reads:
+        word, status, body = _loopback_get(
+            factory, TENANT_SCRAPE_ADDRESS, TENANT_SCRAPE_PORT, path, PROMETHEUS_BODY_LIMIT
+        )
+        if word in ("refused", "timeout"):
+            return dict.fromkeys(PROMETHEUS_FIELDS, word) | words
+        if word != "ok" or status != 200:
+            words.update(dict.fromkeys(fields, "error"))
+        elif fields == PROMETHEUS_RULE_FIELDS:
+            words.update(zip(fields, _prometheus_rules(body), strict=True))
+        else:
+            words[fields[0]] = _prometheus_number(body)
+    return words
+
+
+def _grafana_health(
+    factory: type[http.client.HTTPConnection] = http.client.HTTPConnection,
+) -> str:
+    """Grafana's own word for its database (`ok` or `failing`), or why there was none."""
+    word, _status, body = _loopback_get(
+        factory, GRAFANA_ADDRESS, GRAFANA_PORT, GRAFANA_HEALTH_PATH, GRAFANA_BODY_LIMIT
+    )
+    if word != "ok":
+        return word
+    try:
+        payload = json.loads(body)
+    except (ValueError, RecursionError):
+        return "error"
+    database = payload.get("database") if isinstance(payload, dict) else None
+    return database if database in ("ok", "failing") else "error"
+
+
 def _caddy_sites(text: str) -> list[tuple[str, list[str]]]:
     """Each top-level site block of a rendered Caddyfile: its label, and the upstream tokens of each
     `reverse_proxy` line inside it (a `@matcher` and the options after `{` are not upstreams).
@@ -4462,6 +4703,15 @@ class Files:
         is `up`, `down`, `absent`, `refused`, `timeout` or `error`; nothing else is kept."""
         words = _tenant_scrape_up()
         return Raw(0, tuple(f"{host} {words[host]}" for host, _field in TENANT_SCRAPE_HOSTS))
+
+    def prometheus_series(self) -> Raw:
+        """One `FIELD WORD` line per field of `PROMETHEUS_FIELDS`."""
+        words = _prometheus_series()
+        return Raw(0, tuple(f"{field} {words[field]}" for field in PROMETHEUS_FIELDS))
+
+    def grafana_health(self) -> Raw:
+        """One line: a word of `GRAFANA_WORDS`."""
+        return Raw(0, (_grafana_health(),))
 
     def edge_upstreams(self) -> Raw:
         """The Caddyfile's state word (code 1 absent, 2 unreadable, 3 not a regular file, 4 too
@@ -5604,6 +5854,10 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.edge_cert_ask()
     if isinstance(step, TenantScrapeUp):
         return files.tenant_scrape_up()
+    if isinstance(step, PrometheusSeries):
+        return files.prometheus_series()
+    if isinstance(step, GrafanaHealth):
+        return files.grafana_health()
     if isinstance(step, EdgeUpstreams):
         return files.edge_upstreams()
     if isinstance(step, UptimeSamples):
@@ -7866,6 +8120,92 @@ def _single_answer(raw: Raw) -> str | None:
     return raw.lines[0] if raw.code == 0 and len(raw.lines) == 1 else None
 
 
+def fmt_prometheus_series(out: Out, results: Sequence[Raw]) -> None:
+    """One field per name of `PROMETHEUS_FIELDS`; a field with no line is `error`."""
+    words = dict(line.split(" ", 1) for line in results[0].lines if " " in line)
+    for field in PROMETHEUS_FIELDS:
+        out.put(field, words.get(field, "error"))
+
+
+def fmt_grafana_health(out: Out, results: Sequence[Raw]) -> None:
+    """Grafana's health word."""
+    word = results[0].lines[0] if results[0].lines else "error"
+    out.put("grafana_health", word)
+
+
+def _nat_counters(text: str) -> list[tuple[int, int] | None] | None:
+    """(packets, bytes) of each masquerade rule in the JSON listing, None for a rule with no
+    counter; or None when the text is not a listing. No other part of a rule is taken."""
+    try:
+        items = json.loads(text)["nftables"]
+        counters: list[tuple[int, int] | None] = []
+        for item in items:
+            if "rule" not in item:
+                continue
+            statements = item["rule"]["expr"]
+            if not any("masquerade" in statement for statement in statements):
+                continue
+            found: tuple[int, int] | None = None
+            for statement in statements:
+                if "counter" in statement:
+                    packets = statement["counter"]["packets"]
+                    size = statement["counter"]["bytes"]
+                    if type(packets) is not int or type(size) is not int:
+                        return None
+                    found = (packets, size)
+            counters.append(found)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        return None
+    return counters
+
+
+def fmt_edge_nat_counter(out: Out, results: Sequence[Raw]) -> None:
+    """The masquerade rules of the NAT table and the sum of their counters. A listing that failed
+    (the table is not loaded, or `nft` is not there) prints only `unreadable`."""
+    counters = _nat_counters("\n".join(results[0].lines)) if results[0].code == 0 else None
+    if counters is None:
+        out.put("edge_nat_status", "unreadable")
+        return
+    counted = [counter for counter in counters if counter is not None]
+    if not counters:
+        out.put("edge_nat_status", "no-masquerade")
+    else:
+        out.put("edge_nat_status", "read" if len(counted) == len(counters) else "no-counter")
+    out.put("edge_nat_masquerade_rules", len(counters))
+    if counted:
+        out.put("edge_nat_masquerade_packets", sum(packets for packets, _size in counted))
+        out.put("edge_nat_masquerade_bytes", sum(size for _packets, size in counted))
+
+
+# The role's line is `restrict,command="..." ssh-ed25519 <body>`. Anything added to the options
+# (which could give back what `restrict` took) makes the word `other`.
+_EDGE_ENTRY_RESTRICTED: Final = re.compile(
+    r'restrict,command="[^"\\]*" ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [^\r\n]*)?'
+)
+
+
+def _edge_entry_option_word(line: str) -> str:
+    """`restrict` for the role's exact shape, `none` for a key with no options, else `other`."""
+    if _EDGE_ENTRY_RESTRICTED.fullmatch(line):
+        return "restrict"
+    return "none" if line.startswith("ssh-") else OTHER
+
+
+def fmt_edge_entry_key(out: Out, results: Sequence[Raw]) -> None:
+    """The option word of the controller's one key line. Never the key, the command or a comment;
+    a file that is not one line prints no word."""
+    state, text = (results[0].lines + ("unreadable", ""))[:2]
+    if state != "ok":
+        out.put("edge_entry_key_status", state)
+        return
+    lines = [line for line in text.split("\n") if line.strip() and not line.startswith("#")]
+    if len(lines) != 1:
+        out.put("edge_entry_key_status", "not-one-line")
+        return
+    out.put("edge_entry_key_status", "read")
+    out.put("edge_entry_key_option", _edge_entry_option_word(lines[0]))
+
+
 def fmt_portal_accounts(out: Out, results: Sequence[Raw]) -> None:
     """The enquiry, account and support-access counts. A failed or odd answer prints
     `portal_accounts_status: unreadable` and nothing of the answer."""
@@ -8945,6 +9285,10 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "portal-accounts": fmt_portal_accounts,
     "ghost-services": fmt_ghost_services,
     "warmup-ledger": fmt_warmup_ledger,
+    "prometheus-series": fmt_prometheus_series,
+    "edge-nat-counter": fmt_edge_nat_counter,
+    "grafana-health": fmt_grafana_health,
+    "edge-entry-key": fmt_edge_entry_key,
     "journal-health": fmt_journal_health,
     "journal-ring": _journal_formatter("journal_ring"),
     "journal-relay": fmt_journal_relay,

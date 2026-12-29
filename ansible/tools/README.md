@@ -533,6 +533,10 @@ Four more portal reads run as `portal-settings` runs (the database container, a 
 - **`portal-accounts`**: counts of Professional enquiries, accounts, tenants with no account, tenants whose `zitadel_org_id` is not their account's `identity_org_id` (erased tenants aside), support-access readings by state and open support requests.
 - **`ghost-services`**: compose stacks with a running `ghost-a` or `ghost-b`, those with both and those with one. A stack with neither running is not counted, and no project name is printed.
 - **`warmup-ledger`**: day rows, last day, stage, last action, the real sends of the day before it and the `event` rows of the ledger's last seven days. The ledger has no deferred count. No reason, alert, gate or receiver is printed.
+- **`prometheus-series`** (`edge1`): constant GETs of Prometheus on its loopback port: whether the last config reload worked, the number of scrape jobs, mx1's deferral, bounce and rejection counts over 6 hours, the SNDS reputation series and how many are red, the slot image series, the number of loaded alert rules and one SHA-256 of their sorted names (compare with `grep -h 'alert:' alerts.yml rules.d/* | awk '{print $NF}' | LC_ALL=C sort | shasum -a 256`). A missing series prints `absent`, never zero.
+- **`edge-nat-counter`** (`edge1`): the number of masquerade rules of the table `ip branchleft_edge_nat` and the sum of their packet and byte counters. No rule text.
+- **`grafana-health`** (`edge1`): the word Grafana's `/api/health` gives for its database. No credential is sent.
+- **`edge-entry-key`** (`edget`): the option word of the controller's one key line: `restrict` only for `restrict,command="…"`, else `other` or `none`. Never the key or the command.
 - **`journal-egress-revert`** (`demo1`): the journal of the dead-man revert's unit, as the other `journal-*` checks print one.
 
 `portal-refusals` (sign-in refusals by class) is not built: no table or journal field on main records a refusal's class; the sign-in path answers `SIGN_IN_REFUSED` over HTTP and logs nothing.
