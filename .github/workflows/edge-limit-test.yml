@@ -1,6 +1,6 @@
 name: edge-limit-test
 
-# The capped limit test of the real edge (workspace#5864). Started only by hand, and the job waits
+# The capped limit test of the real edge. Started only by hand, and the job waits
 # for approval in the `edge-limit-test` environment before any step runs. The job runs the sender
 # (ansible/tools/edge_limit_sender.py) and nothing else: no secret is passed in, it uploads no file
 # and no log of requests, and its summary is the only text it prints.
@@ -15,6 +15,7 @@ name: edge-limit-test
 # at most one deadline for the lookup and one for the summary, about 620 seconds) plus two minutes.
 #
 # Pins and the test that holds these lines: ansible/tools/test_edge_limit_test_workflow.py.
+# Runner image pinned as the README's section (ansible/README.md, "The CI runner image pin").
 
 on:
   workflow_dispatch:
@@ -23,7 +24,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: edge-limit-test
+  group: ${{ github.workflow }}-${{ github.run_id }}
   cancel-in-progress: false
 
 jobs:
@@ -32,6 +33,9 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 12
     environment: edge-limit-test
+    concurrency:
+      group: edge-limit-test
+      cancel-in-progress: false
     steps:
       - name: Check out the repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

@@ -1,6 +1,6 @@
-"""Pin tests: the edge limit test workflow is hand-started, approved, one-at-a-time and time-limited.
+"""Pin tests: the edge limit test workflow is hand-started, approved, serial and time-limited.
 
-The workflow is .github/workflows/edge-limit-test.yml (workspace#5864). Read as text, stdlib only.
+The workflow is .github/workflows/edge-limit-test.yml. Read as text, stdlib only.
 """
 
 from __future__ import annotations
@@ -50,8 +50,9 @@ class EdgeLimitTestWorkflow(unittest.TestCase):
         text = _text()
         self.assertRegex(
             text,
-            r"(?m)^concurrency:\n  group: edge-limit-test\n  cancel-in-progress: false\s*$",
-            msg="one fixed concurrency group that never cancels",
+            r"(?m)^    concurrency:\n      group: edge-limit-test\n"
+            r"      cancel-in-progress: false\s*$",
+            msg="the job holds one fixed group that never cancels",
         )
 
     def test_runs_only_the_sender_and_passes_no_secret(self) -> None:
