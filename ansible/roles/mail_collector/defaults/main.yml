@@ -11,7 +11,7 @@
 #
 # The shim scheme and port say how every host's drain surface is reached from ops1. The path to
 # each host is not this role's: it is another change's, and until it exists no host is reachable.
-mail_collector_image: ghcr.io/branchleft/mail-collector@sha256:0000000000000000000000000000000000000000000000000000000000000000
+mail_collector_image: ghcr.io/branchleft/mail-collector@sha256:20b6174fae6303d2b1c704362cb7da2e072a8e089d344022e3173fe73b149a0b
 mail_collector_smtp_host: ''
 # The platform's shared demo mail domain: the one domain a demo host's header From may carry.
 # Empty is the safe state: the collector then holds every demo host's mail, unsent and unacked.
