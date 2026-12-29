@@ -1406,6 +1406,7 @@ class Sabotage(unittest.TestCase):
                     "demo1_build_tunnel_ops1_public_key",
                     "spool_path_account_public_key",
                     "spool_path_account_from_address",
+                    "demo1_gate_image_digest",
                 )
             ),
         )
@@ -2055,6 +2056,7 @@ class Sabotage(unittest.TestCase):
                 "micros1": HOST_AGE_IDENTITY_KEYS | frozenset((STORAGE_GATEWAY_REPLACE_KEY,)),
                 "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
                 "appt1": SPOOL_APPT1_KEYS,
+                "demo1": frozenset(("demo1_gate_image_digest",)),
             },
             dict(OPTIONAL_OWNER_KEYS),
         )
