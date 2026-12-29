@@ -57,8 +57,9 @@ OWNER_WAIT_DETAIL = "every change to this host waits for the owner"
 # left for the day run. This is the one place the choice is made.
 RETURNABLE = frozenset({risk_class.EMPTY, risk_class.PROOF})
 # The only hosts an attended night expedite may release. At night, with the expedite, a change to
-# one of them is held for the owner's approval instead of left for the day run. Nothing applies to
-# them at night without that approval. Every other host keeps its night rule.
+# one of them is held for the owner's approval instead of left for the day run. release_steps offers
+# the click for these hosts only; every other held host stays held for the day window. Unattended
+# push and schedule runs are unchanged by this rule.
 EXPEDITE_NIGHT_HOSTS = frozenset({"ops1", "edge1"})
 # A runaway guard, not a limit anyone meets: ci_deploy_approve reads the same length of range. A
 # host further behind than this is held and the owner looks.

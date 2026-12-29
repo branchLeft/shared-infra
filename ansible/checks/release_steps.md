@@ -109,11 +109,15 @@ release, said plainly. A day release does not wait for the sweep (a failure the 
 found by the next nightly sweep). Neither check reads anything while delivery is off. The go-live
 switch sets `NIGHT_DELIVERY` to False, which restores the night rule for automatic starts.
 
-Attended night expedite. A manual run by a person with an expedite reason, before
+Attended night expedite. A manual run not started by the bot's token, with an expedite reason, before
 `NIGHT_EXPEDITE_UNTIL` (1 March 2027 00:00 UTC), passes `--expedite` to the gate at night: `ops1` and
-`edge1` with a change are held for the owner's approval, and `approve` runs for that run at night
-(`approvable` is `yes`). Nothing is applied to them at night without the click. Other hosts keep
-the night rule. A follow-on dispatch is never attended.
+`edge1` with a change are held, and `approve` runs for that run at night (`approvable` is `yes`)
+only when one of them is held. The click covers only those held `ops1` and `edge1` hosts
+(`held_only`); every other held host stays held for the day window. Unattended push and schedule
+runs are not affected. The expedite is read as any actor other than the bot's token, so a dispatch
+by the agent App is an expedite too; it still applies nothing without the click. The recheck refuses
+an expedite decided before `NIGHT_EXPEDITE_UNTIL` once that instant has passed. A follow-on dispatch
+is never attended.
 
 A start that the bot's token made (`GITHUB_TRIGGERING_ACTOR` is `github-actions[bot]`) is a
 follow-on. While `NIGHT_DELIVERY` is False it delivers by day only, and never takes the night path a

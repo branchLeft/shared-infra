@@ -481,6 +481,7 @@ class DecideTests(Quiet):
                 "switch",
                 "changes",
                 "approvable",
+                "expedite",
                 "window",
                 "routine_only",
                 "held_only",
@@ -545,6 +546,9 @@ class DecideTests(Quiet):
         gate = [c for c, _ in fake.calls if "split" in c]
         self.assertNotIn("--expedite", gate[0])
 
+    def test_the_approval_hosts_are_the_gates_expedite_hosts(self) -> None:
+        self.assertEqual(release_gate.EXPEDITE_NIGHT_HOSTS, release_steps.EXPEDITE_APPROVAL_HOSTS)
+
     def test_a_follow_on_dispatch_at_night_is_never_an_expedite(self) -> None:
         fake = FakeRunner()
         fake.sweep = {"workflow_runs": [sweep_run()]}
@@ -568,6 +572,71 @@ class DecideTests(Quiet):
         self.assertFalse(release_steps.expedites_at_night("schedule", "", before))
         self.assertFalse(
             release_steps.expedites_at_night("workflow_dispatch", release_steps.BOT_ACTOR, before)
+        )
+
+    def test_a_night_expedite_approves_only_ops1_and_edge1_and_every_other_held_host_stays_held(
+        self,
+    ) -> None:
+        split = "\n".join(
+            [
+                "routine_hosts=app1",
+                "later_hosts=db1",
+                "held_hosts=edge1,micros1,mx1,ops1",
+                "held_tags=edge1=none,micros1=none,mx1=none,ops1=none",
+                "reason_app1=routine: the owner merged it",
+                "reason_db1=later: not returnable at night",
+                "reason_edge1=held: attended night expedite",
+                "reason_micros1=held: no usable release tag",
+                "reason_mx1=held: every change to this host waits for the owner",
+                "reason_ops1=held: attended night expedite",
+            ]
+        )
+        fake = FakeRunner(split)
+        fake.sweep = {"workflow_runs": [sweep_run()]}
+        _, outputs = self.night(fake)
+        self.assertEqual("yes", outputs["approvable"])
+        self.assertEqual("yes", outputs["expedite"])
+        self.assertEqual("edge1 ops1", outputs["held_only"])
+        self.assertEqual("edge1,micros1,mx1,ops1", outputs["held_hosts"])
+
+    def test_sabotage_a_night_expedite_with_no_ops1_or_edge1_held_offers_no_approval(self) -> None:
+        split = "\n".join(
+            [
+                "routine_hosts=app1,edge1,ops1",
+                "later_hosts=db1",
+                "held_hosts=micros1",
+                "held_tags=micros1=none",
+                "reason_app1=routine: the owner merged it",
+                "reason_db1=later: not returnable at night",
+                "reason_edge1=routine: the owner merged it",
+                "reason_micros1=held: no usable release tag",
+                "reason_ops1=routine: the owner merged it",
+            ]
+        )
+        fake = FakeRunner(split)
+        fake.sweep = {"workflow_runs": [sweep_run()]}
+        _, outputs = self.night(fake)
+        self.assertEqual("no", outputs["approvable"])
+        self.assertEqual("none", outputs["held_only"])
+        self.assertEqual("micros1", outputs["held_hosts"])
+
+    def test_a_day_run_approves_every_held_host_as_before(self) -> None:
+        split = "\n".join(
+            [
+                "routine_hosts=app1",
+                "later_hosts=db1",
+                "held_hosts=micros1,mx1",
+                "held_tags=micros1=none,mx1=none",
+                "reason_app1=routine: the owner merged it",
+                "reason_db1=later: not returnable at night",
+                "reason_micros1=held: no usable release tag",
+                "reason_mx1=held: every change to this host waits for the owner",
+            ]
+        )
+        _, outputs = self.decide(FakeRunner(split))
+        self.assertEqual(
+            ("yes", "micros1 mx1", "no"),
+            (outputs["approvable"], outputs["held_only"], outputs["expedite"]),
         )
 
     def test_a_night_release_goes_ahead_when_the_sweep_of_this_commit_finished_green(self) -> None:
@@ -1386,6 +1455,20 @@ class RecheckTests(Quiet):
                 release_steps.recheck(self.env(TARGET=target), fake)
             self.assertEqual([], fake.gate_calls(), target)
         self.assertEqual(0, release_steps.recheck(self.env(), FakeRunner()))
+
+    def test_sabotage_a_night_expedite_is_not_rechecked_or_applied_after_its_expiry(self) -> None:
+        before = datetime.datetime(2027, 2, 28, 23, 59, 59, tzinfo=datetime.UTC)
+        after = datetime.datetime(2027, 3, 1, 0, 0, 1, tzinfo=datetime.UTC)
+        fake = FakeRunner()
+        with self.assertRaises(release_steps.StepRefused):
+            release_steps.recheck(self.env(NIGHT_EXPEDITE="yes"), fake, now=after)
+        self.assertEqual([], fake.gate_calls())
+        self.assertEqual(
+            0, release_steps.recheck(self.env(NIGHT_EXPEDITE="yes"), FakeRunner(), now=before)
+        )
+        self.assertEqual(
+            0, release_steps.recheck(self.env(NIGHT_EXPEDITE="no"), FakeRunner(), now=after)
+        )
 
     def test_sabotage_a_recheck_that_does_not_say_ok_is_not_a_pass(self) -> None:
         for output, status in (("", 0), ("recheck=refused\n", 0), ("recheck=ok\n", 1), ("ok\n", 0)):

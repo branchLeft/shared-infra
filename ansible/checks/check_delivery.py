@@ -542,6 +542,7 @@ DECIDE_OUTPUTS = {
         "changes",
         "window",
         "approvable",
+        "expedite",
         "routine_only",
         "held_only",
         "held_hosts",
@@ -722,6 +723,7 @@ STEP_ENVS: dict[tuple[str, str], dict[str, str]] = {
         "REPOSITORY": "${{ github.repository }}",
         "HELD_HOSTS": HELD_HOSTS_EXPRESSION,
         "HELD_TAGS": "${{ needs.decide.outputs.held_tags }}",
+        "NIGHT_EXPEDITE": "${{ needs.decide.outputs.expedite }}",
     },
     ("cut", STEP_RUNS["cut"]): CUT_ENV,
     # The held cut reads the second call's list alone, never the first call's.
