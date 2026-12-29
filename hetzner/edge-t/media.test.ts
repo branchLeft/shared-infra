@@ -236,7 +236,7 @@ describe('the shard blocks read each bucket and nothing else', () => {
 
 describe('the tenant Caddyfile carries the media address', () => {
   const caddyfile = renderTenantCaddyfile(TENANT_POSTURE, SHARDS);
-  const empty = renderTenantCaddyfile();
+  const empty = renderTenantCaddyfile(TENANT_POSTURE, []);
 
   it('defines the snippet before it imports the host’s sites, which Caddy requires', () => {
     expect(at(caddyfile, '(tenant_media) {')).toBeLessThan(
@@ -251,8 +251,12 @@ describe('the tenant Caddyfile carries the media address', () => {
     expect(caddyfile).toContain('metrics {\n\t\t\tper_host');
   });
 
-  it('holds no shard until the buckets exist, and so reaches no bucket', () => {
-    expect(MEDIA_SHARDS).toEqual([]);
+  it('declares the three shared buckets as shards, and reaches a bucket only through a shard block', () => {
+    expect(MEDIA_SHARDS.map((shard) => shard.bucket)).toEqual([
+      'branchleft-shared-media-1',
+      'branchleft-shared-media-2',
+      'branchleft-shared-media-3',
+    ]);
     expect(empty).not.toMatch(/reverse_proxy https:/);
   });
 

@@ -190,12 +190,18 @@ describe('the tenant Caddyfile', () => {
       ':443',
       '(tenant_media)',
       'http://:18081',
+      'http://one.media-shard.invalid:18080',
+      'http://two.media-shard.invalid:18080',
+      'http://three.media-shard.invalid:18080',
       'http://:18080',
     ]);
     expect(caddyfile.match(/reverse_proxy (\S+)/g)).toEqual([
       'reverse_proxy {tenant_upstream}',
       'reverse_proxy 127.0.0.1:18081',
       'reverse_proxy media-cache:8080',
+      'reverse_proxy https://nbg1.your-objectstorage.com',
+      'reverse_proxy https://nbg1.your-objectstorage.com',
+      'reverse_proxy https://nbg1.your-objectstorage.com',
     ]);
     // The one `tls` is the tenant site's, on demand, and the site's address names no host.
     expect(caddyfile.match(/^\s*tls\b/gm)).toHaveLength(1);
