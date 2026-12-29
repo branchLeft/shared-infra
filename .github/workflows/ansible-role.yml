@@ -53,7 +53,8 @@ jobs:
       # A role has a few scenarios; this keeps the run a small user of the organisation's runners.
       max-parallel: 2
       matrix: ${{ fromJSON(needs.find.outputs.role_matrix) }}
-    # Pinned until the harness is verified on the next Ubuntu LTS image.
+    # Pinned until the harness is verified on the next Ubuntu LTS image (ansible/README.md, "The
+    # CI runner image pin").
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
