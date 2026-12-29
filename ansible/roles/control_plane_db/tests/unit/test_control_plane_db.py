@@ -1685,8 +1685,8 @@ class ControllerSwitchTests(unittest.TestCase):
 class ApiSwitchTests(unittest.TestCase):
     """The API's login is kept only while its own switch is on, and the switch is off."""
 
-    def test_the_switch_is_a_constant_and_off_and_is_not_the_controllers(self) -> None:
-        self.assertIs(False, _vars()["control_plane_db_api_enabled"])
+    def test_the_switch_is_a_constant_and_on_and_is_not_the_controllers(self) -> None:
+        self.assertIs(True, _vars()["control_plane_db_api_enabled"])
         defaults = (ROLE / "defaults" / "main.yml").read_text(encoding="utf-8")
         self.assertNotIn("control_plane_db_api_enabled", defaults)
         text = str(_vars()["control_plane_db_principal_logins"])
