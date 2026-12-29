@@ -64,6 +64,10 @@
           no_log: true
           diff: false
 
+        - name: Add the rows this case adds to the holder list (none for the control)
+          ansible.builtin.set_fact:
+            demo1_build_secret_holders: "{{ demo1_build_secret_holders + (converge_extra_rows | default([])) }}"
+
         - name: Run the role's host scan on its own
           ansible.builtin.include_role:
             name: branchleft.demo1_build
@@ -89,6 +93,8 @@
             fail_msg: >-
               Holder list: {{ demo1_build_standin_listed }} row(s) checked, {{ demo1_build_standin_missing }} not found by
               the scan. Verdict: FAIL
+          register: demo1_build_verdict
+          ignore_errors: "{{ (converge_extra_rows | default([])) | length > 0 }}"
 
       always:
         - name: Remove only the stand-ins this play made
@@ -100,3 +106,13 @@
             label: '{{ item.item.path }}'
           changed_when: false
           no_log: true
+
+    - name: Check that the verdict refused the row this case adds, for that reason
+      ansible.builtin.assert:
+        that:
+          - demo1_build_verdict is failed
+          - "('Holder list: ' ~ (demo1_build_secret_holders | rejectattr('reaches_other_host') | list | length) ~ ' row(s) checked, 1 not found') in demo1_build_verdict.msg"
+          - "'Verdict: FAIL' in demo1_build_verdict.msg"
+        quiet: true
+        fail_msg: 'The holder list passed a row no file is found for, or failed for another reason: {{ demo1_build_verdict.msg | default("no verdict") }}'
+      when: (converge_extra_rows | default([]) | length) > 0 and not ansible_check_mode
