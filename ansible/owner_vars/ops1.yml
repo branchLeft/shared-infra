@@ -183,7 +183,7 @@ broker_tunnel_client_demo1_address: '2.28.114.186'
 broker_tunnel_client_demo1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYvp0Y4zUS8B8npr/KbVmhiC0DGziZt3NK0CsKyhx'
 #
 # The mail collector's image (the mail_collector role), pinned by digest: built, scanned and attested by
-# mail-collector-image.yml from ghost-platform main 52497caca (which carries 7ae09ce9, PR 1709). The pin
+# mail-collector-image.yml from ghost-platform main 52497caca. The pin
 # and the host listed below start nothing by themselves: the collector also needs a sending server
 # (mail_collector_smtp_host), which is not set here.
 mail_collector_image: 'ghcr.io/branchleft/mail-collector@sha256:20b6174fae6303d2b1c704362cb7da2e072a8e089d344022e3173fe73b149a0b'
