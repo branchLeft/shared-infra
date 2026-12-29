@@ -1,7 +1,7 @@
 """Unit tests for the gateway's three sealed values: what the role installs and when.
 
 The three values (the master secret, the upstream key id and the upstream secret) are opened on this
-host by host_age_identity into /etc/branchleft/sealed/NAME. The role copies them into the keys
+host by host_age_identity into /etc/branchleft/sealed/<name>. The role copies them into the keys
 directory only when all three were opened and judged ok in the same run (README, "How the secrets
 reach the gateway"). These tests read the real task files and evaluate their conditions with the
 Ansible filters, so a change to a condition is seen by its outcome, not by its wording.

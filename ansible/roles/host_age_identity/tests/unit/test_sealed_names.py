@@ -19,7 +19,11 @@ SEALED_DIR = "/etc/branchleft/sealed/"
 NAME_RULE = re.compile(r"\A[a-z][a-z0-9-]{0,62}\Z")
 # A name is the letters, digits, dots, hyphens and underscores that end at a space, a quote or the
 # end of the line. A placeholder (<name>) or a pattern ([a-z0-9-]+$) is not a name a role expects.
-EXPECTED = re.compile(re.escape(SEALED_DIR) + r"([A-Za-z0-9._-]+)(?=[\s'\"),]|$)", re.MULTILINE)
+# A name never ends in a dot: a dot after a path in prose is the end of the sentence, not part of it.
+EXPECTED = re.compile(
+    re.escape(SEALED_DIR) + r"([A-Za-z0-9_-]|[A-Za-z0-9._-]*[A-Za-z0-9_-])(?=[\s'\"),]|$)",
+    re.MULTILINE,
+)
 TEXT_SUFFIXES = {".yml", ".yaml", ".py", ".j2"}
 # The working folders host_age_identity makes for itself under the sealed folder. They are not
 # sealed values a role expects, so they are not names of an entry.
