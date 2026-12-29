@@ -203,3 +203,8 @@ mail_collector_demo_mail_domain: 'trypublicpress.co.uk'
 # broker_tunnel_client role makes that network (internal, its own bridge) and the rule that holds it to the
 # demo lifecycle worker. It must equal the role's gateway; the role asserts it.
 broker_tunnel_client_container_bind_address: '172.31.250.1'
+
+# The erasure waiting-count reader (erasure_late_textfile role, README "Switch"). Switch on only after
+# the console image that carries dist/erasure/waitingMain.js is the one the stack runs. A warning
+# delivered before its number exists goes off at once.
+erasure_late_textfile_enabled: true
