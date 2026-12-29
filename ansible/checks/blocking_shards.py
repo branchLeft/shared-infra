@@ -1,4 +1,4 @@
-"""Say which container tests (harness shards) fail the required check, from one list.
+"""Say which container tests (harness shards) a run executes, from one list of lock-out shards.
 
 See blocking_shards.comments.md, block 1.
 """
@@ -11,10 +11,11 @@ import sys
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
-from ci_select import NO_SHARD
+from ci_select import NO_SHARD, PULL_REQUEST
 
 LIST_FILE = Path(__file__).with_name("blocking_shards.json")
 KEY = "blocking"
+ROLES = "ansible/roles/"
 
 
 class ListError(Exception):
@@ -115,14 +116,40 @@ def lockout_gaps(
     return [name for name in listed if path_of.get(name, "") in chosen_paths and name not in chosen]
 
 
+def run_on(
+    event: str, listed: Sequence[str], selected: Sequence[Mapping[str, str]]
+) -> list[Mapping[str, str]]:
+    """Return the selected shards this event runs: on a pull request, the listed ones only.
+
+    See blocking_shards.comments.md, block 6.
+    """
+    if event != PULL_REQUEST:
+        return list(selected)
+    return [shard for shard in selected if shard["name"] in listed]
+
+
+def role_shards(every: Sequence[Mapping[str, str]], role: str) -> list[Mapping[str, str]]:
+    """Return every scenario shard of the role named ``role``.
+
+    Raises:
+        ListError: No shard belongs to a role of that name.
+    """
+    found = [shard for shard in every if shard.get("path") == ROLES + role]
+    if not found:
+        message = f"there is no role named {role!r} under {ROLES}"
+        raise ListError(message)
+    return found
+
+
 def main(argv: Sequence[str]) -> int:
-    """Run ``validate`` or ``split``; return 1, with the reasons on stderr, when the list is bad."""
+    """Run ``validate``, ``split`` or ``role``; return 1, with the reasons on stderr, if refused."""
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", maxsplit=1)[0])
-    parser.add_argument("command", choices=("validate", "split"))
+    parser.add_argument("command", choices=("validate", "split", "role"))
     parser.add_argument("--all-file", type=Path, required=True)
     parser.add_argument("--list-file", type=Path, default=LIST_FILE)
     parser.add_argument("--event", default="")
     parser.add_argument("--selection-file", type=Path, default=None)
+    parser.add_argument("--role", default="")
     args = parser.parse_args(argv)
     try:
         every = parse_matrix(args.all_file.read_text(encoding="utf-8"))
@@ -133,6 +160,10 @@ def main(argv: Sequence[str]) -> int:
             for reason in wrong:
                 print(f"{args.list_file.name}: {reason}", file=sys.stderr)
             return 1
+        if args.command == "role":
+            for line in matrix_lines("role", role_shards(every, args.role)):
+                print(line)
+            return 0
         if args.command == "validate":
             print(f"{len(listed)} blocking shard id(s) of {len(known)} shard(s): all known.")
             return 0
@@ -153,8 +184,12 @@ def main(argv: Sequence[str]) -> int:
                 file=sys.stderr,
             )
         return 1
-    print(f"{args.event}: {len(selected)} blocking shard(s).", file=sys.stderr)
-    for line in matrix_lines("blocking", selected):
+    running = run_on(args.event, listed, selected)
+    print(f"{args.event}: {len(running)} blocking shard(s).", file=sys.stderr)
+    for shard in selected:
+        if shard not in running:
+            print(f"  left to the nightly run: {shard['name']}", file=sys.stderr)
+    for line in matrix_lines("blocking", running):
         print(line)
     return 0
 

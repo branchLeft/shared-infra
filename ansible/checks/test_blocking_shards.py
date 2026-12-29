@@ -13,10 +13,21 @@ import tempfile
 import unittest
 from collections.abc import Mapping, Sequence
 from pathlib import Path
+from types import ModuleType
 
 import blocking_shards
+import ci_select
 from ci_select import NO_SHARD
-from test_ci_gate_order import ANSIBLE_WORKFLOW, get, items, keys, run_gate, script
+from test_ci_gate_order import (
+    ANSIBLE_WORKFLOW,
+    WORKFLOWS,
+    get,
+    items,
+    keys,
+    load,
+    run_gate,
+    script,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 LIST_SHARDS = ROOT / "ansible" / "harness" / "list_shards.py"
@@ -225,21 +236,21 @@ class SplitTest(unittest.TestCase):
                 )
             return code, out.getvalue()
 
-    def test_every_selected_shard_is_blocking_on_every_event_and_none_is_advisory(self) -> None:
+    def test_a_pull_request_runs_the_listed_shards_and_every_other_event_runs_all(self) -> None:
         for event in EVENTS:
             with self.subTest(event=event):
                 code, out = self.run_split(["x"], event)
                 self.assertEqual(0, code)
                 lines = dict(line.split("=", 1) for line in out.splitlines())
                 names = [e["name"] for e in json.loads(lines["blocking_matrix"])["include"]]
-                self.assertEqual(["x", "y"], names)
+                self.assertEqual(["x"] if event == "pull_request" else ["x", "y"], names)
                 self.assertEqual("true", lines["blocking"])
                 self.assertEqual({"blocking", "blocking_matrix"}, set(lines))
 
-    def test_a_shard_off_the_list_is_blocking_all_the_same(self) -> None:
+    def test_a_pull_request_with_no_listed_shard_selected_runs_none(self) -> None:
         _, out = self.run_split([], "pull_request")
-        self.assertIn("blocking=true", out)
-        self.assertNotIn("advisory", out)
+        self.assertIn("blocking=false", out)
+        self.assertIn(NO_SHARD["name"], out)
 
     def test_the_command_refuses_a_list_that_names_an_unknown_shard(self) -> None:
         code, out = self.run_split(["x", "zzz"], "pull_request")
@@ -299,6 +310,128 @@ class LockoutGapTest(unittest.TestCase):
         self.assertEqual(1, code)
         self.assertEqual("", out.getvalue(), "a refused split must print no output")
         self.assertIn("r (a) is a lock-out shard of a role that is selected", err.getvalue())
+
+
+def pull_request_outputs(module: ModuleType, changed: str, event: str) -> dict[str, str]:
+    """Return what the discover job's split step would output for one changed file, real tree."""
+    every = real_shards()
+    selected = ci_select.gate_shards(event, [changed], every, ROOT)
+    with tempfile.TemporaryDirectory() as folder:
+        base = Path(folder)
+        (base / "all.json").write_text(json.dumps({"include": every}), encoding="utf-8")
+        (base / "sel.txt").write_text(
+            "matrix=" + json.dumps({"include": selected or [NO_SHARD]}), encoding="utf-8"
+        )
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = module.main(
+                [
+                    "split",
+                    "--event",
+                    event,
+                    "--all-file",
+                    str(base / "all.json"),
+                    "--selection-file",
+                    str(base / "sel.txt"),
+                    "--list-file",
+                    str(blocking_shards.LIST_FILE),
+                ]
+            )
+    if code != 0:
+        message = "the split refused the real tree"
+        raise AssertionError(message)
+    return dict(line.split("=", 1) for line in out.getvalue().splitlines())
+
+
+def matrix_names(outputs: Mapping[str, str], label: str) -> list[str]:
+    """Return the shard names of one matrix output of the command."""
+    return [entry["name"] for entry in json.loads(outputs[f"{label}_matrix"])["include"]]
+
+
+class PullRequestRunsLockoutShardsTest(unittest.TestCase):
+    """On the real tree: selection, then the split, as the discover job runs them."""
+
+    CHANGE = "/tasks/main.yml"
+
+    def lockout_names(self, module: ModuleType, role: str) -> list[str]:
+        outputs = pull_request_outputs(module, role + self.CHANGE, "pull_request")
+        return matrix_names(outputs, "blocking")
+
+    def test_a_change_to_each_lockout_role_runs_every_scenario_of_it(self) -> None:
+        for role in LOCKOUT_PATHS:
+            with self.subTest(role=role):
+                own = {s["name"] for s in real_shards() if s["path"] == role}
+                self.assertLessEqual(own, set(self.lockout_names(blocking_shards, role)))
+
+    def test_a_change_to_another_role_runs_no_shard_that_is_not_listed(self) -> None:
+        listed = set(blocking_shards.read_list())
+        change = "ansible/roles/backup_worker" + self.CHANGE
+        outputs = pull_request_outputs(blocking_shards, change, "pull_request")
+        running = set(matrix_names(outputs, "blocking")) - {NO_SHARD["name"]}
+        self.assertLessEqual(running, listed)
+        self.assertNotIn("ansible/roles/backup_worker", running)
+
+    def test_the_nightly_and_manual_runs_still_run_every_shard(self) -> None:
+        every = [shard["name"] for shard in real_shards()]
+        for event in FULL_RUN_EVENTS:
+            with self.subTest(event=event):
+                outputs = pull_request_outputs(blocking_shards, "README.md", event)
+                self.assertEqual(every, matrix_names(outputs, "blocking"))
+
+    def test_sabotage_a_filter_that_drops_the_lockout_shards_is_seen(self) -> None:
+        source = Path(blocking_shards.__file__).read_text(encoding="utf-8")
+        marker = 'if shard["name"] in listed]'
+        self.assertEqual(1, source.count(marker))
+        mutant = ModuleType("blocking_shards_mutant")
+        mutant.__file__ = blocking_shards.__file__
+        broken = source.replace(marker, 'if shard["name"] not in listed]')
+        exec(compile(broken, "mutant", "exec"), mutant.__dict__)  # noqa: S102 - our own source
+        role = "ansible/roles/egress_nat"
+        self.assertIn(role, self.lockout_names(blocking_shards, role))
+        self.assertNotIn(role, self.lockout_names(mutant, role))
+
+
+ROLE_WORKFLOW = load(WORKFLOWS / "ansible-role.yml")
+
+
+class OnDemandRoleRunTest(unittest.TestCase):
+    def role(self, name: str) -> tuple[int, str]:
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "all.json"
+            path.write_text(json.dumps({"include": real_shards()}), encoding="utf-8")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+                code = blocking_shards.main(["role", "--all-file", str(path), "--role", name])
+            return code, out.getvalue()
+
+    def test_a_named_role_runs_every_scenario_of_it_and_no_other(self) -> None:
+        code, out = self.role("ci_jump")
+        self.assertEqual(0, code)
+        outputs = dict(line.split("=", 1) for line in out.splitlines())
+        want = [s["name"] for s in real_shards() if s["path"] == "ansible/roles/ci_jump"]
+        self.assertEqual(want, matrix_names(outputs, "role"))
+
+    def test_a_name_that_is_no_role_is_refused(self) -> None:
+        for name in ("", "no_such_role", "../role_skeleton"):
+            with self.subTest(name=name):
+                self.assertEqual((1, ""), self.role(name))
+
+    def test_it_runs_only_by_hand_and_is_no_required_check_or_sweep(self) -> None:
+        self.assertEqual({"workflow_dispatch"}, keys(get(ROLE_WORKFLOW, "on")))
+        for job in keys(get(ROLE_WORKFLOW, "jobs")):
+            name = str(get(ROLE_WORKFLOW, "jobs", job, "name"))
+            self.assertNotEqual(get(ANSIBLE_WORKFLOW, "jobs", "roles", "name"), name)
+
+    def test_it_runs_the_harness_as_the_gate_does(self) -> None:
+        def harness(workflow: object) -> str:
+            steps = items(get(workflow, "jobs", "shard", "steps"))
+            return next(
+                str(get(step, "run"))
+                for step in steps
+                if "run_harness.py" in str(get(step, "run")) and get(step, "env")
+            )
+
+        self.assertEqual(harness(ANSIBLE_WORKFLOW), harness(ROLE_WORKFLOW))
 
 
 class TruthTableTest(unittest.TestCase):

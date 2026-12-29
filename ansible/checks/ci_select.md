@@ -29,8 +29,9 @@ run needs, from the event and the files it changed. The rules, in the order they
   other files select. The lint job and the unit tests run on it, and the nightly run executes
   every shard, so a fault such a file lets into a role the pull request did not touch is found
   there, not on the pull request;
-- every shard `gate_shards()` selects fails the required check when it fails: the pull request
-  has one kind of shard and no advisory one (`blocking_shards.md`);
+- of the shards `gate_shards()` selects, a pull request runs only the lock-out ones:
+  `blocking_shards.py split` drops the rest (`blocking_shards.md`). Every shard it does run fails
+  the required check when it fails;
 - any other file in `ansible/checks/` runs the lint job only, because lint runs its tests and
   no shard reads it;
 - a changed file `ansible/images/<name>` (a carried-image list a role copies) executes the
