@@ -69,15 +69,15 @@ on with an empty list and withholds its pings.
 the role starts. The role refuses a malformed value before it changes anything, and its message
 never names the value (ANS-16). None is a secret.
 
-| Variable                     | Default                                                  | Meaning                                                            |
-| ---------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------ |
+| Variable                     | Default                                                       | Meaning                                                                      |
+| ---------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | `mail_collector_image`       | the pinned `ghcr.io/branchleft/mail-collector@sha256:` digest | The image the unit runs; a tag is refused; an all-zero digest refuses to run |
-| `mail_collector_smtp_host`   | empty                                                    | The sending target's host name; empty keeps the collector off      |
-| `mail_collector_smtp_port`   | `587`                                                    | The submission port                                                |
-| `mail_collector_smtp_secure` | `false`                                                  | `true` for implicit TLS, `false` for STARTTLS                      |
-| `mail_collector_shim_scheme` | `http`                                                   | The scheme every host's drain surface is reached on                |
-| `mail_collector_shim_port`   | `8080`                                                   | The port every host's drain surface is reached on                  |
-| `mail_collector_hosts`       | `[]`                                                     | The hosts the collector drains, one entry each (The drain list)    |
+| `mail_collector_smtp_host`   | empty                                                         | The sending target's host name; empty keeps the collector off                |
+| `mail_collector_smtp_port`   | `587`                                                         | The submission port                                                          |
+| `mail_collector_smtp_secure` | `false`                                                       | `true` for implicit TLS, `false` for STARTTLS                                |
+| `mail_collector_shim_scheme` | `http`                                                        | The scheme every host's drain surface is reached on                          |
+| `mail_collector_shim_port`   | `8080`                                                        | The port every host's drain surface is reached on                            |
+| `mail_collector_hosts`       | `[]`                                                          | The hosts the collector drains, one entry each (The drain list)              |
 
 `mail_collector_demo_mail_domain` is optional and empty by default. It is the platform's shared demo
 mail domain, the one domain a demo host's header From may carry, and the role writes it as
