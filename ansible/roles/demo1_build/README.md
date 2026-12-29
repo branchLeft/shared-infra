@@ -39,7 +39,9 @@ What the role does, in the order of `tasks/main.yml`:
    and before anything is staged or written. demo1 holds only the secrets listed in
    `demo1_build_secret_holders` (`vars/main.yml`). Each row also declares `reaches_other_host`;
    a row declaring `true` names a file this host may not hold, and the host is refused, naming
-   the rows, while the scan finds that file (`tests/unit/test_reaches_other_host.py`). The
+   the rows, while the scan finds that file (`tests/unit/test_reaches_other_host.py`). Each row also says in `off_host` why a copy taken off the
+   host is worthless, or that it is not. `molecule/refusals/holder_drift.yml` fails on a row the scan
+   does not find. The
    DNS-01 token's earlier path, `/etc/branchleft/secrets/demo-dns-caddy-demo1-wildcard`, is
    such a row: a working token there can only come from the company DNS project. The step finds secret-bearing files under
    `/etc`, `/root`, `/home`, `/opt`, `/srv`, `/var/backups` and `/var/lib` by name (an
