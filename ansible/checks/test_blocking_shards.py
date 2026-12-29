@@ -45,6 +45,9 @@ LOCKOUT_PATHS = (
     "ansible/roles/edge_firewall",
     "ansible/roles/egress_nat",
     "ansible/roles/deploy_tooling",
+    "ansible/roles/ci_login",
+    "ansible/roles/ci_step_login",
+    "ansible/roles/owner_login_keys",
 )
 # The lock-out paths that have no directory in this tree yet, and may be absent. None now: every
 # lock-out role is merged, so a path that goes missing is a failure.
@@ -132,12 +135,12 @@ class TheListTest(unittest.TestCase):
                         "as to the list",
                     )
 
-    def test_every_one_of_the_eight_lockout_roles_exists_here(self) -> None:
+    def test_every_one_of_the_eleven_lockout_roles_exists_here(self) -> None:
         # A control: an emptied LOCKOUT_PATHS, or a tree read that found nothing, would pass
         # the test above.
         present = {shard["path"] for shard in self.shards} & set(LOCKOUT_PATHS)
-        self.assertEqual(8, len(present))
-        self.assertEqual(8, len(LOCKOUT_PATHS))
+        self.assertEqual(11, len(present))
+        self.assertEqual(11, len(LOCKOUT_PATHS))
 
 
 class ProblemsTest(unittest.TestCase):
