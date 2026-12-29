@@ -152,6 +152,16 @@ class PublishTestCase(unittest.TestCase):
                 ]
             )
         )
+        # The committed look_known_hosts in the tests is one made from the same facts, never the
+        # real file, which the plan keeps complete on its own schedule.
+        self.known_path = self.root / "look_known_hosts"
+        self.write_committed([(fact.name, fact.host_key) for fact in self.facts])
+        saved = phs.KNOWN_HOSTS_PATH
+        phs.KNOWN_HOSTS_PATH = self.known_path
+        self.addCleanup(setattr, phs, "KNOWN_HOSTS_PATH", saved)
+
+    def write_committed(self, lines: Sequence[tuple[str, str]]) -> None:
+        self.known_path.write_text("".join(f"{name} {key}\n" for name, key in lines))
 
     def tearDown(self) -> None:
         self._directory.cleanup()
@@ -504,47 +514,53 @@ if __name__ == "__main__":
     unittest.main()
 
 
-KEY_BODY = "AAAAC3NzaC1lZDI1NTE5AAAAIHOSTKEYBODYFORTESTSONLYxxxxxxxxxxxxxxxxxxx"
-
-
-def _known_hosts_text(names: Sequence[str]) -> str:
-    return "".join(f"{name} ssh-ed25519 {KEY_BODY}\n" for name in names)
-
-
-class FactsBuiltWithoutAFile(unittest.TestCase):
-    def test_keys_come_from_the_committed_lines_and_addresses_from_resolve(self) -> None:
-        text = _known_hosts_text(host_look.HOSTS)
-        facts = phs.facts_from_committed(text, lambda name: f"addr-{name}")
-        self.assertEqual({fact.name for fact in facts}, set(host_look.HOSTS))
-        self.assertTrue(all(fact.host_key == f"ssh-ed25519 {KEY_BODY}" for fact in facts))
-        self.assertTrue(all(fact.address == f"addr-{fact.name}" for fact in facts))
-
-    def test_a_host_with_no_committed_line_is_refused_by_name(self) -> None:
-        text = _known_hosts_text([name for name in host_look.HOSTS if name != "dbt1"])
-        with self.assertRaises(hsv.HostSecretError) as caught:
-            phs.facts_from_committed(text, lambda name: name)
-        self.assertIn("dbt1", str(caught.exception))
-        self.assertNotIn(KEY_BODY, str(caught.exception))
-
-    def test_a_malformed_committed_line_is_refused(self) -> None:
-        with self.assertRaises(hsv.HostSecretError):
-            phs.facts_from_committed("app1 ssh-rsa AAAA\n", lambda name: name)
-
-    def test_main_without_facts_refuses_when_keys_are_missing_and_calls_no_gh(self) -> None:
+class FactsAreRequired(PublishTestCase):
+    def test_without_facts_the_run_is_refused_before_any_check_or_write(self) -> None:
+        # Without a facts file there is no address source the releases share, so nothing runs.
+        ssh = FakeSsh()
         gh = FakeGh()
-        with tempfile.TemporaryDirectory() as tmp:
-            known = Path(tmp) / "look_known_hosts"
-            known.write_text(_known_hosts_text(["app1"]))
-            saved = phs.KNOWN_HOSTS_PATH
-            phs.KNOWN_HOSTS_PATH = known
-            try:
-                code = phs.main(
-                    ["--login", LOGIN, "--via", VIA],
-                    ssh=FakeSsh({}),
-                    gh=gh,
-                    resolve=lambda name: name,
-                )
-            finally:
-                phs.KNOWN_HOSTS_PATH = saved
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            phs.main(["--login", LOGIN, "--via", VIA], ssh=ssh, gh=gh)
+        self.assertEqual(ssh.argvs, [])
+        self.assertEqual(gh.calls, [])
+
+    def test_each_check_reaches_the_address_the_facts_file_gives(self) -> None:
+        ssh = FakeSsh()
+        gh = FakeGh()
+        code, _, _ = self.run_main(ssh, gh)
+        self.assertEqual(code, phs.EXIT_WRITTEN)
+        addresses = {fact.address for fact in self.facts}
+        self.assertEqual(len(ssh.configs), len(host_look.HOSTS))
+        for stanzas in ssh.configs:
+            self.assertIn(stanzas["target"]["HostName"], addresses)
+
+    def test_a_host_key_that_differs_from_look_known_hosts_refuses_before_any_check(self) -> None:
+        tampered = [
+            {
+                "name": fact.name,
+                "address": fact.address,
+                "host_key": f"ssh-ed25519 {'A' * 60}" if fact.name == "app1" else fact.host_key,
+            }
+            for fact in self.facts
+        ]
+        bad = self.root / "tampered.json"
+        bad.write_text(json.dumps(tampered))
+        ssh = FakeSsh()
+        gh = FakeGh()
+        code, _, err = self.run_main(ssh, gh, facts_path=bad)
+        self.assertEqual(code, phs.EXIT_LISTS_REFUSED)
+        self.assertEqual(ssh.argvs, [])
+        self.assertEqual(gh.calls, [])
+        self.assertIn("app1", err)
+        self.assertNotIn("A" * 60, err)
+
+    def test_a_host_with_no_committed_line_refuses_and_is_named(self) -> None:
+        self.write_committed(
+            [(fact.name, fact.host_key) for fact in self.facts if fact.name != "dbt1"]
+        )
+        ssh = FakeSsh()
+        gh = FakeGh()
+        code, _, err = self.run_main(ssh, gh)
         self.assertEqual(code, phs.EXIT_LISTS_REFUSED)
         self.assertEqual(gh.calls, [])
+        self.assertIn("dbt1", err)
