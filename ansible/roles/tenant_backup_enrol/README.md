@@ -55,7 +55,7 @@ Nothing is typed on ops1. host_age_identity opens each sealed value with the hos
 ## What is missing on ops1 today
 
 - `host_age_identity` runs on ops1, which has made its key. No value is sealed to it yet.
-- The enrolment program in the backup worker's release must carry `--controller-record` and the repair path before the program is switched on, or the enrolment refuses on usage (fails closed). The pin is bumped after the ghost-platform PR merges.
+- The root program asks the enrolment for `--from-database-server` and copies no record. The backup worker's release it runs must carry that flag, or the enrolment refuses on usage (fails closed). The pin that carries it is not bumped by this role's change; it moves to a ghost-platform commit with the flag, with the scenario's release pins, before the switch.
 
 ## Tests
 
