@@ -48,11 +48,11 @@ on:
           - hetzner_media
           - hetzner_promotion_ledger
       commit:
-        description: "Full sha of the commit on main to deploy."
+        description: 'Full sha of the commit on main to deploy.'
         required: true
         type: string
       allow-older-commit:
-        description: "Allow a commit older than the head of main (a rollback)."
+        description: 'Allow a commit older than the head of main (a rollback).'
         required: false
         type: boolean
         default: false
