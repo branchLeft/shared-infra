@@ -1,15 +1,22 @@
 # blocking_shards.json: the lock-out container tests
 
-Every container test (harness shard) a pull request runs is blocking: the required check,
-`Lint and test the Ansible roles`, waits for it and fails with it. There is no advisory
-kind. A pull request runs the shards of the roles and patterns it changed, those that name
-them and those that read a changed file outside `ansible/` (`ci_select.py`, `gate_shards`;
-the rules are in `ci_select.md`), and nothing else. A change to a file that decides what
-every role is held to (the harness, the lock, the lint config, the workflow, the checks files
-the shards read) runs the lint and the unit tests on a pull request and no container test:
-the scheduled sweep runs every shard on `main`, each one blocking for its own result, and
-finds a fault in a role the pull request did not touch. The merge queue runs no shard, as
-before. A scheduled or manual run treats every shard as blocking.
+A pull request runs the container tests (harness shards) of the lock-out roles only, and of
+those only the ones its changes select (`ci_select.py`, `gate_shards`; the rules are in
+`ci_select.md`). `blocking_shards.py split` drops every other selected shard and names each one it
+dropped in the discover job's log. Every shard a pull request runs is blocking: the required check,
+`Lint and test the Ansible roles`, waits for it and fails with it. There is no advisory kind.
+
+A role that is not on the list has no container test on its pull request: a fault in it is found
+when it is applied, or by the scheduled sweep, which runs every shard on `main`, each one blocking
+for its own result, up to a day later. To run one role's container tests on a branch first:
+
+```sh
+gh workflow run ansible-role.yml --ref BRANCH -f role=ROLE_NAME
+```
+
+That run (`.github/workflows/ansible-role.yml`) runs every scenario of the role. It is not the
+required check, and it does not count as a sweep for a release. The merge queue runs no shard. A
+scheduled run, and a manual run of `ansible.yml`, run every shard.
 
 `blocking_shards.json` is the register of the lock-out shards: the container tests of the
 roles whose break can cut the operator or the pipeline off a host. It is one JSON object with
@@ -30,12 +37,11 @@ What the register guards, so a lock-out role is never left half tested:
 - `test_blocking_shards.py` fails when a shard of a lock-out role is not listed, and takes any
   new scenario of one of those roles in too. Taking one off needs an owner-approved edit to
   `LOCKOUT_PATHS` in `test_blocking_shards.py` as well as to the list.
-- The list does not decide what blocks a pull request; it is only the register of lock-out
-  shards. A shard of a lock-out role must be on it, and taking one off needs an owner-approved
-  edit to `LOCKOUT_PATHS` in `test_blocking_shards.py` as well as to the list.
+- The list decides what a pull request runs, so a shard taken off it stops running there.
 
-A new role or scenario needs no edit here: it is a shard, it runs when its role changes, and
-it blocks. A release (`release.yml`) runs no shard (`run-shards-on-delivery: false`), so this
-list does not change a release; the pull request and the nightly sweep run the shards. Nothing
+A new role or scenario of a role that is not locked out needs no edit here: the sweep runs it,
+and no pull request does. A new scenario of a lock-out role must be added to the list, and
+`test_blocking_shards.py` fails until it is. A release (`release.yml`) runs no shard (`run-shards-on-delivery: false`), so this
+list does not change a release. Nothing
 chooses delivery shards any more: `delivery_select.py` keeps only the git helpers the release
 checks share (see `delivery_select.md`).
