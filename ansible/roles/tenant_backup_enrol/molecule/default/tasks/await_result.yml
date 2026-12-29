@@ -20,6 +20,16 @@
       changed_when: false
       failed_when: false
 
+    - name: Look at the mysql stand-in and the unit's PATH, when the wait gave up
+      ansible.builtin.command: sh -c 'ls -l /usr/local/bin/mysql /usr/bin/python3 2>&1; systemctl show branchleft-enrol-tenant-backup-entry.service -p Environment 2>&1; echo PATH=$PATH'
+      register: tenant_backup_enrol_verify_probe
+      changed_when: false
+      failed_when: false
+
+    - name: Show the stand-in and PATH probe
+      ansible.builtin.debug:
+        var: tenant_backup_enrol_verify_probe.stdout_lines
+
     - name: Show the journal
       ansible.builtin.debug:
         var: tenant_backup_enrol_verify_journal.stdout_lines
