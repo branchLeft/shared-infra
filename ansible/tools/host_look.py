@@ -305,6 +305,19 @@ PORTAL_IMAGE_REPOSITORIES: Final[tuple[str, ...]] = (
 REGISTRY_CONFIG_PATHS: Final[tuple[str, ...]] = ("/root/.docker/config.json",)
 PIN_FILE_LIMIT: Final = 4096
 
+# The public certificates the `host_tls_identity` role made, one per host. Each is read by `openssl
+# x509` with its three print options only: the subject, the issuer and the expiry. No key is read.
+OPENSSL: Final = "/usr/bin/openssl"
+TLS_CERT_FILES: Final[Mapping[str, str]] = {
+    "demo1_exporter": "/etc/branchleft/node-exporter-tls/server.crt",
+    "edge1_client": "/etc/branchleft/demo1-metrics-tls/client.crt",
+}
+TLS_CERT_ARGVS: Final[Mapping[str, tuple[str, ...]]] = {
+    prefix: (OPENSSL, "x509", "-noout", "-subject", "-issuer", "-enddate", "-in", path)
+    for prefix, path in TLS_CERT_FILES.items()
+}
+TLS_CERT_ARGV_SET: Final[frozenset[tuple[str, ...]]] = frozenset(TLS_CERT_ARGVS.values())
+
 # demo1's pinned programs sit in the release directory the `current` link points at. Only this one
 # exact directory is listed, never `current` itself, its siblings or the release directories.
 DEMO_RELEASE_DIRECTORY: Final = "/opt/branchleft/demo-host/current/demo-host/provision"
@@ -2005,6 +2018,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "uptime-independent-count": (UptimeSamples(),),
     # The owner, group, mode and existence of each path of `STAT_PATHS`, and a digest of a file.
     "file-stat": tuple(Stat(path) for path in STAT_PATHS),
+    # The subject, issuer and expiry of each public certificate the host_tls_identity role made.
+    "tls-certificates": tuple(Run(TLS_CERT_ARGVS[prefix]) for prefix in TLS_CERT_FILES),
     # The listening sockets, and the host's way out: its default routes and its resolver.
     "listeners": (Run((SS, "-H", "-l", "-t", "-n")), Fact("routes"), Fact("resolver")),
     # ops1: whether a TCP listener covers the broker tunnel's port on each expected address
@@ -2262,6 +2277,10 @@ def assert_read_only(step: Step) -> None:
 def _assert_command(argv: Sequence[str]) -> None:
     if not argv or not argv[0].startswith("/"):
         raise NotReadOnly("a-command-starts-with-an-absolute-path")
+    if tuple(argv) in TLS_CERT_ARGV_SET:
+        # The one `openssl x509` of each role certificate, by exact match: it reads the public
+        # certificate only, with the three print options.
+        return
     if tuple(argv) in PORTAL_DB_ARGVS or tuple(argv) in IDENTITY_DB_ARGVS:
         # The one `docker exec`: the fixed database read above, by exact match. Any other exec, any
         # other script, or the same script with one more word, is refused below.
@@ -3681,6 +3700,19 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "file-stat": _schema(
         *(_stat_schema(prefix) for prefix in STAT_PATHS.values()),
+    ),
+    "tls-certificates": _schema(
+        {
+            f"{prefix}_{field}": pattern
+            for prefix in TLS_CERT_FILES
+            for field, pattern in (
+                ("state", _enum("readable", "unreadable")),
+                ("subject_sha256", _SHA256),
+                ("issuer_sha256", _SHA256),
+                ("self_signed", _BOOL),
+                ("expires_utc", _TS),
+            )
+        }
     ),
     "etc-branchleft": _schema(
         _dir_schema("etc_branchleft"),
@@ -8743,6 +8775,32 @@ def _stat_word(name: str) -> str:
     return name if name in (*STAT_OWNER_NAMES, "unknown", "none") else OTHER
 
 
+def fmt_tls_certificates(out: Out, results: Sequence[Raw]) -> None:
+    """For each role certificate: whether `openssl x509` read it; then the SHA-256 of its subject
+    and of its issuer (the text after `subject=` and `issuer=`, never printed), whether the two are the
+    same, and its expiry in UTC. A certificate that does not read prints `unreadable` and nothing
+    else. No key is read and no certificate text is printed."""
+    for prefix, raw in zip(TLS_CERT_FILES, results, strict=True):
+        fields = dict(line.partition("=")[::2] for line in raw.lines)
+        try:
+            subject = fields["subject"]
+            issuer = fields["issuer"]
+            expires = datetime.strptime(fields["notAfter"], "%b %d %H:%M:%S %Y %Z").replace(
+                tzinfo=UTC
+            )
+        except (KeyError, ValueError):
+            out.put(f"{prefix}_state", "unreadable")
+            continue
+        if raw.code != 0:
+            out.put(f"{prefix}_state", "unreadable")
+            continue
+        out.put(f"{prefix}_state", "readable")
+        out.put(f"{prefix}_subject_sha256", hashlib.sha256(subject.encode()).hexdigest())
+        out.put(f"{prefix}_issuer_sha256", hashlib.sha256(issuer.encode()).hexdigest())
+        out.put(f"{prefix}_self_signed", subject == issuer)
+        out.put(f"{prefix}_expires_utc", expires.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
 def fmt_file_stat(out: Out, results: Sequence[Raw]) -> None:
     """For each allowed path: its state, kind, octal mode, owner and group names (a name outside
     `STAT_OWNER_NAMES` prints as `other`), and the SHA-256 of a file's content or `dir`."""
@@ -8923,6 +8981,7 @@ def fmt_status_uptime(out: Out, results: Sequence[Raw]) -> None:
 FORMATTERS: Final[Mapping[str, Formatter]] = {
     "caddy-config": fmt_caddy_config,
     "file-stat": fmt_file_stat,
+    "tls-certificates": fmt_tls_certificates,
     "delivery": fmt_delivery,
     "units": fmt_units,
     "unit-status": fmt_unit_status,

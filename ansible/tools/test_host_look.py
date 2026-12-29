@@ -101,7 +101,7 @@ class TableTests(unittest.TestCase):
                     for word in step.argv[1:]:
                         self.assertNotIn(word, look._FORBIDDEN_WORDS)
 
-    def test_only_seven_programs_are_ever_started(self) -> None:
+    def test_only_the_listed_programs_are_ever_started(self) -> None:
         programs = {
             step.argv[0]
             for steps in look.CHECKS.values()
@@ -116,6 +116,7 @@ class TableTests(unittest.TestCase):
                 look.JOURNALCTL,
                 look.SS,
                 look.SSHD,
+                look.OPENSSL,
                 look.IPTABLES,
                 look.IP6TABLES,
             },
