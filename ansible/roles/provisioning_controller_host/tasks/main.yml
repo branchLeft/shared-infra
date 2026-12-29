@@ -563,15 +563,6 @@
     follow: false
   when: provisioning_controller_host_account_present
 
-# The rollout's sample lives in that directory. With the rollout switched off nothing rewrites it, so a
-# stop still standing when the switch goes off would repeat RolloutStopped until someone deleted it by
-# hand. Removing it here ends the alert with the switch.
-- name: Remove the rollout's metrics file on a host where the rollout switch is off
-  ansible.builtin.file:
-    path: '{{ provisioning_controller_host_metrics_dir }}/rollout.prom'
-    state: absent
-  when: not (provisioning_controller_host_rollout_enabled | bool)
-
 # The hand-over directory the controller reads db-t1's password from: the account's, group-readable
 # by the account's group and closed to others, as dbHandOver.ts requires (no group write, no other access).
 - name: Make the database hand-over directory the account's and closed to others
@@ -1342,3 +1333,12 @@
     name: '{{ provisioning_controller_host_relay_service_unit }}'
     enabled: true
   when: provisioning_controller_host_relay_stats.results[1].stat.exists
+
+# The rollout's sample lives in that directory. With the rollout switched off nothing rewrites it, so a
+# stop still standing when the switch goes off would repeat RolloutStopped until someone deleted it by
+# hand. Removing it here ends the alert with the switch.
+- name: Remove the rollout's metrics file on a host where the rollout switch is off
+  ansible.builtin.file:
+    path: '{{ provisioning_controller_host_metrics_dir }}/rollout.prom'
+    state: absent
+  when: not (provisioning_controller_host_rollout_enabled | bool)
