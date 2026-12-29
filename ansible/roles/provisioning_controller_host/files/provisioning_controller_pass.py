@@ -117,15 +117,6 @@ def recorded_approvals(path: str) -> list[str]:
     return [approval_id for approval_id, _ in _ledger(path)]
 
 
-def recorded_tenants(path: str) -> dict[str, str]:
-    """Return each approval id in the ledger with its tenant id. An absent ledger is empty.
-
-    Raises:
-        RefusalError: as `_ledger`.
-    """
-    return dict(_ledger(path))
-
-
 def _ledger(path: str) -> list[tuple[str, str]]:
     """Return (approval id, tenant id) for each ledger entry, in the ledger's order.
 
@@ -158,38 +149,6 @@ def _ledger(path: str) -> list[tuple[str, str]]:
         tenant = entry.get("tenantId")
         found.append((approval_id, tenant if isinstance(tenant, str) else ""))
     return found
-
-
-def tenant_slugs(config: str) -> dict[str, str]:
-    """Return each registered tenant id's slug, read from the register the configuration names.
-
-    The configuration's `registerFile` is the register the executor reads. A tenant with no slug,
-    a slug that is not a plain name, or a configuration or register that cannot be read gives no
-    entry, so its stop names the step alone. The executor refuses those files itself; the pass
-    only labels.
-    """
-    try:
-        raw = _read_regular(config, must_not_be_shared=False)
-        if raw is None:
-            return {}
-        register_path = json.loads(raw).get("registerFile")
-        if not isinstance(register_path, str):
-            return {}
-        data = _read_regular(register_path, must_not_be_shared=False)
-        document = json.loads(data) if data is not None else {}
-    except (RefusalError, ValueError, AttributeError):
-        return {}
-    entries = document.get("entries") if isinstance(document, dict) else None
-    if not isinstance(entries, list):
-        return {}
-    slugs: dict[str, str] = {}
-    for entry in entries:
-        if not isinstance(entry, dict):
-            continue
-        tenant, slug = entry.get("tenantId"), entry.get("slug")
-        if isinstance(tenant, str) and isinstance(slug, str) and TENANT_LABEL.match(slug):
-            slugs[tenant] = slug
-    return slugs
 
 
 def read_records(path: str) -> list[dict[str, object]]:
@@ -287,15 +246,28 @@ def _run_key(records: list[dict[str, object]], approval_id: str, before: int) ->
     return keys[-1] if keys else None
 
 
-def _stopped_label(key: str | None, tenant_id: str, slugs: dict[str, str]) -> tuple[str, str]:
+def _run_slug(records: list[dict[str, object]], approval_id: str, before: int) -> str:
+    """Return the customer slug the run's own records carry, the last plain one; empty when none.
+
+    The executor stamps `tenantSlug` on each record it appends when the register holds a slug for
+    the tenant. Only this run's records are read, as `_run_key` does. The tenant id is never read
+    here or printed.
+    """
+    mine = [r for r in records if r.get("approvalId") == approval_id][before:]
+    names = [r.get("tenantSlug") for r in mine]
+    slugs = [s for s in names if isinstance(s, str) and TENANT_LABEL.match(s)]
+    return slugs[-1] if slugs else ""
+
+
+def _stopped_label(key: str | None, slug: str) -> tuple[str, str]:
     """Return the (customer slug, step) a stopped run's textfile sample carries.
 
-    The customer is the approval's tenant, named by its slug; empty when the register gives none.
-    The step is the key's step, empty when the run wrote no printable key. The tenant id is never
+    The customer is named by the slug the run's records carry; empty when they carry none. The
+    step is the key's step, empty when the run wrote no printable key. The tenant id is never
     printed: the owner knows a customer by the slug.
     """
     step = key.partition("/")[2] if key is not None else ""
-    return slugs.get(tenant_id, ""), step
+    return slug, step
 
 
 def render_textfile(stopped: Sequence[tuple[str, str]]) -> str:
@@ -395,17 +367,11 @@ def run_pass(
     env = {"PATH": FIXED_PATH}
     status = EXIT_OK
     stopped: list[tuple[str, str]] = []
-    try:
-        tenants = recorded_tenants(settings.approvals)
-    except RefusalError:
-        tenants = {}
-    slugs = tenant_slugs(settings.config)
     for approval_id in todo:
-        tenant_id = tenants.get(approval_id, "")
         if approval_id in finished:
             print(f"pass: approval {approval_id} not run (its hosts report it finished)")
             status = max(status, EXIT_STOPPED)
-            stopped.append(_stopped_label(None, tenant_id, slugs))
+            stopped.append(_stopped_label(None, _run_slug(records, approval_id, 0)))
             continue
         before = sum(1 for r in records if r.get("approvalId") == approval_id)
         argv = [settings.program, "--config", settings.config, "--approval-id", approval_id]
@@ -423,7 +389,8 @@ def run_pass(
             except RefusalError:
                 timed_out = []
             key = _run_key(timed_out, approval_id, before)
-            stopped.append(_stopped_label(key, tenant_id, slugs))
+            slug = _run_slug(timed_out, approval_id, before)
+            stopped.append(_stopped_label(key, slug))
             continue
         if code == 0:
             print(f"pass: approval {approval_id} executor exit 0")
@@ -441,7 +408,8 @@ def run_pass(
         print(f"pass: approval {approval_id} executor exit {code}{suffix}")
         if not waiting:
             status = max(status, EXIT_STOPPED)
-            stopped.append(_stopped_label(_run_key(records, approval_id, before), tenant_id, slugs))
+            key = _run_key(records, approval_id, before)
+            stopped.append(_stopped_label(key, _run_slug(records, approval_id, before)))
     if settings.textfile is not None:
         try:
             write_textfile(settings.textfile, render_textfile(stopped))
