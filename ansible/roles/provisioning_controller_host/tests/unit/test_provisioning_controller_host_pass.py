@@ -27,6 +27,7 @@ def line(
     key: str | None = None,
     at: str = "2026-01-01T00:00:00Z",
     reason: str | None = None,
+    slug: str | None = None,
 ) -> str:
     """Return one state record as the executor writes it."""
     record: dict[str, object] = {"at": at, "approvalId": approval, "event": event}
@@ -34,6 +35,8 @@ def line(
         record["key"] = key
     if reason is not None:
         record["reason"] = reason
+    if slug is not None:
+        record["tenantSlug"] = slug
     return json.dumps(record) + "\n"
 
 
@@ -392,8 +395,9 @@ class TextfileTests(Case):
     """The textfile the pass writes for the rule that names the customer and the step.
 
     A stopped run writes one sample with its tenant and step, the rule joins it on instance and
-    name. The tenant is the customer's slug from the register, not the tenant id. A clean pass or
-    a waiting run writes an empty file, so the sample clears.
+    name. The tenant is the customer's slug, read from the `tenantSlug` on the run's own records,
+    not the tenant id and not the register (the register holds no customer slugs on the host). A
+    clean pass or a waiting run writes an empty file, so the sample clears.
     """
 
     TENANT = "6f3c9a1e-2b7d-4e58-8a14-9d0c5b7e2f61"
@@ -417,13 +421,6 @@ class TextfileTests(Case):
         self.approvals.write_text(json.dumps(body), encoding="utf-8")
         self.approvals.chmod(0o600)
 
-    def register(self, slugs: dict[str, str]) -> None:
-        """Write a register of these tenant ids and slugs, and a configuration naming it."""
-        register = self.root / "register.json"
-        entries = [{"tenantId": t, "slug": s, "appHostSlot": "app-x-1"} for t, s in slugs.items()]
-        register.write_text(json.dumps({"entries": entries}), encoding="utf-8")
-        self.config.write_text(json.dumps({"registerFile": str(register)}), encoding="utf-8")
-
     def sample(self, tenant: str, step: str) -> str:
         """Return the one sample the rule expects for a stopped run."""
         return (
@@ -433,7 +430,22 @@ class TextfileTests(Case):
 
     def test_a_stopped_run_names_the_customer_slug_not_the_tenant_id(self) -> None:
         """High: the key holds the tenant id; the alert must carry the slug the owner knows."""
-        self.register({self.TENANT: "acme-press"})
+        self.tenanted_ledger({"appr-1": self.TENANT})
+        key = f"{self.TENANT}/create-database"
+        self.history(line("appr-1", "attempt-failed", key=key, at=at(0), slug="acme-press"))
+        self.codes["appr-1"] = 1
+        self.appends["appr-1"] = line("appr-1", "step-failed", key=key, at=at(1), slug="acme-press")
+        self.assertEqual(self.run_pass(), program.EXIT_STOPPED)
+        self.assertEqual(
+            self.textfile.read_text(encoding="utf-8"), self.sample("acme-press", "create-database")
+        )
+
+    def test_the_register_is_not_read_for_the_customer_slug(self) -> None:
+        """High: a register that holds the slug does not name the customer; the records must."""
+        register = self.root / "register.json"
+        entries = [{"tenantId": self.TENANT, "slug": "acme-press", "appHostSlot": "app-x-1"}]
+        register.write_text(json.dumps({"entries": entries}), encoding="utf-8")
+        self.config.write_text(json.dumps({"registerFile": str(register)}), encoding="utf-8")
         self.tenanted_ledger({"appr-1": self.TENANT})
         key = f"{self.TENANT}/create-database"
         self.history(line("appr-1", "attempt-failed", key=key, at=at(0)))
@@ -441,32 +453,30 @@ class TextfileTests(Case):
         self.appends["appr-1"] = line("appr-1", "step-failed", key=key, at=at(1))
         self.assertEqual(self.run_pass(), program.EXIT_STOPPED)
         self.assertEqual(
-            self.textfile.read_text(encoding="utf-8"), self.sample("acme-press", "create-database")
+            self.textfile.read_text(encoding="utf-8"), self.sample("", "create-database")
         )
 
     def test_the_textfile_is_readable_by_node_exporter_under_the_units_umask(self) -> None:
         """The unit sets UMask=0077. The sample must stay 0644, or node_exporter cannot read it."""
         previous = os.umask(0o077)
         self.addCleanup(os.umask, previous)
-        self.register({self.TENANT: "acme-press"})
         self.tenanted_ledger({"appr-1": self.TENANT})
         key = f"{self.TENANT}/create-database"
-        self.history(line("appr-1", "attempt-failed", key=key, at=at(0)))
+        self.history(line("appr-1", "attempt-failed", key=key, at=at(0), slug="acme-press"))
         self.codes["appr-1"] = 1
-        self.appends["appr-1"] = line("appr-1", "step-failed", key=key, at=at(1))
+        self.appends["appr-1"] = line("appr-1", "step-failed", key=key, at=at(1), slug="acme-press")
         self.run_pass()
         self.assertEqual(stat.S_IMODE(self.textfile.stat().st_mode), 0o644)
 
     def test_a_stop_with_no_key_does_not_hide_a_later_named_customer(self) -> None:
         """Medium 1: a run halted with no step key first must not blank the later named stop."""
-        self.register({self.TENANT: "acme-press", self.OTHER: "bravo"})
         self.history("", mode=0o600)
         self.tenanted_ledger({"appr-1": self.TENANT, "appr-2": self.OTHER})
         self.codes["appr-1"] = 1
-        self.appends["appr-1"] = line("appr-1", "run-halted", at=at(1))
+        self.appends["appr-1"] = line("appr-1", "run-halted", at=at(1), slug="acme-press")
         self.codes["appr-2"] = 1
         self.appends["appr-2"] = line(
-            "appr-2", "step-failed", key=f"{self.OTHER}/create-database", at=at(1)
+            "appr-2", "step-failed", key=f"{self.OTHER}/create-database", at=at(1), slug="bravo"
         )
         self.assertEqual(self.run_pass(), program.EXIT_STOPPED)
         self.assertEqual(
@@ -476,16 +486,19 @@ class TextfileTests(Case):
 
     def test_two_stopped_customers_are_each_written(self) -> None:
         """Medium 2: one sample per stopped run, so a shared cause names both customers."""
-        self.register({self.TENANT: "acme-press", self.OTHER: "bravo"})
         self.history("", mode=0o600)
         self.tenanted_ledger({"appr-1": self.TENANT, "appr-2": self.OTHER})
         self.codes["appr-1"] = 1
         self.appends["appr-1"] = line(
-            "appr-1", "step-failed", key=f"{self.TENANT}/create-database", at=at(1)
+            "appr-1",
+            "step-failed",
+            key=f"{self.TENANT}/create-database",
+            at=at(1),
+            slug="acme-press",
         )
         self.codes["appr-2"] = 1
         self.appends["appr-2"] = line(
-            "appr-2", "step-failed", key=f"{self.OTHER}/create-database", at=at(1)
+            "appr-2", "step-failed", key=f"{self.OTHER}/create-database", at=at(1), slug="bravo"
         )
         self.assertEqual(self.run_pass(), program.EXIT_STOPPED)
         self.assertEqual(
@@ -495,11 +508,12 @@ class TextfileTests(Case):
 
     def test_a_run_that_times_out_names_the_customer_and_its_last_step(self) -> None:
         """High 2 and Medium: a host that hangs leaves a keyed record, and the alert names both."""
-        self.register({self.TENANT: "acme-press"})
         self.tenanted_ledger({"appr-1": self.TENANT})
         self.history("", mode=0o600)
         key = f"{self.TENANT}/create-database"
-        self.appends["appr-1"] = line("appr-1", "step-started", key=key, at=at(1))
+        self.appends["appr-1"] = line(
+            "appr-1", "step-started", key=key, at=at(1), slug="acme-press"
+        )
         self.timeouts.add("appr-1")
         self.assertEqual(self.run_pass(), program.EXIT_STOPPED)
         self.assertEqual(
@@ -507,22 +521,21 @@ class TextfileTests(Case):
         )
 
     def test_a_timeout_with_no_step_still_names_the_customer(self) -> None:
-        """Medium: a run that hangs before any step key names the customer from the ledger."""
-        self.register({self.TENANT: "acme-press"})
+        """Medium: a run that hangs before any step key names the customer from its own record."""
         self.tenanted_ledger({"appr-1": self.TENANT})
         self.history("", mode=0o600)
+        self.appends["appr-1"] = line("appr-1", "step-started", at=at(1), slug="acme-press")
         self.timeouts.add("appr-1")
         self.assertEqual(self.run_pass(), program.EXIT_STOPPED)
         self.assertEqual(self.textfile.read_text(encoding="utf-8"), self.sample("acme-press", ""))
 
-    def test_a_run_that_exits_1_with_no_record_names_the_customer(self) -> None:
-        """Medium: a run refused before it writes a record still names the ledger's customer."""
-        self.register({self.TENANT: "acme-press"})
+    def test_a_run_that_exits_1_with_no_record_names_no_customer(self) -> None:
+        """Medium: a run refused before it writes a record has no slug to name, so no customer."""
         self.tenanted_ledger({"appr-1": self.TENANT})
         self.history("", mode=0o600)
         self.codes["appr-1"] = 1
         self.assertEqual(self.run_pass(), program.EXIT_STOPPED)
-        self.assertEqual(self.textfile.read_text(encoding="utf-8"), self.sample("acme-press", ""))
+        self.assertEqual(self.textfile.read_text(encoding="utf-8"), self.sample("", ""))
 
     def test_a_clean_pass_writes_an_empty_file(self) -> None:
         self.ledger("appr-1")
