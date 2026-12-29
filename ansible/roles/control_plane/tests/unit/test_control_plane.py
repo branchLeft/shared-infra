@@ -1817,11 +1817,14 @@ class FrontDoorInputTests(unittest.TestCase):
 
     def test_the_front_door_switch_defaults_to_off(self) -> None:
         defaults = _load(ROLE / "defaults" / "main.yml")
+        if not isinstance(defaults, dict):
+            self.fail("defaults/main.yml is not a mapping")
         self.assertIs(defaults["control_plane_frontdoor_switch_on"], False)
 
     def test_the_front_door_switch_is_not_in_role_vars(self) -> None:
-        # A role's vars outrank the owner's vars_files, so a switch there would hold the front door on ops1
-        # whatever owner_vars/ops1.yml sets (the 29 Dec 2026 hold). It must stay in defaults/.
+        # A role's vars outrank the owner's vars_files, so a switch there would hold the front
+        # door on ops1 whatever owner_vars/ops1.yml sets (the 29 Dec 2026 hold).
+        # It stays in defaults/.
         self.assertNotIn("control_plane_frontdoor_switch_on", _vars())
 
     def test_an_unsafe_credential_does_not_hold_the_front_door_alone(self) -> None:
