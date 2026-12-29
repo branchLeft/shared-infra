@@ -56,7 +56,9 @@ on:
           - demo-egress-chain
           - demo-export-manifest
           - docker-user-chain
+          - edge-entry-key
           - edge-live-colour
+          - edge-nat-counter
           - edge-rootfs-readonly
           - edget-caddy-upstreams
           - edget-cert-check
@@ -64,6 +66,7 @@ on:
           - file-stat
           - files-sha256
           - ghost-services
+          - grafana-health
           - host-age-key
           - identity-counts
           - image-digests
@@ -86,6 +89,7 @@ on:
           - portal-placement
           - portal-settings
           - portal-trial-states
+          - prometheus-series
           - resources
           - secret-file-mode
           - ssh-effective
