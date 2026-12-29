@@ -11,8 +11,10 @@ image from `compose.yml` against two always-true alerts (`for: 5m` and
 alert's `activeAt` changed.
 
 The command line is read from the compose file, so the proof runs the flags
-the stack really starts with. Sabotage: point `--compose` at a copy without
-the grace-period flag; the script must then exit 1.
+the stack really starts with. Sabotage: `--without-flag` drops a flag from that
+command line and `--expect fail` makes the run pass only when it prints the
+reset line `FAIL: pending time reset`. A crash (docker, restore timeout) exits
+non-zero without that line, so it does not count as the red.
 
 Needs a working `docker` and PyYAML (CI installs PyYAML before this step).
 """
@@ -155,12 +157,11 @@ def start(image: str, command: list[str], name: str, volume: str, config: pathli
     )
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--compose", type=pathlib.Path, default=DEFAULT_COMPOSE)
-    args = parser.parse_args()
+RESET_LINE = "FAIL: pending time reset"
 
-    image, command = load_prometheus_service(args.compose)
+
+def prove(image: str, command: list[str]) -> bool:
+    """Runs the restart proof. Returns True when some alert's pending time was reset."""
     suffix = uuid.uuid4().hex[:10]
     name = f"prom-restart-proof-{suffix}"
     volume = f"prom-restart-proof-{suffix}"
@@ -196,13 +197,42 @@ def main() -> int:
             lost = [n for n in ALERT_NAMES if moved[n] > limit]
             print(f"counts: kept={len(kept)} lost={len(lost)} lost_names={','.join(lost) or '-'}")
             if lost:
-                print(f"FAIL: pending time reset across restart for {', '.join(lost)}")
-                return 1
+                print(f"{RESET_LINE} across restart for {', '.join(lost)}")
+                return True
             print("PASS: both alerts keep their pre-restart activeAt")
-            return 0
+            return False
         finally:
             docker("rm", "-f", name, check=False)
             docker("volume", "rm", "-f", volume, check=False)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--compose", type=pathlib.Path, default=DEFAULT_COMPOSE)
+    parser.add_argument(
+        "--without-flag",
+        action="append",
+        default=[],
+        help="drop this exact flag from the prometheus command line (sabotage run)",
+    )
+    parser.add_argument(
+        "--expect",
+        choices=("pass", "fail"),
+        default="pass",
+        help="pass: exit 0 only when no alert resets. fail: exit 0 only when the reset line prints",
+    )
+    args = parser.parse_args()
+
+    image, command = load_prometheus_service(args.compose)
+    command = [c for c in command if c not in args.without_flag]
+    reset = prove(image, command)
+    if args.expect == "pass":
+        return 1 if reset else 0
+    if reset:
+        print(f"red as expected: {RESET_LINE}")
+        return 0
+    print("expected the pending time to reset, but no reset line printed", file=sys.stderr)
+    return 1
 
 
 if __name__ == "__main__":
