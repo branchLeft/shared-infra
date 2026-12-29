@@ -303,6 +303,20 @@
       "file": "ansible/roles/ring_controller_host/tasks/main.yml"
     },
     {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "warmup-controller.service",
+      "reason": "off on ops1: warmup_controller_timer_enabled defaults to false, so the timer is held disabled and stopped; the service is started only by that timer",
+      "file": "ansible/roles/warmup_controller/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "warmup-controller.timer",
+      "reason": "off on ops1: warmup_controller_timer_enabled defaults to false, so the timer is held disabled and stopped",
+      "file": "ansible/roles/warmup_controller/defaults/main.yml"
+    },
+    {
       "host": "app1",
       "kind": "unit",
       "name": "branchleft-promote.service",
