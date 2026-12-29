@@ -1394,7 +1394,8 @@ jobs:
       has_changes: ${{ steps.noop.outputs.has_changes }}
       # Which environment the paired apply runs in (header guardrail 6). Unset
       # or anything but `production-free` is read as `production`.
-      apply_environment: ${{ steps.route.outputs.environment }}
+      # A dispatch always publishes `production`: a person approves every rollback.
+      apply_environment: ${{ github.event_name == 'push' && steps.route.outputs.environment || 'production' }}
 
     # See mail-plan: `actions: write` is only for the cancel step.
     permissions:
@@ -1661,8 +1662,7 @@ jobs:
     # mail apply is in `production-mail`, so an approval here cannot release it.
     # The same expression is the job's APPLY_ENVIRONMENT below, which the steps
     # read (pinned equal by scripts/test_ci_apply_environments.py).
-    # A dispatch never takes the free environment: a person approves every rollback.
-    environment: ${{ github.event_name == 'push' && needs.hetzner-network-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
+    environment: ${{ needs.hetzner-network-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
 
     concurrency:
       group: pulumi-hetzner-network-deploy
@@ -1673,7 +1673,7 @@ jobs:
         working-directory: hetzner
 
     env:
-      APPLY_ENVIRONMENT: ${{ github.event_name == 'push' && needs.hetzner-network-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
+      APPLY_ENVIRONMENT: ${{ needs.hetzner-network-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
       AWS_REGION: hel1
 
     steps:
@@ -1902,7 +1902,8 @@ jobs:
     outputs:
       has_changes: ${{ steps.noop.outputs.has_changes }}
       # See hetzner-network-plan: the paired apply's environment.
-      apply_environment: ${{ steps.route.outputs.environment }}
+      # A dispatch always publishes `production`: a person approves every rollback.
+      apply_environment: ${{ github.event_name == 'push' && steps.route.outputs.environment || 'production' }}
 
     # See mail-plan: `actions: write` is only for the cancel step.
     permissions:
@@ -2163,8 +2164,7 @@ jobs:
 
     # See hetzner-network-apply: `production`, or `production-free` only when
     # the plan job routed this free. The same expression is APPLY_ENVIRONMENT.
-    # A dispatch never takes the free environment: a person approves every rollback.
-    environment: ${{ github.event_name == 'push' && needs.hetzner-estate-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
+    environment: ${{ needs.hetzner-estate-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
 
     concurrency:
       group: pulumi-hetzner-estate-deploy
@@ -2175,7 +2175,7 @@ jobs:
         working-directory: hetzner/estate
 
     env:
-      APPLY_ENVIRONMENT: ${{ github.event_name == 'push' && needs.hetzner-estate-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
+      APPLY_ENVIRONMENT: ${{ needs.hetzner-estate-plan.outputs.apply_environment == 'production-free' && 'production-free' || 'production' }}
       AWS_REGION: hel1
 
     steps:

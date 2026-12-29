@@ -25,7 +25,7 @@ def routed(plan_job: str) -> str:
     """The `environment:` value of an apply the spend gate routes: the free
     environment only on the exact string, `production` for anything else."""
     return (
-        "${{ github.event_name == 'push' && needs.%s.outputs.apply_environment == 'production-free' "
+        "${{ needs.%s.outputs.apply_environment == 'production-free' "
         "&& 'production-free' || 'production' }}" % plan_job
     )
 
@@ -1268,22 +1268,35 @@ PLAN_OF_ROUTED_APPLY = {
 }
 
 
-def resolve_environment(expression: str, outputs: dict[str, str], event: str = "push") -> str:
+def resolve_environment(expression: str, outputs: dict[str, str]) -> str:
     """Evaluate a routed `environment:` value the way GitHub does.
 
     See test_ci_apply_environments.comments.md, block 3.
     """
     match = re.fullmatch(
-        r"\$\{\{ github\.event_name == 'push' && needs\.([A-Za-z0-9_-]+)\.outputs\.apply_environment == 'production-free' "
+        r"\$\{\{ needs\.([A-Za-z0-9_-]+)\.outputs\.apply_environment == 'production-free' "
         r"&& 'production-free' \|\| 'production' \}\}",
         expression,
     )
     if not match:
         raise AssertionError(f"not the routed environment expression: {expression!r}")
     # `a == b && c || d` is `(a == b && c) || d`; c is a non-empty string.
-    if event == "push" and outputs.get(match.group(1), "") == "production-free":
+    if outputs.get(match.group(1), "") == "production-free":
         return "production-free"
     return "production"
+
+
+PUBLISHED_ROUTE = (
+    "      apply_environment: ${{ github.event_name == 'push' "
+    "&& steps.route.outputs.environment || 'production' }}\n"
+)
+
+
+def published_route(plan_block: str, event: str, chosen: str) -> str:
+    """What the plan job publishes when its route step chose ``chosen``, as GitHub evaluates it."""
+    if PUBLISHED_ROUTE not in plan_block:
+        raise AssertionError("not the push-only route output")
+    return (chosen if event == "push" else "") or "production"
 
 
 class RouteStructureTests(unittest.TestCase):
@@ -1319,10 +1332,11 @@ class RouteStructureTests(unittest.TestCase):
     def test_each_routed_plan_job_publishes_the_route_step_output(self):
         for job in ROUTED_PLAN_JOBS:
             with self.subTest(job=job):
-                self.assertIn(
-                    "      apply_environment: ${{ steps.route.outputs.environment }}\n",
-                    job_block(self.text, job),
+                # On a dispatch the output is `production` whatever the route step chose.
+                published = re.findall(
+                    r"^ +apply_environment: .*\n", job_block(self.text, job), re.M
                 )
+                self.assertEqual(published, [PUBLISHED_ROUTE])
 
     def test_the_route_step_binds_exactly_the_four_inputs(self):
         for job in ROUTED_PLAN_JOBS:
@@ -1591,11 +1605,19 @@ class RouteReplayTests(unittest.TestCase):
     def test_a_dispatched_rollback_never_takes_the_free_environment(self):
         # Only the reviewer App answers there, and it answers no dispatch run.
         for job in ROUTED_APPLY_JOBS:
-            with self.subTest(job=job):
-                expression = environment_of(job_block(self.text, job))
-                free = {PLAN_OF_ROUTED_APPLY[job]: "production-free"}
-                self.assertEqual(resolve_environment(expression, free, "workflow_dispatch"), "production")
-                self.assertEqual(resolve_environment(expression, free), "production-free")
+            plan = PLAN_OF_ROUTED_APPLY[job]
+            expression = environment_of(job_block(self.text, job))
+            for event, expected in (("workflow_dispatch", "production"), ("push", "production-free")):
+                with self.subTest(job=job, event=event):
+                    published = published_route(job_block(self.text, plan), event, "production-free")
+                    self.assertEqual(resolve_environment(expression, {plan: published}), expected)
+
+    def test_a_plan_that_publishes_the_route_on_a_dispatch_is_caught(self):
+        block = job_block(self.text, "hetzner-network-plan")
+        unguarded = block.replace("github.event_name == 'push' && steps.route", "steps.route")
+        self.assertNotEqual(unguarded, block)
+        with self.assertRaisesRegex(AssertionError, "not the push-only route output"):
+            published_route(unguarded, "workflow_dispatch", "production-free")
 
 
 # See test_ci_apply_environments.comments.md, block 4.
