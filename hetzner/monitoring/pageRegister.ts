@@ -224,6 +224,14 @@ export const PAGE_RECEIVER_NAME = 'ntfy-page';
  * held release. */
 export const PAGE_NO_RESOLVE_RECEIVER_NAME = 'ntfy-page-no-resolve';
 
+/** The alerts that page once from the no-resolve receiver and have their own route in the
+ * render: a held release and a stopped site rollout. Each is a 45-minute page, and its recovery
+ * would be a second page for the same stop. */
+export const NO_RESOLVE_PAGE_ALERT_NAMES: readonly string[] = [
+  'GhostReleaseHeldNew',
+  'RolloutStoppedNew',
+];
+
 /** The one topic pages are published to. Not a secret: the instance denies
  * all access by default, so knowing the name grants nothing -- only the
  * publisher token and the owner's login can write or read it. */
@@ -282,7 +290,8 @@ export function pageAlertNames(register: readonly PageRegisterEntry[]): string[]
 /** See pageRegister.comments.md, block 10. */
 export function renderPageRoute(register: readonly PageRegisterEntry[]): string {
   const names = pageAlertNames(register).filter(
-    (name) => !UNRESOLVED_PAGE_ALERT_NAMES.includes(name) && name !== 'GhostReleaseHeldNew'
+    (name) =>
+      !UNRESOLVED_PAGE_ALERT_NAMES.includes(name) && !NO_RESOLVE_PAGE_ALERT_NAMES.includes(name)
   );
   if (names.length === 0) return '';
   return [

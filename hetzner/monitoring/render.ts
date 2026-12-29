@@ -2482,6 +2482,23 @@ export function renderAlertmanagerTemplate(
     '      group_wait: 10s',
     '      group_interval: 1m',
     '      repeat_interval: 1h',
+    // A stopped site rollout groups by release. Like a held release, the daily email is the
+    // reminder for as long as the stop lasts; the phone gets RolloutStoppedNew only, once in the
+    // 45 minutes after the stop is first seen, with no resolved push.
+    '    - matchers:',
+    '        - alertname = "RolloutStopped"',
+    '      receiver: email',
+    "      group_by: ['alertname', 'release']",
+    '      group_wait: 30s',
+    '      group_interval: 1h',
+    '      repeat_interval: 24h',
+    '    - matchers:',
+    '        - alertname = "RolloutStoppedNew"',
+    `      receiver: ${PAGE_NO_RESOLVE_RECEIVER_NAME}`,
+    "      group_by: ['alertname', 'reason', 'release']",
+    '      group_wait: 10s',
+    '      group_interval: 1m',
+    '      repeat_interval: 1h',
     // See render.comments.md, block 47.
     '    - matchers:',
     '        - severity = "critical"',

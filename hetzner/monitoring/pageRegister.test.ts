@@ -13,6 +13,7 @@ import {
   NTFY_PAGER_TOKEN_PLACEHOLDER,
   PAGE_GROUP_INTERVAL,
   PAGE_REGISTER,
+  NO_RESOLVE_PAGE_ALERT_NAMES,
   PAGE_NO_RESOLVE_RECEIVER_NAME,
   PAGE_RECEIVER_NAME,
   findLiveEntriesWithoutPageRule,
@@ -150,7 +151,7 @@ describe('the secret-scanning-alert entry', () => {
   const withoutSecretEntry = PAGE_REGISTER.filter((entry) => entry.id !== SECRET_ENTRY_ID);
   const secretEntries = PAGE_REGISTER.filter((entry) => entry.id === SECRET_ENTRY_ID);
   const alertmanagerRouteMatcher =
-    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|RolloutStoppedNew)$"';
+    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days)$"';
 
   it('is delivered by a workflow, with no Alertmanager alertname, live and not tenant-scoped', () => {
     const entry = PAGE_REGISTER.find((candidate) => candidate.id === SECRET_ENTRY_ID);
@@ -256,7 +257,7 @@ describe('renderPageRoute', () => {
     const route = renderPageRoute(PAGE_REGISTER);
     expect(route).toContain('severity = "page"');
     expect(route).toContain(
-      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|RolloutStoppedNew)$"'
+      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days)$"'
     );
     // An edge ban is a warning now (owner ruling 26 Nov): no page route names it.
     expect(route).not.toContain('EdgeBanIssued');
@@ -703,6 +704,12 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
     expect(block).not.toContain('send_resolved: true');
   });
 
+  it('sends no resolved push for RolloutStoppedNew, so a stopped rollout pages exactly once', () => {
+    const route = rendered.match(/- alertname = "RolloutStoppedNew"\n\s+receiver: (\S+)/);
+    expect(route).not.toBeNull();
+    expect(route![1]).toBe(PAGE_NO_RESOLVE_RECEIVER_NAME);
+  });
+
   it('the reader itself sees a fast and a slow node as different, so a pass is not a blind one', () => {
     const slow = routeTimings(
       rendered.replaceAll(`group_interval: ${PAGE_GROUP_INTERVAL}`, 'group_interval: 1h')
@@ -739,7 +746,7 @@ describe('the amtool routing cases (OBS-3)', () => {
     for (const name of pageAlertNames(holdEdgeBanOwnerStale(PAGE_REGISTER))) {
       const receiver = UNRESOLVED_PAGE_ALERT_NAMES.includes(name)
         ? UNRESOLVED_PAGE_RECEIVER_NAME
-        : name === 'GhostReleaseHeldNew'
+        : NO_RESOLVE_PAGE_ALERT_NAMES.includes(name)
           ? PAGE_NO_RESOLVE_RECEIVER_NAME
           : PAGE_RECEIVER_NAME;
       expect(workflow, `no amtool case for ${name}`).toMatch(
@@ -760,7 +767,7 @@ describe('renderAlertmanagerTemplate wired to the page register', () => {
   it('renders every live register entry into the page route while the classifier is installed', () => {
     const rendered = renderAlertmanagerTemplate(PAGE_REGISTER, true);
     expect(rendered).toContain(
-      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|RolloutStoppedNew)$"'
+      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days)$"'
     );
     expect(rendered).toContain(`name: ${PAGE_RECEIVER_NAME}`);
   });

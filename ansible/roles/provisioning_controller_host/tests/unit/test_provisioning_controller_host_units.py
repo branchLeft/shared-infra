@@ -1580,6 +1580,17 @@ class RolloutTimerTests(unittest.TestCase):
         hidden = cast(list[str], values["provisioning_controller_host_units_hidden"])
         self.assertIn("provisioning-controller-rollout.service", hidden)
 
+    def test_a_task_removes_the_rollout_metrics_file_when_the_switch_is_off(self) -> None:
+        removals = []
+        for task in tasks():
+            spec = task.get("ansible.builtin.file", {})
+            if spec.get("state") == "absent" and str(spec.get("path", "")).endswith("/rollout.prom"):
+                removals.append(task)
+        self.assertEqual(len(removals), 1, "exactly one task removes rollout.prom")
+        when = str(removals[0]["when"])
+        self.assertIn("not", when)
+        self.assertIn("provisioning_controller_host_rollout_enabled", when)
+
     def test_a_task_holds_the_rollout_timer_to_the_rollout_switch(self) -> None:
         holds = [t for t in tasks() if "rollout timer" in str(t.get("name", "")).lower()]
         self.assertEqual(len(holds), 1, "exactly one task holds the rollout timer")
