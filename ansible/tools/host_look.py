@@ -2029,6 +2029,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "journal-broker": (_journal_unit("branchleft-broker.service", 200),),
     "journal-health": (_journal_unit("branchleft-health-collect.service", 200),),
     "journal-ring": (_journal_unit("ring-controller.service", 200),),
+    # node_exporter.service's own journal: the last failure reason, as a closed word from
+    # `NODE_EXPORTER_RESULTS` (`fmt_journal_node_exporter`). Its state is in `unit-status`.
+    "journal-node-exporter": (_journal_unit("node_exporter.service", 200),),
     # demo1: the dead-man revert's own journal, which shows whether the egress table was put back.
     "journal-egress-revert": (_journal_unit("branchleft-demo-egress-revert.service", 200),),
     # The portal's enquiry, account and support-access counts (`fmt_portal_accounts`).
@@ -2645,6 +2648,21 @@ EXPORT_MANIFEST_SUFFIX: Final = ".manifest.json"
 EXPORT_MANIFEST_LIMIT: Final = 65536
 TENANT_SLUG: Final = re.compile(r"[a-z0-9-]{1,63}\Z")
 OTHER: Final = "other"
+# The unit the node_exporter role installs (ansible/roles/node_exporter/vars/main.yml).
+NODE_EXPORTER_UNIT: Final = "node_exporter.service"
+# systemd's closed list of unit results, as `Failed with result 'WORD'` names them, plus `other`
+# for any result not on the list. The reason is printed as one of these words and never the text.
+NODE_EXPORTER_RESULTS: Final = (
+    "exit-code",
+    "signal",
+    "core-dump",
+    "timeout",
+    "watchdog",
+    "start-limit-hit",
+    "oom-kill",
+    "resources",
+)
+_NODE_EXPORTER_RESULT_FIELD: Final = re.compile("|".join(["none", OTHER, *NODE_EXPORTER_RESULTS]))
 # What a named read says of a file: it was read, or one word for why it was not.
 READ_STATUS: Final = ("ok", "absent", "unreadable", "not-regular", "too-large")
 # The required customer-stack settings of the controller's configuration, as (the name printed, the
@@ -3778,6 +3796,13 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "journal-health": _schema(_journal_schema("journal_health"), _HEALTH_RUN_SCHEMA),
     "journal-ring": _schema(_journal_schema("journal_ring")),
+    "journal-node-exporter": _schema(
+        {
+            "node_exporter_failures": _INT,
+            "node_exporter_last_failure_result": _NODE_EXPORTER_RESULT_FIELD,
+            "node_exporter_last_failure_at": _TS,
+        }
+    ),
     "journal-relay": _schema(
         _journal_schema("journal_relay"),
         {
@@ -6665,6 +6690,28 @@ def fmt_journal_deploy(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"journal_deploy_refusal_{index}_class", deploy_refusal_word(match["error"]))
 
 
+_NODE_EXPORTER_FAILED: Final = re.compile(r"Failed with result '([a-z-]{1,40})'\.?\s*$")
+
+
+def fmt_journal_node_exporter(out: Out, results: Sequence[Raw]) -> None:
+    """Counts the node_exporter unit's failures in its journal window and prints the reason and
+    time of the last one. A reason outside the closed list is printed as `other`."""
+    failures = [
+        (moment, match[1])
+        for moment, text in _journal_entries(results[0])
+        if (match := _NODE_EXPORTER_FAILED.search(text))
+    ]
+    out.put("node_exporter_failures", len(failures))
+    if not failures:
+        out.put("node_exporter_last_failure_result", "none")
+        out.put("node_exporter_last_failure_at", "none")
+        return
+    moment, reason = max(failures, key=lambda pair: pair[0])
+    word = reason if reason in NODE_EXPORTER_RESULTS else OTHER
+    out.put("node_exporter_last_failure_result", word)
+    out.put("node_exporter_last_failure_at", moment.strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
 def _journal_formatter(prefix: str, *, ssh: bool = False) -> Formatter:
     def fmt(out: Out, results: Sequence[Raw]) -> None:
         _journal(out, prefix, results[0], ssh=ssh)
@@ -8947,6 +8994,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "warmup-ledger": fmt_warmup_ledger,
     "journal-health": fmt_journal_health,
     "journal-ring": _journal_formatter("journal_ring"),
+    "journal-node-exporter": fmt_journal_node_exporter,
     "journal-relay": fmt_journal_relay,
     "journal-deploy": fmt_journal_deploy,
     "controller-pass": fmt_controller_pass,

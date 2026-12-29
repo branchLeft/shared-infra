@@ -1365,6 +1365,42 @@ class FieldTests(unittest.TestCase):
         self.assertEqual(got["journal_ssh_accepted"], "1")
         self.assertEqual(got["journal_ssh_failed"], "2")
 
+    def test_node_exporter_names_its_last_failure_reason_as_a_closed_word(self) -> None:
+        def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            return 0, (
+                "2026-12-02T10:00:00+0000 h node_exporter[1]: Failed with result 'exit-code'.\n"
+                "2026-12-02T10:05:00+0000 h systemd[1]: node_exporter.service: "
+                "Failed with result 'signal'.\n"
+                "2026-12-02T10:01:00+0000 h node_exporter[2]: listening on :9100\n"
+            )
+
+        got = dict(
+            allowed_lines("journal-node-exporter", look.run_check("journal-node-exporter", runner))
+        )
+        self.assertEqual(got["node_exporter_failures"], "2")
+        self.assertEqual(got["node_exporter_last_failure_result"], "signal")
+        self.assertEqual(got["node_exporter_last_failure_at"], "2026-12-02T10:05:00Z")
+
+    def test_node_exporter_prints_other_for_a_result_off_the_list_and_none_without_one(
+        self,
+    ) -> None:
+        def odd(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            return 0, "2026-12-02T10:00:00+0000 h systemd[1]: x: Failed with result 'made-up'.\n"
+
+        def clean(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+            return 0, "2026-12-02T10:00:00+0000 h node_exporter[1]: started\n"
+
+        got = dict(
+            allowed_lines("journal-node-exporter", look.run_check("journal-node-exporter", odd))
+        )
+        self.assertEqual(got["node_exporter_last_failure_result"], "other")
+        got = dict(
+            allowed_lines("journal-node-exporter", look.run_check("journal-node-exporter", clean))
+        )
+        self.assertEqual(got["node_exporter_failures"], "0")
+        self.assertEqual(got["node_exporter_last_failure_result"], "none")
+        self.assertEqual(got["node_exporter_last_failure_at"], "none")
+
     def test_the_journal_time_is_utc(self) -> None:
         def runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
             return 0, "2026-12-02T12:00:00+0200 h u[1]: x\n"
@@ -2276,7 +2312,13 @@ class PortalDatabaseTests(unittest.TestCase):
 # Checks the program has and the workflow does not offer yet: the menu is the owner's merge, in a
 # pull request of its own. An entry here is only needed until the menu offers that check.
 AWAITING_THE_WORKFLOW = frozenset(
-    {"ghost-services", "journal-egress-revert", "portal-accounts", "warmup-ledger"}
+    {
+        "ghost-services",
+        "journal-egress-revert",
+        "journal-node-exporter",
+        "portal-accounts",
+        "warmup-ledger",
+    }
 )
 
 
