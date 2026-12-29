@@ -26,7 +26,7 @@ def sha(data: bytes) -> str:
 
 
 class GateFixture:
-    """A temporary tree holding a pins file, copies whose bytes match the pins, and an attestation."""
+    """A temporary tree: a pins file, copies whose bytes match the pins, an attestation."""
 
     def __init__(self, root: Path) -> None:
         self.root = root

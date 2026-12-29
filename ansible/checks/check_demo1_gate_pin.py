@@ -32,6 +32,69 @@ class PinCheckError(Exception):
     """A file the check must read is missing or malformed, so it cannot say the pins agree."""
 
 
+class FileUnreadableError(PinCheckError):
+    """A file the check must read cannot be read."""
+
+    def __init__(self, name: str, reason: str) -> None:
+        super().__init__(f"{name} cannot be read: {reason}")
+
+
+class FileNotMappingError(PinCheckError):
+    """A YAML file the check must read is not a mapping at its top level."""
+
+    def __init__(self, name: str) -> None:
+        super().__init__(f"{name} is not a mapping")
+
+
+class FilesNotListError(PinCheckError):
+    """The role's file pins are not a list."""
+
+    def __init__(self) -> None:
+        super().__init__(f"{FILES_KEY} is not a list")
+
+
+class FileEntryNoPathError(PinCheckError):
+    """A file pin entry names no path."""
+
+    def __init__(self) -> None:
+        super().__init__(f"{FILES_KEY} entry has no path")
+
+
+class FileEntryNoSha256Error(PinCheckError):
+    """A file pin entry names a path but no sha256."""
+
+    def __init__(self, path: str) -> None:
+        super().__init__(f"{FILES_KEY} entry {path} has no sha256")
+
+
+class SourceShaNotTextError(PinCheckError):
+    """The role's source sha is not text."""
+
+    def __init__(self) -> None:
+        super().__init__(f"{SOURCE_KEY} is not text")
+
+
+class DigestNotTextError(PinCheckError):
+    """The owner's image digest is not text."""
+
+    def __init__(self) -> None:
+        super().__init__(f"{DIGEST_KEY} is not text")
+
+
+class AttestationIncompleteError(PinCheckError):
+    """The attestation lacks image_digest, source_sha or files, or one has the wrong type."""
+
+    def __init__(self) -> None:
+        super().__init__("attestation must name image_digest, source_sha and files")
+
+
+class AttestationFilesNotTextError(PinCheckError):
+    """The attestation's files map holds a key or value that is not text."""
+
+    def __init__(self) -> None:
+        super().__init__("attestation files must map path to sha256 text")
+
+
 @dataclass(frozen=True)
 class Pins:
     source_sha: str
@@ -49,28 +112,35 @@ def load_mapping(path: Path) -> dict[str, object]:
     """Return the top-level mapping of a YAML file, or refuse.
 
     Raises:
-        PinCheckError: the file is missing, not YAML, or not a mapping.
+        FileUnreadableError: the file is missing or not YAML.
+        FileNotMappingError: the file is not a mapping at its top level.
     """
     try:
         loaded = yaml.safe_load(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as error:
-        raise PinCheckError(f"{path.name} cannot be read: {type(error).__name__}") from error
+        raise FileUnreadableError(path.name, type(error).__name__) from error
     if not isinstance(loaded, dict):
-        raise PinCheckError(f"{path.name} is not a mapping")
+        raise FileNotMappingError(path.name)
     return loaded
 
 
 def pin_files(raw: object) -> dict[str, str]:
-    """Return path to sha256 from a list of ``{path, sha256}`` entries, or refuse."""
+    """Return path to sha256 from a list of ``{path, sha256}`` entries, or refuse.
+
+    Raises:
+        FilesNotListError: the pins are not a list.
+        FileEntryNoPathError: an entry names no path.
+        FileEntryNoSha256Error: an entry names no sha256.
+    """
     if not isinstance(raw, list):
-        raise PinCheckError(f"{FILES_KEY} is not a list")
+        raise FilesNotListError()
     files: dict[str, str] = {}
     for entry in raw:
         if not isinstance(entry, dict) or not isinstance(entry.get("path"), str):
-            raise PinCheckError(f"{FILES_KEY} entry has no path")
+            raise FileEntryNoPathError()
         digest = entry.get("sha256")
         if not isinstance(digest, str):
-            raise PinCheckError(f"{FILES_KEY} entry {entry['path']} has no sha256")
+            raise FileEntryNoSha256Error(entry["path"])
         files[entry["path"]] = digest
     return files
 
@@ -79,12 +149,13 @@ def read_pins(role_vars: Path = ROLE_VARS) -> Pins:
     """Return the source sha and the file pins the role holds.
 
     Raises:
+        SourceShaNotTextError: the role's source sha is not text.
         PinCheckError: the role's vars cannot be read or hold no usable pins.
     """
     doc = load_mapping(role_vars)
     source = doc.get(SOURCE_KEY)
     if not isinstance(source, str):
-        raise PinCheckError(f"{SOURCE_KEY} is not text")
+        raise SourceShaNotTextError()
     return Pins(source_sha=source, files=pin_files(doc.get(FILES_KEY)))
 
 
@@ -92,12 +163,13 @@ def read_owner_digest(owner_vars: Path = OWNER_VARS) -> str:
     """Return the owner's digest value, or the empty string when the key is absent.
 
     Raises:
-        PinCheckError: the owner file cannot be read or the value is not text.
+        DigestNotTextError: the owner's digest value is not text.
+        PinCheckError: the owner file cannot be read.
     """
     doc = load_mapping(owner_vars)
     value = doc.get(DIGEST_KEY, "")
     if not isinstance(value, str):
-        raise PinCheckError(f"{DIGEST_KEY} is not text")
+        raise DigestNotTextError()
     return value
 
 
@@ -105,16 +177,17 @@ def read_attestation(path: Path) -> Attestation:
     """Return the attestation the fixture or the attester wrote.
 
     Raises:
-        PinCheckError: the attestation is missing a field or holds a wrong type.
+        AttestationIncompleteError: a field is missing or has the wrong type.
+        AttestationFilesNotTextError: the files map holds a key or value that is not text.
     """
     doc = load_mapping(path)
     digest = doc.get("image_digest")
     source = doc.get("source_sha")
     files = doc.get("files")
     if not isinstance(digest, str) or not isinstance(source, str) or not isinstance(files, dict):
-        raise PinCheckError("attestation must name image_digest, source_sha and files")
+        raise AttestationIncompleteError()
     if not all(isinstance(key, str) and isinstance(value, str) for key, value in files.items()):
-        raise PinCheckError("attestation files must map path to sha256 text")
+        raise AttestationFilesNotTextError()
     return Attestation(image_digest=digest, source_sha=source, files=dict(files))
 
 
@@ -122,12 +195,12 @@ def sha256_of(path: Path) -> str:
     """Return the sha256 hex of a file's bytes.
 
     Raises:
-        PinCheckError: the file cannot be read.
+        FileUnreadableError: the file cannot be read.
     """
     try:
         return hashlib.sha256(path.read_bytes()).hexdigest()
     except OSError as error:
-        raise PinCheckError(f"{path.name} cannot be read") from error
+        raise FileUnreadableError(path.name, type(error).__name__) from error
 
 
 def disagreements(
