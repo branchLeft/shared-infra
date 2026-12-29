@@ -2,8 +2,10 @@ name: CI
 
 # Type-checks every Pulumi program on every PR, and applies the CI-owned
 # stacks on every push to `main`, each through a plan job that a human approves
-# before its apply job runs. The guardrails, the deploy pipelines and why there
-# is no preview job on pull requests are in .github/workflows/ci.md.
+# before its apply job runs. A dispatch from `main` plans and applies one named
+# stack at a named commit (a rollback), through the same gates. The guardrails,
+# the deploy pipelines and why there is no preview job on pull requests are in
+# .github/workflows/ci.md.
 #
 # Eight check jobs skip their own steps when a pull request or merge queue entry
 # changes nothing they read; the path map and the rules are in scripts/ci_skip.md
@@ -20,11 +22,40 @@ on:
   # below must run on it. It carries no `branches` or `paths` filter: the
   # queue only ever targets main, and the workflow runs in full. It runs the
   # same credential-free type-check and test jobs as a pull request and
-  # nothing else: every plan and apply job is gated on
-  # `github.event_name == 'push'`, so none of them can start on this event
+  # nothing else: every plan and apply job is gated on a push or a dispatch of
+  # `main`, so none of them can start on this event
   # (pinned by scripts/test_merge_group_triggers.py).
   merge_group:
     types: [checks_requested]
+
+  # A deliberate deploy of one stack, for a rollback or a redeploy. Only from main: the
+  # changes job refuses a dispatch of any other ref. The commit must be on main, and an
+  # older commit than the head of main needs allow-older-commit. A push is still the only
+  # way a stack deploys on its own; see ci.md, "Rolling a stack back".
+  workflow_dispatch:
+    inputs:
+      stack:
+        description: The stack to plan and apply, named by its changes output.
+        required: true
+        type: choice
+        options:
+          - mail
+          - hetzner_network
+          - hetzner_estate
+          - hetzner_dns
+          - hetzner_tenants
+          - hetzner_release_records
+          - hetzner_media
+          - hetzner_promotion_ledger
+      commit:
+        description: 'Full sha of the commit on main to deploy.'
+        required: true
+        type: string
+      allow-older-commit:
+        description: 'Allow a commit older than the head of main (a rollback).'
+        required: false
+        type: boolean
+        default: false
 
 # `packages: read` is what lets `pnpm install` fetch @branchleft/* from GitHub
 # Packages. The registry rejects anonymous requests even for a public package,
@@ -44,6 +75,7 @@ concurrency:
 jobs:
   typecheck:
     name: Type check
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     # Observed 0.25-0.4min over the last 20 successful runs (p95 0.4min).
     timeout-minutes: 10
@@ -77,6 +109,7 @@ jobs:
 
   mail-typecheck:
     name: Type check (mail)
+    if: github.event_name != 'workflow_dispatch' || inputs.stack == 'mail'
     runs-on: ubuntu-latest
     # Observed 0.2-0.32min over the last 20 successful runs (p95 0.32min).
     timeout-minutes: 10
@@ -130,6 +163,7 @@ jobs:
 
   mail-provision-checks:
     name: Lint + test (mail/provision)
+    if: github.event_name != 'workflow_dispatch' || inputs.stack == 'mail'
     runs-on: ubuntu-latest
     # Observed 0.07-0.13min over the last 20 successful runs (p95 0.13min).
     timeout-minutes: 10
@@ -170,6 +204,7 @@ jobs:
 
   shim-image-starts:
     name: Shim image starts (mail/provision)
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # Renders the shim's environment file from main exactly as 63 does, then
@@ -213,6 +248,7 @@ jobs:
 
   hetzner-typecheck:
     name: Type check (hetzner)
+    if: github.event_name != 'workflow_dispatch' || inputs.stack == 'hetzner_network' || inputs.stack == 'hetzner_estate' || inputs.stack == 'hetzner_dns' || inputs.stack == 'hetzner_tenants' || inputs.stack == 'hetzner_release_records' || inputs.stack == 'hetzner_media' || inputs.stack == 'hetzner_promotion_ledger'
     runs-on: ubuntu-latest
     # Observed 0.4-0.6min over the last 20 successful runs (p95 0.6min).
     timeout-minutes: 10
@@ -280,6 +316,7 @@ jobs:
 
   hetzner-host-typecheck:
     name: Type check + test (hetzner-host)
+    if: github.event_name != 'workflow_dispatch' || inputs.stack == 'hetzner_network' || inputs.stack == 'hetzner_estate' || inputs.stack == 'hetzner_tenants'
     runs-on: ubuntu-latest
     # Observed 0.27-0.37min over the last 20 successful runs (p95 0.37min).
     timeout-minutes: 10
@@ -329,6 +366,7 @@ jobs:
 
   ovh-copy2-checks:
     name: Type check + test (ovh/copy2)
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # The OVHcloud second-copy project: its own package.json and provider tree,
@@ -409,6 +447,7 @@ jobs:
 
   edge-widget-pins:
     name: Edge widget files match ghost-platform pins
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 5
 
@@ -429,6 +468,7 @@ jobs:
 
   hetzner-provision-checks:
     name: Lint + test (hetzner/provision)
+    if: github.event_name != 'workflow_dispatch' || inputs.stack == 'hetzner_network' || inputs.stack == 'hetzner_estate' || inputs.stack == 'hetzner_tenants'
     runs-on: ubuntu-latest
     # Observed 0.1-0.17min over the last 20 successful runs (p95 0.17min).
     timeout-minutes: 15
@@ -525,6 +565,7 @@ jobs:
   # no credential: it reads this repository and that pinned revision, and nothing else.
   pulumi-real-preview:
     name: Real Pulumi previews (drift check cases)
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -660,7 +701,7 @@ jobs:
       # The no-op gate's contract is checked by the shared action, which reads
       # only this workflow file, so this repo keeps no test of its own for it.
       - name: Check the no-op gate contract
-        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@bbe80d9cb286c42a88da610aca6e9893dc841c6b # v1.8.0
+        uses: branchLeft/github-workflows/.github/actions/check-apply-gate@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           workflow: .github/workflows/ci.yml
           pairs: mail-plan:mail-apply hetzner-network-plan:hetzner-network-apply hetzner-estate-plan:hetzner-estate-apply hetzner-dns-plan:hetzner-dns-apply hetzner-tenants-plan:hetzner-tenants-apply hetzner-release-records-plan:hetzner-release-records-apply hetzner-media-plan:hetzner-media-apply hetzner-promotion-ledger-plan:hetzner-promotion-ledger-apply
@@ -668,7 +709,7 @@ jobs:
           summary-step: Write the plan to the job summary
           plan-file: preview-plan.json
           required-operands: |
-            github.event_name == 'push'
+            contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name)
             github.ref == 'refs/heads/main'
 
   pulumi-inventory-audit:
@@ -719,20 +760,27 @@ jobs:
   changes:
     name: Detect which stacks' Pulumi inputs changed
     runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      github.event_name == 'workflow_dispatch'
     # Observed 0.07-0.12min over the last 6 successful runs (p95 0.12min) --
     # small sample, only fires on push to main.
     timeout-minutes: 10
     outputs:
-      mail: ${{ steps.filter.outputs.mail }}
-      hetzner_network: ${{ steps.filter.outputs.hetzner_network }}
-      hetzner_estate: ${{ steps.filter.outputs.hetzner_estate }}
-      hetzner_dns: ${{ steps.filter.outputs.hetzner_dns }}
-      hetzner_tenants: ${{ steps.filter.outputs.hetzner_tenants }}
-      hetzner_release_records: ${{ steps.filter.outputs.hetzner_release_records }}
-      hetzner_media: ${{ steps.filter.outputs.hetzner_media }}
-      hetzner_promotion_ledger: ${{ steps.filter.outputs.hetzner_promotion_ledger }}
+      mail: ${{ steps.filter.outputs.mail || steps.pick.outputs.mail }}
+      hetzner_network: ${{ steps.filter.outputs.hetzner_network || steps.pick.outputs.hetzner_network }}
+      hetzner_estate: ${{ steps.filter.outputs.hetzner_estate || steps.pick.outputs.hetzner_estate }}
+      hetzner_dns: ${{ steps.filter.outputs.hetzner_dns || steps.pick.outputs.hetzner_dns }}
+      hetzner_tenants: ${{ steps.filter.outputs.hetzner_tenants || steps.pick.outputs.hetzner_tenants }}
+      hetzner_release_records: ${{ steps.filter.outputs.hetzner_release_records || steps.pick.outputs.hetzner_release_records }}
+      hetzner_media: ${{ steps.filter.outputs.hetzner_media || steps.pick.outputs.hetzner_media }}
+      hetzner_promotion_ledger: ${{ steps.filter.outputs.hetzner_promotion_ledger || steps.pick.outputs.hetzner_promotion_ledger }}
     steps:
+      # A dispatch of any other ref stops here, before any checkout or secret.
+      - name: Refuse a dispatch from any branch but main
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::a dispatch deploys only from refs/heads/main, not ${GITHUB_REF}"
+          exit 1
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -744,6 +792,7 @@ jobs:
       # branch setting, a fact this job has no reason to depend on.
       - name: Diff this push against each stack's own inputs
         id: filter
+        if: github.event_name == 'push'
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         with:
           base: ${{ github.event.before }}
@@ -886,6 +935,28 @@ jobs:
               - 'scripts/assert-no-hetzner-deletes.py'
               - 'scripts/promotion_ledger_probe.py'
               - '.github/workflows/ci.yml'
+      # A dispatch names one stack: it reads true for that stack alone, and the push diff above
+      # does not run. The value is checked against the eight stacks before it is written.
+      - name: Name the one stack a dispatch deploys
+        id: pick
+        if: github.event_name == 'workflow_dispatch'
+        env:
+          STACK: ${{ inputs.stack }}
+        run: |
+          set -eu
+          case "${STACK}" in
+            mail | hetzner_network | hetzner_estate | hetzner_dns | hetzner_tenants) ;;
+            hetzner_release_records | hetzner_media | hetzner_promotion_ledger) ;;
+            *)
+              echo "::error::unknown stack: ${STACK}"
+              exit 1
+              ;;
+          esac
+          for name in mail hetzner_network hetzner_estate hetzner_dns hetzner_tenants \
+              hetzner_release_records hetzner_media hetzner_promotion_ledger; do
+            if [ "${name}" = "${STACK}" ]; then value=true; else value=false; fi
+            echo "${name}=${value}" >> "$GITHUB_OUTPUT"
+          done
 
   mail-plan:
     name: Plan (mail, pulumi preview)
@@ -897,7 +968,7 @@ jobs:
     # coupling them would block a mail fix on an unrelated red.
     needs: [changes, mail-typecheck, mail-provision-checks, scripts-tests, pulumi-inventory-audit]
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.mail == 'true'
 
     # The plan reads the mail credentials, so it has an environment of its own
@@ -936,6 +1007,17 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      # On a dispatch, deploy-order refuses this run when a newer commit's apply has begun, and
+      # refuses `commit` unless it is an ancestor of GITHUB_SHA (or allow-older-commit is set).
+      # The pinned version predates both inputs: a test in test_ci_dispatch_rollback.py fails
+      # until the pin moves to the release that reads them.
+      - name: Refuse to deploy over a newer commit
+        if: github.event_name == 'workflow_dispatch'
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
+        with:
+          job-name: Apply (mail, pulumi up)
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       # Older runs of this workflow that are still paused for approval have
       # applied nothing. Cancel the ones this run supersedes: never a run with
       # a job in progress or an apply that started, and never a run paused on
@@ -944,8 +1026,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Cancel older runs that are still waiting for approval
         continue-on-error: true
         working-directory: .
@@ -1100,7 +1187,7 @@ jobs:
       - name: Write the plan to the job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Mail plan — read before approving the apply'
@@ -1126,7 +1213,7 @@ jobs:
     # asked for an approval. Only the string 'false' skips it: an unset output
     # asks, and a plan the decision step could not understand outputs 'true'.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.mail-plan.outputs.has_changes != 'false'
 
     # The mail apply has an environment of its own. An approval releases every
@@ -1149,9 +1236,11 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (mail, pulumi up)'
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       # If the job is running and no required-reviewer rule exists, nothing
       # paused it — the environment key is silently inert without one. Fail
       # here, before any credential is touched, rather than apply unattended.
@@ -1170,8 +1259,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -1253,7 +1347,7 @@ jobs:
       - name: Write outcome to job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Mail deploy'
@@ -1285,7 +1379,7 @@ jobs:
         pulumi-inventory-audit,
       ]
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_network == 'true'
 
     # The plan reads the network stack credentials, so it has an environment of its
@@ -1300,7 +1394,8 @@ jobs:
       has_changes: ${{ steps.noop.outputs.has_changes }}
       # Which environment the paired apply runs in (header guardrail 6). Unset
       # or anything but `production-free` is read as `production`.
-      apply_environment: ${{ steps.route.outputs.environment }}
+      # A dispatch always publishes `production`: a person approves every rollback.
+      apply_environment: ${{ github.event_name == 'push' && steps.route.outputs.environment || 'production' }}
 
     # See mail-plan: `actions: write` is only for the cancel step.
     permissions:
@@ -1321,6 +1416,17 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      # On a dispatch, deploy-order refuses this run when a newer commit's apply has begun, and
+      # refuses `commit` unless it is an ancestor of GITHUB_SHA (or allow-older-commit is set).
+      # The pinned version predates both inputs: a test in test_ci_dispatch_rollback.py fails
+      # until the pin moves to the release that reads them.
+      - name: Refuse to deploy over a newer commit
+        if: github.event_name == 'workflow_dispatch'
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
+        with:
+          job-name: Apply (hetzner network, pulumi up)
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       # Older runs of this workflow that are still paused for approval have
       # applied nothing. Cancel the ones this run supersedes: never a run with
       # a job in progress or an apply that started, and never a run paused on
@@ -1329,8 +1435,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Cancel older runs that are still waiting for approval
         continue-on-error: true
         working-directory: .
@@ -1517,7 +1628,7 @@ jobs:
       - name: Write the plan to the job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner network plan — read before approving the apply'
@@ -1541,7 +1652,7 @@ jobs:
     needs: [hetzner-network-plan]
     # See mail-apply: a no-op plan skips this job before its environment is asked.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.hetzner-network-plan.outputs.has_changes != 'false'
 
     # The Hetzner applies run in `production`, where the owner approves, or in
@@ -1567,9 +1678,11 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (hetzner network, pulumi up)'
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       # If the job is running and nothing paused it — no required-reviewer
       # rule and no enabled custom deployment protection rule of the reviewer
       # App (integration id 5090756) — the environment key is silently
@@ -1609,8 +1722,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -1724,7 +1842,7 @@ jobs:
       - name: Write outcome to job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner network deploy'
@@ -1769,7 +1887,7 @@ jobs:
     # only skips among its direct needs and proceed against a StackReference
     # to network outputs this same push's changes never reached.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_estate == 'true' &&
       !failure() && !cancelled()
 
@@ -1784,7 +1902,8 @@ jobs:
     outputs:
       has_changes: ${{ steps.noop.outputs.has_changes }}
       # See hetzner-network-plan: the paired apply's environment.
-      apply_environment: ${{ steps.route.outputs.environment }}
+      # A dispatch always publishes `production`: a person approves every rollback.
+      apply_environment: ${{ github.event_name == 'push' && steps.route.outputs.environment || 'production' }}
 
     # See mail-plan: `actions: write` is only for the cancel step.
     permissions:
@@ -1800,6 +1919,17 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      # On a dispatch, deploy-order refuses this run when a newer commit's apply has begun, and
+      # refuses `commit` unless it is an ancestor of GITHUB_SHA (or allow-older-commit is set).
+      # The pinned version predates both inputs: a test in test_ci_dispatch_rollback.py fails
+      # until the pin moves to the release that reads them.
+      - name: Refuse to deploy over a newer commit
+        if: github.event_name == 'workflow_dispatch'
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
+        with:
+          job-name: Apply (hetzner estate, pulumi up)
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       # Older runs of this workflow that are still paused for approval have
       # applied nothing. Cancel the ones this run supersedes: never a run with
       # a job in progress or an apply that started, and never a run paused on
@@ -1808,8 +1938,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Cancel older runs that are still waiting for approval
         continue-on-error: true
         working-directory: .
@@ -1993,7 +2128,7 @@ jobs:
       - name: Write the plan to the job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner estate plan — read before approving the apply'
@@ -2022,7 +2157,7 @@ jobs:
     # failed one. A no-op plan (has_changes 'false') is skipped before the
     # environment is asked.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.hetzner-estate-plan.result == 'success' &&
       needs.hetzner-estate-plan.outputs.has_changes != 'false' &&
       !failure() && !cancelled()
@@ -2045,9 +2180,11 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (hetzner estate, pulumi up)'
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       # The environment must pause this job: a required-reviewer rule, or an
       # enabled custom deployment protection rule of the reviewer App
       # (integration id 5090756), either of which holds the job until
@@ -2087,8 +2224,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -2197,7 +2339,7 @@ jobs:
       - name: Write outcome to job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner estate deploy'
@@ -2222,7 +2364,7 @@ jobs:
     # coupling them would block a DNS fix on an unrelated red.
     needs: [changes, hetzner-typecheck, scripts-tests, pulumi-inventory-audit]
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_dns == 'true'
 
     # The plan reads the DNS credentials, so it has an environment of its own,
@@ -2264,6 +2406,17 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      # On a dispatch, deploy-order refuses this run when a newer commit's apply has begun, and
+      # refuses `commit` unless it is an ancestor of GITHUB_SHA (or allow-older-commit is set).
+      # The pinned version predates both inputs: a test in test_ci_dispatch_rollback.py fails
+      # until the pin moves to the release that reads them.
+      - name: Refuse to deploy over a newer commit
+        if: github.event_name == 'workflow_dispatch'
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
+        with:
+          job-name: Apply (hetzner dns, pulumi up)
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       # Older runs of this workflow that are still paused for approval have
       # applied nothing. Cancel the ones this run supersedes: never a run with
       # a job in progress or an apply that started, and never a run paused on
@@ -2272,8 +2425,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Cancel older runs that are still waiting for approval
         continue-on-error: true
         working-directory: .
@@ -2421,7 +2579,7 @@ jobs:
       - name: Write the plan to the job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner dns plan — read before approving the apply'
@@ -2445,7 +2603,7 @@ jobs:
     needs: [hetzner-dns-plan]
     # See mail-apply: a no-op plan skips this job before its environment is asked.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.hetzner-dns-plan.outputs.has_changes != 'false'
 
     # The DNS apply has an environment of its own, as the mail apply does. An
@@ -2470,9 +2628,11 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (hetzner dns, pulumi up)'
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       # If the job is running and no required-reviewer rule exists, nothing
       # paused it — the environment key is silently inert without one. Fail
       # here, before any credential is touched, rather than apply unattended.
@@ -2496,8 +2656,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -2584,7 +2749,7 @@ jobs:
       - name: Write outcome to job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner dns deploy'
@@ -2632,7 +2797,7 @@ jobs:
     # change leaves the four jobs above skipped, which the default gate reads as
     # a failure.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_tenants == 'true' &&
       !failure() && !cancelled()
 
@@ -2666,12 +2831,28 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      # On a dispatch, deploy-order refuses this run when a newer commit's apply has begun, and
+      # refuses `commit` unless it is an ancestor of GITHUB_SHA (or allow-older-commit is set).
+      # The pinned version predates both inputs: a test in test_ci_dispatch_rollback.py fails
+      # until the pin moves to the release that reads them.
+      - name: Refuse to deploy over a newer commit
+        if: github.event_name == 'workflow_dispatch'
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
+        with:
+          job-name: Apply (hetzner tenants, pulumi up)
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
       # See hetzner-estate-plan: hygiene, not a gate.
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Cancel older runs that are still waiting for approval
         continue-on-error: true
         working-directory: .
@@ -2826,7 +3007,7 @@ jobs:
       - name: Write the plan to the job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner tenants plan — read before approving the apply'
@@ -2855,7 +3036,7 @@ jobs:
     # failed one. A no-op plan (has_changes 'false') is skipped before the
     # environment is asked.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.hetzner-tenants-plan.result == 'success' &&
       needs.hetzner-tenants-plan.outputs.has_changes != 'false' &&
       !failure() && !cancelled()
@@ -2880,12 +3061,14 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           workflows: |
             ci.yml
             tenants-preview.yml
           job-name: 'Apply (hetzner tenants, pulumi up)'
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       # The environment must pause this job: a required-reviewer rule, or an
       # enabled custom deployment protection rule of the reviewer App
       # (integration id 5090756), either of which holds the job until
@@ -2915,8 +3098,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -3000,7 +3188,7 @@ jobs:
       - name: Write outcome to job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner tenants deploy'
@@ -3051,7 +3239,7 @@ jobs:
     # release-records-only change leaves the jobs above skipped, which the default
     # gate reads as a failure.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_release_records == 'true' &&
       !failure() && !cancelled()
 
@@ -3089,12 +3277,28 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      # On a dispatch, deploy-order refuses this run when a newer commit's apply has begun, and
+      # refuses `commit` unless it is an ancestor of GITHUB_SHA (or allow-older-commit is set).
+      # The pinned version predates both inputs: a test in test_ci_dispatch_rollback.py fails
+      # until the pin moves to the release that reads them.
+      - name: Refuse to deploy over a newer commit
+        if: github.event_name == 'workflow_dispatch'
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
+        with:
+          job-name: Apply (hetzner release-records, pulumi up)
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
       # See hetzner-estate-plan: hygiene, not a gate.
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Cancel older runs that are still waiting for approval
         continue-on-error: true
         working-directory: .
@@ -3306,7 +3510,7 @@ jobs:
       - name: Write the plan to the job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner release-records plan — read before approving the apply'
@@ -3335,7 +3539,7 @@ jobs:
     # failed one. A no-op plan (has_changes 'false') is skipped before the
     # environment is asked.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.hetzner-release-records-plan.result == 'success' &&
       needs.hetzner-release-records-plan.outputs.has_changes != 'false' &&
       !failure() && !cancelled()
@@ -3360,9 +3564,11 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (hetzner release-records, pulumi up)'
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       # The environment must pause this job: a required-reviewer rule, or an
       # enabled custom deployment protection rule of the reviewer App
       # (integration id 5090756), either of which holds the job until
@@ -3392,8 +3598,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -3535,7 +3746,7 @@ jobs:
       - name: Write outcome to job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner release-records deploy'
@@ -3569,7 +3780,7 @@ jobs:
     timeout-minutes: 5
     needs: [changes]
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_media == 'true'
     outputs:
       configured: ${{ steps.check.outputs.configured }}
@@ -3643,7 +3854,7 @@ jobs:
     # skipped, which the default gate reads as a failure. The values job decides
     # whether the owner's values are set: without them this job is skipped.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_media == 'true' &&
       needs.hetzner-media-values.outputs.configured == 'true' &&
       !failure() && !cancelled()
@@ -3676,12 +3887,28 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      # On a dispatch, deploy-order refuses this run when a newer commit's apply has begun, and
+      # refuses `commit` unless it is an ancestor of GITHUB_SHA (or allow-older-commit is set).
+      # The pinned version predates both inputs: a test in test_ci_dispatch_rollback.py fails
+      # until the pin moves to the release that reads them.
+      - name: Refuse to deploy over a newer commit
+        if: github.event_name == 'workflow_dispatch'
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
+        with:
+          job-name: Apply (hetzner media, pulumi up)
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
       # See hetzner-estate-plan: hygiene, not a gate.
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Cancel older runs that are still waiting for approval
         continue-on-error: true
         working-directory: .
@@ -3867,7 +4094,7 @@ jobs:
       - name: Write the plan to the job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner media plan — read before approving the apply'
@@ -3892,7 +4119,7 @@ jobs:
     # See hetzner-release-records-apply: the status function below is the gate. A
     # skipped plan (owner values not set, or no media change) skips this job.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.hetzner-media-plan.result == 'success' &&
       needs.hetzner-media-plan.outputs.has_changes != 'false' &&
       !failure() && !cancelled()
@@ -3914,9 +4141,11 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (hetzner media, pulumi up)'
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       # The environment must pause this job: a required-reviewer rule, or an
       # enabled custom deployment protection rule of the reviewer App
       # (integration id 5090756). Any failure to read it counts as no rule.
@@ -3943,8 +4172,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -4045,7 +4279,7 @@ jobs:
       - name: Write outcome to job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner media deploy'
@@ -4124,7 +4358,7 @@ jobs:
     timeout-minutes: 5
     needs: [changes]
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_promotion_ledger == 'true'
     outputs:
       configured: ${{ steps.check.outputs.configured }}
@@ -4207,7 +4441,7 @@ jobs:
     # promotion-ledger-only change leaves the jobs above skipped, which the default
     # gate reads as a failure.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_promotion_ledger == 'true' &&
       needs.hetzner-promotion-ledger-values.outputs.configured == 'true' &&
       !failure() && !cancelled()
@@ -4246,12 +4480,28 @@ jobs:
       AWS_REGION: hel1
 
     steps:
+      # On a dispatch, deploy-order refuses this run when a newer commit's apply has begun, and
+      # refuses `commit` unless it is an ancestor of GITHUB_SHA (or allow-older-commit is set).
+      # The pinned version predates both inputs: a test in test_ci_dispatch_rollback.py fails
+      # until the pin moves to the release that reads them.
+      - name: Refuse to deploy over a newer commit
+        if: github.event_name == 'workflow_dispatch'
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
+        with:
+          job-name: Apply (hetzner promotion-ledger, pulumi up)
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
       # See hetzner-estate-plan: hygiene, not a gate.
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Cancel older runs that are still waiting for approval
         continue-on-error: true
         working-directory: .
@@ -4435,7 +4685,7 @@ jobs:
       - name: Write the plan to the job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner promotion-ledger plan — read before approving the apply'
@@ -4459,7 +4709,7 @@ jobs:
     needs: [hetzner-promotion-ledger-plan]
     # See mail-apply: a no-op plan skips this job before its environment is asked.
     if: >-
-      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.hetzner-promotion-ledger-plan.result == 'success' &&
       needs.hetzner-promotion-ledger-plan.outputs.has_changes != 'false' &&
       !failure() && !cancelled()
@@ -4484,9 +4734,11 @@ jobs:
 
     steps:
       - name: Refuse to deploy over a newer commit
-        uses: branchLeft/github-workflows/.github/actions/deploy-order@69b39a6faf679eb22ad4204415994a258373ab96 # v2.7.0
+        uses: branchLeft/github-workflows/.github/actions/deploy-order@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           job-name: 'Apply (hetzner promotion-ledger, pulumi up)'
+          commit: ${{ inputs.commit }}
+          allow-older-commit: ${{ inputs.allow-older-commit }}
       # The environment must pause this job: a required-reviewer rule, or an
       # enabled custom deployment protection rule of the reviewer App
       # (integration id 5090756), either of which holds the job until
@@ -4516,8 +4768,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.commit || github.sha }}
           persist-credentials: false
 
+      - name: Refuse a checkout that is not the commit named
+        env:
+          EXPECTED: ${{ inputs.commit || github.sha }}
+        run: test "$(git rev-parse HEAD)" = "${EXPECTED}"
       - name: Setup pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
@@ -4640,7 +4897,7 @@ jobs:
       - name: Write outcome to job summary
         if: always()
         env:
-          COMMIT_SHA: ${{ github.sha }}
+          COMMIT_SHA: ${{ inputs.commit || github.sha }}
         run: |
           {
             echo '## Hetzner promotion-ledger deploy'

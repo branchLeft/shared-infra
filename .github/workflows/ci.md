@@ -222,6 +222,31 @@ Three things the machinery cannot enforce, on the approver:
   approval, and its cancel-in-progress is false for every such run (pinned by
   `scripts/test_workflow_concurrency.py`).
 
+### Rolling a stack back
+
+A dispatch of `ci.yml` from `main` plans and applies one stack at one commit, through the same
+gates and approval as a push:
+
+```sh
+gh workflow run ci.yml --ref main -f stack=<stack> -f commit=<sha> -f allow-older-commit=true
+```
+
+`stack` is one of the eight `changes` outputs, and `commit` must be on `main`. Set
+`allow-older-commit` only for a commit older than the head of `main`; it is off by default. The
+program at `commit` is planned and applied as it was, not reverted, so read the plan closely
+before approving: an older program deletes whatever was added since. Ansible releases do not use
+this.
+
+A person approves every rollback: `ci_deploy_approve.py` does not approve a dispatch run, so a
+dispatch never uses `production-free`, even for a free plan. The checks that run on a dispatch
+test the head of `main`, not the named commit, which passed them on its own push. A dispatch cancels older push runs of the same stack that are still waiting for approval.
+`tenants-preview.yml` applies the head of `main`, not a named commit, so a run of it puts the
+newer tenants version back over a tenants rollback.
+
+A rollback does not last by itself. An apply of `main`'s head that is still waiting, or is
+re-run later, puts the rolled-back change back. Reject any waiting apply first, do not re-run
+one afterwards, and revert the change on `main` before the next merge to that stack.
+
 ### Planning the tenants stack on demand
 
 `tenants-preview.yml` is a plan job and an apply job for the tenants stack that start
