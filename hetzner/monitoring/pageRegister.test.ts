@@ -40,7 +40,7 @@ const EDGE_BAN_PAGING: readonly PageRegisterEntry[] = PAGE_REGISTER.map((entry) 
 );
 
 describe('PAGE_REGISTER', () => {
-  it('has exactly fifteen entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
+  it('has exactly sixteen entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
     expect(PAGE_REGISTER).toHaveLength(16);
     expect(PAGE_REGISTER.map((entry) => entry.id)).toEqual([
       'tier2-safety-match',
@@ -58,10 +58,11 @@ describe('PAGE_REGISTER', () => {
       'ghost-release-held',
       'sweego-newsletter-wait-28-days',
       'rollout-stopped',
+      'secret-alert-pager-stale',
     ]);
   });
 
-  it('routes twelve entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
+  it('routes thirteen entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
     const byPath = (path: PageRegisterEntry['deliveryPath']) =>
       PAGE_REGISTER.filter((entry) => entry.deliveryPath === path).map((entry) => entry.id);
     expect(byPath('alertmanager')).toEqual([
@@ -77,6 +78,7 @@ describe('PAGE_REGISTER', () => {
       'ghost-release-held',
       'sweego-newsletter-wait-28-days',
       'rollout-stopped',
+      'secret-alert-pager-stale',
     ]);
     expect(byPath('healthchecks')).toEqual(['drain-worker-stopped']);
     expect(byPath('ntfy_direct')).toEqual(['abuse-report']);
@@ -218,6 +220,7 @@ describe('pageAlertNames', () => {
       'GhostReleaseHeldNew',
       'SweegoNewsletterWaitOver28Days',
       'RolloutStoppedNew',
+      'PagerRunStale',
     ]);
   });
 
