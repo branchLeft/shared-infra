@@ -1,22 +1,32 @@
 #!/usr/bin/python3
 """Publish the host secrets the pipeline's environments read, checking every host first.
 
-One command makes the lists from a facts file (the shape host_secret_values.py reads), checks
-every known-hosts line against its live host with `StrictHostKeyChecking=yes`, and writes the
-environment secrets with `gh secret set` only when every host passes. A failed check stops the
-run before anything is written, so the secrets already held, and any release that reads them,
-stay as they are.
+One command makes three lists from a facts file (the shape host_secret_values.py reads), checks
+every host through the same chain the releases use, and writes the environment secrets with
+`gh secret set` only when every host passes. A failed check stops the run before anything is
+written, so the secrets already held, and any release that reads them, stay as they are.
 
 Run with `python3 -I`, from any folder:
 
-    python3 -I publish_host_secrets.py --facts FACTS.json --login USER \
-        [--push NAME] [--jump NAME] [--jump2 NAME]
+    python3 -I publish_host_secrets.py --facts FACTS.json --login USER --via USER
 
-Each value reaches `gh` on standard input, never on its command line. Nothing is printed but host
-names and secret names, and every line of ssh or gh output is discarded. The known-hosts check
-writes one line per host into a folder made for the run (mode 0600, removed when the run ends).
+Written, in this order: SSH_KNOWN_HOSTS, SSH_HOSTS, SSH_JUMP2_HOSTS. The lists hold every host
+(login@address), and the known-hosts line of each host, and the second-hop hosts: the hosts behind
+the second jump, taken from host_look.PERMITOPEN_TARGETS minus the second jump itself. This script
+never writes or reads SSH_PUSH_HOSTS, SSH_JUMP_HOST or SSH_JUMP2_HOST; those are not touched here.
 
-Exit codes: 0 every secret written; 2 the facts or the lists are refused, nothing checked or
+--login is the pipeline account on each host. --via is the operator's own login on the two hops
+(edge1 first, then edget for the hosts behind it). The operator's keys for the hops must be in
+ssh-agent (run ssh-add first). The checked host itself is offered no key at all: its config has
+IdentityAgent none, IdentityFile none and IdentitiesOnly yes, so the check cannot log in there.
+A hop that refuses the --via login shows as NOT verified, never as a pass.
+
+Each check is one ssh run with its own config file, written 0600 into a folder made for the run
+and removed when the run ends. Every value reaches `gh` on standard input, never on its command
+line. Nothing is printed but host names and secret names, and every line of ssh or gh output is
+discarded.
+
+Exit codes: 0 every secret written; 2 the facts or the logins are refused, nothing checked or
 written; 3 a host failed its check, nothing written; 4 a write failed, and the secrets written
 before it stay as they were set.
 """
@@ -29,52 +39,59 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
 # Run with `python -I`, which leaves the script's own folder off the path.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import host_look as look  # noqa: E402
 import host_secret_values as hsv  # noqa: E402
 
 REPOSITORY: Final = "branchLeft/shared-infra"
 SSH_CONNECT_SECONDS: Final = 15
 SSH_RUN_SECONDS: Final = 60
 GH_RUN_SECONDS: Final = 120
+FIRST_HOP: Final = "edge1"
+SECOND_HOP: Final = "edget"
+HOP_FIRST_ALIAS: Final = "hop-edge1"
+HOP_SECOND_ALIAS: Final = "hop-edget"
+TARGET_ALIAS: Final = "target"
+# The hosts behind the second hop: every host look's permit-open targets name, but not the hop.
+SECOND_HOP_NAMES: Final[frozenset[str]] = frozenset(
+    target.partition(":")[0] for target in look.PERMITOPEN_TARGETS.values()
+) - frozenset({SECOND_HOP})
 # ssh's own words for a refused host key. Either one is a failed check, whatever else ssh printed.
 HOST_KEY_REFUSED: Final = (
     "Host key verification failed",
     "REMOTE HOST IDENTIFICATION HAS CHANGED",
 )
-# ssh prints this only after it has accepted the host key and then refused the login. No key is
-# offered here, so reaching it proves the key on the line matched the host.
-LOGIN_REFUSED: Final = "Permission denied"
+# ssh prints this only after it has accepted the host key and then refused the login, and only
+# for the checked host's own login line. A hop that refuses the operator's login prints a
+# different user and address, so it cannot pass here.
+LOGIN_REFUSED: Final = "Permission denied ("
 
 EXIT_WRITTEN: Final = 0
 EXIT_LISTS_REFUSED: Final = 2
 EXIT_HOST_CHECK: Final = 3
 EXIT_WRITE: Final = 4
 
+PLAN_AND_APPLY: Final = ("ansible-plan", "ansible-hosts")
+
 
 @dataclass(frozen=True)
 class Placement:
-    """One value made by host_secret_values, the repository secret it is written to, and where."""
+    """One repository secret, and the environments it is written to, in order."""
 
-    source: str
     target: str
     environments: tuple[str, ...]
 
 
-PLAN_AND_APPLY: Final = ("ansible-plan", "ansible-hosts")
-CONTROL_PLANE_STEP: Final = ("control-plane-step",)
 PLACEMENTS: Final[tuple[Placement, ...]] = (
-    Placement("ANSIBLE_HOSTS", "SSH_HOSTS", PLAN_AND_APPLY),
-    Placement("ANSIBLE_KNOWN_HOSTS", "SSH_KNOWN_HOSTS", PLAN_AND_APPLY + CONTROL_PLANE_STEP),
-    Placement("ANSIBLE_PUSH_HOSTS", "SSH_PUSH_HOSTS", PLAN_AND_APPLY),
-    Placement("SSH_JUMP_HOST", "SSH_JUMP_HOST", PLAN_AND_APPLY + CONTROL_PLANE_STEP),
-    Placement("SSH_JUMP2_HOST", "SSH_JUMP2_HOST", PLAN_AND_APPLY),
-    Placement("ANSIBLE_JUMP2_HOSTS", "SSH_JUMP2_HOSTS", PLAN_AND_APPLY),
+    Placement("SSH_KNOWN_HOSTS", (*PLAN_AND_APPLY, "control-plane-step")),
+    Placement("SSH_HOSTS", PLAN_AND_APPLY),
+    Placement("SSH_JUMP2_HOSTS", PLAN_AND_APPLY),
 )
 
 
@@ -128,97 +145,156 @@ def run_gh(argv: Sequence[str], body: bytes) -> int:
     return done.returncode
 
 
-def build_lists(
-    facts: Sequence[hsv.HostFact],
-    login: str,
-    push_names: Sequence[str],
-    jump_name: str | None,
-    jump2_name: str | None,
-) -> dict[str, str]:
-    """Every list the environments read, keyed by the source names of host_secret_values.
+def build_lists(checked: Sequence[hsv.HostFact], login: str) -> dict[str, str]:
+    """The three lists the environments read, keyed by repository secret name.
 
-    The jump2 values are left out unless a jump2 host is named; they are made from the same facts
-    as the rest, so a jump2 host the facts do not hold is refused like any other.
+    `checked` must be the output of hsv.checked_facts, so every list holds all nine hosts.
     """
-    checked = hsv.checked_facts(facts)
-    values = dict(hsv.build_values(checked, login, push_names, jump_name))
-    if jump2_name is not None:
-        values["SSH_JUMP2_HOST"] = hsv.jump_host(checked, login, jump2_name)
-        values["ANSIBLE_JUMP2_HOSTS"] = hsv.push_hosts(checked, login, [jump2_name])
-    return values
+    return {
+        "SSH_KNOWN_HOSTS": hsv.known_hosts(checked),
+        "SSH_HOSTS": hsv.ssh_hosts(checked, login),
+        "SSH_JUMP2_HOSTS": hsv.push_hosts(checked, login, sorted(SECOND_HOP_NAMES)),
+    }
 
 
-def write_steps(values: dict[str, str]) -> list[WriteStep]:
-    """The `gh secret set` calls the made values need, in placement order, one per environment."""
+def write_steps(values: Mapping[str, str]) -> list[WriteStep]:
+    """The `gh secret set` calls the lists need, in placement order, one per environment."""
     steps: list[WriteStep] = []
     for placement in PLACEMENTS:
-        value = values.get(placement.source)
-        if value is None:
-            continue
         for environment in placement.environments:
-            steps.append(WriteStep(environment, placement.target, value))
+            steps.append(WriteStep(environment, placement.target, values[placement.target]))
     return steps
 
 
-def write_known_hosts_line(folder: Path, index: int, line: str) -> Path:
-    """Write one known-hosts line to its own file, created 0600 and never overwritten."""
-    path = folder / f"known_hosts_{index}"
+def write_private_file(folder: Path, name: str, text: str) -> Path:
+    """Write one file into the run's folder, created 0600 and never overwritten."""
+    path = folder / name
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     with os.fdopen(descriptor, "w") as handle:
-        handle.write(line)
+        handle.write(text)
     return path
 
 
-def ssh_check_argv(known_hosts: Path, login: str, address: str) -> list[str]:
-    """The ssh call that proves one known-hosts line matches its live host.
+def _hop_aliases(name: str) -> tuple[str, ...]:
+    """The hop aliases a host is reached through, in order. Empty for edge1, which is direct."""
+    if name == FIRST_HOP:
+        return ()
+    if name in SECOND_HOP_NAMES:
+        return (HOP_FIRST_ALIAS, HOP_SECOND_ALIAS)
+    return (HOP_FIRST_ALIAS,)
 
-    `-F` on the null device keeps the operator's ssh config out of the check, and
-    GlobalKnownHostsFile keeps every other known-hosts file out of it, so the only key the check
-    can accept is the line's.
-    """
+
+def _stanza(
+    alias: str,
+    user: str,
+    fact: hsv.HostFact,
+    known_hosts: Path,
+    extra: Sequence[str] = (),
+) -> list[str]:
+    """One Host block: where to connect, as whom, and the one known-hosts file it may trust."""
     return [
-        "ssh",
-        "-F",
-        os.devnull,
-        "-o",
-        "StrictHostKeyChecking=yes",
-        "-o",
-        f"UserKnownHostsFile={known_hosts}",
-        "-o",
-        f"GlobalKnownHostsFile={os.devnull}",
-        "-o",
-        "BatchMode=yes",
-        "-o",
-        "IdentitiesOnly=yes",
-        "-o",
-        "PreferredAuthentications=publickey",
-        "-o",
-        f"ConnectTimeout={SSH_CONNECT_SECONDS}",
-        f"{login}@{address}",
-        "true",
+        f"Host {alias}",
+        f"  HostName {fact.address}",
+        f"  User {user}",
+        f"  HostKeyAlias {fact.address}",
+        f"  UserKnownHostsFile {known_hosts}",
+        "  PreferredAuthentications publickey",
+        *extra,
     ]
 
 
-def host_key_matched(probe: Probe) -> bool:
-    """True when ssh got past the host key. A refused key fails, and so does an unreachable host."""
+def render_config(
+    target: hsv.HostFact,
+    login: str,
+    via: str,
+    hops: Mapping[str, hsv.HostFact],
+    known: Mapping[str, Path],
+) -> str:
+    """The ssh config for one check. Every option is here, because -o options do not reach the hops.
+
+    `hops` and `known` hold edge1 and edget by name; `known` also holds the checked host.
+    """
+    lines: list[str] = []
+    lines += _stanza(HOP_FIRST_ALIAS, via, hops[FIRST_HOP], known[FIRST_HOP])
+    lines += _stanza(
+        HOP_SECOND_ALIAS,
+        via,
+        hops[SECOND_HOP],
+        known[SECOND_HOP],
+        extra=(f"  ProxyJump {HOP_FIRST_ALIAS}",),
+    )
+    chain = _hop_aliases(target.name)
+    target_extra = [
+        "  IdentityFile none",
+        "  IdentityAgent none",
+        "  IdentitiesOnly yes",
+    ]
+    if chain:
+        target_extra.append(f"  ProxyJump {','.join(chain)}")
+    lines += _stanza(TARGET_ALIAS, login, target, known[target.name], extra=target_extra)
+    lines += [
+        "Host *",
+        "  StrictHostKeyChecking yes",
+        f"  GlobalKnownHostsFile {os.devnull}",
+        "  BatchMode yes",
+        f"  ConnectTimeout {SSH_CONNECT_SECONDS}",
+        "  ForwardAgent no",
+        "  ClearAllForwardings yes",
+        "  UpdateHostKeys no",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def ssh_check_argv(config: Path) -> list[str]:
+    """The ssh call that proves the checked host's known-hosts line matches its live host.
+
+    `-F` names the config written for this check, so the operator's own config is not read. The
+    checked host is reached as the TARGET_ALIAS stanza; the hops use the operator's agent keys.
+    """
+    return ["ssh", "-F", str(config), TARGET_ALIAS, "true"]
+
+
+def host_key_matched(probe: Probe, login: str, address: str) -> bool:
+    """True only when ssh got past the checked host's key and the login line is the checked one.
+
+    A refused key fails. So does an unreachable host, and so does a hop that refuses the
+    operator's login: its line names the hop's own address and user, not `login@address`.
+    """
     if any(refusal in probe.stderr for refusal in HOST_KEY_REFUSED):
         return False
-    return probe.returncode == 0 or LOGIN_REFUSED in probe.stderr
+    if probe.returncode == 0:
+        return True
+    prefix = f"{login}@{address}: {LOGIN_REFUSED}"
+    return any(line.startswith(prefix) for line in probe.stderr.splitlines())
 
 
 def check_hosts(
-    facts: Sequence[hsv.HostFact], login: str, folder: Path, ssh: SshRunner
+    checked: Sequence[hsv.HostFact],
+    login: str,
+    via: str,
+    folder: Path,
+    ssh: SshRunner,
 ) -> list[str]:
-    """Check every fact's known-hosts line against its live host. Returns the names that failed.
+    """Check every host through its hops. Returns the names that failed, every host being tried.
 
-    Every host is checked, not the first failure only, so one run names every bad line.
+    The checks use the --via account's keys from ssh-agent; the checked host is offered no key.
     """
-    failed: list[str] = []
-    for index, fact in enumerate(facts):
+    print(
+        "checking through the --via account's hops; its keys must be in ssh-agent (ssh-add first);"
+        " the checked host is offered no key"
+    )
+    by_name = {fact.name: fact for fact in checked}
+    known: dict[str, Path] = {}
+    for index, fact in enumerate(checked):
         line = f"{fact.address} {fact.host_key}\n"
-        known_hosts = write_known_hosts_line(folder, index, line)
-        probe = ssh(ssh_check_argv(known_hosts, login, fact.address))
-        if host_key_matched(probe):
+        known[fact.name] = write_private_file(folder, f"known_hosts_{index}", line)
+    hops = {name: by_name[name] for name in (FIRST_HOP, SECOND_HOP)}
+    failed: list[str] = []
+    for index, fact in enumerate(checked):
+        text = render_config(fact, login, via, hops, known)
+        config = write_private_file(folder, f"config_{index}", text)
+        probe = ssh(ssh_check_argv(config))
+        if host_key_matched(probe, login, fact.address):
             print(f"host key verified: {fact.name}")
         else:
             print(f"host key NOT verified: {fact.name}")
@@ -253,15 +329,17 @@ def main(
 ) -> int:
     parser = argparse.ArgumentParser(description="Check the host keys, then publish the secrets.")
     parser.add_argument("--facts", type=Path, required=True)
-    parser.add_argument("--login", required=True)
-    parser.add_argument("--push", action="append", default=[])
-    parser.add_argument("--jump", default=None)
-    parser.add_argument("--jump2", default=None)
+    parser.add_argument("--login", required=True, help="the pipeline account on each host")
+    parser.add_argument(
+        "--via", required=True, help="the operator's own login on the hops, keys in ssh-agent"
+    )
     args = parser.parse_args(argv)
 
     try:
-        facts = hsv.load_facts(args.facts.read_text())
-        values = build_lists(facts, args.login, args.push, args.jump, args.jump2)
+        hsv.check_login(args.login)
+        hsv.check_login(args.via)
+        checked = hsv.checked_facts(hsv.load_facts(args.facts.read_text()))
+        values = build_lists(checked, args.login)
     except OSError:
         print("refused: the facts file cannot be read", file=sys.stderr)
         return EXIT_LISTS_REFUSED
@@ -271,12 +349,16 @@ def main(
 
     folder = Path(tempfile.mkdtemp(prefix="publish-host-secrets-"))
     try:
-        failed = check_hosts(hsv.checked_facts(facts), args.login, folder, ssh)
+        failed = check_hosts(checked, args.login, args.via, folder, ssh)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if failed:
         print(
             f"refused: host key not verified for {', '.join(failed)}; nothing was written",
+            file=sys.stderr,
+        )
+        print(
+            "a hop that refuses the --via login shows as NOT verified, not as a pass",
             file=sys.stderr,
         )
         return EXIT_HOST_CHECK
