@@ -396,6 +396,7 @@ demo1_build_edge_snippet_pattern: '(?m)^\(slot[0-9]+-upstream\) \{$'
 # names where a secret is, never its value. A file the scan finds that no row names is refused.
 # The reaches column says what a holder can reach. It does not say the value is worthless off the
 # host: a token works from any host that holds it, so the control is that it is on this host only.
+# The off_host column says why a copy taken off the host is worthless, or says that it is not.
 # A row that declares reaches_other_host as true names a file this host may not hold: the scan refuses
 # the host while it finds that file (tasks/_holder_scan.yml).
 demo1_build_secret_holders:
@@ -408,6 +409,7 @@ demo1_build_secret_holders:
     reaches:
       "every record of the company DNS project's zones (the company and platform domains), and that
       project's billable resources and the account-wide server cap"
+    off_host: "not worthless: it works from any host, so this host may not hold it"
     owner: root
     mode: '0640'
     reaches_other_host: true
@@ -419,36 +421,42 @@ demo1_build_secret_holders:
       host (not verified by this role). If it comes from any other project, this row reaches another host.
       Writing the challenge record needs a Read & Write token, which can also create billable resources in
       that project and use up the account-wide server cap"
+    off_host: "not worthless: it works from any host; the control is that it reaches the demo zone only and is held on this host only"
     owner: root
     mode: '0640'
     reaches_other_host: false
   - name: Mail spool drain token
     path_regex: '/etc/branchleft/mail-spool\.env'
     reaches: "the mail spool's drain port, which listens on this host's private address only"
+    off_host: "useless without a route to this host's private address, where the only port it opens listens"
     owner: root
     mode: '0600'
     reaches_other_host: false
   - name: Per-slot environment file of a colour unit
     path_regex: '/etc/branchleft/demo-[0-9]+-[ab]\.env'
     reaches: 'the EnvironmentFile of one colour unit (its own process); the contents are not read by this role, and the owner confirms them on the host'
+    off_host: "not established by this role: the contents are the owner's input, and the owner confirms them on the host"
     owner: root
     mode: "owner's input"
     reaches_other_host: false
   - name: Per-slot Ghost staff token (broker admin keys)
     path_regex: '/var/lib/branchleft/broker-slots/admin-keys/.+'
     reaches: "that demo's Ghost Admin API as its owner's staff account; deleted at a slot reset"
+    off_host: "not worthless while the demo lives: it works wherever that demo's Admin API is reachable; a slot reset deletes it"
     owner: broker
     mode: '0600'
     reaches_other_host: false
   - name: Spool path account's authorised key
     path_regex: '/etc/ssh/branchleft-spool-path/authorized_keys'
     reaches: "the spool path account's login from ops1; the private half is on ops1 only"
+    off_host: "public key only; a copy lets nobody log in without the private half, which is not on this host"
     owner: root
     mode: '0644'
     reaches_other_host: false
   - name: This host's sshd host key
     path_regex: '/etc/ssh/ssh_host_[a-z0-9]+_key'
     reaches: "this host's own sshd identity; clients trust it through their known_hosts, and it authenticates nothing outward"
+    off_host: "a copy could pose as this host to a client that trusts it; it gives no login to any other host"
     owner: root
     mode: '0600'
     reaches_other_host: false
@@ -459,6 +467,7 @@ demo1_build_secret_holders:
   - name: Broker tunnel account's authorised key
     path_regex: '/etc/ssh/branchleft-broker-tunnel/authorized_keys'
     reaches: "the brokertunnel login from ops1, forwarding only to the broker's port here; ops1's public key, private half on ops1 only"
+    off_host: "public key only; a copy lets nobody log in without the private half, which is not on this host"
     owner: root
     mode: '0644'
     reaches_other_host: false
@@ -469,6 +478,7 @@ demo1_build_secret_holders:
   - name: Broker request-signing verify key
     path_regex: '/etc/branchleft/broker-verify-key\.bin'
     reaches: "the broker's check of request signatures; the public key only (it verifies and cannot sign), written from broker_deploy's carried hex"
+    off_host: "public key: it verifies a signature and cannot sign one"
     owner: root
     mode: '0640'
     reaches_other_host: false
@@ -481,6 +491,7 @@ demo1_build_secret_holders:
     reaches:
       "proves demo1's node exporter to edge1's Prometheus over TLS (edge1 pins server.crt, and the handshake needs this key);
       root and the exporter's group, prometheus, can read it"
+    off_host: "a copy could pose as this host's node exporter to edge1; it gives no login or read of any other host"
     owner: root
     mode: '0640'
     reaches_other_host: false
@@ -496,6 +507,7 @@ demo1_build_secret_holders:
   - name: Mail spool Compose file (holds the drain variable's name, not its value)
     path_regex: '/opt/branchleft/(?:mail-spool)/compose\.yml'
     reaches: 'nothing by itself: it names the variable the drain secret is read from, and the secret is in the mail spool env file above'
+    off_host: "holds no secret: a variable's name only"
     owner: root
     mode: '0644'
     reaches_other_host: false
@@ -505,6 +517,7 @@ demo1_build_secret_holders:
   - name: CI keys in the ansible-ci account's authorised keys
     path_regex: '/home/ansible-ci/\.ssh/authorized_keys'
     reaches: 'the forced-command pull trigger: each key runs one mode only (check or apply); the public key only, its private half in the CI secret'
+    off_host: "public key only; a copy lets nobody log in without the private half, which is not on this host"
     owner: ansible-ci
     mode: '0600'
     reaches_other_host: false
@@ -514,6 +527,7 @@ demo1_build_secret_holders:
   - name: Root's authorised keys
     path_regex: '/root/\.ssh/authorized_keys'
     reaches: "root's SSH login on this host: the public keys that may log in as root"
+    off_host: "public key only; a copy lets nobody log in without the private half, which is not on this host"
     owner: root
     mode: '0600'
     reaches_other_host: false
@@ -526,6 +540,7 @@ demo1_build_secret_holders:
     reaches:
       'the ansible-look login: a read-only, on-request look, run through one sudo rule on its program;
       the public key only, its private half on ops1 only'
+    off_host: "public key only; a copy lets nobody log in without the private half, which is not on this host"
     owner: ansible-look
     mode: '0600'
     reaches_other_host: false
@@ -537,6 +552,7 @@ demo1_build_secret_holders:
     reaches:
       "ops1's login to start one export: the key carries forced-command and restriction options, so it runs
       the export program only; the public key only, its private half on ops1 only"
+    off_host: "public key only; a copy lets nobody log in without the private half, which is not on this host"
     owner: root
     mode: '0644'
     reaches_other_host: false
