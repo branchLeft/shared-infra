@@ -50,6 +50,7 @@ OWNED_WORKFLOWS = [
         "copy-secrets-to-environments",
         "crowdsec-hub-pin-check",
         "docs-lint",
+        "edge-limit-test",
         "hetzner-host-release",
         "host-look",
         "ovh-copy2-probe",
