@@ -32,7 +32,7 @@ permissions:
 
 jobs:
   drift-check:
-    uses: branchLeft/github-workflows/.github/workflows/ansible-drift-check.yml@f33be74eab37ada6eb006bd0ccc4e51fa4a7680a # v2.8.0
+    uses: branchLeft/github-workflows/.github/workflows/ansible-drift-check.yml@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
     with:
       environment: ansible-plan
       host-label: ansible-estate
