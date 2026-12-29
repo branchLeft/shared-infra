@@ -8777,9 +8777,9 @@ def _stat_word(name: str) -> str:
 
 def fmt_tls_certificates(out: Out, results: Sequence[Raw]) -> None:
     """For each role certificate: whether `openssl x509` read it; then the SHA-256 of its subject
-    and of its issuer (the text after `subject=` and `issuer=`, never printed), whether the two are the
-    same, and its expiry in UTC. A certificate that does not read prints `unreadable` and nothing
-    else. No key is read and no certificate text is printed."""
+    and of its issuer (the text after `subject=` and `issuer=`, never printed), whether the two
+    are the same, and its expiry in UTC. A certificate that does not read prints `unreadable` and
+    nothing else. No key is read and no certificate text is printed."""
     for prefix, raw in zip(TLS_CERT_FILES, results, strict=True):
         fields = dict(line.partition("=")[::2] for line in raw.lines)
         try:
