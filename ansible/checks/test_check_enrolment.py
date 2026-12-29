@@ -16,6 +16,7 @@ import yaml  # type: ignore[import-untyped]
 from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
+    BACKUP_WORKER_TIMER_KEY,
     BROKER_TUNNEL_CONTAINER_BIND_KEY,
     CONTROL_PLANE_BACKUP_TIMER_KEY,
     CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
@@ -1766,6 +1767,7 @@ class Sabotage(unittest.TestCase):
                     "broker_tunnel_client_demo1_host_key",
                     "tenants_paths_enabled",
                     "tenants_paths_micros1_host_key",
+                    BACKUP_WORKER_TIMER_KEY,
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
                     CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
                     CONTROL_PLANE_PROVISIONING_KEY,
@@ -2036,6 +2038,7 @@ class Sabotage(unittest.TestCase):
                 "ops1": frozenset(
                     (
                         "control_plane_app_image",
+                        BACKUP_WORKER_TIMER_KEY,
                         CONTROL_PLANE_BACKUP_TIMER_KEY,
                         CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
@@ -2261,6 +2264,25 @@ class Sabotage(unittest.TestCase):
                 self._assert_one(
                     f"R10 owner_vars/ops1.yml: {CONTROL_PLANE_PROVISIONING_KEY} must be a bool"
                 )
+
+    # The backup worker's timer switch is an optional bool on ops1 alone. The real file passes
+    # without the key and with it as true, and a non-bool is refused by name.
+    def test_r10_ops1_backup_worker_timer_is_an_optional_bool(self) -> None:
+        self.assertEqual(check(self.root), [])
+        self.assertIn(BACKUP_WORKER_TIMER_KEY, self._ops1_keys())
+        for value in ("'true'", "1", "[true]"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    f"{BACKUP_WORKER_TIMER_KEY}: true\n",
+                    f"{BACKUP_WORKER_TIMER_KEY}: {value}\n",
+                )
+                self._assert_one(f"R10 owner_vars/ops1.yml: {BACKUP_WORKER_TIMER_KEY} must be a bool")
+        with self.subTest(absent=True):
+            self._reset()
+            self._edit("owner_vars/ops1.yml", f"{BACKUP_WORKER_TIMER_KEY}: true\n", "")
+            self.assertEqual(check(self.root), [])
 
     def _set_frontdoor_switch(self, line: str | None) -> None:
         """Make the copy's ops1 switch exactly `line` (None: the key absent), whatever main holds,
