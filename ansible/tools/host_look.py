@@ -606,6 +606,12 @@ STATUS_UPTIME_REPORT_FILE: Final = "/var/lib/branchleft/status-uptime/report.jso
 # of recipients in each status, the age of the newest batch and the age of the oldest recipient
 # still to be drained are printed.
 SPOOL_DB_PATH: Final = "/var/lib/docker/volumes/branchleft-mail-spool-data/_data/spool.sqlite"
+# The edge's Caddy access log: the named volume `caddy-logs` of Compose project `edge` (the
+# container is `edge-caddy-1`), which Caddy writes at `/var/log/caddy/access.log` and which the
+# CrowdSec container reads (`hetzner/edge/render.ts`, `ACCESS_LOG`). One fixed file, read once.
+CADDY_ACCESS_LOG_PATH: Final = "/var/lib/docker/volumes/edge_caddy-logs/_data/access.log"
+# The window of the count: the last day, in seconds, by each line's `ts`.
+CADDY_ACCESS_WINDOW_SECONDS: Final = 86400
 SPOOL_TABLES: Final[tuple[str, ...]] = ("queue_batches", "queue_recipients")
 # The statuses the shim writes (`QueueRecipientStatus` in services/mailgun-shim/src/store.ts). A
 # status outside this list is counted as `mail_spool_other`, never named.
@@ -1106,6 +1112,12 @@ class SpoolQueue:
 
 
 @dataclass(frozen=True)
+class CaddyAccessPrivate:
+    """The count of the last day's lines of the edge's Caddy access log whose client address is
+    private. One fixed file (`CADDY_ACCESS_LOG_PATH`), read once; nothing else."""
+
+
+@dataclass(frozen=True)
 class EdgeCertAsk:
     """The certificate check's answer for one served name and one unserved name: a status word
     each. No input; the served name is read from the descriptors here and never printed."""
@@ -1123,6 +1135,7 @@ Step = (
     | EdgeUpstreams
     | UptimeSamples
     | SpoolQueue
+    | CaddyAccessPrivate
     | EdgeCertAsk
     | TenantScrapeUp
     | Run
@@ -2068,6 +2081,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # age in whole hours of the oldest recipient still to be drained (`spool_queue_summary`). One
     # fixed file, no argument.
     "mail-spool-queue": (SpoolQueue(),),
+    # The count of the last day's access-log lines whose client address is private, and nothing
+    # else of them (`caddy_access_private_summary`). One fixed file, no argument.
+    "caddy-access-private": (CaddyAccessPrivate(),),
     # Memory, swap and the three filesystems' totals and free space, from `FACT_FILES["resources"]`.
     # One named read, no command and no input.
     # The portal database's settings, placement and history read (`fmt_portal_settings`): whether
@@ -2210,6 +2226,8 @@ def assert_read_only(step: Step) -> None:
             raise NotReadOnly("image-format-not-allowed")
     elif isinstance(step, SpoolQueue):
         pass  # no field: the one fixed file, opened read-only by `spool_queue_summary`
+    elif isinstance(step, CaddyAccessPrivate):
+        pass  # no field: the one fixed file, read by `caddy_access_private_summary`
     elif isinstance(step, Fact):
         if step.name not in FACT_FILES:
             raise NotReadOnly("fact-not-on-the-list")
@@ -3206,6 +3224,11 @@ _ROOTFS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "rootfs_#_readonly": _enum("true", "false", "unreadable"),
 }
 
+_CADDY_ACCESS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "caddy_access_state": _enum("ok", "absent", "unreadable", "not-regular"),
+    "caddy_access_private_lines": _INT,
+}
+
 _SPOOL_QUEUE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "mail_spool_state": _enum("ok", "absent", "unreadable", "not-regular"),
     "mail_spool_pending": _INT,
@@ -3884,6 +3907,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "edget-caddy-upstreams": _schema(_EDGET_CADDY_SCHEMA),
     "uptime-independent-count": _schema(_UPTIME_INDEPENDENT_SCHEMA),
     "mail-spool-queue": _schema(_SPOOL_QUEUE_SCHEMA),
+    "caddy-access-private": _schema(_CADDY_ACCESS_SCHEMA),
     "portal-settings": _schema(_PORTAL_SETTINGS_SCHEMA),
     "portal-db-look": _schema(_PORTAL_DB_LOOK_SCHEMA),
     "portal-billing": _schema(_PORTAL_BILLING_SCHEMA),
@@ -4906,6 +4930,10 @@ class Files:
         """The mail spool's queue summary (`spool_queue_summary`) for the one fixed file."""
         return spool_queue_summary(SPOOL_DB_PATH)
 
+    def caddy_access_private(self) -> Raw:
+        """The private-address count of the last day (`caddy_access_private_summary`)."""
+        return caddy_access_private_summary(CADDY_ACCESS_LOG_PATH)
+
     def registry_config(self, path: str) -> Raw:
         """The size of one allowed docker client configuration; it is not opened (see `pin`)."""
         return _registry_file(path)
@@ -5067,6 +5095,59 @@ def spool_queue_summary(path: str, now: Callable[[], float] = time.time) -> Raw:
     counts = [str(int(by_status.get(status, 0))) for status in SPOOL_STATUSES]
     other = sum(int(n) for status, n in by_status.items() if status not in SPOOL_STATUSES)
     return Raw(0, ("ok", *counts, str(other), newest_age, oldest_age))
+
+
+def _caddy_line_is_private_recent(raw_line: bytes, cutoff: float) -> bool:
+    """True for one access-log line whose `ts` is at or after `cutoff` and whose client address is a
+    private IP address. The address is `request.client_ip`, or `request.remote_ip` where that is
+    absent. A line that is not such a JSON object is not counted."""
+    try:
+        entry = json.loads(raw_line)
+    except ValueError:
+        return False
+    if not isinstance(entry, dict):
+        return False
+    moment = entry.get("ts")
+    request = entry.get("request")
+    if isinstance(moment, bool) or not isinstance(moment, (int, float)):
+        return False
+    if not isinstance(request, dict) or moment < cutoff:
+        return False
+    address = request.get("client_ip", request.get("remote_ip"))
+    if not isinstance(address, str):
+        return False
+    try:
+        return ipaddress.ip_address(address).is_private
+    except ValueError:
+        return False
+
+
+def caddy_access_private_summary(
+    path: str, now: Callable[[], float] = time.time
+) -> Raw:
+    """The count of the access log's lines of the last day whose client address is private, as `ok`
+    and the count. Otherwise the state word alone: `absent`, `not-regular` or `unreadable`. The file
+    is opened without following a link and read once, line by line; no line, address or path is
+    printed, only the count."""
+    try:
+        info = Path(path).lstat()
+    except FileNotFoundError:
+        return Raw(0, ("absent",))
+    except OSError:
+        return Raw(0, ("unreadable",))
+    if not stat.S_ISREG(info.st_mode):
+        return Raw(0, ("not-regular",))
+    cutoff = now() - CADDY_ACCESS_WINDOW_SECONDS
+    count = 0
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(descriptor, "rb") as handle:
+            for raw_line in handle:
+                if _caddy_line_is_private_recent(raw_line, cutoff):
+                    count += 1
+    except OSError:
+        return Raw(0, ("unreadable",))
+    return Raw(0, ("ok", str(count)))
 
 
 def _pin_digest(path: str) -> Raw:
@@ -5610,6 +5691,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.uptime_samples()
     if isinstance(step, SpoolQueue):
         return files.spool_queue()
+    if isinstance(step, CaddyAccessPrivate):
+        return files.caddy_access_private()
     return files.names(step.directory)
 
 
@@ -8842,6 +8925,18 @@ def fmt_mail_spool_queue(out: Out, results: Sequence[Raw]) -> None:
     out.put("mail_spool_oldest_undrained_hours", oldest)
 
 
+def fmt_caddy_access_private(out: Out, results: Sequence[Raw]) -> None:
+    """The edge's access log: the state word, and only when it is `ok` the count of the last day's
+    lines whose client address is private. Any other state prints that word alone."""
+    lines = results[0].lines
+    state = lines[0] if lines else "unreadable"
+    if state == "ok" and len(lines) != 2:
+        state = "unreadable"
+    out.put("caddy_access_state", _pick(state, ("ok", "absent", "not-regular"), "unreadable"))
+    if state == "ok":
+        out.put("caddy_access_private_lines", lines[1])
+
+
 _PORTAL_TRIAL_LINE: Final = re.compile(r"\d{1,9}(?:\|\d{1,9})*")
 _EDGE_CERT_LINE: Final = re.compile(
     r"(served|unserved) ("
@@ -8955,6 +9050,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "edget-caddy-upstreams": fmt_edge_upstreams,
     "uptime-independent-count": fmt_uptime_independent,
     "mail-spool-queue": fmt_mail_spool_queue,
+    "caddy-access-private": fmt_caddy_access_private,
     "portal-settings": fmt_portal_settings,
     "portal-db-look": fmt_portal_db_look,
     "portal-billing": fmt_portal_billing,

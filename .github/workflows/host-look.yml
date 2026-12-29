@@ -45,6 +45,7 @@ on:
         options:
           - approval-signing-key
           - backup-status
+          - caddy-access-private
           - caddy-config
           - container-egress
           - container-health

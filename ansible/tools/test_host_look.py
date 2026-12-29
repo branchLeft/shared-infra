@@ -1614,6 +1614,9 @@ class FieldSabotageTests(unittest.TestCase):
                 "edget-caddy-upstreams",
                 "uptime-independent-count",
                 "mail-spool-queue",
+                # Reads the edge's access log (CaddyAccessPrivate), not planted text; its output is
+                # held to exact fields by CaddyAccessPrivateTests, which prints no line or address.
+                "caddy-access-private",
                 # Reads the tenant descriptors and the ask endpoint's status, not planted text. Its
                 # no-name property is in TrialAndCertTests (the served name is never printed).
                 "edget-cert-check",
@@ -10284,8 +10287,78 @@ class SpoolFiles(look.Files):
         return look.spool_queue_summary(self.path, now=lambda: SPOOL_NOW)
 
 
+class CaddyFiles(look.Files):
+    """The real files class with the access-log read pointed at one test file."""
+
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def caddy_access_private(self) -> look.Raw:
+        return look.caddy_access_private_summary(self.path, now=lambda: CaddyAccessPrivateTests.NOW)
+
+
 def _spool_fields(path: str) -> dict[str, str]:
     return dict(allowed_lines("mail-spool-queue", _look("mail-spool-queue", SpoolFiles(path))))
+
+
+class CaddyAccessPrivateTests(unittest.TestCase):
+    """The edge access-log count: only last-day lines with a private client address are counted,
+    the count is the only thing printed, and an absent or unusual file reads as its state word."""
+
+    NOW: Final = 1_800_000_000.0
+
+    def setUp(self) -> None:
+        self._dir = tempfile.TemporaryDirectory()
+        self.root = Path(self._dir.name)
+
+    def tearDown(self) -> None:
+        self._dir.cleanup()
+
+    def _log(self, lines: list[str]) -> str:
+        path = self.root / "access.log"
+        path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        return str(path)
+
+    def _count(self, path: str) -> tuple[str, ...]:
+        return look.caddy_access_private_summary(path, now=lambda: self.NOW).lines
+
+    def test_only_recent_private_client_lines_are_counted(self) -> None:
+        recent = self.NOW - 100
+        old = self.NOW - 200_000
+        path = self._log(
+            [
+                json.dumps({"ts": recent, "request": {"client_ip": "172.18.0.5"}}),
+                json.dumps({"ts": recent, "request": {"client_ip": "8.8.8.8"}}),
+                json.dumps({"ts": old, "request": {"client_ip": "172.18.0.5"}}),
+                json.dumps({"ts": recent, "request": {"remote_ip": "10.0.0.9"}}),
+                json.dumps({"ts": str(recent), "request": {"client_ip": "10.0.0.9"}}),
+                json.dumps({"ts": recent, "request": {"client_ip": "not-an-address"}}),
+                "not json at all",
+                json.dumps([recent]),
+            ]
+        )
+        self.assertEqual(self._count(path), ("ok", "2"))
+
+    def test_absent_and_not_regular_read_as_their_state_word(self) -> None:
+        self.assertEqual(self._count(str(self.root / "missing.log")), ("absent",))
+        self.assertEqual(self._count(str(self.root)), ("not-regular",))
+
+    def test_the_printed_fields_are_the_state_and_the_count_only(self) -> None:
+        recent = self.NOW - 10
+        path = self._log([json.dumps({"ts": recent, "request": {"client_ip": "192.168.1.4"}})])
+        text = _look("caddy-access-private", CaddyFiles(path))
+        self.assertEqual(
+            text.splitlines(),
+            ["caddy_access_state: ok", "caddy_access_private_lines: 1"],
+        )
+        self.assertNotIn("192.168", text)
+
+    def test_the_access_log_is_the_edge_volume_file(self) -> None:
+        self.assertTrue(
+            look.CADDY_ACCESS_LOG_PATH.endswith("/edge_caddy-logs/_data/access.log")
+        )
+        compose = (ROOT / "hetzner" / "edge" / "stack" / "compose.yml").read_text(encoding="utf-8")
+        self.assertIn("caddy-logs:/var/log/caddy", compose)
 
 
 class MailSpoolQueueTests(unittest.TestCase):
