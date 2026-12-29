@@ -5,6 +5,10 @@ Checks each host through the release chain, then writes SSH_KNOWN_HOSTS, SSH_HOS
 SSH_JUMP2_HOSTS with `gh secret set`, only when every check passes. Usage, exit codes and the
 write order are in ansible/tools/README.md.
 
+Without --facts, the facts are built here: each host's key comes from the committed
+look_known_hosts (the file the plan checks against every host), and each host's address comes
+from the operator's own ssh config (`ssh -G NAME`). No facts file is needed.
+
 --via is the operator's login on the two hops; its keys must be in ssh-agent (ssh-add first).
 The checked host is offered no key. A hop that refuses the --via login shows as NOT verified.
 SSH_PUSH_HOSTS, SSH_JUMP_HOST and SSH_JUMP2_HOST are not touched by this script.
@@ -57,6 +61,8 @@ EXIT_HOST_CHECK: Final = 3
 EXIT_WRITE: Final = 4
 
 PLAN_AND_APPLY: Final = ("ansible-plan", "ansible-hosts")
+KNOWN_HOSTS_PATH: Path = Path(__file__).resolve().parent / "look_known_hosts"
+KEY_TYPE: Final = "ssh-ed25519"
 
 
 @dataclass(frozen=True)
@@ -107,6 +113,51 @@ def run_ssh(argv: Sequence[str]) -> Probe:
     except (OSError, subprocess.TimeoutExpired):
         return Probe(returncode=255, stderr="")
     return Probe(returncode=done.returncode, stderr=done.stderr.decode(errors="replace"))
+
+
+def resolve_address(name: str) -> str:
+    """The address the operator's ssh config gives for NAME, read with `ssh -G`, which connects to
+    nothing. With no config entry, ssh returns NAME itself, and the check then fails."""
+    try:
+        done = subprocess.run(  # noqa: S603 - argv is built here, never from a shell string
+            ["ssh", "-G", name],  # noqa: S607 - ssh is found on the operator's PATH
+            capture_output=True,
+            timeout=SSH_RUN_SECONDS,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return name
+    for line in done.stdout.decode(errors="replace").splitlines():
+        if line.startswith("hostname "):
+            return line.split(" ", 1)[1].strip()
+    return name
+
+
+def facts_from_committed(
+    known_hosts_text: str,
+    resolve: Callable[[str], str],
+) -> list[hsv.HostFact]:
+    """One fact per host of look.HOSTS: the key from the committed known-hosts lines, the address
+    from `resolve`. A host with no committed line is refused by name; no key is ever invented.
+
+    Raises:
+        HostSecretError: a line is malformed, or a host has no committed key.
+    """
+    keys: dict[str, str] = {}
+    for raw in known_hosts_text.splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split()
+        if len(parts) != 3 or parts[1] != KEY_TYPE:
+            hsv.refuse("a committed known-hosts line is not NAME ssh-ed25519 KEY")
+        keys.setdefault(parts[0], f"{KEY_TYPE} {parts[2]}")
+    missing = sorted(set(look.HOSTS) - set(keys))
+    if missing:
+        hsv.refuse(
+            f"no committed host key for: {', '.join(missing)}; add their lines to look_known_hosts"
+        )
+    return [hsv.HostFact(name, resolve(name), keys[name]) for name in look.HOSTS]
 
 
 def run_gh(argv: Sequence[str], body: bytes) -> int:
@@ -305,9 +356,15 @@ def main(
     argv: Sequence[str],
     ssh: SshRunner = run_ssh,
     gh: GhRunner = run_gh,
+    resolve: Callable[[str], str] = resolve_address,
 ) -> int:
     parser = argparse.ArgumentParser(description="Check the host keys, then publish the secrets.")
-    parser.add_argument("--facts", type=Path, required=True)
+    parser.add_argument(
+        "--facts",
+        type=Path,
+        default=None,
+        help="optional facts file; without it, the facts are built from look_known_hosts",
+    )
     parser.add_argument("--login", required=True, help="the pipeline account on each host")
     parser.add_argument(
         "--via", required=True, help="the operator's own login on the hops, keys in ssh-agent"
@@ -317,10 +374,14 @@ def main(
     try:
         hsv.check_login(args.login)
         hsv.check_login(args.via)
-        checked = hsv.checked_facts(hsv.load_facts(args.facts.read_text()))
+        if args.facts is None:
+            facts = facts_from_committed(KNOWN_HOSTS_PATH.read_text(), resolve)
+        else:
+            facts = hsv.load_facts(args.facts.read_text())
+        checked = hsv.checked_facts(facts)
         values = build_lists(checked, args.login)
     except OSError:
-        print("refused: the facts file cannot be read", file=sys.stderr)
+        print("refused: the facts cannot be read", file=sys.stderr)
         return EXIT_LISTS_REFUSED
     except hsv.HostSecretError as error:
         print(f"refused: {error}", file=sys.stderr)
