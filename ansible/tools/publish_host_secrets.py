@@ -1,34 +1,13 @@
 #!/usr/bin/python3
-"""Publish the host secrets the pipeline's environments read, checking every host first.
+"""Publish the host secrets the environments read, after every host passes its check.
 
-One command makes three lists from a facts file (the shape host_secret_values.py reads), checks
-every host through the same chain the releases use, and writes the environment secrets with
-`gh secret set` only when every host passes. A failed check stops the run before anything is
-written, so the secrets already held, and any release that reads them, stay as they are.
+Checks each host through the release chain, then writes SSH_KNOWN_HOSTS, SSH_HOSTS and
+SSH_JUMP2_HOSTS with `gh secret set`, only when every check passes. Usage, exit codes and the
+write order are in ansible/tools/README.md.
 
-Run with `python3 -I`, from any folder:
-
-    python3 -I publish_host_secrets.py --facts FACTS.json --login USER --via USER
-
-Written, in this order: SSH_KNOWN_HOSTS, SSH_HOSTS, SSH_JUMP2_HOSTS. The lists hold every host
-(login@address), and the known-hosts line of each host, and the second-hop hosts: the hosts behind
-the second jump, taken from host_look.PERMITOPEN_TARGETS minus the second jump itself. This script
-never writes or reads SSH_PUSH_HOSTS, SSH_JUMP_HOST or SSH_JUMP2_HOST; those are not touched here.
-
---login is the pipeline account on each host. --via is the operator's own login on the two hops
-(edge1 first, then edget for the hosts behind it). The operator's keys for the hops must be in
-ssh-agent (run ssh-add first). The checked host itself is offered no key at all: its config has
-IdentityAgent none, IdentityFile none and IdentitiesOnly yes, so the check cannot log in there.
-A hop that refuses the --via login shows as NOT verified, never as a pass.
-
-Each check is one ssh run with its own config file, written 0600 into a folder made for the run
-and removed when the run ends. Every value reaches `gh` on standard input, never on its command
-line. Nothing is printed but host names and secret names, and every line of ssh or gh output is
-discarded.
-
-Exit codes: 0 every secret written; 2 the facts or the logins are refused, nothing checked or
-written; 3 a host failed its check, nothing written; 4 a write failed, and the secrets written
-before it stay as they were set.
+--via is the operator's login on the two hops; its keys must be in ssh-agent (ssh-add first).
+The checked host is offered no key. A hop that refuses the --via login shows as NOT verified.
+SSH_PUSH_HOSTS, SSH_JUMP_HOST and SSH_JUMP2_HOST are not touched by this script.
 """
 
 from __future__ import annotations
