@@ -537,7 +537,7 @@ the image's user and mode 0400, because the service mounts it as a secret and re
 user owns or can read. Only the `provisioning` service mounts it. The module never prints the password, and its
 step is `no_log`.
 
-To switch it off: set `control_plane_db_api_enabled: false` in `vars/main.yml` in a reviewed change, then apply. Switching it on was the change in shared-infra PR 2012 (Refs branchLeft/workspace#4946). The
+To switch it off: set `control_plane_db_api_enabled: false` in `vars/main.yml` in a reviewed change, then apply. Switching it on was the change in shared-infra PR 2012. The
 switch is read on every plain apply, so it also works on a host whose migration is already done: the principals step
 makes the login and its password file then, and the migration is not run again. The portal image the stack runs must
 name the login (`portal_provisioning_api_login`); an image that does not is refused by name before any file is made.
