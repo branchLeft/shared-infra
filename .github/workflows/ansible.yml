@@ -844,9 +844,10 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: python3 ansible/checks/shard_results.py report --run-id "$RUN_ID" >> "$GITHUB_STEP_SUMMARY"
 
-  # A red scheduled run says so in its own step summary: the run link and the failed shard
-  # ids. The run itself is red, which is the signal; this job files no issue and holds no write
-  # permission. It mentions and assigns no one.
+  # A red scheduled run says so in its own step summary (the run link and the failed shard
+  # ids) and files the day's issue through daily_red_issue.py, which comments on the open one
+  # when there is one. The run itself is red, which is the signal. The only write this job
+  # holds is issues, for that one program; it mentions and assigns no one.
   daily-summary:
     name: Daily run summary
     needs: [roles]
@@ -856,14 +857,17 @@ jobs:
     permissions:
       contents: read
       actions: read
+      issues: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Write what failed to the step summary
+      - name: Write what failed to the step summary and file the day's issue
         env:
           GITHUB_TOKEN: ${{ github.token }}
           RUN_ID: ${{ github.run_id }}
-        run: python3 ansible/checks/daily_red_issue.py --summary --run-id "$RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          python3 ansible/checks/daily_red_issue.py --summary --run-id "$RUN_ID" >> "$GITHUB_STEP_SUMMARY"
+          python3 ansible/checks/daily_red_issue.py --run-id "$RUN_ID"

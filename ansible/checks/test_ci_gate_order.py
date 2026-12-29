@@ -583,12 +583,16 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
         self.assertIn('echo "ansible=false"', push[: push.index(";;")])
 
 
-SUMMARY_PERMISSIONS = {"contents": "read", "actions": "read"}
+SUMMARY_PERMISSIONS = {"contents": "read", "actions": "read", "issues": "write"}
 SUMMARY_CONDITION = "always() && github.event_name == 'schedule' && needs.roles.result == 'failure'"
-# The only workflow files that may grant issues: write. The CrowdSec pin check opens or updates
-# one issue with its own token and writes nothing else. The drift caller grants no issues: write
-# (its reusable workflow opens no issue since v1.9.0), so it is not listed.
-ISSUE_WRITE_ALLOWLIST = frozenset({"crowdsec-hub-pin-check.yml"})
+# The only jobs that may grant issues: write, each as file:job. The CrowdSec pin check opens or
+# updates one issue with its own token and writes nothing else. The daily summary of a red
+# scheduled run files its one day's issue through daily_red_issue.py and writes nothing else.
+# The drift caller grants no issues: write (its reusable workflow opens no issue since v1.9.0),
+# so it is not listed.
+ISSUE_WRITE_ALLOWLIST = frozenset(
+    {"crowdsec-hub-pin-check.yml:check-hub-pin", "ansible.yml:daily-summary"}
+)
 # What a step of this workflow must never contain: nothing here starts, wakes or prompts an
 # agent, or dispatches another workflow. The summary of a red daily run is read by a person.
 FORBIDDEN_IN_STEPS = (
@@ -612,7 +616,7 @@ def summary_job_problems(job: object) -> list[str]:
     if needs(job) != {"roles"}:
         found.append("it does not need exactly the gate job")
     if get(job, "permissions") != SUMMARY_PERMISSIONS:
-        found.append("its permissions are not exactly read-only contents and actions")
+        found.append("its permissions are not exactly read contents and actions, write issues")
     return found
 
 
@@ -650,6 +654,8 @@ class AnsibleIssueAndReportJobsTest(unittest.TestCase):
         self.assertEqual([], summary_job_problems(self.job("daily-summary")))
         jobs = get(self.workflow, "jobs")
         for name in jobs if isinstance(jobs, dict) else []:
+            if name == "daily-summary":
+                continue  # its one write is the issue of a red scheduled run, pinned above
             with self.subTest(job=name):
                 permissions = get(self.job(str(name)), "permissions")
                 granted = permissions.values() if isinstance(permissions, dict) else []
@@ -666,9 +672,9 @@ class AnsibleIssueAndReportJobsTest(unittest.TestCase):
             summary_job_problems(widened),
         )
         wider = dict(job) if isinstance(job, dict) else {}
-        wider["permissions"] = {**SUMMARY_PERMISSIONS, "issues": "write"}
+        wider["permissions"] = {**SUMMARY_PERMISSIONS, "contents": "write"}
         self.assertIn(
-            "its permissions are not exactly read-only contents and actions",
+            "its permissions are not exactly read contents and actions, write issues",
             summary_job_problems(wider),
         )
 
@@ -678,7 +684,7 @@ class AnsibleIssueAndReportJobsTest(unittest.TestCase):
         writers = issue_writers(WORKFLOWS)
         self.assertEqual(
             [],
-            [entry for entry in writers if entry.split(":")[0] not in ISSUE_WRITE_ALLOWLIST],
+            [entry for entry in writers if entry not in ISSUE_WRITE_ALLOWLIST],
         )
 
     def test_the_issue_write_scan_sees_a_job_a_workflow_and_write_all(self) -> None:
@@ -721,13 +727,14 @@ class AnsibleIssueAndReportJobsTest(unittest.TestCase):
                     with self.subTest(job=name, step=get(step, "name"), word=word):
                         self.assertNotIn(word.lower(), text)
 
-    def test_the_summary_is_written_by_the_one_program_to_the_step_summary_and_files_no_issue(
+    def test_the_summary_is_written_and_the_day_s_issue_filed_by_the_one_program_and_nothing_else(
         self,
     ) -> None:
         text = script(self.job("daily-summary"))
-        self.assertEqual(1, text.count("daily_red_issue.py"))
+        self.assertEqual(2, text.count("daily_red_issue.py"))
         self.assertIn("--summary", text)
         self.assertIn('>> "$GITHUB_STEP_SUMMARY"', text)
+        self.assertIn("daily_red_issue.py --run-id", text)
         self.assertNotIn("gh issue", text)
         self.assertNotIn("@", text)
         self.assertEqual(
