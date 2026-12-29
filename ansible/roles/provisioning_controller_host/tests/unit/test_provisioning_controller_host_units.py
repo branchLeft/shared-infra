@@ -1581,9 +1581,9 @@ class RolloutTimerTests(unittest.TestCase):
         self.assertIn("provisioning-controller-rollout.service", hidden)
 
     def test_a_task_removes_the_rollout_metrics_file_when_the_switch_is_off(self) -> None:
-        removals = []
+        removals: list[dict[str, object]] = []
         for task in tasks():
-            spec = task.get("ansible.builtin.file", {})
+            spec = cast(dict[str, object], task.get("ansible.builtin.file", {}))
             if spec.get("state") == "absent" and str(spec.get("path", "")).endswith("/rollout.prom"):
                 removals.append(task)
         self.assertEqual(len(removals), 1, "exactly one task removes rollout.prom")
