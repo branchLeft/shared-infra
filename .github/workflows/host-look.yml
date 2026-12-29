@@ -63,12 +63,14 @@ on:
           - etc-branchleft
           - file-stat
           - files-sha256
+          - ghost-services
           - host-age-key
           - identity-counts
           - image-digests
           - journal-broker
           - journal-deploy
           - journal-docker
+          - journal-egress-revert
           - journal-health
           - journal-relay
           - journal-ring
@@ -76,6 +78,7 @@ on:
           - journal-ssh-keys
           - listeners
           - mail-spool-queue
+          - portal-accounts
           - portal-billing
           - portal-controller-grants
           - portal-db-look
@@ -92,6 +95,7 @@ on:
           - unit-status
           - units
           - uptime-independent-count
+          - warmup-ledger
 
 permissions:
   contents: read
