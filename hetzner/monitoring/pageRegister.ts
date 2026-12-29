@@ -213,6 +213,28 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     dormant: false,
     tenantScoped: false,
   },
+  {
+    id: 'scanner-not-configured-page',
+    name: 'An upload scanner with no verdict source',
+    reason:
+      'A scanner with no verdict source refuses every new upload. The owner is paged as well as ' +
+      'emailed (owner ruling 29 Dec 2026), so the page names only the condition.',
+    alertName: 'ScannerNotConfiguredPage',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
+  {
+    id: 'scanner-uploads-refused-page',
+    name: 'An upload refused for want of a verdict source',
+    reason:
+      'A person was refused an upload because no verdict source is configured. The owner is paged ' +
+      'as well as emailed (owner ruling 29 Dec 2026).',
+    alertName: 'ScannerUploadsRefusedPage',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
 ] as const;
 
 /** The receiver Alertmanager route-tree tests and CI's `amtool` step verify
