@@ -50,6 +50,10 @@ HELD_APPLY_JOB = (
     "Apply the planned commit (after approval)"
 )
 RELEASE_APPLY_JOBS = (ROUTINE_APPLY_JOB, HELD_APPLY_JOB)
+# The step that applies the hosts, and the final check that a later version of the reusable apply
+# job runs after it. That check can fail when a host was skipped while the others were applied.
+APPLY_STEP = "Apply on each host, then run it again to prove nothing is left to change"
+REQUIRE_STEP = "Require every job to have ended as expected"
 CHECKOUT = Path(__file__).resolve().parents[2]
 DRILL_FILE = Path(__file__).resolve().parent / "return_drills.json"
 CANDIDATE_RUNS = 10
@@ -391,6 +395,15 @@ class Run:
 
 
 @dataclass(frozen=True)
+class JobStep:
+    """One step of a job: what a routine apply needs of it is its name, result and finish time."""
+
+    name: str
+    conclusion: str | None
+    completed: datetime | None
+
+
+@dataclass(frozen=True)
 class Job:
     run_id: int
     name: str
@@ -399,6 +412,7 @@ class Job:
     created: datetime | None
     started: datetime | None
     completed: datetime | None
+    steps: tuple[JobStep, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -569,6 +583,22 @@ def parse_run(raw: dict[str, object], workflow: str) -> Run:
     )
 
 
+def parse_steps(raw: dict[str, object]) -> tuple[JobStep, ...]:
+    """A job's steps as GitHub lists them; a reply without a steps list gives none."""
+    value = raw.get("steps")
+    if not isinstance(value, list):
+        return ()
+    return tuple(
+        JobStep(
+            name=_text(step, "name"),
+            conclusion=_optional_text(step, "conclusion"),
+            completed=parse_time(step.get("completed_at")),
+        )
+        for step in value
+        if isinstance(step, dict)
+    )
+
+
 def parse_job(raw: dict[str, object], run_id: int) -> Job:
     return Job(
         run_id=run_id,
@@ -578,6 +608,7 @@ def parse_job(raw: dict[str, object], run_id: int) -> Job:
         created=parse_time(raw.get("created_at")),
         started=parse_time(raw.get("started_at")),
         completed=parse_time(raw.get("completed_at")),
+        steps=parse_steps(raw),
     )
 
 
@@ -689,6 +720,37 @@ def is_routine_apply(run: Run, job: Job) -> bool:
     return counts_as_apply(run, job) and job.name != HELD_APPLY_JOB
 
 
+def apply_step(job: Job) -> JobStep | None:
+    return next((step for step in job.steps if step.name == APPLY_STEP), None)
+
+
+def apply_landed(job: Job) -> bool:
+    """Whether a routine apply job applied the hosts, whatever its last check says.
+
+    The job succeeded, or it failed at its final check only: its apply step succeeded and the
+    one step that failed is the check. Data with no steps (saved before they were kept) is
+    judged by the job's conclusion alone.
+    """
+    if not job.steps:
+        return job.conclusion == "success"
+    if job.conclusion == "success":
+        return True
+    step = apply_step(job)
+    if job.conclusion != "failure" or step is None or step.conclusion != "success":
+        return False
+    failed = [item.name for item in job.steps if item.conclusion == "failure"]
+    return bool(failed) and all(name == REQUIRE_STEP for name in failed)
+
+
+def applied_at(job: Job) -> datetime | None:
+    """When a routine apply job's hosts were applied. A job that failed only at its final check
+    ends at that check, so its time is the apply step's; every other job keeps its own time."""
+    step = apply_step(job)
+    if job.conclusion == "failure" and apply_landed(job) and step is not None:
+        return step.completed
+    return job.completed
+
+
 def recognised_release_runs(runs: list[Run], jobs: dict[int, list[Job]]) -> int:
     """Finished release.yml delivery runs, read in full, with an apply job under the expected names.
 
@@ -726,14 +788,18 @@ def day_release(
 
     Only a delivery is counted (see is_delivery). A held apply job is left out: it waits for the
     owner. A cancelled apply job is neither a success nor a failure and is counted in neither list.
+    A job whose hosts were applied (see apply_landed) is a success even when its final check failed.
     """
     values: list[float] = []
     for run in runs:
         if not is_delivery(run):
             continue
         for job in latest_attempt(jobs.get(run.run_id, [])):
-            if is_routine_apply(run, job) and job.conclusion == outcome:
-                value = minutes_between(run.created, job.completed)
+            if not is_routine_apply(run, job):
+                continue
+            result = "success" if apply_landed(job) else job.conclusion
+            if result == outcome:
+                value = minutes_between(run.created, applied_at(job))
                 if value is not None:
                     values.append(value)
     return values
@@ -1268,9 +1334,10 @@ def applied_end(workflow: str, jobs: list[Job]) -> datetime | None:
             continue
         if workflow == RELEASE_WORKFLOW and job.name not in RELEASE_APPLY_JOBS:
             continue
-        if job.conclusion != "success" or job.completed is None:
+        end = applied_at(job)
+        if not apply_landed(job) or end is None:
             return None
-        applies.append(job.completed)
+        applies.append(end)
     return max(applies, default=None)
 
 
