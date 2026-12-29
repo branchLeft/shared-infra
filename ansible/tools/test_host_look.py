@@ -33,7 +33,7 @@ from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import ModuleType
-from typing import Final
+from typing import Final, cast
 from unittest import mock
 
 import host_look as look
@@ -101,7 +101,7 @@ class TableTests(unittest.TestCase):
                     for word in step.argv[1:]:
                         self.assertNotIn(word, look._FORBIDDEN_WORDS)
 
-    def test_only_seven_programs_are_ever_started(self) -> None:
+    def test_only_eight_programs_are_ever_started(self) -> None:
         programs = {
             step.argv[0]
             for steps in look.CHECKS.values()
@@ -118,6 +118,7 @@ class TableTests(unittest.TestCase):
                 look.SSHD,
                 look.IPTABLES,
                 look.IP6TABLES,
+                look.NFT,
             },
         )
 
@@ -240,6 +241,21 @@ REFUSED_STEPS: tuple[tuple[str, look.Step], ...] = (
     ("break-glass names", look.Names("/etc/branchleft/break-glass")),
     ("a path walk", look.Names("/etc/branchleft/../shadow")),
     ("a named read that is not on the list", look.Fact("shadow")),
+    ("nft flush", look.Run((look.NFT, "flush", "ruleset"))),
+    (
+        "nft delete of the NAT table",
+        look.Run((look.NFT, "delete", "table", "ip", "branchleft_edge_nat")),
+    ),
+    ("nft list of every rule", look.Run((look.NFT, "-j", "list", "ruleset"))),
+    (
+        "nft list of another table",
+        look.Run((look.NFT, "-j", "list", "table", "inet", "branchleft_edge")),
+    ),
+    ("nft list with one more word", look.Run((*look.NFT_NAT_ARGV, "-a"))),
+    (
+        "a digest of crowdsec's local config",
+        look.Digest("/opt/branchleft/edge/crowdsec/config.yaml.local"),
+    ),
     (
         "systemctl show of the sandbox of an unlisted unit",
         look.Run(look._show_sandbox("cron.service")),
@@ -366,6 +382,10 @@ DELIVERED_FILES = {
     ),
     "/opt/branchleft/monitoring/prometheus/alerts.yml": "sha256_edge1_prometheus_alerts",
     "/opt/branchleft/monitoring/prometheus/prometheus.yml": "sha256_edge1_prometheus_config",
+    "/opt/branchleft/edge/crowdsec/scenarios/ghost-admin-login-bruteforce.yaml": (
+        "sha256_edge_crowdsec_login_scenario"
+    ),
+    "/opt/branchleft/edge/crowdsec/remediation/simulation.yaml": "sha256_edge_crowdsec_simulation",
 }
 # Paths a digest could be guessed back from, or that no delivery put there. Each must be refused.
 SECRET_DIGEST_PATHS = (
@@ -386,6 +406,8 @@ SECRET_DIGEST_PATHS = (
     "/opt/branchleft/demo-host/current/demo-host/.env",
     "/opt/branchleft/demo-host/current/broker.env",
     "/opt/branchleft/monitoring/compose.yml",
+    "/opt/branchleft/edge/crowdsec/config.yaml.local",
+    "/opt/branchleft/edge/crowdsec/scenarios/../config.yaml.local",
     "/opt/branchleft/monitoring/ntfy/server.yml.tmpl",
     "/opt/branchleft/monitoring/grafana/provisioning/datasources/prometheus.yaml",
     "/opt/branchleft/monitoring/alertmanager/../ntfy/server.yml.tmpl",
@@ -505,10 +527,9 @@ class ExistingListEntryTests(unittest.TestCase):
         "branchleft-break-glass-textfile.timer",
     )
     # Digests planned for these files and refused by the guard: a directory not on the digest list,
-    # or a file the role renders (its digest equals no file on main). Dropped, never widened.
+    # or a file the role renders (its digest equals no file on main).
     REFUSED_DIGESTS = (
-        "/opt/branchleft/edge/crowdsec/scenarios/ghost-admin-login-bruteforce.yaml",
-        "/opt/branchleft/edge/crowdsec/remediation/simulation.yaml",
+        "/opt/branchleft/edge/crowdsec/config.yaml.local",
         "/usr/local/lib/branchleft/break-glass/break-glass-grant.mjs",
         "/var/lib/branchleft/backup-worker-exporter/branchleft_slot_image.prom",
     )
@@ -779,6 +800,16 @@ def _call_arguments(query: str, name: str) -> list[str]:
     return found
 
 
+def _nat_listing(*, comment: str = "", counter: bool = True) -> str:
+    """`nft -j list table` of the NAT table in its real shape, one masquerade rule."""
+    expr: list[object] = [{"match": {"left": comment, "right": comment}}]
+    if counter:
+        expr.append({"counter": {"packets": 12, "bytes": 3456}})
+    expr.append({"masquerade": None})
+    rule = {"family": "ip", "table": "branchleft_edge_nat", "comment": comment, "expr": expr}
+    return json.dumps({"nftables": [{"table": {"name": comment}}, {"rule": rule}]})
+
+
 def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
     """Answers each command in its real shape, with the planted values in every free position."""
     program, rest = argv[0], tuple(argv[1:])
@@ -808,6 +839,8 @@ def hostile_runner(argv: Sequence[str], timeout: int) -> tuple[int, str]:
         return 0, VOLUME_LIST
     if program == look.DOCKER:
         return 0, f"{IMAGE}\t{IMAGE_DIGEST}\t{IMAGE_ID}\n<none>:<none>\t<none>\t{IMAGE_ID}\n"
+    if program == look.NFT:
+        return 0, _nat_listing(comment=f"{TENANT} {IP} {SECRET_PATH}")
     if program == look.SS:
         return 0, SS_OUT
     if program == look.SSHD:
@@ -987,6 +1020,10 @@ class HostileFiles(look.Files):
 
     def fact(self, name: str) -> look.Raw:
         texts: dict[str, tuple[str, ...]] = {
+            "edge-entry-key": (
+                "ok",
+                f'restrict,command="{SECRET_PATH}" ssh-ed25519 AAAA {TENANT}@{IP}\n',
+            ),
             "tenant-ids": (
                 "ok",
                 CONTROLLER_REGISTER,
@@ -1030,6 +1067,13 @@ class HostileFiles(look.Files):
             ),
         }
         return look.Raw(0, texts[name])
+
+    def prometheus_series(self) -> look.Raw:
+        # A line for a name the check does not have is never printed.
+        return look.Raw(0, (f"{TENANT} {SECRET_PATH}", "mx1_deferral_6h 4"))
+
+    def grafana_health(self) -> look.Raw:
+        return look.Raw(0, ("ok",))
 
     def tenant_scrape_up(self) -> look.Raw:
         # The network is never reached by a test: the three words are fixed here.
@@ -1618,11 +1662,251 @@ class FieldSabotageTests(unittest.TestCase):
                 # Reads the tenant descriptors and the ask endpoint's status, not planted text. Its
                 # no-name property is in TrialAndCertTests (the served name is never printed).
                 "edget-cert-check",
+                # Read over HTTP by the Files methods; their no-content tests are in
+                # EdgeReadTests.
+                "prometheus-series",
+                "grafana-health",
                 # Reads the controller's `current` link target, not planted text; its digest-only
                 # output is held to exact values by ControllerReleaseTests.
                 "controller-release",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
+
+
+class _Answer:
+    def __init__(self, status: int, body: bytes) -> None:
+        self.status = status
+        self._body = body
+
+    def read(self, limit: int) -> bytes:
+        return self._body[:limit]
+
+
+def _fake_http(
+    answer: Callable[[str], tuple[int, bytes]], seen: list[tuple[object, ...]]
+) -> type[http.client.HTTPConnection]:
+    """A connection class that records each request and answers from `answer`; no socket."""
+
+    class Fake:
+        def __init__(self, host: str, port: int, timeout: float) -> None:
+            self.where = (host, port)
+            self.path = ""
+
+        def request(self, method: str, path: str, **extra: object) -> None:
+            seen.append((*self.where, method, path, extra))
+            self.path = path
+
+        def getresponse(self) -> _Answer:
+            return _Answer(*answer(self.path))
+
+        def close(self) -> None:
+            pass
+
+    return cast("type[http.client.HTTPConnection]", Fake)
+
+
+def _always(status: int, body: bytes) -> Callable[[str], tuple[int, bytes]]:
+    def answer(path: str) -> tuple[int, bytes]:
+        return status, body
+
+    return answer
+
+
+def _nft_answer(code: int, output: str) -> look.Runner:
+    def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
+        return code, output
+
+    return run
+
+
+NEW_EDGE_CHECKS = ("prometheus-series", "edge-nat-counter", "grafana-health", "edge-entry-key")
+
+
+class _RecordingFiles(look.Files):
+    def __init__(self) -> None:
+        self.read: list[str] = []
+
+    def prometheus_series(self) -> look.Raw:
+        self.read.append("prometheus")
+        return look.Raw(0)
+
+    def grafana_health(self) -> look.Raw:
+        self.read.append("grafana")
+        return look.Raw(0)
+
+    def fact(self, name: str) -> look.Raw:
+        self.read.append(name)
+        return look.Raw(0)
+
+
+class EdgeReadTests(unittest.TestCase):
+    """The edge looks: the Prometheus series, the NAT counter, Grafana's health and the
+    edge-entry key's option word."""
+
+    RESTART = (look.SYSTEMCTL, "restart", "docker.service")
+
+    def test_a_write_beside_each_new_check_runs_nothing(self) -> None:
+        for name in NEW_EDGE_CHECKS:
+            with self.subTest(name):
+                poisoned = {name: (*look.CHECKS[name], look.Run(self.RESTART))}
+                recorder, files = Recorder(), _RecordingFiles()
+                with (
+                    mock.patch.object(look, "CHECKS", poisoned),
+                    self.assertRaises(look.NotReadOnly),
+                ):
+                    look.run_check(name, recorder, files)
+                self.assertEqual((recorder.calls, files.read), ([], []))
+                # Red: the guard removed, the write is run.
+                red = Recorder()
+                with (
+                    mock.patch.object(look, "CHECKS", poisoned),
+                    mock.patch.object(look, "assert_read_only", lambda step: None),
+                ):
+                    look.run_check(name, red, _RecordingFiles())
+                self.assertIn(self.RESTART, red.calls)
+
+    def test_the_prometheus_reads_are_constant_gets_of_the_loopback(self) -> None:
+        def answer(path: str) -> tuple[int, bytes]:
+            if path == look.PROMETHEUS_RULES_PATH:
+                groups = [{"rules": [{"name": "Zed", "query": IP}, {"name": "Abe"}]}]
+                return 200, json.dumps({"status": "success", "data": {"groups": groups}}).encode()
+            value = [] if "queue_rescheduled" in path else [{"value": [1, "2.6"], "m": TENANT}]
+            data = {"resultType": "vector", "result": value}
+            return 200, json.dumps({"status": "success", "data": data}).encode()
+
+        seen: list[tuple[object, ...]] = []
+        words = look._prometheus_series(_fake_http(answer, seen))
+        for host, port, method, _path, extra in seen:
+            self.assertEqual((host, port, method, extra), ("127.0.0.1", 9090, "GET", {}))
+        self.assertEqual(len(seen), len(look.PROMETHEUS_QUERIES) + 1)
+        self.assertEqual(words["mx1_deferral_6h"], "absent", "a missing series is not zero")
+        self.assertEqual(words["mx1_bounce_6h"], "3")
+        self.assertEqual(words["prometheus_alert_rules"], "2")
+        self.assertEqual(
+            words["prometheus_alert_names_sha256"], hashlib.sha256(b"Abe\nZed\n").hexdigest()
+        )
+
+    def test_a_prometheus_that_does_not_answer_or_answers_badly_is_a_word(self) -> None:
+        def refused(path: str) -> tuple[int, bytes]:
+            raise ConnectionRefusedError
+
+        seen: list[tuple[object, ...]] = []
+        words = look._prometheus_series(_fake_http(refused, seen))
+        self.assertEqual(set(words.values()), {"refused"})
+        self.assertEqual(len(seen), 1, "one timeout or refusal, not one per query")
+        for body in (b"", b"[]", b'{"status":"error"}', TENANT.encode()):
+            with self.subTest(body):
+                got = look._prometheus_series(_fake_http(_always(200, body), []))
+                self.assertEqual(set(got.values()), {"error"})
+        big = b"x" * (look.PROMETHEUS_BODY_LIMIT + 1)
+        got = look._prometheus_series(_fake_http(_always(200, big), []))
+        self.assertEqual(set(got.values()), {"error"})
+
+    def test_the_series_check_prints_only_numbers_and_words(self) -> None:
+        text = look.run_check("prometheus-series", hostile_runner, HostileFiles())
+        got = dict(allowed_lines("prometheus-series", text))
+        self.assertEqual(got["mx1_deferral_6h"], "4")
+        self.assertEqual(got["mx1_bounce_6h"], "error", "a field with no line")
+        self.assertNotIn(TENANT, text)
+        out = look.Out(look.SCHEMAS["prometheus-series"])
+        look.fmt_prometheus_series(out, [look.Raw(0, (f"mx1_bounce_6h {TENANT}",))])
+        self.assertNotIn(TENANT, out.text())
+
+    def test_grafana_health_is_one_word_from_one_get_with_no_header(self) -> None:
+        for body, word in (
+            (b'{"database":"ok","commit":"abc"}', "ok"),
+            (b'{"database":"failing"}', "failing"),
+            (b'{"database":"' + TENANT.encode() + b'"}', "error"),
+            (b"<html>", "error"),
+        ):
+            with self.subTest(body):
+                seen: list[tuple[object, ...]] = []
+                got = look._grafana_health(_fake_http(_always(200, body), seen))
+                self.assertEqual(got, word)
+                self.assertEqual(seen, [("10.20.1.10", 3000, "GET", "/api/health", {})])
+
+    def test_the_nat_counter_prints_counts_and_no_rule_text(self) -> None:
+        text = look.run_check("edge-nat-counter", hostile_runner, HostileFiles())
+        self.assertEqual(
+            dict(allowed_lines("edge-nat-counter", text)),
+            {
+                "edge_nat_status": "read",
+                "edge_nat_masquerade_rules": "1",
+                "edge_nat_masquerade_packets": "12",
+                "edge_nat_masquerade_bytes": "3456",
+            },
+        )
+        for code, listing, status in (
+            (1, f"Error: {SECRET_PATH}", "unreadable"),
+            (0, TENANT, "unreadable"),
+            (0, _nat_listing(counter=False), "no-counter"),
+            (0, '{"nftables": []}', "no-masquerade"),
+        ):
+            with self.subTest(status):
+                got = look.run_check("edge-nat-counter", _nft_answer(code, listing))
+                self.assertIn(f"edge_nat_status: {status}\n", got)
+                self.assertNotIn("packets", got)
+
+    def test_the_edge_entry_line_the_role_renders_is_restrict_and_anything_added_is_not(
+        self,
+    ) -> None:
+        role = yaml.safe_load((ROOT / "ansible/roles/edge_entry/vars/main.yml").read_text())
+        template = ROOT / "ansible/roles/edge_entry/templates/authorized_keys.j2"
+        line = template.read_text().rstrip("\n")
+        values = {**role, "edge_entry_key": "ssh-ed25519 AAAAC3Nz+/abc== controller"}
+        for name in (
+            "edge_entry_key_options",
+            "edge_entry_sudo",
+            "edge_entry_program",
+            "edge_entry_serve_flag",
+            "edge_entry_key",
+        ):
+            line = line.replace("{{ " + name + " }}", str(values[name]))
+        self.assertEqual(look._edge_entry_option_word(line), "restrict")
+        for changed, word in (
+            (line.replace("restrict,", "restrict,pty,"), "other"),
+            (line.replace('" ssh-ed25519', '",port-forwarding ssh-ed25519'), "other"),
+            (line.replace("restrict,", ""), "other"),
+            ("restrict ssh-ed25519 AAAA", "other"),
+            ("ssh-ed25519 AAAA", "none"),
+        ):
+            with self.subTest(changed):
+                self.assertEqual(look._edge_entry_option_word(changed), word)
+
+    def test_the_key_the_command_and_the_comment_are_never_printed(self) -> None:
+        text = look.run_check("edge-entry-key", hostile_runner, HostileFiles())
+        self.assertEqual(
+            dict(allowed_lines("edge-entry-key", text)),
+            {"edge_entry_key_status": "read", "edge_entry_key_option": "restrict"},
+        )
+        for lines, status in (("", "not-one-line"), ("ssh-a x\nssh-b y\n", "not-one-line")):
+            out = look.Out(look.SCHEMAS["edge-entry-key"])
+            look.fmt_edge_entry_key(out, [look.Raw(0, ("ok", lines))])
+            self.assertEqual(out.text(), f"edge_entry_key_status: {status}\n")
+
+    def test_the_key_file_is_exempt_only_under_its_own_name_and_is_the_roles_own(self) -> None:
+        path = look.EDGE_ENTRY_KEY_FILE
+        role = yaml.safe_load((ROOT / "ansible/roles/edge_entry/vars/main.yml").read_text())
+        self.assertEqual(path, role["edge_entry_authorized_keys"])
+        look.assert_read_only(look.Fact("edge-entry-key"))
+        for name in ("", "jump-keys", "owners"):
+            with self.subTest(name), self.assertRaises(look.NotReadOnly):
+                look.assert_fact_path(path, name)
+        with self.assertRaises(look.NotReadOnly):
+            look.assert_fact_path(path + "2", "edge-entry-key")
+
+    def test_the_addresses_and_names_are_those_the_repository_gives(self) -> None:
+        compose = (ROOT / "hetzner/monitoring/stack/compose.yml").read_text()
+        self.assertIn(f"'{look.GRAFANA_ADDRESS}:{look.GRAFANA_PORT}:3000'", compose)
+        self.assertIn(f"'{look.TENANT_SCRAPE_ADDRESS}:{look.TENANT_SCRAPE_PORT}:9090'", compose)
+        firewall = yaml.safe_load((ROOT / "ansible/roles/edge_firewall/vars/main.yml").read_text())
+        self.assertEqual(look.NFT, firewall["edge_firewall_nft_binary"])
+        self.assertEqual(look.NFT_NAT_ARGV[-1], firewall["edge_firewall_nat_table"])
+        lanes = (ROOT / "mail/provision/lane_metrics.py").read_text()
+        queries = dict(look.PROMETHEUS_QUERIES)
+        for kind in ("deferral", "bounce", "rejection"):
+            metric = queries[f"mx1_{kind}_6h"].split("(")[2].split("[")[0]
+            self.assertIn(f'"{kind}": "{metric}"', lanes)
 
 
 class EdgeRootfsTests(unittest.TestCase):
@@ -2278,11 +2562,15 @@ class PortalDatabaseTests(unittest.TestCase):
 # pull request of its own. An entry here is only needed until the menu offers that check.
 AWAITING_THE_WORKFLOW = frozenset(
     {
+        "edge-entry-key",
+        "edge-nat-counter",
         "ghost-services",
+        "grafana-health",
         "journal-egress-revert",
         "mail-collector-last-drain",
         "mail-spool-running",
         "portal-accounts",
+        "prometheus-series",
         "warmup-ledger",
     }
 )
@@ -3487,6 +3775,7 @@ class NamedReadGuardTests(unittest.TestCase):
         "database-ca-certificate": ("/var/lib/docker/volumes/dbt1_mysql-data/_data/ca.pem",),
         "tenant-scrape-public": ("/etc/branchleft/tenant-scrape/tunnel-public-key",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
+        "edge-entry-key": ("/home/edge-entry/.ssh/authorized_keys",),
     }
 
     def test_the_files_the_program_may_read_are_exactly_these(self) -> None:
@@ -3567,7 +3856,11 @@ class NamedReadGuardTests(unittest.TestCase):
         path = look.JUMP_KEY_FILE
         self.assertEqual(
             look.FACT_PATH_EXEMPTIONS,
-            {"jump-keys": path, "database-ca-certificate": look.DATABASE_CA_FILE},
+            {
+                "jump-keys": path,
+                "database-ca-certificate": look.DATABASE_CA_FILE,
+                "edge-entry-key": look.EDGE_ENTRY_KEY_FILE,
+            },
         )
         self.assertTrue(look.SECRET_FILE_NAME.search(path), "the rule still matches the path")
         look.assert_fact_path(path, "jump-keys")
@@ -10931,7 +11224,11 @@ class TenantScrapePublicKeyTests(unittest.TestCase):
         look.assert_fact_path(look.TENANT_SCRAPE_PUBLIC_FILE, "tenant-scrape-public")
         self.assertEqual(
             look.FACT_PATH_EXEMPTIONS,
-            {"jump-keys": look.JUMP_KEY_FILE, "database-ca-certificate": look.DATABASE_CA_FILE},
+            {
+                "jump-keys": look.JUMP_KEY_FILE,
+                "database-ca-certificate": look.DATABASE_CA_FILE,
+                "edge-entry-key": look.EDGE_ENTRY_KEY_FILE,
+            },
         )
 
 

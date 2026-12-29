@@ -17,6 +17,20 @@ argument_specs:
       buckets or the other keys, and it never reads a secret.
     author: branchLeft
     options:
+      media_backup_enabled:
+        type: bool
+        default: false
+        description: >-
+          Master switch. False: the role does nothing on the host and needs no other
+          variable. True: the role stages the release, installs the units, makes the
+          manifest signing key, and refuses by name a missing sealed settings file.
+      media_backup_settings_file:
+        type: path
+        default: /etc/branchleft/sealed/media-backup
+        description: >-
+          The path of the sealed settings file of nine NAME=value lines. It arrives sealed to
+          the host's key; the unit reads it at run time. Refused by name when switched on and
+          absent.
       media_backup_timer_enabled:
         type: bool
         default: false
