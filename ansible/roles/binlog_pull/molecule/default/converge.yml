@@ -35,16 +35,25 @@
             quiet: true
             fail_msg: The role failed on the missing destination file for a reason other than that file.
 
-    # A login value with a character the environment file cannot hold must be refused before
-    # any task changes anything.
+    # A sealed login value with a character the environment file cannot hold must be refused
+    # before any task changes anything. The value is in a file the test writes, not in a variable.
     - name: Prove a login value with a space is refused
       when: not ansible_check_mode
       block:
-        - name: Apply the role with a login value the environment file cannot hold
+        - name: Write a sealed login value the environment file cannot hold
+          ansible.builtin.copy:
+            content: 'two words'
+            dest: /run/binlog-pull-bad-login
+            owner: root
+            group: root
+            mode: '0600'
+          no_log: true
+          diff: false
+        - name: Apply the role with that login value file
           ansible.builtin.include_role:
             name: branchleft.binlog_pull
           vars:
-            binlog_pull_db_password: 'two words'
+            binlog_pull_db_password_file: /run/binlog-pull-bad-login
         - name: Fail if the value was accepted
           ansible.builtin.fail:
             msg: The role accepted a login value with a space in it.

@@ -63,7 +63,7 @@
       ansible.builtin.assert:
         that:
           - "'User=backup-worker' in media_backup_verify_service_lines"
-          - "'EnvironmentFile=/etc/branchleft/media-backup.env' in media_backup_verify_service_lines"
+          - "'EnvironmentFile=/etc/branchleft/sealed/media-backup.env' in media_backup_verify_service_lines"
           - "'Environment=MEDIA_BACKUP_MAX_REQUESTS_PER_SECOND=25' in media_backup_verify_service_lines"
           - "('Environment=MEDIA_BACKUP_MANIFEST_SIGNING_KEY_FILE=' ~ media_backup_verify_key) in media_backup_verify_service_lines"
           - "('ExecStartPre=/usr/bin/python3 ' ~ media_backup_verify_program ~ ' --check') in media_backup_verify_service_lines"
@@ -88,7 +88,7 @@
         path: '{{ item }}'
         get_checksum: false
       loop:
-        - /etc/branchleft/media-backup.env
+        - /etc/branchleft/sealed/media-backup.env
         - /etc/branchleft/backup-worker-media-folders
       register: media_backup_verify_private
 

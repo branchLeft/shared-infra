@@ -138,16 +138,17 @@ which is why the account is host-restricted and TLS-only and the host holds the 
 [`meta/argument_specs.yml`](meta/argument_specs.yml) declares every variable and
 [`defaults/main.yml`](defaults/main.yml) holds the public ones.
 
-| Variable                        | Default | Meaning                                                                          |
-| ------------------------------- | ------- | -------------------------------------------------------------------------------- |
-| `binlog_pull_db_host`           | none    | Required, private. The database host, as `ops1` reaches it.                      |
-| `binlog_pull_db_user`           | none    | Required, private. The account above.                                            |
-| `binlog_pull_db_password`       | none    | Required, private, `no_log`. The account's login value.                          |
-| `binlog_pull_db_ca_pem`         | none    | Required, private. The CA that signed the database host's TLS certificate.       |
-| `binlog_pull_db_port`           | `3306`  | The server's port, or the local port of a tunnel to it.                          |
-| `binlog_pull_flush`             | `true`  | Flush the server's log at the start of each pull (needs the reload right).       |
-| `binlog_pull_timer_enabled`     | `false` | True enables and starts the timer (refused without the two files above).         |
-| `binlog_pull_timer_may_disable` | `false` | True, with the first false, stops and disables the timer. False leaves it alone. |
+| Variable                        | Default                                          | Meaning                                                                                             |
+| ------------------------------- | ------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `binlog_pull_enabled`           | `false`                                          | Master switch. Off: the role does nothing on the host and needs no other variable.                  |
+| `binlog_pull_db_host`           | none                                             | Required when on, private. The database host, as `ops1` reaches it.                                 |
+| `binlog_pull_db_user`           | none                                             | Required when on, private. The account above.                                                       |
+| `binlog_pull_db_password_file`  | `/etc/branchleft/sealed/binlog-pull-db-password` | The sealed login value (see Sealed values). Read with `no_log`; refused by name when on and absent. |
+| `binlog_pull_db_ca_pem`         | none                                             | Required when on, private. The CA that signed the database host's TLS certificate.                  |
+| `binlog_pull_db_port`           | `3306`                                           | The server's port, or the local port of a tunnel to it.                                             |
+| `binlog_pull_flush`             | `true`                                           | Flush the server's log at the start of each pull (needs the reload right).                          |
+| `binlog_pull_timer_enabled`     | `false`                                          | True enables and starts the timer (refused without the two files above, when on).                   |
+| `binlog_pull_timer_may_disable` | `false`                                          | True, with the first false, stops and disables the timer. False leaves it alone.                    |
 
 `vars/main.yml` holds the constants (paths, unit names, patterns). A caller cannot override
 them: role variables outrank play and inventory values (an `include_role` parameter still
@@ -292,13 +293,28 @@ One row per edit to the program or role, with the unit suite run over it.
 - **No `absent()` alert.** Like the control plane's backup, a pull nobody has switched on is not
   an alert. A pull that has run once and stopped is `BinlogPullStale`.
 
+## Switch and sealed values
+
+The role is switched off by default (`binlog_pull_enabled: false`). Switched off, every task is
+skipped, no variable is needed, and the host is not changed: the molecule-independent test
+`tests/unit/test_switch_off.py` proves this by running the role on localhost with no variables.
+
+The login value is never a variable. It is sealed to the host's key by `host_age_identity` (see
+its README, "Sealed values") and lands at `/etc/branchleft/sealed/binlog-pull-db-password`
+(`root`, `0600`). The role reads it with `no_log` and `diff: false`, and refuses by name when the
+role is on and the file is absent. The host, the account and the CA certificate are not secrets
+and stay ordinary inputs.
+
+**Still by hand:** the owner seals the login value on the owner's machine (`seal_host_value.py`)
+and commits the `.age` entry; nothing in this role does that.
+
 ## Not in this role
 
-- **The wiring into `ops1`'s playbook and the host-role map**, and the four inputs in the host
-  inputs loader. All are owner-merged files (`ansible/playbooks/ops1.yml`,
-  `ansible/checks/host_roles/ops1.yml`, `ansible/roles/host_inputs/`,
-  `ansible/tools/seed_host_inputs.py`); the role is in none of them yet. It goes after
-  `backup_worker` and `backup_restore`, so their files and client are in place.
+- **The sealed entry for the login value.** `host_age_identity_sealed` lists no entry for it yet;
+  the owner adds one when the value is sealed. Until then the switch stays off.
+- **The wiring into `ops1`'s playbook and the host-role map** is in `ansible/playbooks/ops1.yml`
+  and `ansible/checks/host_roles/ops1.yml`. The role goes after `backup_restore`, so the
+  backup worker's files and client are in place.
 - **The listener and firewall on `db-t1`, and the path from `ops1`.** See the named limits.
 - **Per-tenant log encryption.** The log is one stream of every tenant, so it is encrypted to
   one recipient (page 20). Erasure of a tenant's rows from the logs is bounded by retention
