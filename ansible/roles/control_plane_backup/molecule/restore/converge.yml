@@ -62,7 +62,9 @@
         label: '{{ item }}'
 
     # Skipped in check mode: check mode does not create the release tree above, and a download
-    # into a missing directory fails. The real apply creates the tree first.
+    # into a missing directory fails. The real apply creates the tree first. The raw host
+    # sometimes answers 503 under load; a retry is safe, because a file already held at its
+    # checksum is left as it is.
     - name: Download the staged release files at their pinned checksums
       when: not ansible_check_mode
       ansible.builtin.get_url:
@@ -75,6 +77,10 @@
       loop: '{{ backup_worker_release_files | selectattr("path", "in", control_plane_backup_restore_staged_files) | list }}'
       loop_control:
         label: '{{ item.path }}'
+      register: control_plane_backup_restore_download
+      until: control_plane_backup_restore_download is succeeded
+      retries: 5
+      delay: 15
 
     # Skipped in check mode: the state directory it writes into is created only by a real apply.
     - name: Place the sabotage driver the verify step runs
