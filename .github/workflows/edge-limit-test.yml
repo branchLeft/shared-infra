@@ -1,0 +1,42 @@
+name: edge-limit-test
+
+# The capped limit test of the real edge (workspace#5864). Started only by hand, and the job waits
+# for approval in the `edge-limit-test` environment before any step runs. The job runs the sender
+# (ansible/tools/edge_limit_sender.py) and nothing else: no secret is passed in, it uploads no file
+# and no log of requests, and its summary is the only text it prints.
+#
+# The environment is made by hand, by the owner, with the owner as required reviewer and deployment
+# limited to `main`. It is not `control-plane-step`: the limit test must not share that environment's
+# approvals or its secrets. Until the environment exists, a dispatch of this workflow starts a run
+# that no one approved, so the owner creates it before the first dispatch.
+#
+# The concurrency group is fixed and never cancels: the sender holds no lock, so two runs together
+# would double every cap. The time limit is the sender's length cap (600 seconds of sending, plus
+# at most one deadline for the lookup and one for the summary, about 620 seconds) plus two minutes.
+#
+# Pins and the test that holds these lines: ansible/tools/test_edge_limit_test_workflow.py.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: edge-limit-test
+  cancel-in-progress: false
+
+jobs:
+  limit:
+    name: Limit test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    environment: edge-limit-test
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Send the capped requests
+        run: python3 ansible/tools/edge_limit_sender.py edge
