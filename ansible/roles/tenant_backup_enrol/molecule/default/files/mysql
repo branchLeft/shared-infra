@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""A stand-in for the mysql client, for the role's container test only. The enrolment asks it one
+question: the database name a lookup finds on the server. It answers the tenant's own name when that
+database exists here (every name but one whose flag file exists in /run/scenario-db-absent), and nothing
+otherwise. Anything else is an answer the enrolment cannot read, so it fails the way a real client would."""
+
+import os
+import re
+import sys
+
+ANSWER = re.compile(r"X'([0-9a-f]+)'")
+
+
+def main() -> int:
+    if len(sys.argv) > 1 and sys.argv[1] == "--version":
+        print("mysql  Ver 8.0.99-90 for Linux on x86_64 (Percona Server (GPL), Release 90)")
+        return 0
+    question = sys.stdin.read()
+    match = ANSWER.search(question)
+    if match is None:
+        print("scenario: the question is not a database lookup", file=sys.stderr)
+        return 2
+    name = bytes.fromhex(match.group(1)).decode("utf-8")
+    slug = name.removeprefix("ghost_").replace("_", "-")
+    if os.path.exists(f"/run/scenario-db-absent/{slug}"):
+        return 0
+    print(name)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -56,16 +56,21 @@
       loop_control:
         label: '{{ item.path }}'
 
-    - name: Install stand-ins for mysqldump and mysql
+    - name: Install the stand-in for mysqldump
       ansible.builtin.copy:
         src: mysqldump
-        dest: /usr/local/bin/{{ item }}
+        dest: /usr/local/bin/mysqldump
         owner: root
         group: root
         mode: '0755'
-      loop:
-        - mysqldump
-        - mysql
+
+    - name: Install the stand-in for the mysql client (it answers the database lookup)
+      ansible.builtin.copy:
+        src: mysql
+        dest: /usr/local/bin/mysql
+        owner: root
+        group: root
+        mode: '0755'
 
     - name: Make the scenario's own directories
       ansible.builtin.file:
