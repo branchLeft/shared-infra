@@ -106,8 +106,13 @@ def check_fact(fact: HostFact) -> None:
     check_host_key(fact.name, fact.host_key)
 
 
-def checked_facts(facts: Iterable[HostFact]) -> tuple[HostFact, ...]:
-    """Every fact checked, each host once, all of the look's hosts present; sorted by name."""
+def checked_facts(
+    facts: Iterable[HostFact], required: Sequence[str] = host_look.HOSTS
+) -> tuple[HostFact, ...]:
+    """Every fact checked, each host once, exactly the `required` hosts present; sorted by name.
+
+    A host outside `required` is refused too, so the set given is exactly the set required.
+    """
     ordered = list(facts)
     names = [fact.name for fact in ordered]
     if len(set(names)) != len(names):
@@ -117,7 +122,10 @@ def checked_facts(facts: Iterable[HostFact]) -> tuple[HostFact, ...]:
     addresses = [fact.address for fact in ordered]
     if len(set(addresses)) != len(addresses):
         refuse("two hosts share an address")
-    missing = sorted(set(host_look.HOSTS) - set(names))
+    extra = sorted(set(names) - set(required))
+    if extra:
+        refuse(f"not a host of the required set: {', '.join(extra)}; nothing is made")
+    missing = sorted(set(required) - set(names))
     if missing:
         refuse(f"no fact for: {', '.join(missing)}; nothing is made")
     return tuple(sorted(ordered, key=lambda fact: fact.name))
