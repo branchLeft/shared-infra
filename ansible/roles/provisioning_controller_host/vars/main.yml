@@ -30,6 +30,11 @@ provisioning_controller_host_state_dir: /var/lib/branchleft/provisioning-control
 # role makes neither: the API makes the first, the executor the second. The pass program reads both.
 provisioning_controller_host_approvals_file: /var/lib/branchleft/provisioning-controller/approvals.json
 provisioning_controller_host_run_state_file: /var/lib/branchleft/provisioning-controller/run-state.jsonl
+# The node_exporter textfile directory the pass writes its one stopped-run sample to (the rule that
+# names the customer and the step joins it). The role owns it, so the account writes it; node_exporter
+# only reads it, and makes it if absent, with no owner, on every host.
+provisioning_controller_host_metrics_dir: /var/lib/branchleft/provisioning-controller-exporter
+provisioning_controller_host_metrics_file: /var/lib/branchleft/provisioning-controller-exporter/provisioning_controller_run_stopped.prom
 # The two files the app host's entry steps read (the controller's sshEntry.inputs). The controller
 # reads both before it sends the secrets and stack verbs and writes neither, so this role delivers
 # them (files/stack.json; templates/secrets.json.j2 with the secrets template below). The slot
