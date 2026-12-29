@@ -64,10 +64,12 @@
         group: root
         mode: '0755'
 
+    # The enrolment runs its program with CHILD_ENVIRONMENT's PATH (/usr/sbin:/usr/bin:/sbin:/bin), which
+    # does not hold /usr/local/bin, so the stand-in must sit where that PATH finds a real client.
     - name: Install the stand-in for the mysql client (it answers the database lookup)
       ansible.builtin.copy:
         src: mysql
-        dest: /usr/local/bin/mysql
+        dest: /usr/bin/mysql
         owner: root
         group: root
         mode: '0755'
