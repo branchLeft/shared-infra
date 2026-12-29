@@ -40,8 +40,8 @@ const EDGE_BAN_PAGING: readonly PageRegisterEntry[] = PAGE_REGISTER.map((entry) 
 );
 
 describe('PAGE_REGISTER', () => {
-  it('has exactly fifteen entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
-    expect(PAGE_REGISTER).toHaveLength(15);
+  it('has exactly seventeen entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
+    expect(PAGE_REGISTER).toHaveLength(17);
     expect(PAGE_REGISTER.map((entry) => entry.id)).toEqual([
       'tier2-safety-match',
       'tenant-failed-unsafe',
@@ -58,10 +58,12 @@ describe('PAGE_REGISTER', () => {
       'ghost-release-held',
       'sweego-newsletter-wait-28-days',
       'rollout-stopped',
+      'scanner-not-configured-page',
+      'scanner-uploads-refused-page',
     ]);
   });
 
-  it('routes twelve entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
+  it('routes fourteen entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
     const byPath = (path: PageRegisterEntry['deliveryPath']) =>
       PAGE_REGISTER.filter((entry) => entry.deliveryPath === path).map((entry) => entry.id);
     expect(byPath('alertmanager')).toEqual([
@@ -77,6 +79,8 @@ describe('PAGE_REGISTER', () => {
       'ghost-release-held',
       'sweego-newsletter-wait-28-days',
       'rollout-stopped',
+      'scanner-not-configured-page',
+      'scanner-uploads-refused-page',
     ]);
     expect(byPath('healthchecks')).toEqual(['drain-worker-stopped']);
     expect(byPath('ntfy_direct')).toEqual(['abuse-report']);
@@ -151,7 +155,7 @@ describe('the secret-scanning-alert entry', () => {
   const withoutSecretEntry = PAGE_REGISTER.filter((entry) => entry.id !== SECRET_ENTRY_ID);
   const secretEntries = PAGE_REGISTER.filter((entry) => entry.id === SECRET_ENTRY_ID);
   const alertmanagerRouteMatcher =
-    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days)$"';
+    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|ScannerNotConfiguredPage|ScannerUploadsRefusedPage)$"';
 
   it('is delivered by a workflow, with no Alertmanager alertname, live and not tenant-scoped', () => {
     const entry = PAGE_REGISTER.find((candidate) => candidate.id === SECRET_ENTRY_ID);
