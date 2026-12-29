@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import base64
 import functools
+import grp
 import hashlib
 import http.client
 import importlib.util
@@ -20,6 +21,7 @@ import io
 import ipaddress
 import json
 import os
+import pwd
 import re
 import socket
 import sqlite3
@@ -8151,8 +8153,8 @@ class HolderOfUidAndGidOneThousandTests(unittest.TestCase):
 
         with (
             mock.patch.dict(look.FACT_FILES, {"owners": ()}),
-            mock.patch.object(look.pwd, "getpwuid", side_effect=account),
-            mock.patch.object(look.grp, "getgrgid", side_effect=grouping),
+            mock.patch.object(pwd, "getpwuid", side_effect=account),
+            mock.patch.object(grp, "getgrgid", side_effect=grouping),
         ):
             raw = look.Files().fact("owners")
         return raw.lines[-2], raw.lines[-1]
@@ -8166,8 +8168,8 @@ class HolderOfUidAndGidOneThousandTests(unittest.TestCase):
 
     def test_the_fields_are_in_the_output_of_the_check(self) -> None:
         with (
-            mock.patch.object(look.pwd, "getpwuid", side_effect=KeyError("1000")),
-            mock.patch.object(look.grp, "getgrgid", side_effect=KeyError("1000")),
+            mock.patch.object(pwd, "getpwuid", side_effect=KeyError("1000")),
+            mock.patch.object(grp, "getgrgid", side_effect=KeyError("1000")),
         ):
             got = _fields("etc-branchleft")
         self.assertEqual(got["uid_1000_holder"], "none")
