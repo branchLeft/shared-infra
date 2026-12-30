@@ -1984,7 +1984,9 @@ DOCKER_VERSION_ARGV: Final = (DOCKER, "version", "--format", VERSION_FORMAT)
 # constant, and a test holds it equal to the role's pin. Empty while the role's pin is empty: then
 # nothing is asked of Docker and the word is `unknown`. Only `present`, `absent` or `unknown` is
 # printed; the reference itself is never printed.
-DEMO_EDGE_IMAGE: Final = "branchleft/demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d"
+DEMO_EDGE_IMAGE: Final = (
+    "branchleft/demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d"
+)
 DEMO_EDGE_PIN: Final = re.compile(r"[a-z][a-z0-9./-]*@sha256:[0-9a-f]{64}")
 
 
