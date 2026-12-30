@@ -79,9 +79,50 @@ class ActivityPubComposeTest(unittest.TestCase):
             "ACTIVITYPUB_PRIVATE_ADDRESS",
             "ACTIVITYPUB_SERVICE_DATABASE_URL",
             "ACTIVITYPUB_MIGRATE_DATABASE_URL",
+            "ACTIVITYPUB_STORAGE_PUBLIC_URL",
+            "ACTIVITYPUB_MEM_LIMIT",
+            "ACTIVITYPUB_PIDS_LIMIT",
         ):
             with self.subTest(var=var):
                 self.assertIn(f"${{{var}:?", COMPOSE.read_text(encoding="utf-8"))
+
+    def test_service_runs_in_production_mode(self) -> None:
+        self.assertEqual(self.services["activitypub"]["environment"]["NODE_ENV"], "production")
+
+    def test_no_queue_and_the_key_value_store_is_mysql(self) -> None:
+        env: dict[str, Any] = self.services["activitypub"]["environment"]
+        self.assertEqual(env["QUEUE_DRIVER"], "none")
+        self.assertEqual(env["KV_STORE"], "mysql")
+
+    def test_storage_is_local_on_a_named_volume(self) -> None:
+        env: dict[str, Any] = self.services["activitypub"]["environment"]
+        self.assertEqual(env["STORAGE_DRIVER"], "local")
+        self.assertEqual(
+            self.services["activitypub"]["volumes"], ["activitypub-storage:/var/lib/activitypub"]
+        )
+        self.assertIn("activitypub-storage", self.doc["volumes"])
+
+    def test_the_container_is_hardened(self) -> None:
+        service: dict[str, Any] = self.services["activitypub"]
+        self.assertIs(service["read_only"], True)
+        self.assertEqual(service["cap_drop"], ["ALL"])
+        self.assertEqual(service["security_opt"], ["no-new-privileges:true"])
+
+    def test_no_container_runtime_socket_is_mounted(self) -> None:
+        for name, service in self.services.items():
+            with self.subTest(service=name):
+                for volume in service.get("volumes", []):
+                    self.assertNotIn("docker.sock", volume)
+                    self.assertNotIn("containerd", volume)
+
+    def test_memory_and_process_caps_are_host_variables(self) -> None:
+        service: dict[str, Any] = self.services["activitypub"]
+        self.assertTrue(service["mem_limit"].startswith("${ACTIVITYPUB_MEM_LIMIT:?"))
+        self.assertTrue(service["pids_limit"].startswith("${ACTIVITYPUB_PIDS_LIMIT:?"))
+
+    def test_no_secret_value_is_committed(self) -> None:
+        text: str = COMPOSE.read_text(encoding="utf-8")
+        self.assertIsNone(re.search(r"(mysql|postgres)://[^$\s]", text))
 
 
 if __name__ == "__main__":
