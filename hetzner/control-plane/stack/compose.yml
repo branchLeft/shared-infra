@@ -191,10 +191,9 @@ services:
         condition: service_healthy
     ports:
       - '10.20.1.50:8301:8301'
-    env_file:
-      - /etc/branchleft/control-plane/portal-alpha-owner.env
     environment:
       PORT: '8301'
+      PORTAL_ALPHA_OWNER_SUBJECT: ${PORTAL_ALPHA_OWNER_SUBJECT:-}
       PORTAL_ISSUER_URL: https://id.publicpress.co.uk
       PORTAL_PUBLIC_ORIGIN: https://portal.publicpress.co.uk
       PORTAL_OUTPUTS_FILE: /run/secrets/identity-outputs
@@ -348,10 +347,9 @@ services:
         condition: service_healthy
     ports:
       - '10.20.1.50:8304:8304'
-    env_file:
-      - /etc/branchleft/control-plane/portal-alpha-owner.env
     environment:
       PORT: '8304'
+      PORTAL_ALPHA_OWNER_SUBJECT: ${PORTAL_ALPHA_OWNER_SUBJECT:-}
       FRONTDOOR_ISSUER_URL: https://id.publicpress.co.uk
       FRONTDOOR_PUBLIC_ORIGIN: https://start.publicpress.co.uk
       FRONTDOOR_OUTPUTS_FILE: /run/secrets/identity-outputs
