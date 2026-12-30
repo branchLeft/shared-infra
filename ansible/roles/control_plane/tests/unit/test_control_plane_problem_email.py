@@ -98,11 +98,15 @@ class ProblemEmailTest(unittest.TestCase):
             PUBLIC_CONTACT,
         )
 
-    def test_the_default_is_not_in_the_role_defaults(self) -> None:
+    def test_the_default_is_in_the_role_defaults_and_renders_the_line(self) -> None:
         defaults = _load(ROLE / "defaults" / "main.yml")
         if not isinstance(defaults, Mapping):
             self.fail("defaults/main.yml is not a mapping")
-        self.assertNotIn("control_plane_frontdoor_problem_email", defaults)
+        default = defaults["control_plane_frontdoor_problem_email"]
+        self.assertEqual(default, PUBLIC_CONTACT)
+        content = str(_copy_task()["content"])
+        rendered = _render(content, str(default))
+        self.assertEqual(rendered, "PROVISIONING_SCALE=0\nFRONTDOOR_PROBLEM_EMAIL=" + PUBLIC_CONTACT)
 
 
 if __name__ == "__main__":
