@@ -34,7 +34,8 @@ def _task_block(tasks: str, title: str) -> str:
 
 class AlphaOwnerSubjectReachesBothServices(unittest.TestCase):
     def test_the_subject_is_in_the_interpolation_write_without_logging_or_diffing_it(self) -> None:
-        block = _task_block(_text(TASKS), WRITE_TITLE)
+        # Whitespace is collapsed so the Jinja can be wrapped across lines inside its tags.
+        block = re.sub(r"\s+", " ", _task_block(_text(TASKS), WRITE_TITLE))
         self.assertIn(f"{{% set subject = {KEY} | default('', true) | string %}}", block)
         self.assertIn(f"PORTAL_ALPHA_OWNER_SUBJECT={{{{ subject }}}}", block)
         self.assertIn("{% if subject | length > 0 %}", block)
