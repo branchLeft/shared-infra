@@ -556,12 +556,16 @@ class InterfaceTests(unittest.TestCase):
             self.assertEqual(option["default"], defaults[name], name)
             self.assertNotIn("no_log", option, name)
 
-    def test_the_default_image_is_the_placeholder_the_role_refuses_to_run(self) -> None:
+    def test_the_default_image_is_the_pinned_collector_digest_not_the_placeholder(self) -> None:
         image = str(role_defaults()["mail_collector_image"])
-        self.assertEqual(image, role_vars()["mail_collector_image_placeholder"])
-        # Right shape, so the role accepts it as an input, and a digest of nothing but zeros.
+        # Right shape, so the role accepts it, and not the all-zero placeholder it refuses.
         self.assertRegex(image, str(role_vars()["mail_collector_image_pattern"]))
-        self.assertEqual(image.split(":")[-1], "0" * 64)
+        self.assertNotEqual(image, role_vars()["mail_collector_image_placeholder"])
+        self.assertEqual(
+            image,
+            "ghcr.io/branchleft/mail-collector@sha256:"
+            "20b6174fae6303d2b1c704362cb7da2e072a8e089d344022e3173fe73b149a0b",
+        )
 
     def test_the_image_ops1_names_is_a_pin_the_role_takes(self) -> None:
         # A value the role refuses would stop the whole apply on ops1 at this role's first task.

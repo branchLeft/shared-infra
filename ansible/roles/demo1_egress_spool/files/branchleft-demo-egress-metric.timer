@@ -1,0 +1,11 @@
+# Writes the egress policy metric two minutes after boot and every five minutes after it last
+# finished, so a policy that goes missing reads 0 within five minutes.
+[Unit]
+Description=branchLeft demo host: refresh the egress policy metric
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=5min
+
+[Install]
+WantedBy=timers.target

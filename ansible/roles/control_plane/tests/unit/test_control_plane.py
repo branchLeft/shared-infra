@@ -1088,6 +1088,7 @@ class _WrapperTail(Protocol):
 
     WRAPPER: Path
     KEYWORD_NAMES: tuple[str, ...]
+    STACK_NAMES: frozenset[str]
     _redactor: _CacheClear
 
     def wrapper_tail_for_log(self, lines: Iterable[str]) -> str: ...
@@ -1816,7 +1817,16 @@ class FrontDoorInputTests(unittest.TestCase):
         )
 
     def test_the_front_door_switch_defaults_to_off(self) -> None:
-        self.assertIs(_vars()["control_plane_frontdoor_switch_on"], False)
+        defaults = _load(ROLE / "defaults" / "main.yml")
+        if not isinstance(defaults, dict):
+            self.fail("defaults/main.yml is not a mapping")
+        self.assertIs(defaults["control_plane_frontdoor_switch_on"], False)
+
+    def test_the_front_door_switch_is_not_in_role_vars(self) -> None:
+        # A role's vars outrank the owner's vars_files, so a switch there would hold the front
+        # door on ops1 whatever owner_vars/ops1.yml sets (the 29 Dec 2026 hold).
+        # It stays in defaults/.
+        self.assertNotIn("control_plane_frontdoor_switch_on", _vars())
 
     def test_an_unsafe_credential_does_not_hold_the_front_door_alone(self) -> None:
         # It is refused, which stops the apply before it writes; it is not a missing input.
@@ -2076,6 +2086,46 @@ class WrapperTailTests(unittest.TestCase):
         for line in safe:
             with self.subTest(line=line):
                 self.assertEqual(self.filter_module.wrapper_tail_for_log([line]), line)
+
+    def test_a_closed_shape_line_of_a_known_stack_is_printed(self) -> None:
+        safe = [
+            "exit code 137",
+            "exit status 1",
+            "branchleft-compose@control-plane.service: active (running)",
+            "branchleft-compose@edge-t.service: failed (exited)",
+        ]
+        for line in safe:
+            with self.subTest(line=line):
+                self.assertEqual(self.filter_module.wrapper_tail_for_log([line]), line)
+
+    def test_a_planted_secret_appended_to_a_closed_shape_line_is_withheld(self) -> None:
+        planted = [
+            "exit code 137 hunter2hunter2",
+            "exit code 137 SMTP_PW=hunter2hunter2",
+            "exit code 137 JWT=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln",
+            "branchleft-compose@control-plane.service: active (running) abcdefghijklmnop",
+            "branchleft-compose@control-plane.service: active (running) Bearer abcdefghijklmnop",
+            "branchleft-compose@control-plane.service: active (running) token=abcdef",
+        ]
+        for line in planted:
+            with self.subTest(line=line):
+                self.assertTrue(self._withheld(line))
+
+    def test_a_planted_secret_in_a_closed_shape_slot_is_withheld(self) -> None:
+        planted = [
+            "branchleft-compose@sk-live-abc123xyz.service: active (running)",
+            "branchleft-compose@control-plane.service: active (SMTPpw9Xq)",
+            "branchleft-compose@control-plane.service: hunter2hunter2 (running)",
+            "exit code hunter2hunter2",
+        ]
+        for line in planted:
+            with self.subTest(line=line):
+                self.assertTrue(self._withheld(line))
+
+    def test_the_closed_stack_names_are_the_expected_services_files(self) -> None:
+        directory = ROLE.parents[2] / "hetzner" / "provision" / "expected_services"
+        names = frozenset(path.stem for path in directory.glob("*.txt"))
+        self.assertEqual(self.filter_module.STACK_NAMES, names)
 
     def test_withheld_lines_count_toward_the_last_twelve(self) -> None:
         lines = [f"line {number}" for number in range(20)] + ["JWT=secret-value"] + ["x" * 500]

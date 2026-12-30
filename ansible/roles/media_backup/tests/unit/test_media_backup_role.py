@@ -107,7 +107,7 @@ class GateTests(unittest.TestCase):
 
     def test_enabling_is_refused_for_each_file_the_program_needs(self) -> None:
         names = (
-            "media_backup_env_file",
+            "media_backup_settings_file",
             "media_backup_folders_file",
             "media_backup_recipients_file",
             "media_backup_signing_key_file",
@@ -119,12 +119,24 @@ class GateTests(unittest.TestCase):
         files = VARS["media_backup_private_files"]
         self.assertNotIn("media_backup_recipients_file", " ".join(str(f["path"]) for f in files))
 
-    def test_the_two_owner_files_are_closed(self) -> None:
+    def test_the_owner_placed_file_is_closed(self) -> None:
         by_path = {str(f["path"]): f for f in VARS["media_backup_private_files"]}
-        env = by_path["{{ media_backup_env_file }}"]
         folders = by_path["{{ media_backup_folders_file }}"]
-        self.assertEqual((env["owner"], env["group"], env["mode"]), ("root", "root", "0600"))
-        self.assertEqual((folders["owner"], folders["mode"]), ("root", "0640"))
+        self.assertEqual(
+            (folders["owner"], folders["group"], folders["mode"]),
+            ("root", "{{ media_backup_account }}", "0640"),
+        )
+
+    def test_the_settings_file_is_sealed_and_never_written_by_the_role(self) -> None:
+        # The settings file arrives sealed (host_age_identity). It is not an owner-placed file
+        # of the role, so the role neither creates it nor sets its attributes.
+        paths = [str(f["path"]) for f in VARS["media_backup_private_files"]]
+        self.assertNotIn("{{ media_backup_settings_file }}", paths)
+        self.assertNotIn("media_backup_env_file", VARS)
+        self.assertEqual(
+            DEFAULTS["media_backup_settings_file"], "/etc/branchleft/sealed/media-backup"
+        )
+        self.assertIs(DEFAULTS["media_backup_enabled"], False)
 
 
 class SigningKeyTests(unittest.TestCase):

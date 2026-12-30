@@ -15,6 +15,7 @@ name: Ansible
 # Molecule scenario it has, and the fresh role skeleton from the repository tree,
 # narrows that list to what this run needs (ansible/checks/ci_select.py), and checks the
 # kept shards against the one register of lock-out shards in ansible/checks/blocking_shards.json.
+# On a pull request it then keeps only the shards that register lists.
 # `quick-lint` runs the two cheap checks, yamllint and the shard selection's tests.
 # `lint` runs the static checks once, all of them, alongside the shards. `shard` runs
 # the harness once per kept shard, only after `quick-lint` has passed, so a malformed file
@@ -28,9 +29,11 @@ name: Ansible
 #
 # What runs, by event:
 #   - a pull request, diffed against the commit its test merge was made on, not the event's
-#     base sha, which goes stale as main moves: lint, and the shards of the roles and
-#     patterns it changed (and of those that name them, and of those that read a changed
-#     file outside ansible/). Each of those shards fails the gate when it fails. A
+#     base sha, which goes stale as main moves: lint, and the lock-out shards
+#     (blocking_shards.json) among those of the roles and patterns it changed (and of those
+#     that name them, and of those that read a changed file outside ansible/). Each of those
+#     shards fails the gate when it fails. No other shard runs on a pull request: the daily
+#     sweep runs it, and ansible-role.yml runs one role's shards on a branch on demand. A
 #     change to the harness, the lock, the lint config or this file selects no shard of its
 #     own, and neither does a change to one of the three checks files the shards read
 #     (ci_select.py, check_pins.py, pip-requirements.txt): they run the lint and the unit
@@ -625,8 +628,8 @@ jobs:
           PYTHONPATH: ../../library
         run: '"$RUNNER_TEMP/ansible-venv/bin/python" -m unittest discover -b -p "test_*.py"'
 
-  # The shards: every one ci_select.py kept (on a pull request, those of the roles and
-  # patterns it changed), and every shard on a scheduled or manual run. The gate job waits for
+  # The shards: every one the discover job passed on (on a pull request, the lock-out shards of
+  # the roles and patterns it changed), and every shard on a scheduled or manual run. The gate job waits for
   # this job and fails with it. The job name `Harness: <shard id>` is what the report and the
   # daily summary read the shard id from (ansible/checks/shard_results.py).
   shard:

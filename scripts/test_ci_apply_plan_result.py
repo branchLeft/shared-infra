@@ -87,10 +87,14 @@ def plan_can_run_after_skips(plan_block: str) -> bool:
     return has_status_function(job_if(plan_block))
 
 
+# A push, or a dispatch of ci.yml from main: one `&&` operand, with no `||` for the no-op gate.
+EVENT_OPERAND = "contains(fromJSON('[\"push\", \"workflow_dispatch\"]'), github.event_name)"
+
+
 def required_clauses(plan: str) -> tuple[str, ...]:
     """What an apply gated on `plan` must say in its `if`, each clause alone."""
     return (
-        "github.event_name == 'push'",
+        EVENT_OPERAND,
         "github.ref == 'refs/heads/main'",
         f"needs.{plan}.result == 'success'",
         f"needs.{plan}.outputs.has_changes != 'false'",

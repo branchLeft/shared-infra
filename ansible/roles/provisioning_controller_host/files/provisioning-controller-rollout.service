@@ -33,3 +33,5 @@ RestrictSUIDSGID=yes
 LockPersonality=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 ReadWritePaths=/var/lib/branchleft/provisioning-controller
+# The rollout writes its metrics file to the node_exporter textfile directory; the role makes it.
+ReadWritePaths=/var/lib/branchleft/provisioning-controller-exporter

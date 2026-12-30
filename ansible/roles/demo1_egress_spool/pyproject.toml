@@ -14,6 +14,11 @@ mypy_path = "$MYPY_CONFIG_FILE_DIR/files"
 # to their pins. They are that repository's to type and lint, and are never edited here.
 exclude = ["^files/ghost-platform/"]
 
+# PyYAML ships no type information. This names the one module; it is not a blanket ignore.
+[[tool.mypy.overrides]]
+module = ["yaml"]
+ignore_missing_imports = true
+
 [tool.ruff]
 # The repository's ruff policy (ansible/pyproject.toml), with this role's Python floor.
 extend = "../../pyproject.toml"

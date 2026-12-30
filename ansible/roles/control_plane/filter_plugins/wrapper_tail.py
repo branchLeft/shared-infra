@@ -14,6 +14,10 @@ twelve. Each printed line is cut to LINE_CHARS characters.
 Any exception while filtering, including a wrapper file that cannot be loaded, makes the whole
 filter return one WITHHELD line. It never raises, so a templating error cannot stop the rescue.
 
+A line that matches a closed-vocabulary template (an exit code, or a compose unit's state for a
+known stack) skips the token-shape check only; the keyword list and the redactor still apply. The
+templates leave no free slot, so they carry no residual.
+
 Accepted residuals, which the shape check lets through and the keywords and redactor do not catch:
 a lower-case hyphenated token of up to four groups (a name like `abc-def-ghi-jkl`), and a run of
 up to 12 digits (a number such as a short numeric ID). Neither has a secret's shape in practice.
@@ -63,6 +67,35 @@ _TOKEN = rf"\(?(?:{_WORD}|{_NAME}|{_NUMBER}|{_DIGEST})[.,:;!?)]{{0,3}}"
 _PUNCTUATION = r"[-:;,.()]{1,3}"
 _SAFE_LINE = re.compile(rf"(?:{_TOKEN}|{_PUNCTUATION})(?: (?:{_TOKEN}|{_PUNCTUATION}))*")
 
+# Closed vocabulary. A line matching one of these whole-line templates skips the token-shape check,
+# because every variable slot is either a bounded integer or drawn from a fixed list, so no slot can
+# hold a secret. The stack names are the file stems of hetzner/provision/expected_services (a test
+# holds the two equal). Each template still passes the keyword list and the redactor.
+STACK_NAMES: frozenset[str] = frozenset({"control-plane", "edge", "edge-t", "monitoring", "nextcloud1"})
+UNIT_STATES: tuple[str, ...] = ("active", "inactive", "failed", "activating", "deactivating", "reloading")
+UNIT_SUBSTATES: tuple[str, ...] = (
+    "running",
+    "dead",
+    "exited",
+    "start",
+    "stop",
+    "auto-restart",
+    "waiting",
+)
+
+
+def _alternation(words: Iterable[str]) -> str:
+    return "|".join(re.escape(word) for word in sorted(words))
+
+
+_CLOSED_LINES = (
+    re.compile(r"exit (?:code|status) \d{1,3}"),
+    re.compile(
+        rf"branchleft-compose@(?:{_alternation(STACK_NAMES)})\.service: "
+        rf"(?:{_alternation(UNIT_STATES)}) \((?:{_alternation(UNIT_SUBSTATES)})\)"
+    ),
+)
+
 
 @functools.cache
 def _redactor() -> Callable[[str], str]:
@@ -86,7 +119,8 @@ def _printable(line: str) -> str:
     """Return the line if it is safe to print, WITHHELD otherwise."""
     if line.strip() == "":
         return ""
-    if _SAFE_LINE.fullmatch(line) is None:
+    closed = any(template.fullmatch(line) is not None for template in _CLOSED_LINES)
+    if not closed and _SAFE_LINE.fullmatch(line) is None:
         return WITHHELD
     if KEYWORDS.search(line) is not None:
         return WITHHELD

@@ -282,6 +282,27 @@ class UnitTest(unittest.TestCase):
                 self.assertNotEqual(changed, text)
                 self.assertTrue(unit_findings(changed), f"{name} was not found")
 
+    def test_the_container_log_is_capped_at_thirty_megabytes(self) -> None:
+        """The gateway's json-file log is bounded at 10 MB x 3 files, so it cannot fill the disk."""
+        text = gateway_unit()
+        words = exec_start(text).split()
+        options = [words[i + 1] for i, w in enumerate(words[:-1]) if w == "--log-opt"]
+        self.assertEqual(sorted(options), ["max-file=3", "max-size=10m"])
+        sabotage = {
+            "no log cap": text.replace(" --log-opt max-size=10m --log-opt max-file=3", "", 1),
+            "a larger file": text.replace("max-size=10m", "max-size=100m", 1),
+        }
+        for name, changed in sabotage.items():
+            with self.subTest(name):
+                self.assertNotEqual(changed, text)
+                words_changed = exec_start(changed).split()
+                changed_options = [
+                    words_changed[i + 1]
+                    for i, w in enumerate(words_changed[:-1])
+                    if w == "--log-opt"
+                ]
+                self.assertNotEqual(sorted(changed_options), ["max-file=3", "max-size=10m"])
+
     def test_the_mounts_are_the_two_directories_and_the_keys_are_read_only(self) -> None:
         vars_ = role_vars()
         text = gateway_unit()

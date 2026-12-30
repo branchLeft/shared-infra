@@ -1,5 +1,5 @@
 ---
-# The gateway's three values, opened on this host by host_age_identity into /etc/branchleft/sealed/NAME
+# The gateway's three values, opened on this host by host_age_identity into /etc/branchleft/sealed/<name>
 # (its README, "Sealed values"). main.yml includes this file only when the account exists and the run is
 # not check mode, after the keys directory is made and before the five files are looked at.
 #

@@ -2,16 +2,16 @@
 # Every input is public data. None is a secret: the sending credential, the drain token and the
 # heartbeat URL are a root-only file that mail_collector_inputs makes (vars/main.yml names it), never a value here.
 #
-# The image is a placeholder that refuses to run: the right shape, a digest of all zeros. The role
-# installs everything and holds the unit disabled and stopped until the owner replaces it with the
-# digest the collector's image workflow printed. A bump is a change to this one line.
+# The image defaults to the digest the collector's image workflow pushed for ghost-platform main 52497caca.
+# An all-zero digest is the placeholder that refuses to run: the role installs everything and holds the
+# unit disabled and stopped until a real digest is set. A bump is a change to this one line.
 #
 # The sending target is an input and is not chosen here. Empty keeps the collector off. Port and
 # secure follow the collector's own defaults (587, STARTTLS).
 #
 # The shim scheme and port say how every host's drain surface is reached from ops1. The path to
 # each host is not this role's: it is another change's, and until it exists no host is reachable.
-mail_collector_image: ghcr.io/branchleft/mail-collector@sha256:0000000000000000000000000000000000000000000000000000000000000000
+mail_collector_image: ghcr.io/branchleft/mail-collector@sha256:20b6174fae6303d2b1c704362cb7da2e072a8e089d344022e3173fe73b149a0b
 mail_collector_smtp_host: ''
 # The platform's shared demo mail domain: the one domain a demo host's header From may carry.
 # Empty is the safe state: the collector then holds every demo host's mail, unsent and unacked.

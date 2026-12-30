@@ -38,7 +38,7 @@ The role:
    when the collector is meant to run and disabled and stopped when it is not.
 
 The collector is **meant to run** only when `mail_collector_image` is a real digest (the default is
-a placeholder of all zeros, which the role refuses to run) and `mail_collector_smtp_host` is set.
+the pinned digest; an all-zero placeholder, which the role refuses to run) and `mail_collector_smtp_host` is set.
 Either missing keeps it off. The first apply makes the drain password of each host on the role's own list
 (`mail_collector_drain_token_hosts`, today `appt1` and `demo1`) even while the collector is off, so that its hash can be
 given to that host first.
@@ -69,15 +69,15 @@ on with an empty list and withholds its pings.
 the role starts. The role refuses a malformed value before it changes anything, and its message
 never names the value (ANS-16). None is a secret.
 
-| Variable                     | Default                                                  | Meaning                                                            |
-| ---------------------------- | -------------------------------------------------------- | ------------------------------------------------------------------ |
-| `mail_collector_image`       | `ghcr.io/branchleft/mail-collector@sha256:` and 64 zeros | The image the unit runs; a tag is refused; the zeros refuse to run |
-| `mail_collector_smtp_host`   | empty                                                    | The sending target's host name; empty keeps the collector off      |
-| `mail_collector_smtp_port`   | `587`                                                    | The submission port                                                |
-| `mail_collector_smtp_secure` | `false`                                                  | `true` for implicit TLS, `false` for STARTTLS                      |
-| `mail_collector_shim_scheme` | `http`                                                   | The scheme every host's drain surface is reached on                |
-| `mail_collector_shim_port`   | `8080`                                                   | The port every host's drain surface is reached on                  |
-| `mail_collector_hosts`       | `[]`                                                     | The hosts the collector drains, one entry each (The drain list)    |
+| Variable                     | Default                                                       | Meaning                                                                      |
+| ---------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------- |
+| `mail_collector_image`       | the pinned `ghcr.io/branchleft/mail-collector@sha256:` digest | The image the unit runs; a tag is refused; an all-zero digest refuses to run |
+| `mail_collector_smtp_host`   | empty                                                         | The sending target's host name; empty keeps the collector off                |
+| `mail_collector_smtp_port`   | `587`                                                         | The submission port                                                          |
+| `mail_collector_smtp_secure` | `false`                                                       | `true` for implicit TLS, `false` for STARTTLS                                |
+| `mail_collector_shim_scheme` | `http`                                                        | The scheme every host's drain surface is reached on                          |
+| `mail_collector_shim_port`   | `8080`                                                        | The port every host's drain surface is reached on                            |
+| `mail_collector_hosts`       | `[]`                                                          | The hosts the collector drains, one entry each (The drain list)              |
 
 `mail_collector_demo_mail_domain` is optional and empty by default. It is the platform's shared demo
 mail domain, the one domain a demo host's header From may carry, and the role writes it as
@@ -100,8 +100,8 @@ The paths, the account and the unit's flags are constants in `vars/main.yml` and
 inputs: an inventory value cannot move them.
 
 An empty or malformed `mail_collector_image` stops the run at its first task, before anything
-changes. The all-zero default is the one value that passes that check and is held off by the run
-rule instead: the host's play carries the default, so stopping on it would fail every apply of the
+changes. An all-zero placeholder is the one value that passes that check and is held off by the run
+rule instead: a host's play may carry the placeholder, so stopping on it would fail every apply of the
 host until the owner sets a digest.
 
 ## The drain list

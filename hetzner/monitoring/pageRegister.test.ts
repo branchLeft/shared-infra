@@ -13,6 +13,7 @@ import {
   NTFY_PAGER_TOKEN_PLACEHOLDER,
   PAGE_GROUP_INTERVAL,
   PAGE_REGISTER,
+  NO_RESOLVE_PAGE_ALERT_NAMES,
   PAGE_NO_RESOLVE_RECEIVER_NAME,
   PAGE_RECEIVER_NAME,
   findLiveEntriesWithoutPageRule,
@@ -39,8 +40,8 @@ const EDGE_BAN_PAGING: readonly PageRegisterEntry[] = PAGE_REGISTER.map((entry) 
 );
 
 describe('PAGE_REGISTER', () => {
-  it('has exactly fourteen entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
-    expect(PAGE_REGISTER).toHaveLength(14);
+  it('has exactly sixteen entries -- the Alertmanager ones, the drain worker and the abuse report outside them, and the secret-scanning page sent by a workflow', () => {
+    expect(PAGE_REGISTER).toHaveLength(16);
     expect(PAGE_REGISTER.map((entry) => entry.id)).toEqual([
       'tier2-safety-match',
       'tenant-failed-unsafe',
@@ -56,10 +57,12 @@ describe('PAGE_REGISTER', () => {
       'secret-scanning-alert',
       'ghost-release-held',
       'sweego-newsletter-wait-28-days',
+      'rollout-stopped',
+      'secret-alert-pager-stale',
     ]);
   });
 
-  it('routes eleven entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
+  it('routes thirteen entries through Alertmanager, the drain worker through Healthchecks.io, the abuse report straight to ntfy and the secret-scanning page through a workflow', () => {
     const byPath = (path: PageRegisterEntry['deliveryPath']) =>
       PAGE_REGISTER.filter((entry) => entry.deliveryPath === path).map((entry) => entry.id);
     expect(byPath('alertmanager')).toEqual([
@@ -74,6 +77,8 @@ describe('PAGE_REGISTER', () => {
       'safety-hash-source-down',
       'ghost-release-held',
       'sweego-newsletter-wait-28-days',
+      'rollout-stopped',
+      'secret-alert-pager-stale',
     ]);
     expect(byPath('healthchecks')).toEqual(['drain-worker-stopped']);
     expect(byPath('ntfy_direct')).toEqual(['abuse-report']);
@@ -148,7 +153,7 @@ describe('the secret-scanning-alert entry', () => {
   const withoutSecretEntry = PAGE_REGISTER.filter((entry) => entry.id !== SECRET_ENTRY_ID);
   const secretEntries = PAGE_REGISTER.filter((entry) => entry.id === SECRET_ENTRY_ID);
   const alertmanagerRouteMatcher =
-    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days)$"';
+    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|PagerRunStale)$"';
 
   it('is delivered by a workflow, with no Alertmanager alertname, live and not tenant-scoped', () => {
     const entry = PAGE_REGISTER.find((candidate) => candidate.id === SECRET_ENTRY_ID);
@@ -214,6 +219,8 @@ describe('pageAlertNames', () => {
       'SafetyHashSourceDown',
       'GhostReleaseHeldNew',
       'SweegoNewsletterWaitOver28Days',
+      'RolloutStoppedNew',
+      'PagerRunStale',
     ]);
   });
 
@@ -253,7 +260,7 @@ describe('renderPageRoute', () => {
     const route = renderPageRoute(PAGE_REGISTER);
     expect(route).toContain('severity = "page"');
     expect(route).toContain(
-      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days)$"'
+      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|PagerRunStale)$"'
     );
     // An edge ban is a warning now (owner ruling 26 Nov): no page route names it.
     expect(route).not.toContain('EdgeBanIssued');
@@ -606,9 +613,10 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
     (node) => !ownedNodes.includes(node) && !safetyNodes.includes(node)
   );
 
-  it('has exactly five route nodes that send to the phone: the held-release one, the critical one, the owned-ban one, the safety-hash one, and the page one', () => {
+  it('has exactly six route nodes that send to the phone: the held-release one, the rollout-stopped one, the critical one, the owned-ban one, the safety-hash one, and the page one', () => {
     expect(pageNodes.map((node) => node.matchers[0])).toEqual([
       'alertname = "GhostReleaseHeldNew"',
+      'alertname = "RolloutStoppedNew"',
       'severity = "critical"',
       'severity = "page"',
       'severity = "page"',
@@ -700,6 +708,12 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
     expect(block).not.toContain('send_resolved: true');
   });
 
+  it('sends no resolved push for RolloutStoppedNew, so a stopped rollout pages exactly once', () => {
+    const route = rendered.match(/- alertname = "RolloutStoppedNew"\n\s+receiver: (\S+)/);
+    expect(route).not.toBeNull();
+    expect(route![1]).toBe(PAGE_NO_RESOLVE_RECEIVER_NAME);
+  });
+
   it('the reader itself sees a fast and a slow node as different, so a pass is not a blind one', () => {
     const slow = routeTimings(
       rendered.replaceAll(`group_interval: ${PAGE_GROUP_INTERVAL}`, 'group_interval: 1h')
@@ -736,7 +750,7 @@ describe('the amtool routing cases (OBS-3)', () => {
     for (const name of pageAlertNames(holdEdgeBanOwnerStale(PAGE_REGISTER))) {
       const receiver = UNRESOLVED_PAGE_ALERT_NAMES.includes(name)
         ? UNRESOLVED_PAGE_RECEIVER_NAME
-        : name === 'GhostReleaseHeldNew'
+        : NO_RESOLVE_PAGE_ALERT_NAMES.includes(name)
           ? PAGE_NO_RESOLVE_RECEIVER_NAME
           : PAGE_RECEIVER_NAME;
       expect(workflow, `no amtool case for ${name}`).toMatch(
@@ -757,7 +771,7 @@ describe('renderAlertmanagerTemplate wired to the page register', () => {
   it('renders every live register entry into the page route while the classifier is installed', () => {
     const rendered = renderAlertmanagerTemplate(PAGE_REGISTER, true);
     expect(rendered).toContain(
-      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days)$"'
+      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|PagerRunStale)$"'
     );
     expect(rendered).toContain(`name: ${PAGE_RECEIVER_NAME}`);
   });

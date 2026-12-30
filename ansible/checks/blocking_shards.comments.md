@@ -58,3 +58,10 @@ Standard library only, because the discover job installs nothing.
     scenarios of a role together, so this is empty; it is the check that says so if a change
     to the selector ever splits one.
 ```
+
+## Block 6: `run_on`
+
+A pull request runs only the lock-out shards of what `ci_select.py` selected, because the
+container tests of the other roles used most of the organisation's shared runners. Every other
+event keeps the whole selection, so the nightly run still executes every shard. The filter is
+here and not in `ci_select.py`, so `lockout_gaps` still reads the whole selection first.

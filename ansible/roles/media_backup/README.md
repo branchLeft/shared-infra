@@ -23,10 +23,10 @@ the order the standard sets for a role README (ANS-14).
    the role's templates, then reloads systemd. The service runs as the nightly
    worker's account with the same hardening, runs the program's own `--check`
    first, and sets the request ceiling.
-3. **Creates the two files the owner fills**, empty when absent, and sets their
-   owner, group and mode on every run: `/etc/branchleft/media-backup.env`
-   (`root:root` `0600`) and `/etc/branchleft/backup-worker-media-folders`
-   (`root:backup-worker` `0640`).
+3. **Creates the one file the owner fills**, empty when absent, and sets its owner,
+   group and mode on every run: `/etc/branchleft/backup-worker-media-folders`
+   (`root:backup-worker` `0640`). The settings file is not this role's: it arrives sealed to
+   the host's key at `/etc/branchleft/sealed/media-backup` (see Switch and sealed values).
 4. **Makes the manifest signing key on the host, once.** It installs
    `openssh-client` (for `ssh-keygen`), then makes
    `/etc/branchleft/media-backup-manifest-signing-key` (ed25519, no passphrase)
@@ -46,13 +46,30 @@ It does not make the service account, the recipients file or the age keys (the
 or an access key, copy the public half to a host that restores, start a run, or
 read the content of any file the owner places. It never writes a value.
 
+### Switch and sealed values
+
+The role is switched off by default (`media_backup_enabled: false`). Switched off, every task
+is skipped and no variable is needed. Switched on, the role refuses by name a missing sealed
+settings file. `tests/unit/test_switch_off.py` proves the switched-off role changes nothing.
+
+The settings file holds nine secret values. It is sealed to the host's key by
+`host_age_identity` (see its README, "Sealed values") and lands at
+`/etc/branchleft/sealed/media-backup`. The role takes that path as `media_backup_settings_file`
+and never reads its content; the unit reads it at run time.
+
+**Still by hand before the timer can be on:** the owner seals the settings file (sealed, not
+placed by hand), and two things remain by hand: the tenant-folders file
+(`/etc/branchleft/backup-worker-media-folders`) must be placed on the host, and the manifest's
+public signing key must be copied to any host that restores. The role refuses to enable the
+weekly timer until each file the program needs is in place.
+
 ### Owner steps the role does not do
 
 Each is a one-time step on the host as root. The role refuses to enable the
 timer until each is done.
 
-1. Write `/etc/branchleft/media-backup.env` with the nine names the program
-   reads: `MEDIA_LIVE_ENDPOINT`, `MEDIA_LIVE_REGION`, `MEDIA_LIVE_ACCESS_KEY_ID`,
+1. The sealed settings file `/etc/branchleft/sealed/media-backup` holds the nine
+   names the program reads (sealed by the owner; see Switch and sealed values): `MEDIA_LIVE_ENDPOINT`, `MEDIA_LIVE_REGION`, `MEDIA_LIVE_ACCESS_KEY_ID`,
    `MEDIA_LIVE_SECRET_ACCESS_KEY` (the shared read-and-list key), and
    `MEDIA_BACKUP_ENDPOINT`, `MEDIA_BACKUP_REGION`, `MEDIA_BACKUP_BUCKET`,
    `MEDIA_BACKUP_ACCESS_KEY_ID`, `MEDIA_BACKUP_SECRET_ACCESS_KEY` (the backup
@@ -100,8 +117,8 @@ that applies it.
 
 - `/opt/branchleft/media-backup/` and the release below it, and the `current` link.
 - `/etc/systemd/system/branchleft-media-backup.service` and `.timer`.
-- `/etc/branchleft/media-backup.env` and `/etc/branchleft/backup-worker-media-folders`,
-  created empty if absent, and their attributes.
+- `/etc/branchleft/backup-worker-media-folders`, created empty if absent, and its attributes.
+  The settings file `/etc/branchleft/sealed/media-backup` is read, never written.
 - `/etc/branchleft/media-backup-manifest-signing-key` (made once, kept) and its
   `.pub` (published every run), and the `openssh-client` package.
 - The timer's enabled and active state, only as the two variables ask.

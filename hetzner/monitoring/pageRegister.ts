@@ -200,6 +200,32 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     dormant: false,
     tenantScoped: false,
   },
+  {
+    id: 'rollout-stopped',
+    name: 'A Ghost site rollout stopped',
+    reason:
+      'A site rollout the provisioning controller stopped: the sites keep their version and ' +
+      'nothing moves, so nobody else would know. RolloutStoppedNew is severity page and fires ' +
+      'only in the 45 minutes after the stop is first seen, so its own route sends one page per ' +
+      'stop; the stop after that is a daily email from the warning RolloutStopped.',
+    alertName: 'RolloutStoppedNew',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
+  {
+    id: 'secret-alert-pager-stale',
+    name: 'The secret-alert pager has stopped running',
+    reason:
+      'The pager that pages the owner when a secret-scanning alert lands on a public repository ' +
+      'has had no successful run for 15 minutes, so a new exposed credential would go unpaged. ' +
+      'The monitoring Prometheus on edge1 watches the pager on ops1 from another host, so a dead ' +
+      'timer cannot silence its own check.',
+    alertName: 'PagerRunStale',
+    deliveryPath: 'alertmanager',
+    dormant: false,
+    tenantScoped: false,
+  },
 ] as const;
 
 /** The receiver Alertmanager route-tree tests and CI's `amtool` step verify
@@ -210,6 +236,14 @@ export const PAGE_RECEIVER_NAME = 'ntfy-page';
  * resolved push. Its recovery, 45 minutes on, would be a second page for one
  * held release. */
 export const PAGE_NO_RESOLVE_RECEIVER_NAME = 'ntfy-page-no-resolve';
+
+/** The alerts that page once from the no-resolve receiver and have their own route in the
+ * render: a held release and a stopped site rollout. Each is a 45-minute page, and its recovery
+ * would be a second page for the same stop. */
+export const NO_RESOLVE_PAGE_ALERT_NAMES: readonly string[] = [
+  'GhostReleaseHeldNew',
+  'RolloutStoppedNew',
+];
 
 /** The one topic pages are published to. Not a secret: the instance denies
  * all access by default, so knowing the name grants nothing -- only the
@@ -269,7 +303,8 @@ export function pageAlertNames(register: readonly PageRegisterEntry[]): string[]
 /** See pageRegister.comments.md, block 10. */
 export function renderPageRoute(register: readonly PageRegisterEntry[]): string {
   const names = pageAlertNames(register).filter(
-    (name) => !UNRESOLVED_PAGE_ALERT_NAMES.includes(name) && name !== 'GhostReleaseHeldNew'
+    (name) =>
+      !UNRESOLVED_PAGE_ALERT_NAMES.includes(name) && !NO_RESOLVE_PAGE_ALERT_NAMES.includes(name)
   );
   if (names.length === 0) return '';
   return [

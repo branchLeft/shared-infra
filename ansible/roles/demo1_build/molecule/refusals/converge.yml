@@ -803,6 +803,20 @@
     converge_case:
       accepted: true
 
+# And the other way: every row on the list is one the scan finds.
+- name: Refuse a holder row the scan does not find
+  ansible.builtin.import_playbook: holder_drift.yml
+
+# Red for the same check: a row for a file nothing holds must fail the verdict, named by its count.
+- name: Refuse a holder row whose file nothing holds (the verdict must fail on it)
+  ansible.builtin.import_playbook: holder_drift.yml
+  vars:
+    converge_extra_rows:
+      - name: converge-unheld-row
+        path_regex: '/etc/branchleft/nothing-holds-this\.env'
+        reaches_other_host: false
+        off_host: 'stand-in row for the red case; no file is planted at this path'
+
 - name: Case refused_secret_key, refuse a private key the holder list does not name
   ansible.builtin.import_playbook: refused_secret.yml
   vars:

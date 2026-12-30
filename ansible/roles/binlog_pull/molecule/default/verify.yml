@@ -79,6 +79,12 @@
       register: binlog_pull_verify_env_body
       no_log: true
 
+    - name: Read the sealed login value the environment file must hold
+      ansible.builtin.slurp:
+        src: /etc/branchleft/sealed/binlog-pull-db-password
+      register: binlog_pull_verify_login
+      no_log: true
+
     - name: Assert the environment file is closed again and holds the six names with the inputs' values
       ansible.builtin.assert:
         that:
@@ -89,7 +95,7 @@
           - "'BINLOG_PULL_DB_HOST=' ~ binlog_pull_db_host in (binlog_pull_verify_env_body.content | b64decode).splitlines()"
           - "'BINLOG_PULL_DB_PORT=3306' in (binlog_pull_verify_env_body.content | b64decode).splitlines()"
           - "'BINLOG_PULL_DB_USER=' ~ binlog_pull_db_user in (binlog_pull_verify_env_body.content | b64decode).splitlines()"
-          - "'BINLOG_PULL_DB_PWD=' ~ binlog_pull_db_password in (binlog_pull_verify_env_body.content | b64decode).splitlines()"
+          - "'BINLOG_PULL_DB_PWD=' ~ (binlog_pull_verify_login.content | b64decode | trim) in (binlog_pull_verify_env_body.content | b64decode).splitlines()"
           - "'BINLOG_PULL_DB_CA_FILE=/etc/branchleft/dbt1-ca.pem' in (binlog_pull_verify_env_body.content | b64decode).splitlines()"
           - "'BINLOG_PULL_FLUSH=1' in (binlog_pull_verify_env_body.content | b64decode).splitlines()"
         quiet: true

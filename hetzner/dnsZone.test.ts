@@ -338,6 +338,7 @@ const PUBLICPRESS_CARRIED: RrsetSpec[] = [
     values: ['"v=spf1 ip4:167.233.252.240 ip6:2a01:4f8:1c18:866::1 -all"'],
   },
   { name: 'edge1', type: 'A', ttl: 3600, values: ['46.225.95.167'] },
+  { name: 'www', type: 'CNAME', ttl: 3600, values: ['publicpress.co.uk.'] },
 ];
 
 describe('the publicpress.co.uk zone holds exactly the records IONOS holds', () => {

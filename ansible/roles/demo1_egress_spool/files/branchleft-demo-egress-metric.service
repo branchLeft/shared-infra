@@ -1,0 +1,8 @@
+# Writes whether the demo host's egress policy is in force, as a node_exporter textfile metric.
+# Run by its timer; reads the live tables, so it changes nothing on the host.
+[Unit]
+Description=branchLeft demo host: write whether the egress policy is in force, for node_exporter
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/branchleft-demo-egress-metric
