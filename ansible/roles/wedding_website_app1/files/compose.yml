@@ -59,7 +59,9 @@ services:
     # Type=oneshot, so a systemd limit on it never reaches the container, and
     # Docker's own per-container limits do.
     mem_limit: 256m
+    cpus: 0.5
     cpu_shares: 256
+    pids_limit: 256
 
 volumes:
   state:
