@@ -51,6 +51,15 @@ argument_specs:
           or empty. A different key orphans the sign-in service's encrypted data. Needed
           only when the file is absent or empty: then the run stops before any write if it
           was not given.
+      control_plane_portal_alpha_owner_subject:
+        type: str
+        required: false
+        no_log: true
+        description: >-
+          The sign-in subject of the one owner who may upgrade a trial to Essentials and sign up with no
+          trial during the alpha (PORTAL_ALPHA_OWNER_SUBJECT, read by the tenant portal and the front
+          door). Written to /etc/branchleft/control-plane/portal-alpha-owner.env on every run; not given
+          or empty: nothing is allowed, which is the default.
       control_plane_portal_support_smtp_password:
         type: str
         required: false

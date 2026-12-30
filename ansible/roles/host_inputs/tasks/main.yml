@@ -242,6 +242,7 @@
     control_plane_portal_support_smtp_password: "{{ host_inputs_doc['control_plane_portal_support_smtp_password'] | default(omit) }}"
     control_plane_trial_invitees: "{{ host_inputs_doc['control_plane_trial_invitees'] | default(omit) }}"
     control_plane_identity_owner_login: "{{ host_inputs_doc['control_plane_identity_owner_login'] | default(omit) }}"
+    control_plane_portal_alpha_owner_subject: "{{ host_inputs_doc['control_plane_portal_alpha_owner_subject'] | default(omit) }}"
     provisioning_controller_host_edge1_jump_user: "{{ host_inputs_doc['provisioning_controller_host_edge1_jump_user'] | default(omit) }}"
     provisioning_controller_host_edget_jump_user: "{{ host_inputs_doc['provisioning_controller_host_edget_jump_user'] | default(omit) }}"
     provisioning_controller_host_demo_tenant_owner_email: "{{ host_inputs_doc['provisioning_controller_host_demo_tenant_owner_email'] | default(omit) }}"

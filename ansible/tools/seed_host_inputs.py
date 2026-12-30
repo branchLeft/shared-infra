@@ -120,6 +120,7 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "control_plane_portal_support_smtp_password",
         "control_plane_trial_invitees",
         "control_plane_identity_owner_login",
+        "control_plane_portal_alpha_owner_subject",
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
@@ -165,6 +166,7 @@ SET_ONLY: Final = frozenset(
         "binlog_pull_db_user",
         "binlog_pull_db_ca_pem",
         "control_plane_identity_owner_login",
+        "control_plane_portal_alpha_owner_subject",
     }
 )
 
@@ -244,6 +246,9 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # The owner's sign-in login, granted the owner role by the identity reconciler. Typed once
     # with --set; empty or absent grants nothing.
     "control_plane_identity_owner_login": (Source(TYPED, ""),),
+    # The sign-in subject of the alpha owner (PORTAL_ALPHA_OWNER_SUBJECT). Typed once with --set;
+    # empty or absent allows nobody.
+    "control_plane_portal_alpha_owner_subject": (Source(TYPED, ""),),
     "website_app1_smtp_host": (_env("website.env", "CONTACT_SMTP_HOST"),),
     "website_app1_smtp_port": (_env("website.env", "CONTACT_SMTP_PORT"),),
     "website_app1_smtp_user": (_env("website.env", "CONTACT_SMTP_USER"),),
