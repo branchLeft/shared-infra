@@ -13,11 +13,16 @@ import unittest
 from pathlib import Path
 
 import demo_egress_metric as metric
+import yaml
 
 ROLE = Path(__file__).resolve().parents[2]
 REPO = ROLE.parents[2]
 VARS = ROLE / "vars" / "main.yml"
-NODE_EXPORTER_VARS = ROLE.parent / "node_exporter" / "vars" / "main.yml"
+PUBLIC_EXPORTER_INSTALL = ROLE.parent / "node_exporter_public" / "tasks" / "_install.yml"
+METRIC_TASKS = ROLE / "tasks" / "_metric.yml"
+# The directory the Debian package's exporter reads when its ARGS name no textfile directory: the
+# package's own default. demo1 runs node_exporter_public, not node_exporter.
+DEBIAN_TEXTFILE_DIR = "/var/lib/prometheus/node-exporter"
 UNIT = ROLE / "files" / "branchleft-demo-egress-metric.service"
 TIMER = ROLE / "files" / "branchleft-demo-egress-metric.timer"
 
@@ -44,11 +49,15 @@ class VerdictTests(unittest.TestCase):
         self.assertTrue(metric.in_force(IN_FORCE))
 
     def test_a_missing_jump_from_docker_user_is_not_in_force(self) -> None:
-        self.assertFalse(metric.in_force(without(IN_FORCE, "-A DOCKER-USER -j BRANCHLEFT-DEMO-EGRESS")))
+        self.assertFalse(
+            metric.in_force(without(IN_FORCE, "-A DOCKER-USER -j BRANCHLEFT-DEMO-EGRESS"))
+        )
 
     def test_a_jump_that_is_not_first_is_not_in_force(self) -> None:
         lines = without(IN_FORCE, "-A DOCKER-USER -j BRANCHLEFT-DEMO-EGRESS")
-        lines.insert(lines.index("-A DOCKER-USER -j RETURN") + 1, "-A DOCKER-USER -j BRANCHLEFT-DEMO-EGRESS")
+        lines.insert(
+            lines.index("-A DOCKER-USER -j RETURN") + 1, "-A DOCKER-USER -j BRANCHLEFT-DEMO-EGRESS"
+        )
         self.assertFalse(metric.in_force(lines))
 
     def test_a_chain_that_does_not_end_in_a_reject_is_not_in_force(self) -> None:
@@ -60,7 +69,9 @@ class VerdictTests(unittest.TestCase):
         self.assertFalse(metric.in_force(without(IN_FORCE, "-N BRANCHLEFT-DEMO-EGRESS")))
 
     def test_a_table_with_no_policy_is_not_in_force(self) -> None:
-        self.assertFalse(metric.in_force(["-P INPUT ACCEPT", "-N DOCKER-USER", "-A DOCKER-USER -j RETURN"]))
+        self.assertFalse(
+            metric.in_force(["-P INPUT ACCEPT", "-N DOCKER-USER", "-A DOCKER-USER -j RETURN"])
+        )
 
 
 class ReadFailureTests(unittest.TestCase):
@@ -85,7 +96,9 @@ class WriteTests(unittest.TestCase):
     def test_the_file_names_each_family_and_is_replaced_whole(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / "branchleft_demo_egress.prom"
-            status = metric.main(read=lambda tool: IN_FORCE if tool == "iptables" else None, out=out)
+            status = metric.main(
+                read=lambda tool: IN_FORCE if tool == "iptables" else None, out=out
+            )
             self.assertEqual(status, metric.OK)
             body = out.read_text(encoding="utf-8")
             self.assertIn('branchleft_demo_egress_policy_ok{family="ipv4"} 1', body)
@@ -100,15 +113,36 @@ class WriteTests(unittest.TestCase):
 
 
 class LinkTests(unittest.TestCase):
-    def test_the_program_writes_to_the_directory_node_exporter_reads(self) -> None:
-        role_dir = re.search(r"^demo1_egress_spool_textfile_dir:\s*(\S+)\s*$", VARS.read_text(encoding="utf-8"), re.M)
-        node_dir = re.search(r"^node_exporter_textfile_dir:\s*(\S+)\s*$", NODE_EXPORTER_VARS.read_text(encoding="utf-8"), re.M)
-        assert role_dir is not None and node_dir is not None
-        self.assertEqual(role_dir.group(1), node_dir.group(1))
-        self.assertEqual(str(metric.OUT.parent), role_dir.group(1))
+    def test_the_program_writes_to_the_directory_the_public_exporter_reads(self) -> None:
+        role_dir = re.search(
+            r"^demo1_egress_spool_textfile_dir:\s*(\S+)\s*$", VARS.read_text(encoding="utf-8"), re.M
+        )
+        assert role_dir is not None  # noqa: S101 - narrows the type
+        # The exporter demo1 runs sets no textfile flag, so the package default is the directory it
+        # reads.
+        install = PUBLIC_EXPORTER_INSTALL.read_text(encoding="utf-8")
+        arguments = re.findall(r'ARGS="([^"]*)"', install)
+        self.assertEqual(len(arguments), 1)
+        self.assertNotIn("textfile", arguments[0])
+        self.assertEqual(role_dir.group(1), DEBIAN_TEXTFILE_DIR)
+        self.assertEqual(str(metric.OUT.parent), DEBIAN_TEXTFILE_DIR)
+
+    def test_the_metric_directory_is_made_before_the_program_is_installed(self) -> None:
+        tasks = yaml.safe_load(METRIC_TASKS.read_text(encoding="utf-8"))
+        made = [
+            index
+            for index, task in enumerate(tasks)
+            if isinstance(task.get("ansible.builtin.file"), dict)
+            and task["ansible.builtin.file"].get("path") == "{{ demo1_egress_spool_textfile_dir }}"
+            and task["ansible.builtin.file"].get("state") == "directory"
+        ]
+        installed = [index for index, task in enumerate(tasks) if "ansible.builtin.copy" in task]
+        self.assertEqual(len(made), 1)
+        self.assertLess(made[0], installed[0])
 
     def test_the_unit_runs_the_installed_program(self) -> None:
-        self.assertIn("ExecStart=/usr/local/sbin/branchleft-demo-egress-metric\n", UNIT.read_text(encoding="utf-8"))
+        unit = UNIT.read_text(encoding="utf-8")
+        self.assertIn("ExecStart=/usr/local/sbin/branchleft-demo-egress-metric\n", unit)
 
     def test_the_timer_is_named_for_the_unit_it_starts(self) -> None:
         self.assertEqual(UNIT.name.replace(".service", ".timer"), TIMER.name)

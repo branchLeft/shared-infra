@@ -4,6 +4,16 @@
 # reads the live tables only and changes nothing on the host. Nothing here loads or changes the
 # policy: the alert that pages on a 0 is a separate change.
 
+# The directory the exporter reads. The Debian package makes it, but this role runs before the package is
+# installed on a fresh host and must not depend on that; the exporter reads it world-readable.
+- name: Make the textfile directory the exporter reads
+  ansible.builtin.file:
+    path: '{{ demo1_egress_spool_textfile_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
 # Mode 0755 and root ownership are load-bearing: systemd runs it as root, and it reads the firewall.
 - name: Install the egress metric program
   ansible.builtin.copy:

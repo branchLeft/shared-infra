@@ -64,9 +64,10 @@ demo1_egress_spool_host_deny_timer_name: branchleft-demo-host-deny.timer
 demo1_egress_spool_host_deny_chain: BRANCHLEFT-DEMO-HOST-DENY
 
 # The egress policy's metric. A program writes, once every five minutes, whether the policy is in force
-# (1 or 0 per address family) into node_exporter's textfile directory. The directory is a copy of
-# node_exporter_textfile_dir (a role imports no role); a unit test holds the two equal. The program's own
-# copy of the file path is held equal to it too.
+# (1 or 0 per address family) into the textfile directory of the exporter demo1 really runs:
+# node_exporter_public (the Debian package), not node_exporter. That package's ARGS name no textfile
+# directory, so it reads the package default, /var/lib/prometheus/node-exporter. A unit test holds this
+# value to that default and to the program's own copy of the path.
 demo1_egress_spool_metric_src: demo_egress_metric.py
 demo1_egress_spool_metric_dest: /usr/local/sbin/branchleft-demo-egress-metric
 demo1_egress_spool_metric_unit_src: branchleft-demo-egress-metric.service
@@ -74,7 +75,7 @@ demo1_egress_spool_metric_unit_dest: /etc/systemd/system/branchleft-demo-egress-
 demo1_egress_spool_metric_timer_src: branchleft-demo-egress-metric.timer
 demo1_egress_spool_metric_timer_dest: /etc/systemd/system/branchleft-demo-egress-metric.timer
 demo1_egress_spool_metric_timer_name: branchleft-demo-egress-metric.timer
-demo1_egress_spool_textfile_dir: /var/lib/branchleft/backup-worker-exporter
+demo1_egress_spool_textfile_dir: /var/lib/prometheus/node-exporter
 
 # The mail spool. One Compose stack named mail-spool, run by the shared
 # Compose template unit, which this role asserts and never writes.

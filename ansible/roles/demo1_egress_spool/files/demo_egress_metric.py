@@ -28,9 +28,11 @@ JUMP_FROM: Final = "DOCKER-USER"
 METRIC: Final = "branchleft_demo_egress_policy_ok"
 # The label each family is reported under, and the tool that reads its table.
 FAMILIES: Final = (("ipv4", "iptables"), ("ipv6", "ip6tables"))
-# The file node_exporter reads. Held equal to the role's textfile directory by a unit test.
-OUT: Final = Path("/var/lib/branchleft/backup-worker-exporter/branchleft_demo_egress.prom")
-# Seconds a tool waits for the xtables lock, so an apply that holds it is not read as a missing policy.
+# The file demo1's exporter (node_exporter_public, the Debian package) reads. A unit test holds it
+# equal to the role's textfile directory and to the package default.
+OUT: Final = Path("/var/lib/prometheus/node-exporter/branchleft_demo_egress.prom")
+# Seconds a tool waits for the xtables lock, so an apply that holds it is not read as a
+# missing policy.
 LOCK_WAIT_SECONDS: Final = "10"
 # Seconds a single tool call may run before it is read as unreadable.
 TIMEOUT: Final = 30
@@ -64,9 +66,12 @@ def in_force(lines: Sequence[str]) -> bool:
 
 
 def read_table(tool: str) -> list[str] | None:
-    """The lines of the tool's filter table, one rule or declaration to a line; None if it cannot be read."""
+    """The lines of the tool's filter table, one rule or declaration to a line.
+
+    None when the table cannot be read.
+    """
     try:
-        done = subprocess.run(
+        done = subprocess.run(  # noqa: S603 - an argument list, no shell, fixed programs
             [tool, "-w", LOCK_WAIT_SECONDS, "-S"],
             capture_output=True,
             text=True,
@@ -92,7 +97,8 @@ def verdicts(read: Reader) -> dict[str, int]:
 def render(values: dict[str, int]) -> str:
     """The textfile body: the help and type lines, then one sample per family."""
     lines = [
-        f"# HELP {METRIC} 1 when the demo host's egress policy is in force in the address family, else 0.",
+        f"# HELP {METRIC} 1 when the demo host's egress policy is in force in the address family,"
+        " else 0.",
         f"# TYPE {METRIC} gauge",
     ]
     lines.extend(f'{METRIC}{{family="{family}"}} {value}' for family, value in values.items())
@@ -120,7 +126,11 @@ def main(read: Reader = read_table, out: Path = OUT) -> int:
     try:
         write_atomic(out, render(values))
     except OSError as error:
-        print(f"branchleft-demo-egress-metric: cannot write {out}: {error}", file=sys.stderr, flush=True)
+        print(
+            f"branchleft-demo-egress-metric: cannot write {out}: {error}",
+            file=sys.stderr,
+            flush=True,
+        )
         return FAILED
     summary = " ".join(f"{family}={value}" for family, value in values.items())
     print(f"branchleft-demo-egress-metric: {summary}", flush=True)
