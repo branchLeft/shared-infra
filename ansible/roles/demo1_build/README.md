@@ -588,7 +588,7 @@ it. The image is not run by the role beyond `caddy adapt`, which fails on such a
 
 ### The pin
 
-`demo1_build_source_sha` is `6610d52dc675a83bddc961abf15e99062e0e1d85`: the commit every
+`demo1_build_source_sha` is `f21fec208c6258db671360117b5d5f9d9011770f`: the commit every
 copy under `files/ghost-platform` is of, and the name of the release directory. Every commit named here is at or after
 `0a23634b652a37260d77e656ded3c37ff24d62ec`, the ghost-platform commit that moved the
 drain flags out of the slot directory to
@@ -1597,8 +1597,8 @@ Two additions, neither of which starts or opens anything.
   is not written and a line says so.
 
 **Carried programs (pins in one place).** The release programs are read from ghost-platform main at one commit,
-`6610d52d` (`git show 6610d52d:demo-host/provision/<name>`), each held to its sha256 in `defaults/main.yml`
-(`demo1_build_release_files`). `demo1_build_source_sha` names `6610d52d`. The vendored copies under `files/` are main's
+`f21fec20` (`git show f21fec20:demo-host/provision/<name>`), each held to its sha256 in `defaults/main.yml`
+(`demo1_build_release_files`). `demo1_build_source_sha` names `f21fec20`. The vendored copies under `files/` are main's
 copies at that commit; this change does not alter any of them, and the front-door tests pin their hashes.
 
 **Image name (the Caddy image the front door is judged by).** `demo1_build_caddy_image` names the image
