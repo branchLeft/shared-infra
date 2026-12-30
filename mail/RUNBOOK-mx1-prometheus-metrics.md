@@ -2,7 +2,7 @@
 
 Enables Stalwart's authenticated Prometheus exporter on `mx1`, for `edge1`'s Prometheus to scrape.
 
-The `mx1_stack` role (`ansible/roles/mx1_stack`, which `ansible/playbooks/mx1.yml` does not apply) creates the
+The `mx1_stack` role (`ansible/roles/mx1_stack`, applied to mx1 by `ansible/playbooks/mx1.yml`) creates the
 `STALWART_PROMETHEUS_SECRET` line in `/opt/stalwart/.env` on its own first apply and never prints
 or rotates it; the Prometheus scrape-side steps below stay owner steps and are not part of the role.
 
@@ -39,20 +39,14 @@ rest — on a Prometheus endpoint that is simply switched off.
 
 ## Before you start
 
-1. **You have a generated secret.** Generate it now, on your Mac, and paste it
-   into ProtonPass as `mx1 Stalwart Prometheus exporter` before going further —
-   it is written to two hosts and read back from neither:
-
-   ```bash
-   LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 48; echo
-   ```
-
-   Alphanumeric only, deliberately: this value goes into a shell-sourced `.env`
-   on `mx1` and a `KEY=value` env file on `edge1`, and a `$` or a quote in
-   either is a silent truncation rather than an error.
-
-2. `~/.ssh/id_ed25519_hetzner` present. Every `ssh`/`rsync` below needs `-i`
+1. `~/.ssh/id_ed25519_hetzner` present. Every `ssh`/`rsync` below needs `-i`
    with it.
+
+Nothing to generate or paste. The `mx1_stack` role mints the secret on mx1
+(Step 2), and Steps 5 and V3 copy it from mx1 without printing it. Its
+alphabet is letters and digits only, deliberately: the value goes into a
+shell-sourced `.env` on `mx1` and a `KEY=value` env file on `edge1`, where a
+`$` or a quote would be a silent truncation rather than an error.
 
 Throughout: **never paste the secret into an issue, a PR, a commit or a chat
 message.** It reaches its two files by the commands below and nowhere else.
@@ -87,8 +81,8 @@ ssh -i ~/.ssh/id_ed25519_hetzner root@"$MX1_IPV4" \
   'test -f /opt/stalwart/.env && stat -c "%s bytes, mode %a" /opt/stalwart/.env || echo ABSENT'
 ```
 
-Step 5 needs the secret's value on edge1. The role never prints it, so how the
-owner reads it for step 5 is an open point (see the issue's Needs your attention).
+Step 5 copies the value from this file to edge1. Nothing in this runbook asks you
+to read it.
 
 ## Step 3 — the role recreates the container so it carries the variable
 
@@ -212,7 +206,8 @@ public listener — and roll back before diagnosing further.
 your Mac, with the real credential:
 
 ```bash
-read -rs "PROMETHEUS_METRICS_SECRET?paste the mx1 Stalwart Prometheus exporter secret from ProtonPass: " && export PROMETHEUS_METRICS_SECRET
+PROMETHEUS_METRICS_SECRET=$(ssh -i ~/.ssh/id_ed25519_hetzner root@"$MX1_IPV4" \
+  'sed -n "s/^STALWART_PROMETHEUS_SECRET=//p" /opt/stalwart/.env') && export PROMETHEUS_METRICS_SECRET
  curl -4 -sk -o /dev/null -w "%{http_code}\n" \
   -u "prometheus:$PROMETHEUS_METRICS_SECRET" https://mx1.branchleft.co.uk/metrics/prometheus
 ```
@@ -226,22 +221,28 @@ Expect `421`. **A `200` here is the finding that matters**: it means the source
 pin is inert and the endpoint is internet-reachable behind one password. V1 and
 V2 both pass in that state, which is why this check exists.
 
-(This is the one command that puts the secret on a command line. It is on your
-own machine, and it is worth it: nothing else distinguishes "pinned to edge1"
-from "open to the world with a password". Clear it afterwards with
-`history -d` or run it prefixed by a space.)
+(This is the one command that puts the secret on a command line: the shell
+expands `$PROMETHEUS_METRICS_SECRET` into it, so it is visible in the process
+list while curl runs. It is on your own machine, and it is worth it: nothing
+else distinguishes "pinned to edge1" from "open to the world with a password".
+Afterwards run `unset PROMETHEUS_METRICS_SECRET`.)
 
 ## Step 5 — write the credential on edge1
 
 V1 depends on this, so run it before V1 — before "Verify" has derived
 `$EDGE1_IPV4` for its own use, so this step derives its own copy rather than
-pointing back at a section that has not run yet. Same prompt-based pattern:
+pointing back at a section that has not run yet. It copies the line from mx1 rather than prompting for it:
 
 ```bash
 EDGE1_IPV4=$(hcloud server ip edge1)
-ssh -t -i ~/.ssh/id_ed25519_hetzner root@"$EDGE1_IPV4" \
-  'read -rs -p "secret: " S; echo; printf "STALWART_PROMETHEUS_SECRET=%s\n" "$S" >> /etc/branchleft/monitoring.env; unset S; grep -c "^STALWART_PROMETHEUS_SECRET=" /etc/branchleft/monitoring.env'
+ssh -i ~/.ssh/id_ed25519_hetzner root@"$MX1_IPV4" \
+  'grep "^STALWART_PROMETHEUS_SECRET=" /opt/stalwart/.env' \
+  | ssh -i ~/.ssh/id_ed25519_hetzner root@"$EDGE1_IPV4" \
+    'cat >> /etc/branchleft/monitoring.env; grep -c "^STALWART_PROMETHEUS_SECRET=" /etc/branchleft/monitoring.env'
 ```
+
+The line travels from mx1's `.env` through this machine's pipe to edge1's file. It
+is never printed and never written to disk on your Mac.
 
 Expect `1`. **A `2` means the line was appended twice** — the last one wins for
 most parsers, but two copies drift the moment one is rotated. Remove the
