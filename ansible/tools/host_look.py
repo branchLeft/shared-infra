@@ -1724,6 +1724,43 @@ PORTAL_TRIAL_REQUESTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
     PORTAL_TRIAL_REQUESTS_QUERY, PORTAL_STATEMENT_MS
 )
 
+# The sign-in refusals (`signin-refusals`): the one stderr line each portal surface writes when a
+# sign-in is refused (`signInRefusedLine`, ghost-platform portal/apps/src/shell/errorLine.ts). Each
+# surface's own container log is read, the newest 30 days, with Docker's timestamps. The reason in
+# the line is mapped to a closed word; a reason not in the map is `other`. The line's own text is
+# never printed, so no token, claim, address or subject can reach the log.
+SIGNIN_SURFACES: Final[Mapping[str, str]] = {
+    "portal": "control-plane-portal-1",
+    "console": "control-plane-console-1",
+    "frontdoor": "control-plane-frontdoor-1",
+}
+SIGNIN_LOG_SINCE: Final = "720h"
+SIGNIN_EVENT: Final = "portal.signin_refused"
+# The reasons the portal writes (`refuseSignIn` in shell/app.ts) and the verifier's refusals
+# (services/identity/src/verifier.ts), each as the closed word printed for it.
+SIGNIN_REASON_WORDS: Final[Mapping[str, str]] = {
+    "login-missing": "login_missing",
+    "login-spent": "login_spent",
+    "login-spent-late": "login_spent_late",
+    "token-not-exchanged": "token_not_exchanged",
+    "token-not-verified": "token_not_verified",
+    "bind-refused": "bind_refused",
+    "token is malformed": "token_malformed",
+    "signing algorithm is not accepted": "algorithm_refused",
+    "token carries unsupported critical headers": "critical_header",
+    "token names no signing key": "no_key_id",
+    "signing key is not published": "key_not_published",
+    "signing key is not usable": "key_not_usable",
+    "token signature is invalid": "bad_signature",
+    "organisation is not permitted here": "organisation_refused",
+    "token could not be verified": "token_unverified",
+}
+SIGNIN_REASON_ALL: Final[tuple[str, ...]] = (*SIGNIN_REASON_WORDS.values(), "other")
+SIGNIN_LOG_ARGVS: Final[tuple[tuple[str, ...], ...]] = tuple(
+    (DOCKER, "logs", "--since", SIGNIN_LOG_SINCE, "--timestamps", name)
+    for name in SIGNIN_SURFACES.values()
+)
+
 # The certificate check on the tenant edge (odask, the on-demand TLS ask). Its ask endpoint sits
 # on the edge's Compose network at `edge_stack_odask_address` (ansible/roles/edge_stack/vars/
 # main.yml; a test holds the two equal). The host sends one plain GET of `/?domain=NAME` and keeps
@@ -2141,6 +2178,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The trial requests saved by the front door, and how many open ones no state event begins
     # (`fmt_portal_trial_requests`). Counts only.
     "portal-trial-requests": (Run(PORTAL_TRIAL_REQUESTS_ARGV),),
+    # The sign-in refusals the portal, the console and the front door logged in the last 30 days, by
+    # closed reason: a count and the newest time for each (`fmt_signin_refusals`). Counts only.
+    "signin-refusals": tuple(Run(argv) for argv in SIGNIN_LOG_ARGVS),
     "resources": (Fact("resources"),),
     # The sign-in service's counts and dates (`fmt_identity_counts`): organisations and people it
     # holds, when made, and how many through its sign-up forms. Two fixed reads of the one container
@@ -2347,6 +2387,9 @@ def _assert_command(argv: Sequence[str]) -> None:
         return
     if tuple(argv) == MAIL_SPOOL_ARGV:
         # The one `docker ps` of the mail spool's compose project, by exact match.
+        return
+    if tuple(argv) in SIGNIN_LOG_ARGVS:
+        # The three `docker logs` of the sign-in refusals, by exact match: one per surface's container.
         return
     for word in argv[1:]:
         if not _word_ok(word):
@@ -3163,6 +3206,19 @@ _PORTAL_TRIAL_REQUESTS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "portal_requests_status": _enum("read", "unreadable"),
     **{name: _INT for name in PORTAL_TRIAL_REQUESTS_FIELDS},
 }
+_SIGNIN_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    **{f"signin_refusals_{s}_status": _enum("read", "unreadable") for s in SIGNIN_SURFACES},
+    **{
+        f"signin_refused_{s}_{word}_count": _INT
+        for s in SIGNIN_SURFACES
+        for word in SIGNIN_REASON_ALL
+    },
+    **{
+        f"signin_refused_{s}_{word}_last_at": _TS
+        for s in SIGNIN_SURFACES
+        for word in SIGNIN_REASON_ALL
+    },
+}
 _EDGE_CERT_WORDS: Final = ("200", "400", "403", "429", "other", "unreachable")
 _EDGE_CERT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "edget_cert_check_served": _enum(
@@ -3903,6 +3959,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "portal-placement": _schema(_PORTAL_PLACEMENT_SCHEMA),
     "portal-trial-states": _schema(_PORTAL_TRIAL_SCHEMA),
     "portal-trial-requests": _schema(_PORTAL_TRIAL_REQUESTS_SCHEMA),
+    "signin-refusals": _schema(_SIGNIN_SCHEMA),
     "edget-cert-check": _schema(_EDGE_CERT_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
     "identity-counts": _schema(_IDENTITY_COUNTS_SCHEMA),
@@ -8810,6 +8867,49 @@ def fmt_portal_trial_requests(out: Out, results: Sequence[Raw]) -> None:
         out.put(name, count)
 
 
+_SIGNIN_LOG_LINE: Final = re.compile(
+    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z (\{.*\})"
+)
+
+
+def _signin_refusals(raw: Raw) -> list[tuple[str, str]]:
+    """The (time, closed word) of each sign-in refusal line in one container's log. A line that is
+    not that event, or whose reason is not a string, is not counted; a reason not in the map is
+    `other`. The line's text is read here and never printed."""
+    found: list[tuple[str, str]] = []
+    for line in raw.lines:
+        match = _SIGNIN_LOG_LINE.fullmatch(line)
+        if match is None:
+            continue
+        try:
+            record = json.loads(match[2])
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("event") != SIGNIN_EVENT:
+            continue
+        reason = record.get("reason")
+        word = SIGNIN_REASON_WORDS.get(reason, "other") if isinstance(reason, str) else "other"
+        found.append((f"{match[1]}Z", word))
+    return found
+
+
+def fmt_signin_refusals(out: Out, results: Sequence[Raw]) -> None:
+    """Per surface (portal, console, frontdoor): `read` or `unreadable`. For each closed reason seen
+    there, its count and the time of its newest refusal. A surface that could not be read prints
+    no count, so an unreadable log never reads as a zero."""
+    for surface, raw in zip(SIGNIN_SURFACES, results, strict=True):
+        if raw.code != 0:
+            out.put(f"signin_refusals_{surface}_status", "unreadable")
+            continue
+        out.put(f"signin_refusals_{surface}_status", "read")
+        found = _signin_refusals(raw)
+        for word in SIGNIN_REASON_ALL:
+            times = [moment for moment, seen in found if seen == word]
+            if times:
+                out.put(f"signin_refused_{surface}_{word}_count", len(times))
+                out.put(f"signin_refused_{surface}_{word}_last_at", max(times))
+
+
 def fmt_edge_cert_check(out: Out, results: Sequence[Raw]) -> None:
     """The ask endpoint's status word for the served name and for the unserved name. A check that
     could not be made, or an odd answer, prints `unreadable` for that line; a served name that could
@@ -8906,6 +9006,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "portal-placement": fmt_portal_placement,
     "portal-trial-states": fmt_portal_trial_states,
     "portal-trial-requests": fmt_portal_trial_requests,
+    "signin-refusals": fmt_signin_refusals,
     "edget-cert-check": fmt_edge_cert_check,
     "resources": fmt_resources,
     "identity-counts": fmt_identity_counts,
