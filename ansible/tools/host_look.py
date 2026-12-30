@@ -688,6 +688,26 @@ PUBLIC_KEY_FILE_LIMIT: Final = 4096
 # The one public-key file a `PublicKeyFile` step may read: its owner, mode and text, never printed
 # unless it is exactly the expected key (`fmt_approval_signing_key`).
 PUBLIC_KEY_FILES: Final[frozenset[str]] = frozenset({IMAGE_PUSH_PUBLIC_FILE})
+# The drain token of each tenant host the mail collector drains on ops1 (`mail_collector` role, "The
+# drain tokens"): 32 random bytes written as 64 lower-case hex digits with no line end, one file per
+# host. The `drain-token-hash` check prints only the SHA-256 of that text, the value a tenant's
+# `tenant_mail_spool_drain_token_sha256` takes. The text is never printed nor given to a formatter.
+DRAIN_TOKEN_FILES: Final[Mapping[str, str]] = {
+    "appt1": "/etc/branchleft/mail-collector/drain-tokens/appt1",
+}
+# Larger than the 64 digits, so a token with a line end reads as `malformed` and not `too-large`.
+DRAIN_TOKEN_LIMIT: Final = 128
+DRAIN_TOKEN_STATES: Final = ("ok", "absent", "unreadable", "not-regular", "too-large", "malformed")
+DRAIN_TOKEN_TEXT: Final = re.compile(r"[0-9a-f]{64}")
+# The private blocks the `spool-alias-block` check tests on ops1 for `spool_paths_alias_block`.
+# Each is inside 10/8 and outside 10.20.0.0/16 and Docker's default pools (172.16.0.0/12 and
+# 192.168.0.0/16). The check prints each block's name and whether a non-default route of the main
+# table overlaps it.
+SPOOL_ALIAS_CANDIDATES: Final[tuple[str, ...]] = (
+    "10.21.0.0/24",
+    "10.22.0.0/24",
+    "10.23.0.0/24",
+)
 # A database login's check value, written once by the database_login_values role
 # (ansible/roles/database_login_values). The role's password file beside it is never named here.
 DATABASE_VERIFIER_FILE: Final = "/etc/branchleft/database-logins/tenants-db-dump/verifier"
@@ -1091,6 +1111,13 @@ class SecretStat:
 
 
 @dataclass(frozen=True)
+class DrainTokenHash:
+    """One host's drain token file (`DRAIN_TOKEN_FILES`): read, and only its SHA-256 returned."""
+
+    slug: str
+
+
+@dataclass(frozen=True)
 class PublicKeyFile:
     """One file of `PUBLIC_KEY_FILES`: its owner and mode, and its text, read but never printed
     unless it is exactly the expected public key. A link is never followed."""
@@ -1241,6 +1268,7 @@ Step = (
     | Fact
     | Document
     | SecretStat
+    | DrainTokenHash
     | PublicKeyFile
     | ControllerRelease
     | Pin
@@ -2202,6 +2230,13 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
     "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
     "controller-release": (ControllerRelease(),),
+    # ops1: the SHA-256 of appt1's drain token, the value `tenant_mail_spool_drain_token_sha256`
+    # takes (`fmt_drain_token_hash`). One state word, then the hash only when the file is exactly
+    # the expected shape.
+    "drain-token-hash": tuple(DrainTokenHash(slug) for slug in DRAIN_TOKEN_FILES),
+    # ops1: each candidate private block's name and whether a non-default route overlaps it
+    # (`fmt_spool_alias_block`). The one route table is read, and no address is printed.
+    "spool-alias-block": (Fact("routes"),),
     "approval-signing-key": (
         Fact("approval-signing-public"),
         Fact("broker-request-public"),
@@ -2332,6 +2367,9 @@ def assert_read_only(step: Step) -> None:
     elif isinstance(step, SecretStat):
         if step.path not in SECRET_STAT_PATHS:
             raise NotReadOnly("secret-stat-path-not-allowed")
+    elif isinstance(step, DrainTokenHash):
+        if step.slug not in DRAIN_TOKEN_FILES:
+            raise NotReadOnly("drain-token-not-allowed")
     elif isinstance(step, PublicKeyFile):
         if step.path not in PUBLIC_KEY_FILES:
             raise NotReadOnly("public-key-path-not-allowed")
@@ -4060,6 +4098,23 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "identity-counts": _schema(_IDENTITY_COUNTS_SCHEMA),
     "host-age-key": _schema(_HOST_AGE_SCHEMA),
     "approval-signing-key": _schema(_APPROVAL_SIGNING_SCHEMA),
+    "drain-token-hash": _schema(
+        {
+            **{
+                f"drain_token_{slug}_status": _enum(*DRAIN_TOKEN_STATES)
+                for slug in DRAIN_TOKEN_FILES
+            },
+            **{f"drain_token_{slug}_sha256": _SHA256 for slug in DRAIN_TOKEN_FILES},
+        },
+    ),
+    # The schema's keys use `#` for a position (`_INDEX`), so one pattern covers every candidate.
+    "spool-alias-block": _schema(
+        {
+            "spool_alias_routes_status": _enum(*READ_STATUS),
+            "spool_alias_candidate_#_block": _enum(*SPOOL_ALIAS_CANDIDATES),
+            "spool_alias_candidate_#": _enum("collides", "clear", "unknown"),
+        },
+    ),
     "controller-release": _schema(_CONTROLLER_RELEASE_SCHEMA),
     "database-login": _schema(_DATABASE_LOGIN_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
@@ -5194,6 +5249,18 @@ class Files:
         owner_mode = f"{opened.st_mode & 0o7777:04o} {opened.st_uid}"
         return Raw(0, (owner_mode, data.decode("utf-8", errors="replace")))
 
+    def drain_token_hash(self, slug: str) -> Raw:
+        """One word of state, then the SHA-256 of the token's text when the file is exactly 64
+        lower-case hex digits with no line end. The text itself is never returned: it is read here,
+        hashed here, and dropped."""
+        text = _read_small(DRAIN_TOKEN_FILES[slug], DRAIN_TOKEN_LIMIT)
+        if isinstance(text, Raw):
+            words = {1: "absent", 2: "unreadable", 3: "not-regular", 4: "too-large"}
+            return Raw(0, (words.get(text.code, "unreadable"),))
+        if not DRAIN_TOKEN_TEXT.fullmatch(text):
+            return Raw(0, ("malformed",))
+        return Raw(0, ("ok", hashlib.sha256(text.encode("ascii")).hexdigest()))
+
     def file_stat(self, path: str) -> Raw:
         """The one line `_stat_line` makes for one allowed path: state, kind, mode, owner, group and
         the content's digest. Nothing is opened except a regular file, which is hashed."""
@@ -5880,6 +5947,8 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.document(step.path)
     if isinstance(step, SecretStat):
         return files.secret_stat(step.path)
+    if isinstance(step, DrainTokenHash):
+        return files.drain_token_hash(step.slug)
     if isinstance(step, PublicKeyFile):
         return files.public_key_file(step.path)
     if isinstance(step, ControllerRelease):
@@ -6903,6 +6972,50 @@ def _covers(local: str, address: str) -> bool:
     host = host.strip("[]").partition("%")[0]
     wildcard = host in ("*", "0.0.0.0", "::")  # noqa: S104 (a word read from `ss`, nothing is bound)
     return port == str(BROKER_LISTEN_PORT) and (host == address or wildcard)
+
+
+def fmt_drain_token_hash(out: Out, results: Sequence[Raw]) -> None:
+    """Each drain token file's state word, and its SHA-256 only when the state is `ok`. The
+    formatter sees the hash and the word, never the token: the step returns nothing else."""
+    for slug, raw in zip(DRAIN_TOKEN_FILES, results, strict=True):
+        lines = raw.lines
+        state = lines[0] if lines else "unreadable"
+        out.put(f"drain_token_{slug}_status", _pick(state, DRAIN_TOKEN_STATES, "unreadable"))
+        if state == "ok" and len(lines) == 2:
+            out.put(f"drain_token_{slug}_sha256", lines[1])
+
+
+def _v4_destinations(text: str) -> list[ipaddress.IPv4Network]:
+    """The destination networks of the up, non-default routes of `/proc/net/route`. Each column is
+    a hex word of the address's bytes as a little-endian integer. A default route (mask 0) is left
+    out: it covers every block and says nothing about one."""
+    found = []
+    for line in text.splitlines()[1:]:
+        columns = line.split()
+        if len(columns) < 8 or not int(columns[3], 16) & 1:
+            continue
+        prefix = bin(int(columns[7], 16)).count("1")
+        if prefix == 0:
+            continue
+        address = ipaddress.IPv4Address(int(columns[1], 16).to_bytes(4, "little"))
+        found.append(ipaddress.IPv4Network(f"{address}/{prefix}", strict=False))
+    return found
+
+
+def fmt_spool_alias_block(out: Out, results: Sequence[Raw]) -> None:
+    """Each candidate block's name, then `collides` or `clear` against the main route table's
+    non-default routes; `unknown` for every candidate when the table is not readable."""
+    v4_state, v4_text, _v6_state, _v6_text = results[0].lines
+    out.put("spool_alias_routes_status", _pick(v4_state, READ_STATUS, "unreadable"))
+    routes = _v4_destinations(v4_text) if v4_state == "ok" else None
+    for index, block in enumerate(SPOOL_ALIAS_CANDIDATES, start=1):
+        out.put(f"spool_alias_candidate_{index}_block", block)
+        if routes is None:
+            out.put(f"spool_alias_candidate_{index}", "unknown")
+            continue
+        network = ipaddress.IPv4Network(block)
+        hit = any(network.overlaps(route) for route in routes)
+        out.put(f"spool_alias_candidate_{index}", "collides" if hit else "clear")
 
 
 def fmt_trial_broker_listen(out: Out, results: Sequence[Raw]) -> None:
@@ -9405,6 +9518,8 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "identity-counts": fmt_identity_counts,
     "host-age-key": fmt_host_age_key,
     "approval-signing-key": fmt_approval_signing_key,
+    "drain-token-hash": fmt_drain_token_hash,
+    "spool-alias-block": fmt_spool_alias_block,
     "controller-release": fmt_controller_release,
     "database-login": fmt_database_login,
     "secret-file-mode": fmt_secret_file_mode,

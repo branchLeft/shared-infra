@@ -1669,6 +1669,11 @@ class FieldSabotageTests(unittest.TestCase):
                 # Reads the controller's `current` link target, not planted text; its digest-only
                 # output is held to exact values by ControllerReleaseTests.
                 "controller-release",
+                # Reads the drain token file (hashed, never printed) and the route table's
+                # destinations (printed as block names and words). Their no-content tests are in
+                # test_spool_look.py.
+                "drain-token-hash",
+                "spool-alias-block",
             ):
                 self.assertTrue(any(plant in raw_text for plant in PLANTS), check)
 
