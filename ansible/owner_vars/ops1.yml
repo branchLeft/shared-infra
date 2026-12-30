@@ -188,11 +188,24 @@ broker_tunnel_client_demo1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYv
 # (mail_collector_smtp_host), which is not set here.
 mail_collector_image: 'ghcr.io/branchleft/mail-collector@sha256:20b6174fae6303d2b1c704362cb7da2e072a8e089d344022e3173fe73b149a0b'
 #
-# The demo host, in the mail collector's drain list. It is also what the demo lifecycle worker reads for
-# the address in a demo's descriptor, and the worker starts no demo without it. The address is a stand-in
-# on this host, not the demo host's own: a demo binds to loopback there. No path to the demo host's mail
-# spool is built yet (spool_paths_hosts is unset), so its site mail is not collected. Set the sending
-# server only together with that path, or the collector dials an address nothing answers on.
+# The mail collector's sending server: mx1's authenticated submission host (587, STARTTLS). Empty keeps the
+# collector off. Leave it empty until the appt1 row is in mail_collector_hosts with its alias address
+# (shared-infra#2076): set now, the collector would run, fail every drain of demo1's stand-in and withhold
+# its heartbeat. The owner sets 'mx1.branchleft.co.uk' in that later change.
+mail_collector_smtp_host: ''
+#
+# The IPv4 block every spool path's alias address sits in (the spool_paths role; outside 10.20.0.0/16).
+# Empty until the owner sets it from ops1's host look spool-alias-block (shared-infra#2076); empty stops the
+# spool_paths role before anything changes.
+spool_paths_alias_block: ''
+#
+# The far hosts whose mail spool ops1 collects from by a path. Empty until the appt1 row can carry its real
+# alias address (shared-infra#2076); the appt1 row is added with that value, not as a placeholder.
+spool_paths_hosts: []
+#
+# The hosts the mail collector drains. demo1 is the demo host: it has no spool path yet, so its drain
+# goes to a stand-in address nothing answers (its mail stays unacked at its own spool). The appt1 row is
+# added with its alias address once that value is known (shared-infra#2076).
 mail_collector_hosts:
   - slug: demo1
     kind: demo

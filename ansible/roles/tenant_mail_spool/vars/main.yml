@@ -5,7 +5,7 @@
 # sha256 below before anything is written, and ansible/checks/check_vendored_ghost_platform.py
 # compares it with that commit. Before the switch is turned on, this pin moves to the commit on
 # ghost-platform's main that holds this file.
-tenant_mail_spool_source_sha: fa5a99b009b20fdf4b55d5134eceee832c15bf71
+tenant_mail_spool_source_sha: 7a6d63ee62db8195e6dcff6c326826dbe3f1bdde
 tenant_mail_spool_compose_src: render-core/test/golden/mail-spool-compose.appt1.yml
 tenant_mail_spool_compose_sha256: 638bc96e8bf7398ac5d749179f6c4a1d1dd2b04456c0552d881d821993b6253c
 tenant_mail_spool_vendored_root: '{{ role_path }}/files/ghost-platform'
