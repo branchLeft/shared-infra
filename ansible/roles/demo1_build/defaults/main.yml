@@ -68,7 +68,7 @@ demo1_build_wildcard_base: trypublicpress.co.uk
 # front door that refuses every trial (the renderer's empty list). Set by the caller; the role
 # refuses anything else with a plain sentence (_front_door.yml). It does not change the per-slot
 # candidate, which still renders every slot that has an owner-placed edge input.
-demo1_build_edge_slots: []
+demo1_build_edge_slots: ['0', '1', '2', '3', '4', '5', '6']
 
 # The root-only file holding the DNS-01 token of the demo's own DNS project, written
 # from what the gated delivery brings. The role never reads it into a variable: it looks

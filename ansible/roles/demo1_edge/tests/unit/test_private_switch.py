@@ -41,17 +41,17 @@ def find(tasks: list[dict], module: str) -> list[dict]:
 
 
 class SwitchDefaultsTests(unittest.TestCase):
-    def test_private_switch_is_off_by_default(self) -> None:
+    def test_private_switch_is_on_and_open_switch_is_off(self) -> None:
         defaults = load(ROLE / "defaults" / "main.yml")
-        self.assertIs(defaults["demo1_edge_private"], False)
+        self.assertIs(defaults["demo1_edge_private"], True)
         self.assertIs(defaults["demo1_edge_open"], False)
-        self.assertIs(defaults["demo1_edge_enabled"], False)
+        self.assertIs(defaults["demo1_edge_enabled"], True)
 
-    def test_argument_spec_declares_the_private_switch_off_by_default(self) -> None:
+    def test_argument_spec_declares_the_private_switch_on_by_default(self) -> None:
         spec = load(ROLE / "meta" / "argument_specs.yml")
         options = spec["argument_specs"]["main"]["options"]
         self.assertEqual(options["demo1_edge_private"]["type"], "bool")
-        self.assertIs(options["demo1_edge_private"]["default"], False)
+        self.assertIs(options["demo1_edge_private"]["default"], True)
 
     def test_the_image_pattern_takes_the_pin_file_name(self) -> None:
         constants = load(ROLE / "vars" / "main.yml")
@@ -64,9 +64,9 @@ class SwitchDefaultsTests(unittest.TestCase):
         constants = load(ROLE / "vars" / "main.yml")
         self.assertEqual(constants["demo1_edge_candidate"], "/var/lib/branchleft/demo-candidates/front-door.Caddyfile")
 
-    def test_the_slot_limit_is_two(self) -> None:
+    def test_the_slot_limit_is_every_slot(self) -> None:
         constants = load(ROLE / "vars" / "main.yml")
-        self.assertEqual(constants["demo1_edge_private_max_slots"], 2)
+        self.assertEqual(constants["demo1_edge_private_max_slots"], 7)
 
 
 class PlanRefusalsTests(unittest.TestCase):
