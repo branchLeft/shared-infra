@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -95,6 +96,11 @@ class PinAgreementTests(unittest.TestCase):
     def test_malformed_owner_digest_is_refused(self) -> None:
         self.assertEqual(len(self.run_check("md5:abc", self.fixture.attestation())), 1)
 
+    def test_attested_file_with_no_pin_is_red(self) -> None:
+        self.fixture.pins = pin.Pins(source_sha=SOURCE, files={})
+        problems = self.run_check(DIGEST, self.fixture.attestation())
+        self.assertTrue(any("attested but has no pin" in problem for problem in problems))
+
 
 class OwnerKeyRuleTests(unittest.TestCase):
     """R10 allows the key for demo1, optional, and refuses a malformed value."""
@@ -126,9 +132,26 @@ class OwnerKeyRuleTests(unittest.TestCase):
         self.assertTrue(self.findings_for(self.base + f"{pin.DIGEST_KEY}: 'nope'\n"))
 
 
+ATTESTATION_ENV = "DEMO1_GATE_ATTESTATION"
+
+
 class RealRepoTests(unittest.TestCase):
-    def test_the_real_repository_agrees_while_the_gate_is_off(self) -> None:
-        self.assertEqual(pin.main([]), 0)
+    """The check on the real repository, in the state the owner file is in.
+
+    Gate off (no digest): the pins agree. Gate on: the check needs an attestation; CI supplies one
+    by setting DEMO1_GATE_ATTESTATION to its path, and the pins must then agree with it. Without
+    one, the check must refuse with the no-attestation verdict; that refusal is the designed result.
+    """
+
+    def test_the_real_repository_agrees_with_its_gate_state(self) -> None:
+        if pin.read_owner_digest() == "":
+            self.assertEqual(pin.main([]), 0)
+            return
+        attestation = os.environ.get(ATTESTATION_ENV, "")
+        if attestation:
+            self.assertEqual(pin.main(["--attestation", attestation]), 0)
+        else:
+            self.assertEqual(pin.main([]), 1)
 
 
 if __name__ == "__main__":

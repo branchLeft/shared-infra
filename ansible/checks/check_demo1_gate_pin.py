@@ -233,6 +233,8 @@ def disagreements(
         copy = copies_root / path
         if sha256_of(copy) != pinned:
             problems.append(f"{path} copy does not hash to its pin")
+    for path in sorted(attestation.files.keys() - pins.files.keys()):
+        problems.append(f"{path} is attested but has no pin")
     return problems
 
 
