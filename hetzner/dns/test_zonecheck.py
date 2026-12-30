@@ -824,8 +824,16 @@ class CheckedInPublicPressTest(unittest.TestCase):
                 ("sites", "MX"),
                 ("sites", "TXT"),
                 ("edge1", "A"),
+                ("www", "CNAME"),
             },
         )
+
+    def test_www_record_is_declared_for_hetzner_only(self):
+        # The visitor's www name. The registrar answers NXDOMAIN for it today, so
+        # it is served from Hetzner only, as an alias of the apex.
+        zone = zonecheck.load_zone(self.ZONE_FILE)
+        self.assertEqual(zone.rrsets[("www", "CNAME")], (3600, frozenset({"publicpress.co.uk."})))
+        self.assertIn(("www", "CNAME"), zone.hetzner_only())
 
     def test_wildcard_sites_record_is_declared_for_hetzner_only(self):
         # Customer sites resolve through the wildcard once the nameservers move (the owner's

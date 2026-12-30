@@ -60,6 +60,15 @@ endpoints:
     conditions:
       - '[CONNECTED] == true'
       - '[STATUS] < 300'
+  - name: start.publicpress.co.uk
+    group: sites
+    url: https://start.publicpress.co.uk/healthz
+    interval: 60s
+    client:
+      timeout: 10s
+    conditions:
+      - '[CONNECTED] == true'
+      - '[STATUS] < 300'
   - name: console.branchleft.co.uk
     group: sites
     url: https://console.branchleft.co.uk

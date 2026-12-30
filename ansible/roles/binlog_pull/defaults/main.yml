@@ -1,4 +1,7 @@
 ---
+# The master switch. Off, the role does nothing on the host and needs no variable (README).
+binlog_pull_enabled: false
+
 # The timer stays off. Turning it on starts a pull of every tenant's data off the database
 # host every 15 minutes: a production apply (README).
 binlog_pull_timer_enabled: false
@@ -13,3 +16,7 @@ binlog_pull_db_port: 3306
 # True makes each run flush the server's binary log first, so the log that was open becomes
 # closed and is shipped within 15 minutes. False ships only logs the server closed itself.
 binlog_pull_flush: true
+
+# The path of the sealed login value (host_age_identity puts it there). The role reads it with
+# no_log and refuses, naming it, when it is switched on and the file is absent.
+binlog_pull_db_password_file: /etc/branchleft/sealed/binlog-pull-db-password

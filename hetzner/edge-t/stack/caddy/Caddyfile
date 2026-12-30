@@ -484,7 +484,7 @@ EDGE_BLOCKED_PAGE_EOF 403
 				default ""
 				import /etc/caddy-media/folders/*.map
 			}
-			@media_known expression `false`
+			@media_known expression `{media_shard} in ['one', 'two', 'three']`
 			handle @media_known {
 				reverse_proxy 127.0.0.1:18081 {
 					header_up Host {media_shard}.media-shard.invalid
@@ -544,6 +544,138 @@ http://:18081 {
 		transport http {
 			dial_timeout 3s
 			response_header_timeout 20s
+		}
+	}
+}
+
+http://one.media-shard.invalid:18080 {
+	route {
+		rewrite * /branchleft-shared-media-1{http.request.uri.path}?
+		reverse_proxy https://nbg1.your-objectstorage.com {
+			header_up Host {upstream_hostport}
+			header_up -Cookie
+			header_up -Authorization
+			header_down -x-amz-request-id
+			header_down -x-amz-version-id
+			header_down -x-amz-expiration
+			header_down -x-amz-storage-class
+			header_down -x-rgw-object-type
+			header_down -Strict-Transport-Security
+			header_down -Set-Cookie
+			transport http {
+				dial_timeout 3s
+				response_header_timeout 15s
+			}
+			@media_found status 2xx 304
+			handle_response @media_found {
+				header Cache-Control "public, max-age=86400"
+				header X-Accel-Expires 3600
+				copy_response
+			}
+			@media_busy status 429 503
+			handle_response @media_busy {
+				header Retry-After 2
+				header Cache-Control "no-store"
+				respond "The media store is busy. Try again shortly." 503
+			}
+			@media_missing status 403 404
+			handle_response @media_missing {
+				header Cache-Control "public, max-age=30"
+				header X-Accel-Expires 30
+				respond 404
+			}
+			handle_response {
+				header Cache-Control "no-store"
+				respond 502
+			}
+		}
+	}
+}
+
+http://two.media-shard.invalid:18080 {
+	route {
+		rewrite * /branchleft-shared-media-2{http.request.uri.path}?
+		reverse_proxy https://nbg1.your-objectstorage.com {
+			header_up Host {upstream_hostport}
+			header_up -Cookie
+			header_up -Authorization
+			header_down -x-amz-request-id
+			header_down -x-amz-version-id
+			header_down -x-amz-expiration
+			header_down -x-amz-storage-class
+			header_down -x-rgw-object-type
+			header_down -Strict-Transport-Security
+			header_down -Set-Cookie
+			transport http {
+				dial_timeout 3s
+				response_header_timeout 15s
+			}
+			@media_found status 2xx 304
+			handle_response @media_found {
+				header Cache-Control "public, max-age=86400"
+				header X-Accel-Expires 3600
+				copy_response
+			}
+			@media_busy status 429 503
+			handle_response @media_busy {
+				header Retry-After 2
+				header Cache-Control "no-store"
+				respond "The media store is busy. Try again shortly." 503
+			}
+			@media_missing status 403 404
+			handle_response @media_missing {
+				header Cache-Control "public, max-age=30"
+				header X-Accel-Expires 30
+				respond 404
+			}
+			handle_response {
+				header Cache-Control "no-store"
+				respond 502
+			}
+		}
+	}
+}
+
+http://three.media-shard.invalid:18080 {
+	route {
+		rewrite * /branchleft-shared-media-3{http.request.uri.path}?
+		reverse_proxy https://nbg1.your-objectstorage.com {
+			header_up Host {upstream_hostport}
+			header_up -Cookie
+			header_up -Authorization
+			header_down -x-amz-request-id
+			header_down -x-amz-version-id
+			header_down -x-amz-expiration
+			header_down -x-amz-storage-class
+			header_down -x-rgw-object-type
+			header_down -Strict-Transport-Security
+			header_down -Set-Cookie
+			transport http {
+				dial_timeout 3s
+				response_header_timeout 15s
+			}
+			@media_found status 2xx 304
+			handle_response @media_found {
+				header Cache-Control "public, max-age=86400"
+				header X-Accel-Expires 3600
+				copy_response
+			}
+			@media_busy status 429 503
+			handle_response @media_busy {
+				header Retry-After 2
+				header Cache-Control "no-store"
+				respond "The media store is busy. Try again shortly." 503
+			}
+			@media_missing status 403 404
+			handle_response @media_missing {
+				header Cache-Control "public, max-age=30"
+				header X-Accel-Expires 30
+				respond 404
+			}
+			handle_response {
+				header Cache-Control "no-store"
+				respond 502
+			}
 		}
 	}
 }

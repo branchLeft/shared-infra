@@ -1,8 +1,9 @@
 ---
-# Inputs first, refused before any task changes anything. No message names a value: the
-# private inputs and the login value never reach a log (ANS-16). The argument spec coerces a
-# wrong type rather than rejecting it and accepts an empty string for a required input, so these
-# reject both.
+# Every task is held by the master switch. Switched off, none of them runs and none needs a
+# variable: the role does nothing on the host. Switched on, the inputs are checked first, before
+# any task changes anything. No message names a value: the private inputs and the login value
+# never reach a log (ANS-16). The argument spec coerces a wrong type rather than rejecting it, so
+# the shape checks below reject it.
 - name: Refuse a switch that is not a boolean
   ansible.builtin.assert:
     that:
@@ -13,6 +14,24 @@
       binlog_pull refused its input (rule: types): the timer switches and the flush switch
       must be true or false.
     quiet: true
+  when: binlog_pull_enabled | bool
+
+- name: Refuse a private input that is not set
+  ansible.builtin.assert:
+    that:
+      - 'vars[item] is defined'
+    quiet: true
+    fail_msg: >-
+      binlog_pull is switched on but {{ item }} is not set. The role has no route for it yet:
+      db-t1's TLS listener is not built, so no value exists to give. Keep the switch off until
+      that listener work provides it. Nothing was changed.
+  loop:
+    - binlog_pull_db_host
+    - binlog_pull_db_user
+    - binlog_pull_db_ca_pem
+  loop_control:
+    label: '{{ item }}'
+  when: binlog_pull_enabled | bool
 
 - name: Refuse a private input that is empty or not plain text
   ansible.builtin.assert:
@@ -32,17 +51,50 @@
     fail_msg: >-
       A required private input is empty or has the wrong shape: the database host, port,
       account or the CA certificate. They come from the host's inputs and have no default.
+  when: binlog_pull_enabled | bool
+
+# The login value is sealed to the host (host_age_identity). The role takes the path of that
+# file and refuses, naming it, when the file is not on the host. It reads the file with no_log and
+# no diff, so the value is in no log, no result and no diff.
+# The check of the file is in its own file so a test can run it alone. Check mode accepts an absent file only
+# when host_age_identity_sealed declares its name; a real apply refuses an absent file.
+- name: Look at and check the sealed login value file
+  ansible.builtin.include_tasks: _login_file.yml
+  when: binlog_pull_enabled | bool
+
+# In check mode an absent (declared) file has no value to read; the value is read only when the file is there.
+- name: Read the sealed login value
+  ansible.builtin.slurp:
+    src: '{{ binlog_pull_db_password_file }}'
+  register: binlog_pull_login_slurp
+  no_log: true
+  diff: false
+  when:
+    - binlog_pull_enabled | bool
+    - binlog_pull_login_file_stat.stat.exists
+
+- name: Hold the login value for the environment file, with its line break removed
+  ansible.builtin.set_fact:
+    binlog_pull_login_value: '{{ binlog_pull_login_slurp.content | b64decode | trim }}'
+  no_log: true
+  diff: false
+  when:
+    - binlog_pull_enabled | bool
+    - binlog_pull_login_file_stat.stat.exists
 
 - name: Refuse a login value that is empty or cannot be one line of the environment file
   ansible.builtin.assert:
     that:
-      - binlog_pull_db_password is string
-      - binlog_pull_db_password is match(binlog_pull_login_pattern)
+      - binlog_pull_login_value is string
+      - binlog_pull_login_value is match(binlog_pull_login_pattern)
     quiet: true
     fail_msg: >-
-      The login value is empty or holds a character outside letters, digits and the
+      The sealed login value is empty or holds a character outside letters, digits and the
       symbols / + = _ . - . It is not shown here.
   no_log: true
+  when:
+    - binlog_pull_enabled | bool
+    - binlog_pull_login_file_stat.stat.exists
 
 - name: Create the directories the program, its ledger and its configuration live in
   ansible.builtin.file:
@@ -57,6 +109,7 @@
     - { path: '{{ binlog_pull_state_dir }}', mode: '0700' }
   loop_control:
     label: '{{ item.path }}'
+  when: binlog_pull_enabled | bool
 
 # The copy runs the program's own install-time check on a temporary file first, so a program that
 # does not load is never installed and the previous one stays.
@@ -68,6 +121,7 @@
     group: root
     mode: '0755'
     validate: /usr/bin/python3 -I %s --check
+  when: binlog_pull_enabled | bool
 
 # The database host's CA is public data, but its text is a private input, so nothing about it is
 # logged or shown in a diff.
@@ -80,6 +134,7 @@
     mode: '0644'
   no_log: true
   diff: false
+  when: binlog_pull_enabled | bool
 
 # The environment file holds the account's login value, so it is written in two steps. An absent
 # file is created empty at its final owner and mode, so a value never sits in a file wider than
@@ -95,6 +150,7 @@
     force: false
   no_log: true
   diff: false
+  when: binlog_pull_enabled | bool
 
 # Check mode creates nothing, so a file still absent there is skipped.
 - name: Look at the environment file before its owner and mode are set
@@ -102,6 +158,7 @@
     path: '{{ binlog_pull_env_file }}'
     get_checksum: false
   register: binlog_pull_env_stat
+  when: binlog_pull_enabled | bool
 
 - name: Set the owner and mode of the environment file on every run
   ansible.builtin.file:
@@ -110,7 +167,9 @@
     owner: root
     group: root
     mode: '0600'
-  when: not ansible_check_mode or binlog_pull_env_stat.stat.exists
+  when:
+    - binlog_pull_enabled | bool
+    - not ansible_check_mode or binlog_pull_env_stat.stat.exists
 
 - name: Write the environment file from the inputs
   ansible.builtin.template:
@@ -122,6 +181,10 @@
     backup: false
   no_log: true
   diff: false
+  # Check mode with the login file not yet on the host has no value to write; the real apply writes it.
+  when:
+    - binlog_pull_enabled | bool
+    - not ansible_check_mode or binlog_pull_login_file_stat.stat.exists
 
 - name: Install the service and the timer units
   ansible.builtin.copy:
@@ -134,10 +197,12 @@
     - '{{ binlog_pull_service_unit }}'
     - '{{ binlog_pull_timer_unit }}'
   notify: Reload systemd manager
+  when: binlog_pull_enabled | bool
 
 # Queued handlers run here, so the timer task below meets the unit as it now is.
 - name: Load queued unit changes before the timer is handled
   ansible.builtin.meta: flush_handlers
+  when: binlog_pull_enabled | bool
 
 # Check mode writes no unit, so on a fresh host there is nothing for systemd to enable.
 - name: Read back the timer unit file
@@ -145,6 +210,7 @@
     path: '{{ binlog_pull_unit_dir }}/{{ binlog_pull_timer_unit }}'
     get_checksum: false
   register: binlog_pull_timer_stat
+  when: binlog_pull_enabled | bool
 
 # A run every 15 minutes with nowhere to put the ciphertext, or no signing client to put it with,
 # would fail all day. The reads are of presence only: no content is read.
@@ -156,7 +222,9 @@
     - '{{ binlog_pull_copy_env_file }}'
     - '{{ binlog_pull_release_client }}'
   register: binlog_pull_precondition_stats
-  when: binlog_pull_timer_enabled | bool
+  when:
+    - binlog_pull_enabled | bool
+    - binlog_pull_timer_enabled | bool
 
 - name: Refuse the timer while the destination file or the staged client is not on the host
   ansible.builtin.assert:
@@ -167,7 +235,9 @@
       worker's staged signing client is not on the host, so a run could not ship its ciphertext.
       Apply backup_worker and backup_restore with their inputs in place first.
     quiet: true
-  when: binlog_pull_timer_enabled | bool
+  when:
+    - binlog_pull_enabled | bool
+    - binlog_pull_timer_enabled | bool
 
 # A timer the host already has on is left alone unless binlog_pull_timer_may_disable is true:
 # with the defaults this task does nothing, so a first apply cannot stop a pull that was
@@ -178,5 +248,31 @@
     enabled: '{{ binlog_pull_timer_enabled | bool }}'
     state: "{{ 'started' if binlog_pull_timer_enabled | bool else 'stopped' }}"
   when:
+    - binlog_pull_enabled | bool
     - binlog_pull_timer_stat.stat.exists
     - binlog_pull_timer_enabled | bool or binlog_pull_timer_may_disable | bool
+
+# The switch is off: the units this role installed are stopped and disabled if the host has them, so a switch
+# turned off after on really stops the pull. A host that never had them has no unit file and changes nothing.
+- name: Look at the role's units while the switch is off
+  ansible.builtin.stat:
+    path: '{{ binlog_pull_unit_dir }}/{{ item }}'
+    get_checksum: false
+  loop:
+    - '{{ binlog_pull_timer_unit }}'
+    - '{{ binlog_pull_service_unit }}'
+  register: binlog_pull_off_stat
+  when: not (binlog_pull_enabled | bool)
+
+# The timer is listed first, so it is stopped before the service it starts.
+- name: Stop and disable the role's timer and service on a switched-off host that has them
+  ansible.builtin.systemd_service:
+    name: '{{ item.item }}'
+    enabled: false
+    state: stopped
+  loop: '{{ binlog_pull_off_stat.results }}'
+  loop_control:
+    label: '{{ item.item }}'
+  when:
+    - not (binlog_pull_enabled | bool)
+    - item.stat.exists

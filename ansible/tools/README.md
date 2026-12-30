@@ -530,6 +530,14 @@ Four more portal reads run as `portal-settings` runs (the database container, a 
 - **`portal-documents`** (`portal.document_version`, `portal.document_acceptance`): `portal_document_versions_published` (rows whose `published_at` has passed) and `portal_documents_tenants_accepted` (distinct tenants with an acceptance).
 - **`portal-controller-grants`** (`portal_controller` on `approval`, `controller_fact` and `move_approval`): `portal_controller_grant_<n>` lists each held `table.PRIVILEGE` pair, from fixed identifiers only; `portal_controller_move_approval_columns` and `..._unexpected_columns` count the readable columns of `move_approval`; `portal_controller_grants_within_expected` is `true` only when the held pairs are exactly `approval.SELECT`, `controller_fact.INSERT`, `controller_fact.SELECT` and `move_approval.SELECT`, on the ten named columns and no other. The expected set is what ghost-platform commit `f6f9ea9e` grants (migrations `0031_controller_fact` and `0032_controller_fact`, and the manifest's `controllerRole` grants); the test holds its digest, `9919ea27`, against the ops1 portal image pin.
 - **`portal-placement`** (`portal.tenant_register`, `portal.tenant_history`): counts of allocated tenants (a host or a slot), of those with a host, a slot and an image digest (`portal_placement_allocated_complete` is their equality), of distinct hosts, of placement history rows, and of allocated tenants per ring. Host labels are not printed: the ring is the fixed enumerated label on main, and a host label is not.
+- **`portal-accounts`**: counts of Professional enquiries, accounts, tenants with no account, tenants whose `zitadel_org_id` is not their account's `identity_org_id` (erased tenants aside), support-access readings by state and open support requests.
+- **`ghost-services`**: compose stacks with a running `ghost-a` or `ghost-b`, those with both and those with one. A stack with neither running is not counted, and no project name is printed.
+- **`warmup-ledger`**: day rows, last day, stage, last action, the real sends of the day before it and the `event` rows of the ledger's last seven days. The ledger has no deferred count. No reason, alert, gate or receiver is printed.
+- **`prometheus-series`** (`edge1`): constant GETs of Prometheus on its loopback port: whether the last config reload worked, the number of scrape jobs, mx1's deferral, bounce and rejection counts over 6 hours, the SNDS reputation series and how many are red, the slot image series, the number of loaded alert rules and one SHA-256 of their sorted names (compare with `grep -h 'alert:' alerts.yml rules.d/* | awk '{print $NF}' | LC_ALL=C sort | shasum -a 256`). A missing series prints `absent`, never zero.
+- **`edge-nat-counter`** (`edge1`): the number of masquerade rules of the table `ip branchleft_edge_nat` and the sum of their packet and byte counters. No rule text.
+- **`grafana-health`** (`edge1`): the word Grafana's `/api/health` gives for its database. No credential is sent.
+- **`edge-entry-key`** (`edget`): the option word of the controller's one key line: `restrict` only for `restrict,command="…"`, else `other` or `none`. Never the key or the command.
+- **`journal-egress-revert`** (`demo1`): the journal of the dead-man revert's unit, as the other `journal-*` checks print one.
 
 `portal-refusals` (sign-in refusals by class) is not built: no table or journal field on main records a refusal's class; the sign-in path answers `SIGN_IN_REFUSED` over HTTP and logs nothing.
 
@@ -1780,3 +1788,51 @@ Stopping: the run stops once five bad answers in a row have been recorded, count
 One run at a time: the workflow's concurrency group holds that, and it is not checked here. Two runs together would double every cap.
 
 Tests: `test_edge_limit_sender.py`, which run on a local HTTPS server on 127.0.0.1, a trickling server for the deadline, scripted answers, a stubbed slow lookup, a stuck worker in a child process, and odd host names, with an injected clock. No test contacts a real host.
+
+## publish_host_secrets.py: publishing the host secrets
+
+Checks every host through the release chain, then writes three environment secrets. Nothing is
+written unless every host passes.
+
+Run with `python3 -I`, from any folder:
+
+    python3 -I publish_host_secrets.py --addresses FILE --login USER --via USER
+
+- One address source is required. `--addresses FILE` is any saved known-hosts file, one
+  `address ssh-ed25519 KEY` line per host. A host's address is the one whose line holds its key in
+  the committed `look_known_hosts` (the plan checks each key against its host). Other lines are
+  ignored, hashed lines included. A host with no such address, or with two, is refused.
+- `--facts FACTS.json` is the other source: each host's name, address and host key. A key that
+  differs from the committed line is refused.
+- The addresses checked are the addresses written; nothing is read from the operator's ssh config.
+  A refusal at this stage comes before any check or write, and names only hosts.
+- `--login` is the pipeline account on each host. `--via` is the operator's own login on the
+  two hops: edge1 first, then edget for the hosts behind it. The operator's keys for the hops
+  must be in ssh-agent (run `ssh-add` first). The checked host is offered no key at all.
+- The write order is `SSH_KNOWN_HOSTS` (ansible-plan, ansible-hosts, control-plane-step), then
+  `SSH_HOSTS` (ansible-plan, ansible-hosts), then `SSH_JUMP2_HOSTS` (ansible-plan,
+  ansible-hosts). `SSH_JUMP2_HOSTS` holds the release hosts behind edget: appt1 and dbt1.
+- A facts file must name exactly the release hosts: app1, appt1, db1, dbt1, demo1, edge1, edget and
+  ops1. A missing host or an extra one (micros1 is not a release host and has no host key) is
+  refused before any check.
+- Each check runs `ssh -F <config> target true` with a config written 0600 into a folder made
+  for the run and removed when it ends. A check passes only when the host key was accepted and
+  the login line is the checked host's own. A refused or changed key, an unreachable host, and a
+  hop that refuses the `--via` login all fail, and a hop that refuses shows as NOT verified.
+- Every value reaches `gh` on standard input, never on its command line. Nothing is printed but
+  host names and secret names.
+- `--first-key NAME=ADDRESS` (with `--addresses` only) adds one host that has no committed key yet.
+  NAME must be in `NOT_YET_ENROLLED` (today only `micros1`), and ADDRESS must be the address
+  that shows exactly one ssh-ed25519 key in the saved file, which becomes the host's key. Refused:
+  no such line, two keys at the address, a key that is another host's committed key, an address
+  that is another host's, or a name that already has a committed key. The host is checked live
+  through both hops like the others, and is then in all three lists, behind the second hop (so in
+  `SSH_JUMP2_HOSTS` too). After a successful write the tool prints one line,
+  `micros1 ssh-ed25519 KEY  (public: add to ansible/tools/look_known_hosts)`; commit that line
+  to `look_known_hosts`, or the look has no committed key for the host.
+  Run `publish_host_secrets.py` again without `--first-key` to put the lists back to the eight
+  release hosts.
+
+Exit codes: 0 every secret written; 2 the facts, the committed keys or the logins are refused, nothing checked or
+written; 3 a host failed its check, nothing written; 4 a write failed, and the secrets written
+before it stay as they were set.

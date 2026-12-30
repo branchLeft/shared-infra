@@ -303,6 +303,20 @@
       "file": "ansible/roles/ring_controller_host/tasks/main.yml"
     },
     {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "warmup-controller.service",
+      "reason": "off on ops1: warmup_controller_timer_enabled defaults to false, so the timer is held disabled and stopped; the service is started only by that timer",
+      "file": "ansible/roles/warmup_controller/defaults/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "warmup-controller.timer",
+      "reason": "off on ops1: warmup_controller_timer_enabled defaults to false, so the timer is held disabled and stopped",
+      "file": "ansible/roles/warmup_controller/defaults/main.yml"
+    },
+    {
       "host": "app1",
       "kind": "unit",
       "name": "branchleft-promote.service",
@@ -541,20 +555,6 @@
       "file": "ansible/roles/control_plane/files/branchleft-demo-lifecycle.timer"
     },
     {
-      "host": "ops1",
-      "kind": "unit",
-      "name": "branchleft-erasure-late-textfile.service",
-      "reason": "off on ops1: erasure_late_textfile_enabled defaults to false and owner_vars/ops1.yml does not set it, so the role removes the unit instead of installing it",
-      "file": "ansible/roles/erasure_late_textfile/defaults/main.yml"
-    },
-    {
-      "host": "ops1",
-      "kind": "unit",
-      "name": "branchleft-erasure-late-textfile.timer",
-      "reason": "off on ops1: erasure_late_textfile_enabled defaults to false and owner_vars/ops1.yml does not set it, so the timer is not installed or enabled",
-      "file": "ansible/roles/erasure_late_textfile/defaults/main.yml"
-    },
-    {
       "host": "demo1",
       "kind": "unit",
       "name": "export-sweep.service",
@@ -784,6 +784,34 @@
       "name": "branchleft-tenant-public-reader.timer",
       "reason": "off on appt1: node_exporter_tenant_public_reader_enabled is false by default in ansible/roles/node_exporter/defaults/main.yml, and nothing in the repository sets it true for appt1; the role installs this public reader only when that switch is on (tasks/main.yml, the include with its when: line)",
       "file": "ansible/roles/node_exporter/tasks/main.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-binlog-pull.service",
+      "reason": "off on ops1: binlog_pull_enabled is false by default in ansible/roles/binlog_pull/defaults/main.yml and ops1 does not set it; the role installs this unit only while the switch is on (tasks/main.yml, the install task's when: line), and a switched-off host has its unit stopped and disabled",
+      "file": "ansible/roles/binlog_pull/files/branchleft-binlog-pull.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-binlog-pull.timer",
+      "reason": "off on ops1: binlog_pull_enabled is false by default in ansible/roles/binlog_pull/defaults/main.yml and ops1 does not set it; the role installs this unit only while the switch is on (tasks/main.yml, the install task's when: line), and a switched-off host has its unit stopped and disabled",
+      "file": "ansible/roles/binlog_pull/files/branchleft-binlog-pull.timer"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-media-backup.service",
+      "reason": "off on ops1: media_backup_enabled is false by default in ansible/roles/media_backup/defaults/main.yml and ops1 does not set it; the role installs this unit only while the switch is on (tasks/main.yml, the install task's when: line), and a switched-off host has its unit stopped and disabled",
+      "file": "ansible/roles/media_backup/templates/branchleft-media-backup.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-media-backup.timer",
+      "reason": "off on ops1: media_backup_enabled is false by default in ansible/roles/media_backup/defaults/main.yml and ops1 does not set it; the role installs this unit only while the switch is on (tasks/main.yml, the install task's when: line), and a switched-off host has its unit stopped and disabled",
+      "file": "ansible/roles/media_backup/templates/branchleft-media-backup.timer.j2"
     }
   ]
 }

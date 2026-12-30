@@ -5,6 +5,10 @@
     "ansible/roles/ci_jump (refusals)",
     "ansible/roles/ci_jump (retire)",
     "ansible/roles/ci_jump (spool)",
+    "ansible/roles/ci_login",
+    "ansible/roles/ci_login (hand_made)",
+    "ansible/roles/ci_login (no_keys)",
+    "ansible/roles/ci_step_login",
     "ansible/roles/deploy_tooling",
     "ansible/roles/deploy_tooling (chains_parents)",
     "ansible/roles/deploy_tooling (retry)",
@@ -13,6 +17,7 @@
     "ansible/roles/egress_nat",
     "ansible/roles/host_baseline",
     "ansible/roles/host_baseline (check-fresh)",
+    "ansible/roles/owner_login_keys",
     "ansible/roles/pull_trigger",
     "ansible/roles/pull_trigger (push)",
     "ansible/roles/tunnel_account"

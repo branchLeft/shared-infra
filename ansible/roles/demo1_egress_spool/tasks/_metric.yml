@@ -1,0 +1,64 @@
+---
+# Internal to the role. Installs the program that writes whether the egress policy is in force,
+# as a node_exporter textfile metric, with its unit and timer, and starts the timer. The program
+# reads the live tables only and changes nothing on the host. Nothing here loads or changes the
+# policy: the alert that pages on a 0 is a separate change.
+
+# The directory the exporter reads. The Debian package makes it, but this role runs before the package is
+# installed on a fresh host and must not depend on that; the exporter reads it world-readable.
+- name: Make the textfile directory the exporter reads
+  ansible.builtin.file:
+    path: '{{ demo1_egress_spool_textfile_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+# Mode 0755 and root ownership are load-bearing: systemd runs it as root, and it reads the firewall.
+- name: Install the egress metric program
+  ansible.builtin.copy:
+    src: '{{ demo1_egress_spool_metric_src }}'
+    dest: '{{ demo1_egress_spool_metric_dest }}'
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Install the egress metric unit
+  ansible.builtin.copy:
+    src: '{{ demo1_egress_spool_metric_unit_src }}'
+    dest: '{{ demo1_egress_spool_metric_unit_dest }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+- name: Install the egress metric timer
+  ansible.builtin.copy:
+    src: '{{ demo1_egress_spool_metric_timer_src }}'
+    dest: '{{ demo1_egress_spool_metric_timer_dest }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+- name: Make systemd read the egress metric unit and timer before they are enabled
+  ansible.builtin.meta: flush_handlers
+
+# Check mode writes no file, so on a fresh host the timer is not there to enable. stat runs in check
+# mode as in a real run, so the enable happens only when the files are on disk.
+- name: Read back the egress metric files
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    follow: false
+  loop:
+    - '{{ demo1_egress_spool_metric_dest }}'
+    - '{{ demo1_egress_spool_metric_unit_dest }}'
+    - '{{ demo1_egress_spool_metric_timer_dest }}'
+  register: demo1_egress_spool_metric_files
+
+- name: Enable and start the egress metric timer
+  ansible.builtin.systemd_service:
+    name: '{{ demo1_egress_spool_metric_timer_name }}'
+    enabled: true
+    state: started
+  when: demo1_egress_spool_metric_files.results | map(attribute='stat.exists') | min

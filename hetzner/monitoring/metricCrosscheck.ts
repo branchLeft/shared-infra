@@ -266,6 +266,9 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'the mail_collector_metrics Ansible role collector on ops1, a textfile gauge written by its timer',
   branchleft_mail_collector_reader_timestamp_seconds:
     'the mail_collector_metrics Ansible role collector on ops1, a textfile gauge written by its timer',
+  // The provisioning controller's stopped-run sample: one textfile gauge the pass writes on ops1 on every run.
+  provisioning_controller_run_stopped:
+    'the provisioning_controller_host role, its pass program (files/provisioning_controller_pass.py), a textfile gauge on ops1, rewritten on every pass',
   // See metricCrosscheck.comments.md, block 11.
   // The content-safety service's hash-source gauge, written by the service on ops1 as a node_exporter textfile.
   safety_hash_source_up:
@@ -348,6 +351,12 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'the demo lifecycle worker heartbeat, services/broker src/controlPlaneDemoLifecycle.ts in branchLeft/ghost-platform (textfile, node job)',
   ghost_platform_release_held_info:
     'promote-candidate in branchLeft/ghost-platform, written to the state/release-held branch and scraped by the release_held job (no source under this root to check against)',
+  secret_alert_pager_last_success_timestamp_seconds:
+    'the secret-alert pager on ops1 (ghost-platform-docs 36-secret-alert-pager-trigger), written to a node_exporter textfile in the textfile directory on ops1 at the end of each successful run (no source under this root to check against)',
+  ghost_platform_rollout_stopped:
+    'the provisioning controller 0.4.0 rollout pass, written to its metricsFile in the node_exporter textfile directory on ops1 (no source under this root to check against)',
+  ghost_platform_rollout_stopped_first_timestamp_seconds:
+    'the provisioning controller 0.4.0 rollout pass, written beside the rollout-stopped gauge; the first-stopped time, kept across passes (no source under this root to check against)',
   ghost_platform_release_held_timestamp_seconds:
     'promote-candidate in branchLeft/ghost-platform, written beside the held-release gauge on the state/release-held branch and scraped by the release_held job; the first-held time of the version, kept across nightly reruns (no source under this root to check against)',
   // The slot gauge is a node_exporter textfile on each app host, read by the node job. The newest-image

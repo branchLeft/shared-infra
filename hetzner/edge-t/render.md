@@ -229,8 +229,9 @@ the Caddyfile loads with it empty.
 
 ### Shards
 
-`MEDIA_SHARDS` in `media.ts` is the list of shared buckets (name, S3 endpoint, bucket). It
-is empty until the buckets exist, and with none every media request is 404. `media.ts` also
+`MEDIA_SHARDS` in `media.ts` is the list of shared buckets (name, S3 endpoint, bucket): the
+three `branchleft-shared-media-*` buckets in `nbg1`, named `one`, `two` and `three`. A folder
+mapped to no shard is still 404, and with an empty list every media request is 404. `media.ts` also
 renders the bucket-to-shard pairs as `hetzner/edge-t/media-shards.json`, which the role
 installs as `/etc/branchleft/edge-media-shards.json`; `media.test.ts` holds that file equal to
 the render. The program refuses a descriptor whose bucket the file does not list, and an

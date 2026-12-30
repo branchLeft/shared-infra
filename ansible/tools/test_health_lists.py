@@ -470,6 +470,20 @@ class HealthListsTests(unittest.TestCase):
     def test_real_tree_passes(self) -> None:
         self.assertEqual(health_lists.check(health_lists.ROOT), [])
 
+    def test_held_off_warmup_controller_is_explained_on_ops1_not_listed(self) -> None:
+        # The role holds the timer off on ops1 (warmup_controller_timer_enabled is false), so the
+        # gate would read a listed timer as red: both names are explained, and neither is listed.
+        manifest = health_lists.load_list(health_lists.ROOT, "ops1")
+        listed = {spec.timer for spec in manifest.timers} | set(manifest.units)
+        explained = {
+            (entry.host, entry.name): entry
+            for entry in health_lists.load_explained(health_lists.ROOT)
+        }
+        for name in ("warmup-controller.timer", "warmup-controller.service"):
+            self.assertNotIn(name, listed)
+            self.assertIn(("ops1", name), explained)
+            self.assertTrue(explained[("ops1", name)].reason.startswith("off on ops1:"))
+
     def _units_file(self, entry: Mapping[str, str], host: str = HOST) -> Path:
         path = self.fixture.root / "units.json"
         _write(path, json.dumps({"host": host, "units": [dict(entry, load="loaded")]}))

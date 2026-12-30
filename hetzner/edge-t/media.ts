@@ -14,8 +14,15 @@ export interface MediaShard {
   readonly bucket: string;
 }
 
-/** The three shared buckets, once they exist. Empty: every media request is refused until then. */
-export const MEDIA_SHARDS: readonly MediaShard[] = [];
+/**
+ * The three shared buckets (`SHARED_BUCKET_NAMES` in `hetzner/mediaBuckets.ts`), in `nbg1`.
+ * With no folder mapped to a shard, every media request is still refused.
+ */
+export const MEDIA_SHARDS: readonly MediaShard[] = [
+  { name: 'one', host: 'nbg1.your-objectstorage.com', bucket: 'branchleft-shared-media-1' },
+  { name: 'two', host: 'nbg1.your-objectstorage.com', bucket: 'branchleft-shared-media-2' },
+  { name: 'three', host: 'nbg1.your-objectstorage.com', bucket: 'branchleft-shared-media-3' },
+];
 
 const SHARD_NAME = /^[a-z][a-z0-9]{0,15}$/;
 const BUCKET_NAME = /^(?!-)[a-z0-9-]{3,63}(?<!-)$/;

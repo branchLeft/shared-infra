@@ -1,0 +1,120 @@
+---
+# The other direction of the holder check, imported by converge.yml. The scan refuses a file no
+# holder row names (refused_secret.yml). This refuses a row the scan no longer finds: one stand-in
+# file is put where each row says its file is, the role's own scan runs, and every row the host may
+# hold must be among what it found. So a row fails when its path or pattern is outside what the scan
+# reads, or when the row is new and has no stand-in here. It does not show that the role which writes
+# the real file still does. The report is counts and a verdict only.
+#
+# A file the prepared host already holds is left as it is, and only what this play made is removed.
+# Skipped by Molecule's idempotence step and by a check run, like the cases beside it.
+- name: Refuse a holder row the scan does not find
+  hosts: all
+  gather_facts: false
+  tags: [molecule-idempotence-notest]
+  vars_files:
+    - ../../vars/main.yml
+  vars:
+    converge_key: "-----BEGIN {{ 'OPENSSH PRIVATE KEY' }}-----\nSTAND-IN-NOT-A-KEY\n-----END OPENSSH PRIVATE KEY-----\n"
+    converge_line: "STAND_IN_TOKEN=STAND-IN-NOT-A-CREDENTIAL\n"
+    converge_public: "ssh-ed25519 STAND-IN-PUBLIC-KEY-NOT-A-CREDENTIAL stand-in\n"
+    converge_standins:
+      - path: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
+        content: '{{ converge_line }}'
+      - { path: /etc/branchleft/mail-spool.env, content: '{{ converge_line }}' }
+      - { path: /etc/branchleft/demo-0-a.env, content: '{{ converge_line }}' }
+      - path: /var/lib/branchleft/broker-slots/admin-keys/stand-in
+        content: '{{ converge_line }}'
+      - { path: /etc/ssh/branchleft-spool-path/authorized_keys, content: '{{ converge_public }}' }
+      - { path: /etc/ssh/ssh_host_ed25519_key, content: '{{ converge_key }}' }
+      - path: /etc/ssh/branchleft-broker-tunnel/authorized_keys
+        content: '{{ converge_public }}'
+      - { path: /etc/branchleft/broker-verify-key.bin, content: '{{ converge_public }}' }
+      - { path: /etc/branchleft/node-exporter-tls/server.key, content: '{{ converge_key }}' }
+      - path: /opt/branchleft/mail-spool/compose.yml
+        content: "services:\n  s:\n    environment:\n      SHIM_DRAIN_TOKEN: '${SHIM_DRAIN_TOKEN}'\n"
+      - { path: /home/ansible-ci/.ssh/authorized_keys, content: '{{ converge_public }}' }
+      - { path: /root/.ssh/authorized_keys, content: '{{ converge_public }}' }
+      - { path: /home/ansible-look/.ssh/authorized_keys, content: '{{ converge_public }}' }
+      - { path: /etc/ssh/branchleft-export-entry/authorized_keys, content: '{{ converge_public }}' }
+  tasks:
+    - name: Put the stand-ins on the host and compare the list with the scan
+      when: not ansible_check_mode
+      block:
+        - name: Make the stand-in directories
+          ansible.builtin.file:
+            path: '{{ item.path | dirname }}'
+            state: directory
+            mode: u+rwx
+          loop: '{{ converge_standins }}'
+          loop_control:
+            label: '{{ item.path | dirname }}'
+          changed_when: false
+
+        - name: Put one stand-in file where each row says its file is
+          ansible.builtin.copy:
+            content: '{{ item.content }}'
+            dest: '{{ item.path }}'
+            mode: '0600'
+            force: false
+          loop: '{{ converge_standins }}'
+          loop_control:
+            label: '{{ item.path }}'
+          register: demo1_build_standin_made
+          no_log: true
+          diff: false
+
+        - name: Add the rows this case adds to the holder list (none for the control)
+          ansible.builtin.set_fact:
+            demo1_build_secret_holders: '{{ demo1_build_secret_holders + (converge_extra_rows | default([])) }}'
+
+        - name: Run the role's host scan on its own
+          ansible.builtin.include_role:
+            name: branchleft.demo1_build
+            tasks_from: _holder_scan.yml
+
+        - name: Count the listed rows the scan did not find
+          ansible.builtin.set_fact:
+            demo1_build_standin_listed: "{{ demo1_build_secret_holders | rejectattr('reaches_other_host') | list | length }}"
+            demo1_build_standin_missing: >-
+              {%- set ns = namespace(count=0) -%}
+              {%- for row in demo1_build_secret_holders | rejectattr('reaches_other_host') -%}
+              {%- if demo1_build_secret_found | select('regex', '^(?:' ~ row.path_regex ~ ')\Z') | list | length == 0 -%}
+              {%- set ns.count = ns.count + 1 -%}
+              {%- endif -%}
+              {%- endfor -%}
+              {{ ns.count }}
+
+        - name: Holder list verdict
+          ansible.builtin.assert:
+            that: demo1_build_standin_missing | int == 0
+            quiet: false
+            success_msg: 'Holder list: {{ demo1_build_standin_listed }} row(s) checked, 0 not found by the scan. Verdict: PASS'
+            fail_msg: >-
+              Holder list: {{ demo1_build_standin_listed }} row(s) checked, {{ demo1_build_standin_missing }} not found by
+              the scan. Verdict: FAIL
+          register: demo1_build_verdict
+          ignore_errors: '{{ (converge_extra_rows | default([])) | length > 0 }}'
+
+      always:
+        - name: Remove only the stand-ins this play made
+          ansible.builtin.file:
+            path: '{{ item.item.path }}'
+            state: absent
+          loop: "{{ demo1_build_standin_made.results | default([]) | selectattr('changed') | list }}"
+          loop_control:
+            label: '{{ item.item.path }}'
+          changed_when: false
+          no_log: true
+
+    - name: Check that the verdict refused the row this case adds, for that reason
+      ansible.builtin.assert:
+        that:
+          - demo1_build_verdict is failed
+          - >-
+            ('Holder list: ' ~ (demo1_build_secret_holders | rejectattr('reaches_other_host') | list | length)
+            ~ ' row(s) checked, 1 not found') in demo1_build_verdict.msg
+          - "'Verdict: FAIL' in demo1_build_verdict.msg"
+        quiet: true
+        fail_msg: 'The holder list passed a row no file is found for, or failed for another reason: {{ demo1_build_verdict.msg | default("no verdict") }}'
+      when: (converge_extra_rows | default([]) | length) > 0 and not ansible_check_mode

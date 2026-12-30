@@ -1,0 +1,73 @@
+name: Ansible role test
+
+# Runs the container tests of one named role on any branch, on demand:
+#   gh workflow run ansible-role.yml --ref BRANCH -f role=ROLE_NAME
+# A pull request runs the lock-out shards only (ansible/checks/blocking_shards.md); this is how a
+# builder tests any other role before the daily run does. It is a workflow of its own, not an input
+# of ansible.yml, so that a run of one role can never stand for the required check or for the
+# nightly sweep a release waits for. It holds no credential and reaches no host.
+
+on:
+  workflow_dispatch:
+    inputs:
+      role:
+        description: The role's directory name under ansible/roles/
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  find:
+    name: Find the role's shards
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      role_matrix: ${{ steps.role.outputs.role_matrix }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: List the shards of the named role
+        id: role
+        env:
+          ROLE: ${{ inputs.role }}
+        run: |
+          set -euo pipefail
+          python3 ansible/harness/list_shards.py > "$RUNNER_TEMP/all-shards.json"
+          python3 ansible/checks/blocking_shards.py role \
+            --all-file "$RUNNER_TEMP/all-shards.json" --role "$ROLE" >> "$GITHUB_OUTPUT"
+
+  shard:
+    name: 'Role test: ${{ matrix.name }}'
+    needs: [find]
+    strategy:
+      fail-fast: false
+      # A role has a few scenarios; this keeps the run a small user of the organisation's runners.
+      max-parallel: 2
+      matrix: ${{ fromJSON(needs.find.outputs.role_matrix) }}
+    # Pinned until the harness is verified on the next Ubuntu LTS image (ansible/README.md, "The
+    # CI runner image pin").
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore or build the tool environment
+        uses: ./.github/actions/ansible-venv
+
+      - name: Run the harness over this role, for this scenario
+        env:
+          SHARD_PATH: ${{ matrix.path }}
+          SHARD_SCENARIO: ${{ matrix.scenario }}
+        run: '"$RUNNER_TEMP/ansible-venv/bin/python" ansible/harness/run_harness.py "$SHARD_PATH" --scenario "$SHARD_SCENARIO"'

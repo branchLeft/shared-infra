@@ -14,11 +14,11 @@ argument_specs:
     options:
       mail_collector_image:
         type: str
-        default: ghcr.io/branchleft/mail-collector@sha256:0000000000000000000000000000000000000000000000000000000000000000
+        default: ghcr.io/branchleft/mail-collector@sha256:20b6174fae6303d2b1c704362cb7da2e072a8e089d344022e3173fe73b149a0b
         description: >-
           The image the unit runs, as ghcr.io/branchleft/mail-collector@sha256: and 64 lowercase
-          hex digits. A tag is not a pin and is refused. The default is all zeros: a placeholder
-          the role refuses to run.
+          hex digits. A tag is not a pin and is refused. The default is the pinned digest of
+          ghost-platform main 52497caca. An all-zero digest is a placeholder the role refuses to run.
       mail_collector_smtp_host:
         type: str
         default: ''

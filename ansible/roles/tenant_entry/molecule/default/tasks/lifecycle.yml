@@ -273,7 +273,7 @@
   ansible.builtin.assert:
     that:
       - tenant_entry_request.rc | int == 0
-      - tenant_entry_request.stdout == 'enabled'
+      - tenant_entry_request.stdout.splitlines() == ['enabled', 'router=absent']
     quiet: true
 
 - name: Ask the host whether the unit is enabled
