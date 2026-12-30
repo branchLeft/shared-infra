@@ -787,6 +787,22 @@ class IsolationTests(unittest.TestCase):
         self.assertIn("-t, filter, -S]", tasks)
         self.assertNotIn("-S, INPUT]", tasks)
 
+    def test_an_invalid_only_drop_does_not_fence_so_a_later_port_accept_is_refused(self) -> None:
+        # Reviewer's example: the DROP catches INVALID only, not NEW, so it fences nothing.
+        rules = (
+            "-A INPUT -m conntrack --ctstate INVALID -j DROP\n"
+            "-A INPUT -p tcp --dport 22 -j ACCEPT\n"
+        )
+        refusals = " ".join(check.isolation_refusals(rules + GOOD_INPUT, GOOD_FORWARD))
+        self.assertIn("can accept its traffic", refusals)
+
+    def test_a_new_naming_drop_still_fences(self) -> None:
+        rules = (
+            "-A INPUT -m conntrack --ctstate NEW,INVALID -j DROP\n"
+            "-A INPUT -p tcp --dport 22 -j ACCEPT\n"
+        )
+        self.assertEqual(check.isolation_refusals(rules + GOOD_INPUT, GOOD_FORWARD), [])
+
     def test_a_missing_forward_drop_or_one_for_another_bridge(self) -> None:
         for text in (
             "-N DOCKER-USER\n",

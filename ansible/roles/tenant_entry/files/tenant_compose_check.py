@@ -654,13 +654,20 @@ def _admits_new(tokens: list[str]) -> bool:
 def _unconditional(words: list[str]) -> bool:
     """Return whether a rule matches every packet of its interface, once its state is allowed.
 
-    Only an interface, a state, a conntrack match and the target are allowed. A source, a port or
-    any other match makes the rule conditional: it may not catch all the bridge's traffic.
+    Only an interface, a state naming NEW (not negated), a conntrack match and the target are
+    allowed. A source, a port, any other match, or a state that does not name NEW makes the rule
+    conditional: it may not catch all the bridge's NEW traffic.
     """
     i = 0
     while i < len(words):
         word = words[i]
-        if word in ("-i", "-j", "-g", "--ctstate", "--state"):
+        if word in ("--ctstate", "--state"):
+            # A state match fences only when it names NEW and is not negated: a rule for
+            # INVALID, or ESTABLISHED, catches some NEW traffic and not all of it.
+            if i + 1 >= len(words) or "NEW" not in words[i + 1].split(","):
+                return False
+            i += 2
+        elif word in ("-i", "-j", "-g"):
             i += 2
         elif word == "-m" and i + 1 < len(words) and words[i + 1] in ("conntrack", "state"):
             i += 2
