@@ -68,9 +68,9 @@ forever. The membership below is reviewed, not derived, for that reason.
 ## The tenant hosts' node targets
 
 `db-t1`, `app-t1` and `edge-t` (the tenants project, branchLeft/workspace#1810) are the last three
-entries of `MONITORED_NODE_HOSTS`, each `expectedUp: false`, at the addresses in `TENANTS_HOST_IPS`
+entries of `MONITORED_NODE_HOSTS`, each `expectedUp: true` (flipped by part c of branchLeft/workspace#3922, once the three hosts read as up through the tunnel), at the addresses in `TENANTS_HOST_IPS`
 (`10.20.1.200`, `.201`, `.210`). The label is what keeps `HostOrServiceDown` and `ServiceFlapping`
-silent for a host that has never answered, and `ExpectedDownTargetAnswering` is the tripwire if one
+silent for a host that has never answered (now only while it is `false`), and `ExpectedDownTargetAnswering` is the tripwire if one
 starts answering while still labelled `false`: the same arrangement every host above went through.
 
 Two facts shape them. The tenants project has its own network, and a network does not span projects,

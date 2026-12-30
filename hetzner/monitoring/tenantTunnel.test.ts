@@ -32,13 +32,13 @@ describe('the tunnelled node targets in the rendered config', () => {
 
   it('scrapes each tunnel on edge1 private address at its local port, labelled as a direct row', () => {
     expect(node).toContain(
-      `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19100']\n        labels: {host: db-t1, expected_up: 'false'}`
+      `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19100']\n        labels: {host: db-t1, expected_up: 'true'}`
     );
     expect(node).toContain(
-      `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19101']\n        labels: {host: app-t1, expected_up: 'false'}`
+      `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19101']\n        labels: {host: app-t1, expected_up: 'true'}`
     );
     expect(node).toContain(
-      `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19102']\n        labels: {host: edge-t, expected_up: 'false'}`
+      `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19102']\n        labels: {host: edge-t, expected_up: 'true'}`
     );
   });
 
