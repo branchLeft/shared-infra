@@ -7,16 +7,16 @@
 # that does not match stops the role before it writes. The commit must be at or after
 # 0a23634b652a37260d77e656ded3c37ff24d62ec, the commit that moved the drain flags to
 # /var/lib/branchleft-broker/drain-flags.
-demo1_build_source_sha: 7a35844e18523c6d964f507d0c06ab8e9d57960e
+demo1_build_source_sha: 63b97d3d23f27a60304f81b0019509883c59fc89
 
 # The trial form's address, passed to every render as --trial-form: where a stranger's
 # /start redirects. It is the front door's public address (control_plane README, "The
 # front door"; ghost-platform portal/apps/src/frontdoor serves the demo request form there).
 demo1_build_trial_form_url: 'https://start.publicpress.co.uk/'
 
-# PINS (the front door). Every program below is read from ghost-platform main, at one commit,
-# 7a35844e, with git from that commit (git show 7a35844e:demo-host/provision/<name>). The release directory is
-# named for that commit (demo1_build_source_sha). The copies are main's; each is held to its sha256 here.
+# PINS (the front door). Every program below is read from ghost-platform, at one commit,
+# 63b97d3d (main at 7a35844e plus the own-trial slot cap in demo_go_live.py: branch agent/gp-6238-own-trial-seven-pin), with git from that commit (git show 63b97d3d:demo-host/provision/<name>). The release directory is
+# named for that commit (demo1_build_source_sha). The copies are that commit's; each is held to its sha256 here.
 # Every program the role carries, one path and one sha256 each, relative to the
 # repository root. This is the import closure of the programs the role runs
 # (render_*, the wrapper's constants) plus the two programs systemd runs and the
@@ -26,7 +26,7 @@ demo1_build_release_files:
   - path: demo-host/provision/branchleft_slot.py
     sha256: 4df2cf13cceb02fc4d4c4812f1b39ff105adbaa603c31cd9bddb5d1b8679bcbc
   - path: demo-host/provision/demo_go_live.py
-    sha256: 3ef39eb41b3692455f09458879383bd2ca3f3d121dbd6dac4e13ac3344da0d48
+    sha256: 153dc96eab3a688d603f5681e2b9cdc50227bc25e2bb75df0cfab0ebb32c71a1
   - path: demo-host/provision/demo_sidecar.py
     sha256: 997e2583c0cce416f31a0bd33458ad8075fc747c40e2162dd063cc3f5b526db3
   - path: demo-host/provision/demo_uid_claims.py

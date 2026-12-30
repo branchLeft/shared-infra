@@ -6,10 +6,10 @@ Runs the demo edge on demo1: Caddy (the `demo-edge` image, Caddy with the Hetzne
 
 ## The switches
 
-| Switch               | Default | Set by         | What it does                                                                                                                                                                       |
-| -------------------- | ------- | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `demo1_edge_enabled` | true    | a pull request | The role's master switch. False writes nothing.                                                                                                                                    |
-| `demo1_edge_open`    | false   | a pull request | Opens the demo to visitors. go-live runs with no own-trial door.                                                                                                                   |
+| Switch               | Default | Set by         | What it does                                                                                                                                                                                                                                        |
+| -------------------- | ------- | -------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `demo1_edge_enabled` | true    | a pull request | The role's master switch. False writes nothing.                                                                                                                                                                                                     |
+| `demo1_edge_open`    | false   | a pull request | Opens the demo to visitors. go-live runs with no own-trial door.                                                                                                                                                                                    |
 | `demo1_edge_private` | true    | a pull request | Opens the trials of people on the approved list (not only ours): go-live runs with `--own-trial-only` and exactly the slots of `demo1_build_edge_slots` (all of 0 to 6 by default). An empty list means `none`: the front door refuses every trial. |
 
 **On** (`enabled` true, one of `open` or `private` true): the role checks the candidate and runs the pinned go-live program. The live Caddyfile is written only by go-live. The edge is restarted when the copy of the Caddyfile it last started with (`loaded.Caddyfile` in the state directory) is not the live file, so a run that failed after go-live is finished by the next run.

@@ -27,7 +27,7 @@ argument_specs:
           together with the files under files/ghost-platform and every checksum
           in demo1_build_release_files. It must be at or after the commit that
           moved the drain flags to /var/lib/branchleft-broker/drain-flags.
-        default: 7a35844e18523c6d964f507d0c06ab8e9d57960e
+        default: 63b97d3d23f27a60304f81b0019509883c59fc89
       demo1_build_release_files:
         type: list
         elements: dict
@@ -50,7 +50,7 @@ argument_specs:
           - path: demo-host/provision/branchleft_slot.py
             sha256: 4df2cf13cceb02fc4d4c4812f1b39ff105adbaa603c31cd9bddb5d1b8679bcbc
           - path: demo-host/provision/demo_go_live.py
-            sha256: 3ef39eb41b3692455f09458879383bd2ca3f3d121dbd6dac4e13ac3344da0d48
+            sha256: 153dc96eab3a688d603f5681e2b9cdc50227bc25e2bb75df0cfab0ebb32c71a1
           - path: demo-host/provision/demo_sidecar.py
             sha256: 997e2583c0cce416f31a0bd33458ad8075fc747c40e2162dd063cc3f5b526db3
           - path: demo-host/provision/demo_uid_claims.py

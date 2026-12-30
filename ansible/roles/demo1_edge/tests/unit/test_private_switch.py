@@ -6,6 +6,7 @@ before any host is touched. Molecule runs the same paths on a container in CI.
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -67,6 +68,17 @@ class SwitchDefaultsTests(unittest.TestCase):
     def test_the_slot_limit_is_every_slot(self) -> None:
         constants = load(ROLE / "vars" / "main.yml")
         self.assertEqual(constants["demo1_edge_private_max_slots"], 7)
+
+    def test_the_vendored_go_live_takes_every_slot_the_role_names(self) -> None:
+        # The role's slot limit and the go-live program it runs must agree: a cap below seven refuses a list
+        # of seven slots after the role has passed (ghost-platform demo_go_live.py, OWN_TRIAL_MAX_SLOTS).
+        source = (ROLE.parent / "demo1_build" / "files" / "ghost-platform" / "demo-host" / "provision" / "demo_go_live.py").read_text(encoding="utf-8")
+        cap = re.search(r"^OWN_TRIAL_MAX_SLOTS = (\d+)$", source, re.MULTILINE)
+        self.assertIsNotNone(cap)
+        constants = load(ROLE / "vars" / "main.yml")
+        self.assertGreaterEqual(int(cap.group(1)), constants["demo1_edge_private_max_slots"])
+        build = load(ROLE.parent / "demo1_build" / "defaults" / "main.yml")
+        self.assertLessEqual(len(build["demo1_build_edge_slots"]), int(cap.group(1)))
 
 
 class PlanRefusalsTests(unittest.TestCase):
