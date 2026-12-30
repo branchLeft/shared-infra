@@ -694,6 +694,7 @@ TARGET_EXPRESSION = "${{ github.sha }}"
 TOKEN_EXPRESSION = "${{ github.token }}"  # noqa: S105 - the expression, not a token
 ATTEMPT_EXPRESSION = "${{ github.run_attempt }}"
 HELD_HOSTS_EXPRESSION = "${{ needs.decide.outputs.held_hosts }}"
+APPROVED_HOSTS_EXPRESSION = "${{ needs.decide.outputs.held_only }}"
 # What each command is given, exactly: no more, no fewer, and each value the one named here, so a
 # list wired to another list or a value dropped is red and not an unnoticed change of what a step
 # reads. The two keys of a job are looked up by the job's name and the command it runs.
@@ -727,9 +728,12 @@ STEP_ENVS: dict[tuple[str, str], dict[str, str]] = {
     },
     ("cut", STEP_RUNS["cut"]): CUT_ENV,
     # The held cut reads the second call's list alone, never the first call's.
+    # The held cut is given only the hosts this run's click approved, so a clean held host outside
+    # that list (its plan settled in deliver-held) is never tagged.
     ("cut-held", STEP_RUNS["cut-held"]): {
         **{key: value for key, value in CUT_ENV.items() if key != "SETTLED_ROUTINE"},
         "SETTLED_HELD": "${{ needs.deliver-held.outputs.settled_hosts }}",
+        "HELD_HOSTS": APPROVED_HOSTS_EXPRESSION,
     },
     # A follow-on reads main's tip and starts a run: it needs only the commit it started on and the
     # repository, never a secret.

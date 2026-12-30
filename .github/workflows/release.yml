@@ -412,7 +412,7 @@ jobs:
           TARGET: ${{ github.sha }}
           REPOSITORY: ${{ github.repository }}
           SETTLED_HELD: ${{ needs.deliver-held.outputs.settled_hosts }}
-          HELD_HOSTS: ${{ needs.decide.outputs.held_hosts }}
+          HELD_HOSTS: ${{ needs.decide.outputs.held_only }}
         run: python3 ansible/checks/release_steps.py cut-held
 
   # After the deliveries and the cuts have ended in any way: a merge that landed while this run

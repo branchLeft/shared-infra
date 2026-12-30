@@ -778,7 +778,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             ("cut", "TAG_TOKEN", "${{ github.token }}"),
             ("cut", "GH_TOKEN", "${{ steps.app-token.outputs.token }}"),
             ("cut-held", "SETTLED_HELD", "${{ needs.deliver.outputs.settled_hosts }}"),
-            ("cut-held", "HELD_HOSTS", "${{ needs.decide.outputs.held_only }}"),
+            ("cut-held", "HELD_HOSTS", "${{ needs.decide.outputs.held_hosts }}"),
             ("decide", "EVENT_NAME", "workflow_dispatch"),
             ("decide", "EXPEDITE", "scheduled"),
             ("decide", "RUN_ATTEMPT", "1"),
@@ -923,6 +923,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assert_red(change, "the step running")
         self.assert_red(waits_for_the_held_call, "job cut must need exactly")
         self.assertEqual([], self.findings())
+
+    def test_the_held_cut_is_given_only_the_hosts_the_click_approved(self) -> None:
+        # deliver-held plans every held host, so a clean held host outside the click's list is
+        # settled too. HELD_HOSTS must be the click's list, or that host gets tagged unapproved.
+        step = step_running(committed(), "cut-held", release_steps_run("cut-held"))
+        self.assertEqual(
+            "${{ needs.decide.outputs.held_only }}", mapping(step["env"])["HELD_HOSTS"]
+        )
 
     def test_sabotage_the_held_cut_is_given_the_first_calls_list(self) -> None:
         # The second call plans every held host again, so its list alone says which are done. A host

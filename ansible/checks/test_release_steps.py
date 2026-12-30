@@ -1901,6 +1901,16 @@ class CutHeldTests(Quiet):
             sorted(fake.created),
         )
 
+    def test_a_clean_held_host_outside_the_clicks_list_is_not_tagged(self) -> None:
+        # Night click covers ops1 and edge1 only; micros1 and mx1 planned clean in deliver-held.
+        fake = FakeRunner()
+        env = self.env(SETTLED_HELD="edge1 micros1 mx1 ops1", HELD_HOSTS="edge1,ops1")
+        self.assertEqual(0, release_steps.cut_held(env, fake))
+        self.assertEqual(
+            ["ref=refs/tags/edge1/2026.12.12.1", "ref=refs/tags/ops1/2026.12.12.1"],
+            sorted(fake.created),
+        )
+
     def test_a_host_that_is_not_held_is_never_tagged_here(self) -> None:
         fake = FakeRunner()
         release_steps.cut_held(self.env(SETTLED_HELD="app1 ops1"), fake)
