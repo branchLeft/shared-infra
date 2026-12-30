@@ -2702,13 +2702,16 @@ class FollowOnTests(Quiet):
 
 
 class ScheduledAfterFailureTests(Quiet):
-    """A scheduled start delivers nothing while the newest run that delivered has failed.
+    """Once live, a scheduled start delivers nothing while the newest delivering run has failed.
 
     A host that run did not settle has no tag, so a schedule would read its older tag and send it
     the same commits again by itself. A push or a manual start is not held by this.
     """
 
     def setUp(self) -> None:
+        live = mock.patch.object(go_live, "GO_LIVE", True)
+        live.start()
+        self.addCleanup(live.stop)
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.outputs = Path(directory.name) / "outputs"
@@ -2765,6 +2768,20 @@ class ScheduledAfterFailureTests(Quiet):
         text = self.summary.read_text(encoding="utf-8")
         self.assertIn("999", text)
         self.assertIn("manual start", text)
+
+    def test_before_go_live_a_failed_delivery_warns_and_the_schedule_delivers(self) -> None:
+        out = io.StringIO()
+        with mock.patch.object(go_live, "GO_LIVE", False), contextlib.redirect_stdout(out):
+            outputs = self.decide(self.fake({999: self.FAILED}))
+        self.assertEqual("on", outputs["switch"])
+        self.assertIn("::warning::Not blocked before go-live", out.getvalue())
+        self.assertIn("999", out.getvalue())
+
+    def test_before_go_live_an_unreadable_list_of_runs_still_delivers_nothing(self) -> None:
+        fake = self.fake({999: self.FAILED})
+        fake.release_runs_status = 1
+        with mock.patch.object(go_live, "GO_LIVE", False):
+            self.assertEqual("off", self.decide(fake)["switch"])
 
     def test_a_push_after_a_failed_delivery_is_not_held(self) -> None:
         self.assertEqual("on", self.decide(self.fake({999: self.FAILED}), event="push")["switch"])
