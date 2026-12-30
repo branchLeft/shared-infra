@@ -25,6 +25,8 @@
 {% endfor %}
 -A {{ activitypub_firewall_chain }} -j RETURN
 # INPUT, from INPUT: traffic from the service to this host.
+# Replies to connections this host opened (smoke test, docker-proxy) come back from the service.
+-A {{ activitypub_firewall_input_chain }} -s {{ activitypub_firewall_service_address }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 {% if activitypub_firewall_dns_gateway %}
 -A {{ activitypub_firewall_input_chain }} -s {{ activitypub_firewall_service_address }} -d {{ activitypub_firewall_dns_gateway }} -p udp --dport 53 -j ACCEPT
 -A {{ activitypub_firewall_input_chain }} -s {{ activitypub_firewall_service_address }} -d {{ activitypub_firewall_dns_gateway }} -p tcp --dport 53 -j ACCEPT
