@@ -306,7 +306,8 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     "binlog_pull_db_host": (Source(TYPED, ""),),
     "binlog_pull_db_user": (Source(TYPED, ""),),
     "binlog_pull_db_ca_pem": (Source(WHOLE, "dbt1-ca.pem"),),
-    # The front door's problem-report address: one plain line, typed once with --set. Optional.
+    # The front door's problem-report address: one plain line, typed with --set to override the role's
+    # default (contact@branchleft.co.uk). Optional; the fill never asks for it.
     "control_plane_frontdoor_problem_email": (Source(TYPED, ""),),
 }
 

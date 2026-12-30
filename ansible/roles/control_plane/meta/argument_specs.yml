@@ -113,9 +113,11 @@ argument_specs:
       control_plane_frontdoor_problem_email:
         type: str
         required: false
+        default: contact@branchleft.co.uk
         description: >-
           The problem-report address the front door shows on the sign-up form, passed to the front door as
-          FRONTDOOR_PROBLEM_EMAIL. Empty writes no line. Set from the owner's host input; never printed.
+          FRONTDOOR_PROBLEM_EMAIL. Defaults to the organisation's public contact address; the owner's host input
+          overrides it. Empty writes no line. Never printed.
       control_plane_identity_enabled:
         type: bool
         default: false
