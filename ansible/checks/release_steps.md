@@ -117,7 +117,9 @@ only when one of them is held. The click covers only those held `ops1` and `edge
 runs are not affected. The expedite is read as any actor other than the bot's token, so a dispatch
 by the agent App is an expedite too; it still applies nothing without the click. The recheck refuses
 an expedite decided before `NIGHT_EXPEDITE_UNTIL` once that instant has passed. A follow-on dispatch
-is never attended.
+is never attended. The gate places a night before 1 March 2027 as a day (release_gate.md,
+`NIGHT_AS_DAY_UNTIL`), so until then the expedite holds no host and every change the day window
+would apply is applied at night, unattended runs included.
 
 A start that the bot's token made (`GITHUB_TRIGGERING_ACTOR` is `github-actions[bot]`) is a
 follow-on. While `NIGHT_DELIVERY` is False it delivers by day only, and never takes the night path a

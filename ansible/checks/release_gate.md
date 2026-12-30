@@ -55,6 +55,11 @@ A host is held, in either window, when any of these is so; the reason says which
   boolean for an id, a review in a state the gate does not know, an error, a timeout, a risk class
   that is not one of the three), or the range is over `MAX_RANGE_COMMITS`.
 
+**Until `NIGHT_AS_DAY_UNTIL` (1 March 2027 00:00 UTC) a night is placed exactly as a day**, so the
+two night rules below have no effect before it: no host is left for the day run, and the expedite
+holds nothing. A held host stays held, and `GO_LIVE` still holds every changed host. From that
+instant the night rules apply.
+
 A host that is not held is judged by window, from `risk_class` per host (`decide_hosts`, the form
 of `risk_class.py --host`) over the range from its tag to the target:
 

@@ -9,6 +9,7 @@ turn red, then require every scenario green again on the real code. See release_
 from __future__ import annotations
 
 import contextlib
+import datetime
 import io
 import re
 import shutil
@@ -40,6 +41,9 @@ DELIVERED = rc.Delivered(
 )
 CLASSES = {"edge1": "proof", "db1": "unprovable", "demo1": "proof", "app1": "proof"}
 IPV4 = re.compile(r"\b\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}\b")
+# The first instant of the old night rule, and a time before it.
+AFTER = datetime.datetime(2027, 3, 1, tzinfo=datetime.UTC)
+BEFORE = AFTER - datetime.timedelta(seconds=1)
 Raw = Mapping[str, object]
 
 
@@ -187,6 +191,11 @@ def fixed_classes(
     return classify
 
 
+def at(instant: datetime.datetime) -> AbstractContextManager[object]:
+    """Run the gate as if it were ``instant``."""
+    return mock.patch.object(rg, "utc_now", lambda: instant)
+
+
 def run_split(
     world: World,
     answers: FakeAnswers | None = None,
@@ -197,17 +206,19 @@ def run_split(
     delivered: rc.Delivered = DELIVERED,
     classes: Mapping[str, str] = CLASSES,
     expedite: bool = False,
+    now: datetime.datetime = AFTER,
 ) -> rg.Split:
-    return rg.split(
-        world.root,
-        delivered,
-        target or world.c4,
-        ref,
-        window,
-        answers or answers_for(world),
-        fixed_classes(classes),
-        expedite=expedite,
-    )
+    with at(now):
+        return rg.split(
+            world.root,
+            delivered,
+            target or world.c4,
+            ref,
+            window,
+            answers or answers_for(world),
+            fixed_classes(classes),
+            expedite=expedite,
+        )
 
 
 @dataclass(frozen=True)
@@ -1023,7 +1034,7 @@ class WorldCase(unittest.TestCase):
 class NightExpedite(WorldCase):
     """An attended night expedite holds ops1 and edge1 for the owner; nothing else changes."""
 
-    def ops1_split(self, window: str, expedite: bool) -> rg.Split:
+    def ops1_split(self, window: str, expedite: bool, now: datetime.datetime = AFTER) -> rg.Split:
         with tempfile.TemporaryDirectory() as tmp:
             copy = self.base.copy_to(Path(tmp) / "w")
             copy.repo.tag("ops1/2026.12.01.1", copy.c1, annotated=True)
@@ -1037,6 +1048,7 @@ class NightExpedite(WorldCase):
                 delivered=delivered,
                 classes={**CLASSES, "ops1": "unprovable"},
                 expedite=expedite,
+                now=now,
             )
 
     def test_at_night_with_the_expedite_edge1_is_held_though_it_is_proven_returnable(self) -> None:
@@ -1070,6 +1082,31 @@ class NightExpedite(WorldCase):
             done = run_split(copy, answers_for(copy), window=rg.NIGHT, expedite=True)
         self.assertNotIn("edge1", done.held_hosts, done.render())
         self.assertIn("edge1", done.routine_hosts, done.render())
+
+
+class NightCarriesWhatDayDoes(WorldCase):
+    """Until 1 March 2027 a night release is placed as a day one is; from then the old rule."""
+
+    def test_before_the_cut_off_night_places_every_host_as_day_does(self) -> None:
+        night = run_split(self.base, window=rg.NIGHT, now=BEFORE)
+        self.assertEqual(night, run_split(self.base, window=rg.DAY, now=BEFORE))
+        self.assertEqual(night.routine_hosts, ("db1", "edge1"))
+        self.assertEqual(night.later_hosts, ())
+
+    def test_at_the_cut_off_the_unproven_host_is_left_for_the_day_again(self) -> None:
+        night = run_split(self.base, window=rg.NIGHT, now=AFTER)
+        self.assertEqual(night.routine_hosts, ("edge1",))
+        self.assertEqual(night.later_hosts, ("db1",))
+
+    def test_before_the_cut_off_the_expedite_holds_nothing_day_would_not(self) -> None:
+        ops1 = NightExpedite.ops1_split(self, rg.NIGHT, True, BEFORE)  # type: ignore[arg-type]
+        self.assertIn("ops1", ops1.routine_hosts)
+        self.assertIn("edge1", ops1.routine_hosts)
+
+    def test_before_the_cut_off_go_live_still_holds_at_night(self) -> None:
+        with mock.patch.object(go_live, "GO_LIVE", True):
+            done = run_split(self.base, window=rg.NIGHT, now=BEFORE)
+        self.assertEqual(done.held_hosts, tuple(sorted(DELIVERED.routes)))
 
 
 class WhatIsRoutine(WorldCase):
@@ -1571,6 +1608,9 @@ class RealClassifier(unittest.TestCase):
         for number, sha in ((2, self.c2), (3, self.c3)):
             payloads.update(Spec(number, reviews=GOOD_REVIEWS).payloads(rg.REPOSITORY, sha))
         self.answers = FakeAnswers(payloads)
+        clock = at(AFTER)
+        clock.__enter__()
+        self.addCleanup(clock.__exit__, None, None, None)
 
     def split(self, window: str) -> rg.Split:
         return rg.split(
@@ -1618,6 +1658,11 @@ class RealClassifier(unittest.TestCase):
 
 
 class CommandLine(WorldCase):
+    def setUp(self) -> None:
+        clock = at(AFTER)
+        clock.__enter__()
+        self.addCleanup(clock.__exit__, None, None, None)
+
     def run_main(self, *arguments: str, answers: FakeAnswers | None = None) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
