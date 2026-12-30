@@ -78,7 +78,8 @@ options:
     type: bool
     default: false
   iptables_input_text:
-    description: The output of C(iptables -t filter -S INPUT).
+    description: The output of C(iptables -t filter -S), every chain. Only INPUT and the
+      chains it reaches are read.
     type: str
   iptables_docker_user_text:
     description: The output of C(iptables -t filter -S DOCKER-USER).
@@ -590,7 +591,11 @@ def isolation_refusals(input_rules: str | None, docker_user_rules: str | None) -
     if input_rules is None or docker_user_rules is None:
         return ["the drain bridge's firewall rules were not read"]
     bridge = re.escape(SPOOL_BRIDGE)
-    named = [line for line in input_rules.splitlines() if re.search(rf" -i {bridge}( |$)", line)]
+    named = [
+        line
+        for line in input_rules.splitlines()
+        if line.startswith("-A INPUT ") and re.search(rf" -i {bridge}( |$)", line)
+    ]
     accept = rf"-A INPUT -i {bridge} -m conntrack --ctstate {CONNTRACK_STATES} -j ACCEPT"
     drop = rf"-A INPUT -i {bridge} -j DROP"
     refusals: list[str] = []
@@ -630,10 +635,16 @@ def _rule_matches_bridge(tokens: list[str]) -> bool:
 
 
 def _admits_new(tokens: list[str]) -> bool:
-    """Return whether a rule can match a NEW connection: no state match, or one that names NEW."""
+    """Return whether a rule can match a NEW connection.
+
+    True when it has no state match, when its state list names NEW, or when the state match is
+    negated (``!``): a negated list admits everything it does not name, NEW included.
+    """
     for flag in ("--ctstate", "--state"):
         if flag in tokens:
             index = tokens.index(flag)
+            if index > 0 and tokens[index - 1] == "!":
+                return True
             if index + 1 >= len(tokens):
                 return True
             return not set(tokens[index + 1].split(",")) <= _ESTABLISHED_ONLY
@@ -680,65 +691,72 @@ def _chains(input_rules: str) -> dict[str, list[list[str]]]:
     return chains
 
 
-def _rule_verdict(
-    tokens: list[str], chains: dict[str, list[list[str]]], depth: int, top: bool
-) -> str:
-    """Return what a rule does to a NEW bridge connection.
+def _scan(rules: list[list[str]], chains: dict[str, list[list[str]]], depth: int, top: bool) -> str:
+    """Return what a run of rules does to a NEW connection from the bridge that reaches it.
 
-    One of ``drop``, ``accept``, ``leave`` or ``return``.
+    Rules are read in order, as tokens after the chain name. The outcome is one of:
 
-    ``leave`` is an unconditional RETURN: it ends the chain it is in, and the caller goes on.
+    - ``accept``: some NEW connection may be accepted, so the fence can be passed. Refused.
+    - ``drop``: every NEW connection that reaches the run is dropped inside it.
+    - ``back``: every NEW connection returns to the caller, which goes on with its own rules.
+    - ``mixed``: some are dropped inside, the rest return to the caller.
 
-    ``drop`` ends the packet's path for good, so it fences the bridge; ``accept`` may let it in, so
-    it is refused; ``return`` hands it back to the rule after the jump. A conditional drop catches
-    only some traffic, so it does not end the path. A goto never returns: a chain that falls off
-    its end reaches INPUT's policy, which is ACCEPT. A RETURN straight out of INPUT is that policy.
+    A conditional RETURN (one that matches only some traffic) sends its share back, so a REJECT
+    after it does not reject that share: the run is then not ``drop``. A goto never returns: what
+    comes back from its chain goes to the parent's policy, ACCEPT, so that is ``accept``. At the top
+    (INPUT itself) a RETURN goes to the policy too.
     """
-    target = _target(tokens)
-    if target is None:
-        return "return"
-    flag, name = target
-    unconditional = _unconditional(tokens)
-    if name in ("DROP", "REJECT"):
-        return "drop" if unconditional else "return"
-    if name == "ACCEPT":
-        return "accept"
-    if name == "RETURN":
-        if top:
-            return "accept"
-        return "leave" if unconditional else "return"
-    if name.startswith("f2b-"):
-        return "return"
-    if name not in chains or depth >= _WALK_DEPTH:
-        return "accept"
-    verdict = _walk_chain(name, chains, depth + 1)
-    if verdict == "return":
-        return "accept" if flag == "-g" else "return"
-    if verdict == "drop" and not unconditional:
-        return "return"
-    return verdict
-
-
-def _walk_chain(name: str, chains: dict[str, list[list[str]]], depth: int) -> str:
-    """Return what a user chain does to a NEW bridge connection that reaches it."""
-    for tokens in chains[name]:
+    dropped = False
+    returned = False
+    for tokens in rules:
         if not (_rule_matches_bridge(tokens) and _admits_new(tokens)):
             continue
-        verdict = _rule_verdict(tokens, chains, depth, top=False)
-        if verdict in ("drop", "accept"):
-            return verdict
-        if verdict == "leave":
-            break
-    return "return"
+        target = _target(tokens)
+        if target is None:
+            continue
+        flag, name = target
+        sure = _unconditional(tokens)
+        if name == "ACCEPT":
+            return "accept"
+        if name == "RETURN":
+            if top:
+                return "accept"
+            if sure:
+                return "mixed" if dropped else "back"
+            returned = True
+            continue
+        if name in ("DROP", "REJECT"):
+            if sure:
+                return "mixed" if returned else "drop"
+            dropped = True
+            continue
+        if name.startswith("f2b-"):
+            continue
+        if name not in chains or depth >= _WALK_DEPTH:
+            return "accept"
+        child = _scan(chains[name], chains, depth + 1, top=False)
+        if child == "accept":
+            return "accept"
+        if flag == "-g":
+            if child != "drop":
+                return "accept"
+            child = "drop"
+        if child == "drop":
+            if sure:
+                return "mixed" if returned else "drop"
+            dropped = True
+        elif child == "mixed":
+            dropped = True
+    return "mixed" if dropped else "back"
 
 
 def _rules_ahead_of_the_drop(input_rules: str) -> list[str]:
     """Return the INPUT rules above the bridge's drop that could let its NEW traffic through.
 
-    Read from the top. A rule that cannot match a NEW connection (its state lists only ESTABLISHED
-    and RELATED) is passed whatever its interface, and so is a rule whose chain rejects NEW. A rule
-    that may match the bridge is refused when it can accept NEW traffic: an ACCEPT, a RETURN out of
-    INPUT, a goto that falls through, or a jump into a chain that does. A fail2ban chain is passed.
+    Each rule is judged on its own, from the top: a rule that cannot match a NEW connection is
+    passed; a rule whose chain rejects NEW is a fence and ends the scan; a rule that can accept NEW
+    is refused; anything else carries on to the next rule. Chains are read from the whole ``-S``
+    output, and only those reached from INPUT are walked.
     """
     chains = _chains(input_rules)
     drop = re.compile(rf"-A INPUT -i {re.escape(SPOOL_BRIDGE)} -j DROP")
@@ -749,12 +767,10 @@ def _rules_ahead_of_the_drop(input_rules: str) -> list[str]:
         if drop.fullmatch(line):
             break
         tokens = line.split()[2:]
-        if not (_rule_matches_bridge(tokens) and _admits_new(tokens)):
-            continue
-        verdict = _rule_verdict(tokens, chains, 0, top=True)
-        if verdict == "drop":
+        outcome = _scan([tokens], chains, 0, top=True)
+        if outcome == "drop":
             break
-        if verdict == "accept":
+        if outcome == "accept":
             target = _target(tokens)
             if target is None or target[1] in _BUILTIN_TARGETS:
                 refusals.append(
