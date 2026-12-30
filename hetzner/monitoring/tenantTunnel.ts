@@ -10,9 +10,9 @@ export interface TunnelledHost extends MonitoredHost {
 export const TENANT_TUNNEL_BIND_ADDRESS = HOST_IPS.edge1;
 
 export const TENANT_TUNNEL_TARGETS: readonly TunnelledHost[] = [
-  { name: 'db-t1', address: TENANTS_HOST_IPS.dbT1, expectedUp: false, localPort: 19100 },
-  { name: 'app-t1', address: TENANTS_HOST_IPS.appT1, expectedUp: false, localPort: 19101 },
-  { name: 'edge-t', address: TENANTS_HOST_IPS.edgeT, expectedUp: false, localPort: 19102 },
+  { name: 'db-t1', address: TENANTS_HOST_IPS.dbT1, expectedUp: true, localPort: 19100 },
+  { name: 'app-t1', address: TENANTS_HOST_IPS.appT1, expectedUp: true, localPort: 19101 },
+  { name: 'edge-t', address: TENANTS_HOST_IPS.edgeT, expectedUp: true, localPort: 19102 },
 ];
 
 export class TunnelRowMismatchError extends Error {}

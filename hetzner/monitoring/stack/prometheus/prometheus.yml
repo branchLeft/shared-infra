@@ -55,11 +55,11 @@ scrape_configs:
       - targets: ['10.20.1.50:9100']
         labels: {host: ops1, expected_up: 'true'}
       - targets: ['10.20.1.10:19100']
-        labels: {host: db-t1, expected_up: 'false'}
+        labels: {host: db-t1, expected_up: 'true'}
       - targets: ['10.20.1.10:19101']
-        labels: {host: app-t1, expected_up: 'false'}
+        labels: {host: app-t1, expected_up: 'true'}
       - targets: ['10.20.1.10:19102']
-        labels: {host: edge-t, expected_up: 'false'}
+        labels: {host: edge-t, expected_up: 'true'}
     relabel_configs:
       - source_labels: [__address__]
         regex: '10\.20\.1\.10:19100'

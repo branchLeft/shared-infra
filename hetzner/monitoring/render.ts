@@ -69,9 +69,9 @@ export const MONITORED_NODE_HOSTS: readonly MonitoredHost[] = [
   // addresses are the tenants network's, which reuses the estate's range, so
   // nothing here is reachable from this stack until a scrape path across the
   // two projects exists; see render.md#the-tenant-hosts-node-targets.
-  { name: 'db-t1', address: TENANTS_HOST_IPS.dbT1, expectedUp: false },
-  { name: 'app-t1', address: TENANTS_HOST_IPS.appT1, expectedUp: false },
-  { name: 'edge-t', address: TENANTS_HOST_IPS.edgeT, expectedUp: false },
+  { name: 'db-t1', address: TENANTS_HOST_IPS.dbT1, expectedUp: true },
+  { name: 'app-t1', address: TENANTS_HOST_IPS.appT1, expectedUp: true },
+  { name: 'edge-t', address: TENANTS_HOST_IPS.edgeT, expectedUp: true },
   // Quiet until its exporter has been delivered and read back answering over
   // TLS; the flip to true is its own reviewed change (render.md).
   { name: 'demo1', address: DEMO1_PUBLIC_IPV4, expectedUp: false, publicTls: true },

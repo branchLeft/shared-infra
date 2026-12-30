@@ -32,13 +32,13 @@ describe('the tunnelled node targets in the rendered config', () => {
 
   it('scrapes each tunnel on edge1 private address at its local port, labelled as a direct row', () => {
     expect(node).toContain(
-      `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19100']\n        labels: {host: db-t1, expected_up: 'false'}`
+      `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19100']\n        labels: {host: db-t1, expected_up: 'true'}`
     );
     expect(node).toContain(
-      `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19101']\n        labels: {host: app-t1, expected_up: 'false'}`
+      `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19101']\n        labels: {host: app-t1, expected_up: 'true'}`
     );
     expect(node).toContain(
-      `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19102']\n        labels: {host: edge-t, expected_up: 'false'}`
+      `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19102']\n        labels: {host: edge-t, expected_up: 'true'}`
     );
   });
 
@@ -110,14 +110,14 @@ describe('hostsScrapedDirectly', () => {
   });
 
   it('throws a named error when a direct row expectedUp differs from its tunnel', () => {
-    const hosts = withRow('edge-t', { expectedUp: true });
+    const hosts = withRow('edge-t', { expectedUp: false });
     expect(() => hostsScrapedDirectly(hosts, TENANT_TUNNEL_TARGETS)).toThrow(
       TunnelRowMismatchError
     );
   });
 
   it('names the host in the mismatch message', () => {
-    const hosts = withRow('app-t1', { expectedUp: true });
+    const hosts = withRow('app-t1', { expectedUp: false });
     expect(() => hostsScrapedDirectly(hosts, TENANT_TUNNEL_TARGETS)).toThrow(/app-t1/);
   });
 });
