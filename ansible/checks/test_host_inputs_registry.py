@@ -26,6 +26,9 @@ ESCROW_VAR = "host_inputs_escrow_by_host"
 # The only escrow class an input may carry today (the owner's ruling of 18 Dec 2026).
 # A class added later is an edit here.
 ESCROW_ALLOWED = frozenset(("all",))
+# ANS-16 forbids a default for a secret only. These host inputs are public values the owner chose,
+# so a role may default them; each name here is a decision and is reviewed as one.
+PUBLIC_DEFAULTS = frozenset(("control_plane_frontdoor_problem_email",))
 SET_TASK_PREFIX = "Set each input"
 VALUE_EXPRESSION = "{{{{ host_inputs_doc['{key}'] | default(omit) }}}}"
 # Keys that make a task skippable, ignorable, or re-routable. None may appear on any task. A
@@ -238,7 +241,11 @@ def _check_rows(
                     f"of any role on {host}'s list"
                 )
             for role in listed:
-                if role != LOADER and _declared_with_default(ansible, role, name):
+                if (
+                    role != LOADER
+                    and name not in PUBLIC_DEFAULTS
+                    and _declared_with_default(ansible, role, name)
+                ):
                     findings.append(f"{label}: role {role} gives {name} a default (ANS-16)")
         playbook = _mapping_list(_read(ansible / "playbooks" / f"{host}.yml"))
         applied = [Path(str(entry.get("role", entry))).name for entry in playbook]

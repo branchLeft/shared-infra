@@ -20,6 +20,7 @@ WRITE_INTERPOLATION = (
     "Write the stack's interpolation file from whether the provisioning API is enabled"
 )
 EMAIL = "problem@example.invalid"
+PUBLIC_CONTACT = "contact@branchleft.co.uk"
 ENV_LINE = "FRONTDOOR_PROBLEM_EMAIL=" + EMAIL
 
 
@@ -87,7 +88,17 @@ class ProblemEmailTest(unittest.TestCase):
             self.fail("frontdoor environment is not a mapping")
         self.assertEqual(environment["FRONTDOOR_PROBLEM_EMAIL"], "${FRONTDOOR_PROBLEM_EMAIL:-}")
 
-    def test_the_role_argument_has_no_default_because_the_host_input_feeds_it(self) -> None:
+    def test_the_role_argument_defaults_to_the_public_contact_address(self) -> None:
+        specs = _load(ROLE / "meta" / "argument_specs.yml")
+        if not isinstance(specs, Mapping):
+            self.fail("meta/argument_specs.yml is not a mapping")
+        options = specs["argument_specs"]["main"]["options"]
+        self.assertEqual(
+            options["control_plane_frontdoor_problem_email"]["default"],
+            PUBLIC_CONTACT,
+        )
+
+    def test_the_default_is_not_in_the_role_defaults(self) -> None:
         defaults = _load(ROLE / "defaults" / "main.yml")
         if not isinstance(defaults, Mapping):
             self.fail("defaults/main.yml is not a mapping")
