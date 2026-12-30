@@ -255,8 +255,10 @@ control_plane_api_socket_dir_mode: '0710'
 # What this host may name uid 1000 and gid 1000, which the service's image runs as and which the directory and
 # the password file are given to by number. A host account or group at those numbers can open the socket and
 # read the password, so the role refuses by name unless the number is unnamed on the host or its name is in
-# this list (the owner's to widen, in this file).
-control_plane_api_host_id_1000_allowed_names: []
+# this list (the owner's to widen, in this file). The owner's decision on ops1 (workspace#4946, comment
+# 8229086423, 30 Dec 2026, "Allow deploy"): the deploy account may hold uid and gid 1000 on ops1 only, so the
+# name is listed for that host and no other.
+control_plane_api_host_id_1000_allowed_names: "{{ ['deploy'] if (enrolled_host | default('', true)) == 'ops1' else [] }}"
 # The password file the override mounts as the service's one secret. A test holds it equal to the file
 # control_plane_db keeps.
 control_plane_api_credential_file: /etc/branchleft/control-plane/provisioning-api-password

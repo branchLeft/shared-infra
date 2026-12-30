@@ -62,10 +62,10 @@ LOCK_DOWN = ("read_only", "cap_drop", "security_opt", "mem_limit", "pids_limit",
 
 
 class SwitchTests(unittest.TestCase):
-    """One switch, one home, off, and not the controller's."""
+    """One switch, one home, on, and not the controller's."""
 
-    def test_the_switch_is_a_constant_of_control_plane_db_and_is_off(self) -> None:
-        self.assertIs(_vars("control_plane_db")[SWITCH], False)
+    def test_the_switch_is_a_constant_of_control_plane_db_and_is_on(self) -> None:
+        self.assertIs(_vars("control_plane_db")[SWITCH], True)
         defaults = _mapping(ROLES / "control_plane_db" / "defaults" / "main.yml")
         self.assertNotIn(SWITCH, defaults)
 
@@ -479,5 +479,12 @@ class HostIdTests(unittest.TestCase):
         )
         self.assertLess(check, made)
 
-    def test_the_allowed_names_start_empty(self) -> None:
-        self.assertEqual([], _vars("control_plane")["control_plane_api_host_id_1000_allowed_names"])
+    def test_the_allowed_names_are_deploy_on_ops1_only(self) -> None:
+        expression = str(_vars("control_plane")["control_plane_api_host_id_1000_allowed_names"])
+        env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701
+        on_ops1 = ast.literal_eval(env.from_string(expression).render(enrolled_host="ops1"))
+        elsewhere = ast.literal_eval(env.from_string(expression).render(enrolled_host="app1"))
+        unset = ast.literal_eval(env.from_string(expression).render())
+        self.assertEqual(["deploy"], on_ops1)
+        self.assertEqual([], elsewhere)
+        self.assertEqual([], unset)
