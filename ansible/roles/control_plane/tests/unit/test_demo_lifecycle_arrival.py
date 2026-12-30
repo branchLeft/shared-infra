@@ -381,9 +381,15 @@ INVITEE_EXPRESSION = re.compile(
 
 
 def _invitee_refusal_passes(text: str, invitees: str) -> bool:
-    """Template the invitee refusal condition as Ansible would; say whether the play goes on."""
+    """Template the invitee refusal condition as Ansible would; say whether the play goes on.
+
+    Raises:
+        TypeError: the refusal's assert does not list its conditions.
+    """
     that = _mapping(_named(_tasks(text))[INVITEE_REFUSAL]["ansible.builtin.assert"])["that"]
-    assert isinstance(that, list), "the refusal's assert must list its conditions"
+    if not isinstance(that, list):
+        message = "the refusal's assert must list its conditions"
+        raise TypeError(message)
     expression = str(that[0])
     value = ansible_value(
         "{{ " + expression + " }}",
