@@ -358,6 +358,8 @@ jobs:
           route email alertname=GhostReleaseHeld severity=warning
           route ntfy-page-no-resolve alertname=GhostReleaseHeldNew severity=page
           route ntfy-page alertname=SweegoNewsletterWaitOver28Days severity=page
+          route ntfy-page alertname=ScannerNotConfiguredPage severity=page
+          route ntfy-page alertname=ScannerUploadsRefusedPage severity=page
           route ntfy-page alertname=PagerRunStale severity=page
           # A stopped Ghost site rollout: a warning is the daily email; RolloutStoppedNew is the one page, with no resolved push.
           route email alertname=RolloutStopped severity=warning

@@ -872,6 +872,7 @@ groups:
         for: 10m
         labels:
           severity: warning
+          owner_action: "true"
         annotations:
           summary: "{{ $labels.tenant }} has an upload scanner with no verdict source, so every new upload is refused."
           description: >-
@@ -881,9 +882,22 @@ groups:
             boot line, so it is known before anyone uploads. The
             freshness clause drops a series whose file has stopped
             being rewritten, so a tenant that was torn down cannot hold
-            it open. A warning, never a page: it goes to the on-host
-            mailbox like every warning, and whether it is carried by
-            owner_action or the page register is the owner's call.
+            it open. A warning, never a page: it goes to the owner_action
+            route, which reaches the off-host mailbox.
+
+      - alert: ScannerNotConfiguredPage
+        expr: >-
+          scanning_storage_unconfigured_instances{job="node", expected_up="true"} > 0
+          and on(instance, tenant) (time() - scanning_storage_metrics_written_timestamp_seconds{job="node", expected_up="true"} < 600)
+        for: 10m
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.tenant }} has an upload scanner with no verdict source, so every new upload is refused."
+          description: >-
+            The same condition as ScannerNotConfigured, paged to the owner
+            as well as emailed. The adapter has no verdict source, so every
+            new upload is refused.
 
       - alert: TenantMetricsReaderStopped
         expr: >-
@@ -986,6 +1000,7 @@ groups:
           increase(scanning_storage_uploads_refused_total{reason="unconfigured", job="node", expected_up="true"}[15m]) > 0
         labels:
           severity: warning
+          owner_action: "true"
         annotations:
           summary: "{{ $labels.tenant }} refused an upload in the last 15 minutes for want of a verdict source."
           description: >-
@@ -998,6 +1013,17 @@ groups:
             tenant can see broken images without uploading anything.
             Refusals by verdict and repeats of a sealed digest are the
             control working and are deliberately not alerted here.
+
+      - alert: ScannerUploadsRefusedPage
+        expr: >-
+          increase(scanning_storage_uploads_refused_total{reason="unconfigured", job="node", expected_up="true"}[15m]) > 0
+        labels:
+          severity: page
+        annotations:
+          summary: "{{ $labels.tenant }} refused an upload in the last 15 minutes for want of a verdict source."
+          description: >-
+            The same refusal as ScannerUploadsRefused, paged to the owner
+            as well as emailed.
 
       - alert: ScannerVerdictChannelFailing
         expr: >-

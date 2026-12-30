@@ -102,7 +102,7 @@ route:
       repeat_interval: 24h
     - matchers:
         - severity = "page"
-        - alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|PagerRunStale)$"
+        - alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|ScannerNotConfiguredPage|ScannerUploadsRefusedPage|PagerRunStale)$"
       receiver: ntfy-page
       group_by: ['tenant']
       group_wait: 10s
