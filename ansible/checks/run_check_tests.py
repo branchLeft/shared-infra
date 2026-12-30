@@ -5,8 +5,10 @@ See run_check_tests.comments.md, block 1.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -104,6 +106,33 @@ def slices(test_ids: Iterable[str], size: int = SLICE_SIZE) -> list[list[str]]:
         width = -(-len(ids) // count)
         cut.extend(ids[start : start + width] for start in range(0, len(ids), width))
     return sorted(cut, key=len, reverse=True)
+
+
+def shard_from(spec: str) -> tuple[frozenset[int], int]:
+    """The shares named by `K[,K]/N`, such as `1,2/3`, and the number of shares N.
+
+    Raises:
+        ValueError: the text is not of that shape, or a share is outside 1 to N.
+    """
+    found = re.fullmatch(r"([0-9]+(?:,[0-9]+)*)/([0-9]+)", spec)
+    if found is None:
+        message = f"a shard is K[,K]/N, not {spec!r}"
+        raise ValueError(message)
+    count = int(found.group(2))
+    shares = frozenset(int(share) for share in found.group(1).split(","))
+    if not all(1 <= share <= count for share in shares):
+        message = f"every share of {spec!r} must be from 1 to {count}"
+        raise ValueError(message)
+    return shares, count
+
+
+def share_of(test_id: str, count: int) -> int:
+    """The share, 1 to `count`, that `test_id` belongs to: by its class, so a class stays whole.
+
+    A digest of the name alone, so two runners agree whatever order they collect the tests in.
+    """
+    name = test_id.rsplit(".", 1)[0]
+    return int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big") % count + 1
 
 
 def jobs_from(environment: dict[str, str]) -> int:
@@ -207,13 +236,27 @@ def run_parallel(directory: Path, test_ids: list[str], jobs: int) -> tuple[int, 
 def main(argv: list[str]) -> int:
     if len(argv) == 4 and argv[0] == "--worker":
         return run_worker(Path(argv[1]), Path(argv[2]), Path(argv[3]))
-    if len(argv) != 1 or argv[0] not in PARTS:
-        print(f"usage: run_check_tests.py {'|'.join(PARTS)}", file=sys.stderr)
+    if len(argv) not in (1, 2) or argv[0] not in PARTS:
+        print(f"usage: run_check_tests.py {'|'.join(PARTS)} [K[,K]/N]", file=sys.stderr)
+        return 2
+    try:
+        shares, count = shard_from(argv[1] if len(argv) == 2 else "1/1")
+    except ValueError as error:
+        print(error, file=sys.stderr)
         return 2
     sys.path.insert(0, str(CHECKS))
     suite = build_suite(argv[0], CHECKS)
     if suite.countTestCases() == 0:
         print(f"the {argv[0]} part holds no tests, so nothing was checked", file=sys.stderr)
+        return 1
+    # A module that failed to import stays in every share, so no share can pass over it.
+    suite = unittest.TestSuite(
+        case
+        for case in flatten(suite)
+        if is_load_failure(case) or share_of(case.id(), count) in shares
+    )
+    if suite.countTestCases() == 0:
+        print(f"the {argv[0]} part's share {argv[1:]} holds no tests", file=sys.stderr)
         return 1
     jobs = jobs_from(dict(os.environ))
     if jobs == 1:

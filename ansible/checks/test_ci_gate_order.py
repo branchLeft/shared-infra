@@ -54,6 +54,7 @@ LINT_STEPS_THAT_STILL_RUN = (
     "Check the harness, checks and tools formatting",
     "Test the harness",
     "Test the checks",
+    "Test the rest of the checks",
     "Test the tools",
     "Check each role's own program in files/",
     "Check each role's own library modules",
@@ -61,12 +62,13 @@ LINT_STEPS_THAT_STILL_RUN = (
 )
 
 # Legs of the full lint, run at once so the job takes as long as the longest: static (cheap
-# checks), checks (harness and most checks), slow (run_check_tests.py's SLOW_MODULES and the
-# tools), units (every role's unit tests).
-LINT_LEGS = ["static", "checks", "slow", "units", "heavy"]
+# checks), checks (harness and two shares of the checks), rest (the third share and the tools),
+# slow (run_check_tests.py's SLOW_MODULES), units (every role's unit tests).
+LINT_LEGS = ["static", "checks", "rest", "slow", "units", "heavy"]
 LINT_LEG_STEPS = {
     "static": (
         "Check the pins and the update route",
+        YAMLLINT_STEP,
         "ansible-lint at the production profile",
         "Type-check the harness, the checks and the tools",
         "Lint the harness, the checks and the tools",
@@ -78,7 +80,8 @@ LINT_LEG_STEPS = {
         "Check the typed_module pattern's formatting",
     ),
     "checks": ("Test the harness", "Test the checks"),
-    "slow": ("Test the slow checks", "Test the tools"),
+    "rest": ("Test the rest of the checks", "Test the tools"),
+    "slow": ("Test the slow checks",),
     "units": (
         "Install age for the role unit tests",
         "Run every role's unit tests",
@@ -331,7 +334,11 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
         yamllint = [s for s in quick if get(s, "name") == YAMLLINT_STEP]
         lint_yamllint = [s for s in lint if get(s, "name") == YAMLLINT_STEP]
         self.assertEqual(1, len(yamllint))
-        self.assertEqual(lint_yamllint, yamllint, "the same command as the full lint's")
+        self.assertEqual(
+            [get(s, "run") for s in lint_yamllint],
+            [get(s, "run") for s in yamllint],
+            "the same command as the full lint's",
+        )
         selection = [s for s in quick if get(s, "run") == SELECT_TESTS_COMMAND]
         self.assertEqual(1, len(selection))
         self.assertTrue((ROOT / "ansible" / "checks" / "test_ci_select.py").is_file())
@@ -355,7 +362,7 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
     def test_the_full_lint_runs_as_parallel_legs_and_no_step_is_left_with_no_leg(self) -> None:
         # The lint job is a matrix; a step's `if: matrix.part == '<leg>'` must name a leg the matrix
         # has, or the step is skipped in every leg while the job stays green. Each leg holds a step,
-        # and a step with no condition (the environment steps and yamllint) runs in every leg.
+        # and a step with no condition (the environment steps) runs in every leg.
         lint = self.job("lint")
         legs = get(lint, "strategy", "matrix", "part")
         self.assertEqual(LINT_LEGS, [str(leg) for leg in items(legs)])
