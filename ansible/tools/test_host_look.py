@@ -21,7 +21,6 @@ import ipaddress
 import json
 import os
 import re
-import socket
 import sqlite3
 import tempfile
 import threading
@@ -126,12 +125,8 @@ class TableTests(unittest.TestCase):
         for steps in look.CHECKS.values():
             for step in steps:
                 if isinstance(step, look.Run) and step.argv[0] == look.JOURNALCTL:
-                    # Only the ssh unit's accepted logins are read wider (JournalWindowGuardTests).
-                    wide = look.JOURNAL_ACCEPTED_GREP in step.argv
-                    bound = look.JOURNAL_WIDE_MAX_LINES if wide else 500
-                    self.assertLessEqual(int(step.argv[step.argv.index("-n") + 1]), bound)
-                    if wide:
-                        self.assertEqual(step.argv[1:3], ("-u", look.SSH_UNIT))
+                    bound = int(step.argv[step.argv.index("-n") + 1])
+                    self.assertLessEqual(bound, look.JOURNAL_MAX_LINES)
                     self.assertNotIn("-f", step.argv)
 
     def test_the_inspect_format_never_reads_the_environment_or_a_label(self) -> None:
@@ -957,31 +952,6 @@ OWNER_LINES = (
 )
 
 
-# The two keys of the jump hosts' owner variables (public keys), and a key file built from them:
-# the CI key's line lists a planted address, the controller's lists a real target and the planted
-# address, a comment and a trailing comment hold plants, and a quoted option holds a `permitopen`.
-CI_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOXEOya/JF6dWqkYRMusenbM7/5Qzah8JNUs/qtdCCVl"
-CONTROLLER_PUBLIC_KEY = (
-    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIH4BMWTrLt4jaXNkHrNI6ELNNRRBbUzK5TpuWOSinHMU"
-)
-JUMP_KEY_OPTIONS = "restrict,port-forwarding"
-JUMP_KEY_FORCED = 'command="/usr/sbin/nologin"'
-
-
-def _jump_line(key: str, *targets: str, comment: str = "") -> str:
-    permits = "".join(f',permitopen="{target}"' for target in targets)
-    return f"{JUMP_KEY_OPTIONS}{permits},{JUMP_KEY_FORCED} {key} {comment}".rstrip()
-
-
-JUMP_KEY_FILE_TEXT = (
-    f"# {TENANT} {SECRET_PATH}\n"
-    + _jump_line(CI_PUBLIC_KEY, f"{IP}:22", comment=f"{LOGIN}@{IP}")
-    + "\n"
-    + _jump_line(CONTROLLER_PUBLIC_KEY, "94.130.108.53:22", f"{IP}:22", comment=BLOB)
-    + "\n"
-)
-
-
 # The sign-in settings with the tenant name, an id and an address planted in it.
 SIGNIN_PLANTED = json.dumps(
     {"prospectOrgId": TENANT, "clientIds": {"prospect": IP}, "tenantOrgIds": {TENANT: IP}}
@@ -1020,10 +990,6 @@ class HostileFiles(look.Files):
 
     def fact(self, name: str) -> look.Raw:
         texts: dict[str, tuple[str, ...]] = {
-            "edge-entry-key": (
-                "ok",
-                f'restrict,command="{SECRET_PATH}" ssh-ed25519 AAAA {TENANT}@{IP}\n',
-            ),
             "tenant-ids": (
                 "ok",
                 CONTROLLER_REGISTER,
@@ -1037,7 +1003,6 @@ class HostileFiles(look.Files):
             "routes": ("ok", ROUTE_V4, "ok", ROUTE_V6),
             "resolver": ("ok", RESOLV_CONF),
             "owners": OWNER_LINES,
-            "jump-keys": ("ok", JUMP_KEY_FILE_TEXT),
             "backup-status": ("ok", BACKUP_METRICS, "ok", BACKUP_FAILURE),
             "mail-collector-state": ("ok", f"on ready {SECRET_PATH}\n"),
             "mail-collector-last-drain": ("ok", f'{{"lastDrainAt": "{SECRET_PATH}"}}\n'),
@@ -1397,13 +1362,13 @@ class FieldTests(unittest.TestCase):
         )
 
     def test_a_journal_is_counts_of_classes_and_two_times(self) -> None:
-        got = self.fields("journal-docker")
-        self.assertEqual(got["journal_docker_entries"], "4")
-        self.assertEqual(got["journal_docker_entries_error"], "1")
-        self.assertEqual(got["journal_docker_entries_timeout"], "1")
-        self.assertEqual(got["journal_docker_entries_denied"], "1")
-        self.assertEqual(got["journal_docker_first_entry"], "2026-12-02T10:00:00Z")
-        self.assertEqual(got["journal_docker_last_entry"], "2026-12-02T10:03:00Z")
+        got = self.fields("journal-broker")
+        self.assertEqual(got["journal_broker_entries"], "4")
+        self.assertEqual(got["journal_broker_entries_error"], "1")
+        self.assertEqual(got["journal_broker_entries_timeout"], "1")
+        self.assertEqual(got["journal_broker_entries_denied"], "1")
+        self.assertEqual(got["journal_broker_first_entry"], "2026-12-02T10:00:00Z")
+        self.assertEqual(got["journal_broker_last_entry"], "2026-12-02T10:03:00Z")
 
     def test_ssh_is_counts_of_logins_never_who_or_from_where(self) -> None:
         got = self.fields("journal-ssh")
@@ -1627,9 +1592,7 @@ class FieldSabotageTests(unittest.TestCase):
             for step in steps:
                 if isinstance(step, look.Run):
                     raw_text += hostile_runner(step.argv, 1)[1]
-                elif isinstance(
-                    step, (look.EachContainer, look.EachContainerRootfs, look.EgressProbe)
-                ):
+                elif isinstance(step, (look.EachContainer, look.EgressProbe)):
                     raw_text += hostile_runner((look.DOCKER, "ps", "--format", "{{.Names}}"), 1)[1]
                 elif isinstance(step, look.Fact):
                     raw_text += "".join(HostileFiles().fact(step.name).lines)
@@ -1654,10 +1617,6 @@ class FieldSabotageTests(unittest.TestCase):
                 "approval-signing-key",
                 "secret-file-mode",
                 "caddy-config",
-                # Both read files whose text is not a planted fixture: the Caddyfile's own hashes
-                # and TCP words, and sample counts. Their no-content tests are in NewCheckTests.
-                "edget-caddy-upstreams",
-                "uptime-independent-count",
                 "mail-spool-queue",
                 # Reads the tenant descriptors and the ask endpoint's status, not planted text. Its
                 # no-name property is in TrialAndCertTests (the served name is never printed).
@@ -1724,7 +1683,7 @@ def _nft_answer(code: int, output: str) -> look.Runner:
     return run
 
 
-NEW_EDGE_CHECKS = ("prometheus-series", "edge-nat-counter", "grafana-health", "edge-entry-key")
+NEW_EDGE_CHECKS = ("prometheus-series", "edge-nat-counter", "grafana-health")
 
 
 class _RecordingFiles(look.Files):
@@ -1745,8 +1704,7 @@ class _RecordingFiles(look.Files):
 
 
 class EdgeReadTests(unittest.TestCase):
-    """The edge looks: the Prometheus series, the NAT counter, Grafana's health and the
-    edge-entry key's option word."""
+    """The edge looks: the Prometheus series, the NAT counter and Grafana's health."""
 
     RESTART = (look.SYSTEMCTL, "restart", "docker.service")
 
@@ -1852,54 +1810,6 @@ class EdgeReadTests(unittest.TestCase):
                 self.assertIn(f"edge_nat_status: {status}\n", got)
                 self.assertNotIn("packets", got)
 
-    def test_the_edge_entry_line_the_role_renders_is_restrict_and_anything_added_is_not(
-        self,
-    ) -> None:
-        role = yaml.safe_load((ROOT / "ansible/roles/edge_entry/vars/main.yml").read_text())
-        template = ROOT / "ansible/roles/edge_entry/templates/authorized_keys.j2"
-        line = template.read_text().rstrip("\n")
-        values = {**role, "edge_entry_key": "ssh-ed25519 AAAAC3Nz+/abc== controller"}
-        for name in (
-            "edge_entry_key_options",
-            "edge_entry_sudo",
-            "edge_entry_program",
-            "edge_entry_serve_flag",
-            "edge_entry_key",
-        ):
-            line = line.replace("{{ " + name + " }}", str(values[name]))
-        self.assertEqual(look._edge_entry_option_word(line), "restrict")
-        for changed, word in (
-            (line.replace("restrict,", "restrict,pty,"), "other"),
-            (line.replace('" ssh-ed25519', '",port-forwarding ssh-ed25519'), "other"),
-            (line.replace("restrict,", ""), "other"),
-            ("restrict ssh-ed25519 AAAA", "other"),
-            ("ssh-ed25519 AAAA", "none"),
-        ):
-            with self.subTest(changed):
-                self.assertEqual(look._edge_entry_option_word(changed), word)
-
-    def test_the_key_the_command_and_the_comment_are_never_printed(self) -> None:
-        text = look.run_check("edge-entry-key", hostile_runner, HostileFiles())
-        self.assertEqual(
-            dict(allowed_lines("edge-entry-key", text)),
-            {"edge_entry_key_status": "read", "edge_entry_key_option": "restrict"},
-        )
-        for lines, status in (("", "not-one-line"), ("ssh-a x\nssh-b y\n", "not-one-line")):
-            out = look.Out(look.SCHEMAS["edge-entry-key"])
-            look.fmt_edge_entry_key(out, [look.Raw(0, ("ok", lines))])
-            self.assertEqual(out.text(), f"edge_entry_key_status: {status}\n")
-
-    def test_the_key_file_is_exempt_only_under_its_own_name_and_is_the_roles_own(self) -> None:
-        path = look.EDGE_ENTRY_KEY_FILE
-        role = yaml.safe_load((ROOT / "ansible/roles/edge_entry/vars/main.yml").read_text())
-        self.assertEqual(path, role["edge_entry_authorized_keys"])
-        look.assert_read_only(look.Fact("edge-entry-key"))
-        for name in ("", "jump-keys", "owners"):
-            with self.subTest(name), self.assertRaises(look.NotReadOnly):
-                look.assert_fact_path(path, name)
-        with self.assertRaises(look.NotReadOnly):
-            look.assert_fact_path(path + "2", "edge-entry-key")
-
     def test_the_addresses_and_names_are_those_the_repository_gives(self) -> None:
         compose = (ROOT / "hetzner/monitoring/stack/compose.yml").read_text()
         self.assertIn(f"'{look.GRAFANA_ADDRESS}:{look.GRAFANA_PORT}:3000'", compose)
@@ -1912,84 +1822,6 @@ class EdgeReadTests(unittest.TestCase):
         for kind in ("deferral", "bounce", "rejection"):
             metric = queries[f"mx1_{kind}_6h"].split("(")[2].split("[")[0]
             self.assertIn(f'"{kind}": "{metric}"', lanes)
-
-
-class EdgeRootfsTests(unittest.TestCase):
-    """The read-only root filesystem of each running container: a service name from a closed list,
-    and `true`, `false` or `unreadable`. A failed inspect is never a boolean."""
-
-    NAMES = ("tenant-caddy-1", "tenant-media-1", "tenant-odd-1")
-
-    def runner(self, listing: tuple[int, str], answers: dict[str, tuple[int, str]]) -> look.Runner:
-        def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
-            if tuple(argv[:2]) == (look.DOCKER, "ps"):
-                return listing
-            if tuple(argv[:2]) == (look.DOCKER, "inspect"):
-                return answers[argv[-1]]
-            raise look.NotReadOnly("unexpected-command")
-
-        return run
-
-    def test_each_container_prints_its_service_and_whether_its_root_is_read_only(self) -> None:
-        planted = "planted-secret-token-7731"
-        runner = self.runner(
-            (0, "\n".join(self.NAMES) + "\n"),
-            {
-                self.NAMES[0]: (0, "readonly=true service=caddy"),
-                self.NAMES[1]: (0, "readonly=false service=media-cache"),
-                self.NAMES[2]: (0, f"readonly=false service={planted}"),
-            },
-        )
-        got = _fields("edge-rootfs-readonly", runner=runner)
-        self.assertEqual(got["rootfs_state"], "read")
-        self.assertEqual(got["rootfs_containers"], "3")
-        self.assertEqual(got["rootfs_1_service"], "caddy")
-        self.assertEqual(got["rootfs_1_readonly"], "true")
-        self.assertEqual(got["rootfs_2_service"], "media-cache")
-        self.assertEqual(got["rootfs_2_readonly"], "false")
-        self.assertEqual(got["rootfs_3_service"], "other")
-        self.assertEqual(got["rootfs_3_readonly"], "false")
-        text = _look("edge-rootfs-readonly", runner=runner)
-        self.assertNotIn(planted, text)
-        for name in self.NAMES:
-            self.assertNotIn(name, text)
-
-    def test_an_inspect_that_fails_is_unreadable_even_when_its_text_says_true(self) -> None:
-        # Without the fallback to `unreadable` on a failed inspect, this text prints `true`.
-        runner = self.runner(
-            (0, self.NAMES[0] + "\n"), {self.NAMES[0]: (1, "readonly=true service=caddy")}
-        )
-        got = _fields("edge-rootfs-readonly", runner=runner)
-        self.assertEqual(got["rootfs_1_readonly"], "unreadable")
-        self.assertEqual(got["rootfs_1_service"], "none")
-
-    def test_an_answer_of_another_shape_is_unreadable_never_a_boolean(self) -> None:
-        runner = self.runner(
-            (0, self.NAMES[0] + "\n"), {self.NAMES[0]: (0, "Error: no such container")}
-        )
-        got = _fields("edge-rootfs-readonly", runner=runner)
-        self.assertEqual(got["rootfs_1_readonly"], "unreadable")
-        self.assertEqual(got["rootfs_1_service"], "none")
-
-    def test_an_empty_service_label_prints_none(self) -> None:
-        runner = self.runner(
-            (0, self.NAMES[0] + "\n"), {self.NAMES[0]: (0, "readonly=true service=")}
-        )
-        got = _fields("edge-rootfs-readonly", runner=runner)
-        self.assertEqual(got["rootfs_1_service"], "none")
-        self.assertEqual(got["rootfs_1_readonly"], "true")
-
-    def test_a_failed_listing_prints_its_state_word_alone(self) -> None:
-        got = _fields("edge-rootfs-readonly", runner=self.runner((1, ""), {}))
-        self.assertEqual(got["rootfs_state"], "unreadable")
-        self.assertNotIn("rootfs_containers", got)
-
-    def test_the_format_reads_only_the_read_only_flag_and_the_compose_service_label(self) -> None:
-        self.assertIn(".HostConfig.ReadonlyRootfs", look.ROOTFS_FORMAT)
-        self.assertIn('"com.docker.compose.service"', look.ROOTFS_FORMAT)
-        for forbidden in ("Env", "Name", "Image", "Mounts", "Id"):
-            self.assertNotIn(forbidden, look.ROOTFS_FORMAT)
-        look.assert_read_only(look.EachContainerRootfs())
 
 
 META = ("169.254.169.254", 80)
@@ -2567,7 +2399,6 @@ class PortalDatabaseTests(unittest.TestCase):
 # pull request of its own. An entry here is only needed until the menu offers that check.
 AWAITING_THE_WORKFLOW = frozenset(
     {
-        "edge-entry-key",
         "edge-nat-counter",
         "ghost-services",
         "grafana-health",
@@ -2647,73 +2478,6 @@ class WorkflowTests(unittest.TestCase):
     def test_every_action_is_pinned_to_a_commit(self) -> None:
         for uses in re.findall(r"uses:\s*(\S+)", self.text):
             self.assertRegex(uses, r"@[0-9a-f]{40}\Z")
-
-
-GATEWAY = dict(look.BROKER_LISTEN_ADDRESSES)["gateway"]
-
-
-class TrialBrokerListenTests(unittest.TestCase):
-    """The trial-broker-listen check: yes or no for the broker port on each expected address, and
-    never an address. A wildcard listener on the port accepts on every address, so it counts."""
-
-    def runner(self, lines: str, code: int = 0) -> look.Runner:
-        def run(argv: Sequence[str], timeout: int) -> tuple[int, str]:
-            self.assertEqual(tuple(argv), (look.SS, "-H", "-l", "-t", "-n"))
-            return code, lines
-
-        return run
-
-    def fields(self, lines: str, code: int = 0) -> dict[str, str]:
-        runner = self.runner(lines, code)
-        checked = look.run_check("trial-broker-listen", runner)
-        return dict(allowed_lines("trial-broker-listen", checked))
-
-    def test_the_one_command_is_the_listing_and_the_table_is_valid(self) -> None:
-        self.assertEqual(
-            look.CHECKS["trial-broker-listen"],
-            (look.Run((look.SS, "-H", "-l", "-t", "-n")),),
-        )
-        look.validate_table()
-
-    def test_both_expected_addresses_listening_on_the_port_are_yes(self) -> None:
-        lines = f"LISTEN 0 128 {GATEWAY}:18090 0.0.0.0:*\nLISTEN 0 128 127.0.0.1:18090 0.0.0.0:*\n"
-        got = self.fields(lines)
-        self.assertEqual(got["broker_listen_gateway"], "yes")
-        self.assertEqual(got["broker_listen_loopback"], "yes")
-        self.assertNotIn("broker_listen_exit", got, "an exit is printed only when it is not 0")
-
-    def test_only_the_loopback_listener_is_up_and_the_gateway_says_no(self) -> None:
-        got = self.fields("LISTEN 0 128 127.0.0.1:18090 0.0.0.0:*\n")
-        self.assertEqual(got["broker_listen_gateway"], "no")
-        self.assertEqual(got["broker_listen_loopback"], "yes")
-
-    def test_another_port_or_another_address_is_not_the_listener(self) -> None:
-        lines = (
-            f"LISTEN 0 128 {GATEWAY}:18091 0.0.0.0:*\n"
-            "LISTEN 0 128 127.0.0.2:18090 0.0.0.0:*\n"
-            f"LISTEN 0 128 {GATEWAY}0:18090 0.0.0.0:*\n"
-            "LISTEN 0 128 [::1]:18090 [::]:*\n"
-        )
-        got = self.fields(lines)
-        self.assertEqual(got["broker_listen_gateway"], "no")
-        self.assertEqual(got["broker_listen_loopback"], "no")
-
-    def test_a_wildcard_on_the_port_covers_both_addresses(self) -> None:
-        for wildcard in ("*:18090", "0.0.0.0:18090", "[::]:18090"):
-            with self.subTest(wildcard=wildcard):
-                got = self.fields(f"LISTEN 0 128 {wildcard} *:*\n")
-                self.assertEqual(got["broker_listen_gateway"], "yes")
-                self.assertEqual(got["broker_listen_loopback"], "yes")
-
-    def test_a_failed_read_prints_its_exit_and_no_yes_or_no(self) -> None:
-        got = self.fields("", code=1)
-        self.assertEqual(got, {"broker_listen_exit": "1"})
-
-    def test_nothing_printed_names_an_address_or_a_port(self) -> None:
-        lines = f"LISTEN 0 128 {GATEWAY}:18090 0.0.0.0:*\nLISTEN 0 128 127.0.0.1:18090 0.0.0.0:*\n"
-        text = look.run_check("trial-broker-listen", self.runner(lines))
-        for needle in ("172.31", "127.0", "18090", GATEWAY):
-            self.assertNotIn(needle, text)
 
 
 class SshEffectiveTests(unittest.TestCase):
@@ -2969,7 +2733,6 @@ SLOT_FIELDS = tuple(
 # Every field the named reads and new steps add, by the check that prints it. A test requires each
 # one in the output and a sabotage removes each in turn: the presence test then names it, red.
 NEW_FIELDS: dict[str, tuple[str, ...]] = {
-    "trial-broker-listen": ("broker_listen_gateway", "broker_listen_loopback"),
     "controller-pass": (
         "tenant_ids_controller_status",
         "database_status",
@@ -3760,7 +3523,6 @@ class NamedReadGuardTests(unittest.TestCase):
             "/etc/sudoers.d/branchleft-slot",
             "/etc/pull-trigger/config.json",
         ),
-        "jump-keys": ("/etc/ssh/authorized_keys.d/branchleft-jump",),
         "backup-status": (
             "/var/lib/branchleft/backup-worker-exporter/control_plane_backup.prom",
             "/var/lib/branchleft/backup-worker-exporter/control_plane_backup_failed.prom",
@@ -3780,7 +3542,6 @@ class NamedReadGuardTests(unittest.TestCase):
         "database-ca-certificate": ("/var/lib/docker/volumes/dbt1_mysql-data/_data/ca.pem",),
         "tenant-scrape-public": ("/etc/branchleft/tenant-scrape/tunnel-public-key",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
-        "edge-entry-key": ("/home/edge-entry/.ssh/authorized_keys",),
     }
 
     def test_the_files_the_program_may_read_are_exactly_these(self) -> None:
@@ -3854,74 +3615,6 @@ class NamedReadGuardTests(unittest.TestCase):
         ):
             look.run_check("listeners", Recorder(), green)
         self.assertEqual(green.read, [], "green: the file was never read")
-
-    def test_the_jump_key_file_is_the_one_exemption_from_the_secret_rule_by_name_and_path(
-        self,
-    ) -> None:
-        path = look.JUMP_KEY_FILE
-        self.assertEqual(
-            look.FACT_PATH_EXEMPTIONS,
-            {
-                "jump-keys": path,
-                "database-ca-certificate": look.DATABASE_CA_FILE,
-                "edge-entry-key": look.EDGE_ENTRY_KEY_FILE,
-            },
-        )
-        self.assertTrue(look.SECRET_FILE_NAME.search(path), "the rule still matches the path")
-        look.assert_fact_path(path, "jump-keys")
-        # The same path under any other name, or none, is refused.
-        for name in ("", "resolver", "owners", "tenant-ids", "jump-key", "JUMP-KEYS"):
-            with self.subTest(name), self.assertRaises(look.NotReadOnly):
-                look.assert_fact_path(path, name)
-        # Under its own name, every other path stays refused: a neighbour, a prefix, a longer name,
-        # another key file, a walk, a double slash, a trailing slash, a link-like spelling.
-        for other in (
-            "/etc/ssh/authorized_keys.d/other",
-            "/etc/ssh/authorized_keys.d/branchleft-jump2",
-            "/etc/ssh/authorized_keys.d/branchleft-jump-spool",
-            "/etc/ssh/authorized_keys.d",
-            "/etc/ssh/authorized_keys",
-            "/root/.ssh/authorized_keys",
-            "/etc/ssh/authorized_keys.d/../ssh_host_ed25519_key",
-            "/etc/ssh/authorized_keys.d//branchleft-jump",
-            "/etc/ssh/authorized_keys.d/branchleft-jump/",
-            "/etc/ssh/./authorized_keys.d/branchleft-jump",
-            "etc/ssh/authorized_keys.d/branchleft-jump",
-        ):
-            with self.subTest(other), self.assertRaises(look.NotReadOnly):
-                look.assert_fact_path(other, "jump-keys")
-
-    def test_red_then_green_the_jump_key_exemption_does_not_let_another_path_be_read(self) -> None:
-        other = "/etc/ssh/authorized_keys.d/branchleft-jump-spool"
-        poisoned = {**look.FACT_FILES, "jump-keys": (other,)}
-
-        class Files(look.Files):
-            def __init__(self) -> None:
-                self.read: list[str] = []
-
-            def fact(self, name: str) -> look.Raw:
-                self.read += list(poisoned[name])
-                return look.Raw(0, ("ok", ""))
-
-        step = {"journal-ssh-keys": (look.Fact("jump-keys"),)}
-        red = Files()
-        # Red: an exemption that is by name alone lets the table name another path in the folder.
-        with (
-            mock.patch.object(look, "FACT_FILES", poisoned),
-            mock.patch.object(look, "CHECKS", step),
-            mock.patch.object(look, "FACT_PATH_EXEMPTIONS", {"jump-keys": other}),
-        ):
-            look.run_check("journal-ssh-keys", Recorder(), red)
-        self.assertEqual(red.read, [other], "red: the exemption was widened and the file is read")
-        # Green: with the real exemption the same table is refused and nothing is read.
-        green = Files()
-        with (
-            mock.patch.object(look, "FACT_FILES", poisoned),
-            mock.patch.object(look, "CHECKS", step),
-            self.assertRaises(look.NotReadOnly),
-        ):
-            look.run_check("journal-ssh-keys", Recorder(), green)
-        self.assertEqual(green.read, [], "green: the other path was never read")
 
     def test_a_check_that_names_a_read_outside_the_list_runs_nothing(self) -> None:
         recorder = Recorder()
@@ -5205,332 +4898,6 @@ class JournalHealthTests(unittest.TestCase):
         self.assertIn("fields_rejected", text)
 
 
-def _key_fingerprint(line: str) -> str:
-    """The OpenSSH SHA256 fingerprint of one `ssh-ed25519 AAAA...` public key line."""
-    blob = base64.b64decode(line.split()[1])
-    return "SHA256:" + base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
-
-
-EDGET_VARS = ROOT / "ansible" / "owner_vars" / "edget.yml"
-CONTROLLER_FP = "SHA256:Lm48k5iloLSnPjuaSFRxmNr/fmHTi59fVmWQ1sqlVoI"
-CI_FP = "SHA256:MDIsZuEy3wpzqeeRSwksfA82kcNUyryjj0S6AjGr4gQ"
-OTHER_FP = "SHA256:" + "A" * 43
-EDGET_ADDRESS = "10.20.1.210"
-
-
-def _accepted(user: str, source: str, fingerprint: str | None, method: str = "publickey") -> str:
-    tail = f": ED25519 {fingerprint}" if fingerprint else ""
-    return f"Accepted {method} for {user} from {source} port 40022 ssh2{tail}"
-
-
-class _JumpKeyFiles(look.Files):
-    """The jump key file's state word and text; nothing else is read."""
-
-    def __init__(self, state: str = "absent", text: str = "") -> None:
-        self.reply = look.Raw(0, (state, text))
-
-    def fact(self, name: str) -> look.Raw:
-        if name != "jump-keys":
-            raise AssertionError(name)
-        return self.reply
-
-
-def _ssh_keys(*messages: str, code: int = 0) -> str:
-    text = _journal_text("sshd", messages)
-    return look.run_check("journal-ssh-keys", lambda argv, timeout: (code, text), _JumpKeyFiles())
-
-
-def _jump_keys(text: str, state: str = "ok") -> dict[str, str]:
-    """The fields of journal-ssh-keys for a journal with no login and this jump key file."""
-    out = look.run_check(
-        "journal-ssh-keys", lambda argv, timeout: (0, ""), _JumpKeyFiles(state, text)
-    )
-    return dict(allowed_lines("journal-ssh-keys", out))
-
-
-def _ssh_key_rows(text: str) -> dict[str, dict[str, str]]:
-    """The indexed `ssh_key_N_*` fields of an output, by N."""
-    rows: dict[str, dict[str, str]] = {}
-    for name, value in allowed_lines("journal-ssh-keys", text):
-        found = re.fullmatch(r"ssh_key_(\d+)_(\w+)", name)
-        if found:
-            rows.setdefault(found[1], {})[found[2]] = value
-    return rows
-
-
-class JournalSshKeysTests(unittest.TestCase):
-    """journal-ssh-keys: which key was accepted, from what kind of source, for which account.
-
-    It is one bounded read of ssh.service's journal. It prints the key's SHA256 fingerprint (a hash
-    of a public key), a label from a closed table of fingerprints, the source as a label from a
-    closed table of addresses or else the kind of address, and the account only from a closed list.
-    Never an address, and never an account name outside the list.
-    """
-
-    def test_the_check_is_one_bounded_read_of_the_ssh_units_accepted_logins_and_one_file(
-        self,
-    ) -> None:
-        self.assertEqual(
-            look.CHECKS["journal-ssh-keys"],
-            (look._journal_accepted("ssh.service", 5000), look.Fact("jump-keys")),
-        )
-        argv = look.CHECKS["journal-ssh-keys"][0].argv  # type: ignore[union-attr]
-        self.assertEqual(argv[0], look.JOURNALCTL)
-        self.assertEqual(argv[1:4], ("-u", "ssh.service", "-n"))
-        self.assertEqual(int(argv[4]), look.JOURNAL_WIDE_MAX_LINES)
-        self.assertEqual(look.JOURNAL_WIDE_MAX_LINES, 5000)
-        self.assertEqual(argv[5:], ("--no-pager", "-o", "short-iso", look.JOURNAL_ACCEPTED_GREP))
-        self.assertNotIn("-f", argv)
-        look.validate_table()
-
-    def test_each_distinct_key_source_and_account_is_one_row_with_a_count(self) -> None:
-        text = _ssh_keys(
-            _accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP),
-            _accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP),
-            _accepted("tenantdb", EDGET_ADDRESS, CONTROLLER_FP),
-            _accepted("ansible-ci", "10.0.0.5", CI_FP),
-            _accepted(LOGIN, "8.8.8.8", OTHER_FP),
-        )
-        self.assertNotIn("8.8.8.8", text)
-        self.assertEqual(
-            _ssh_key_rows(text),
-            {
-                "1": {
-                    "fingerprint": CONTROLLER_FP,
-                    "label": "controller",
-                    "source": "edget",
-                    "user": "tenant-entry",
-                    "count": "2",
-                },
-                "2": {
-                    "fingerprint": CONTROLLER_FP,
-                    "label": "controller",
-                    "source": "edget",
-                    "user": "tenantdb",
-                    "count": "1",
-                },
-                "3": {
-                    "fingerprint": CI_FP,
-                    "label": "ci",
-                    "source": "private",
-                    "user": "ansible-ci",
-                    "count": "1",
-                },
-                "4": {
-                    "fingerprint": OTHER_FP,
-                    "label": "other",
-                    "source": "public",
-                    "user": "other",
-                    "count": "1",
-                },
-            },
-        )
-        got = dict(allowed_lines("journal-ssh-keys", text))
-        self.assertEqual(got["journal_ssh_keys_accepted"], "5")
-        self.assertEqual(got["journal_ssh_keys_accepted_with_key"], "5")
-        self.assertEqual(got["journal_ssh_keys_accepted_without_key"], "0")
-        self.assertEqual(got["journal_ssh_keys_groups"], "4")
-
-    def test_no_address_and_no_unlisted_account_is_ever_printed(self) -> None:
-        text = _ssh_keys(
-            _accepted(LOGIN, IP, CONTROLLER_FP),
-            _accepted("tenant-entry", IP6, CONTROLLER_FP),
-            _accepted("tenant-entry", "10.20.1.99", CONTROLLER_FP),
-            _accepted("tenant-entry", "8.8.8.8", CONTROLLER_FP),
-            _accepted("tenant-entry", "127.0.0.1", CONTROLLER_FP),
-            _accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP),
-        )
-        for plant in (*PLANTS, "10.20.1.99", EDGET_ADDRESS, "10.20.1", "2001", "8.8.8", "127.0"):
-            self.assertNotIn(plant, text)
-        self.assertEqual(
-            [row["source"] for row in _ssh_key_rows(text).values()],
-            ["private", "private", "public", "loopback", "edget"],
-        )
-
-    def test_red_then_green_an_unknown_account_prints_other_not_its_name(self) -> None:
-        lines = (_accepted(LOGIN, EDGET_ADDRESS, CONTROLLER_FP),)
-        # The list alone is not the only guard: widened, the schema's own enum still refuses it.
-        with mock.patch.object(look, "KEY_ACCOUNTS", (*look.KEY_ACCOUNTS, LOGIN)):
-            second = _ssh_keys(*lines)
-        self.assertNotIn(LOGIN, second)
-        self.assertIn("fields_rejected", second)
-        # Red: with the planted name on the list and in the schema it is printed.
-        widened = {**look.SCHEMAS["journal-ssh-keys"], "ssh_key_#_user": re.compile(LOGIN)}
-        with (
-            mock.patch.object(look, "KEY_ACCOUNTS", (*look.KEY_ACCOUNTS, LOGIN)),
-            mock.patch.dict(look.SCHEMAS, {"journal-ssh-keys": widened}),
-        ):
-            red = _ssh_keys(*lines)
-        self.assertIn(f"ssh_key_1_user: {LOGIN}\n", red)
-        # Green: the real list does not hold it, so the row says `other`.
-        green = _ssh_keys(*lines)
-        self.assertEqual(_ssh_key_rows(green)["1"]["user"], "other")
-        self.assertNotIn(LOGIN, green)
-
-    def test_red_then_green_a_source_label_that_is_an_address_is_stopped_by_the_schema(
-        self,
-    ) -> None:
-        lines = (_accepted("tenant-entry", IP, CONTROLLER_FP),)
-        # Red: a table that labels the planted address with itself would print it, so the formatter
-        # hands it to the schema, which refuses the field (the second guard) and counts it.
-        with mock.patch.object(look, "KEY_SOURCES", {IP: IP}):
-            red = _ssh_keys(*lines)
-        self.assertNotIn(IP, red)
-        self.assertIn("fields_rejected", red)
-        # Green: with the real table the address is only a kind, and nothing is refused.
-        green = _ssh_keys(*lines)
-        self.assertEqual(_ssh_key_rows(green)["1"]["source"], "private")
-        self.assertNotIn("fields_rejected", green)
-
-    def test_red_then_green_a_formatter_that_prints_the_raw_line_is_stopped_by_the_schema(
-        self,
-    ) -> None:
-        def leaky(out: look.Out, results: Sequence[look.Raw]) -> None:
-            for line in results[0].lines:
-                out.put("ssh_key_1_source", line)
-                out.put("ssh_key_1_user", line.split(" for ")[-1].split()[0])
-                out.put("ssh_key_1_fingerprint", line)
-
-        text = _journal_text("sshd", (_accepted(LOGIN, IP, OTHER_FP),))
-        with mock.patch.dict(look.FORMATTERS, {"journal-ssh-keys": leaky}):
-            red = look.run_check(
-                "journal-ssh-keys", lambda argv, timeout: (0, text), _JumpKeyFiles()
-            )
-        for plant in (IP, LOGIN):
-            self.assertNotIn(plant, red)
-        self.assertIn("fields_rejected: 3", red)
-
-    def test_a_fingerprint_is_exactly_43_characters_after_sha256_and_ends_the_word(self) -> None:
-        long = f"SHA256:{BLOB}"
-        text = _ssh_keys(
-            _accepted("tenant-entry", EDGET_ADDRESS, long),
-            _accepted("tenant-entry", EDGET_ADDRESS, "SHA256:short"),
-            _accepted("tenant-entry", EDGET_ADDRESS, f"MD5:{'a' * 43}"),
-        )
-        self.assertNotIn(BLOB[:43], text)
-        self.assertEqual(_ssh_key_rows(text), {})
-        got = dict(allowed_lines("journal-ssh-keys", text))
-        self.assertEqual(got["journal_ssh_keys_accepted"], "3")
-        self.assertEqual(got["journal_ssh_keys_accepted_without_key"], "3")
-
-    def test_a_login_without_a_key_is_counted_and_has_no_row(self) -> None:
-        text = _ssh_keys(
-            _accepted(LOGIN, IP, None, method="password"),
-            _accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP),
-            "Failed publickey for tenant-entry from 10.20.1.99 port 1 ssh2: ED25519 " + OTHER_FP,
-            "Connection closed by authenticating user tenant-entry 10.20.1.99 port 2",
-        )
-        got = dict(allowed_lines("journal-ssh-keys", text))
-        self.assertEqual(got["journal_ssh_keys_accepted"], "2")
-        self.assertEqual(got["journal_ssh_keys_accepted_with_key"], "1")
-        self.assertEqual(got["journal_ssh_keys_accepted_without_key"], "1")
-        self.assertEqual(list(_ssh_key_rows(text)), ["1"])
-        self.assertNotIn(OTHER_FP, text)
-
-    def test_a_certificate_login_prints_the_certificate_fingerprint_and_not_its_name(self) -> None:
-        line = (
-            f"Accepted publickey for tenant-entry from {EDGET_ADDRESS} port 5 ssh2: ED25519-CERT "
-            f'{OTHER_FP} ID "{TENANT} {LOGIN}" (serial 9) CA ED25519 {CONTROLLER_FP}'
-        )
-        text = _ssh_keys(line)
-        self.assertEqual(_ssh_key_rows(text)["1"]["fingerprint"], OTHER_FP)
-        self.assertEqual(_ssh_key_rows(text)["1"]["label"], "other")
-        for plant in PLANTS:
-            self.assertNotIn(plant, text)
-
-    def test_rows_are_capped_and_the_group_count_says_how_many_there_were(self) -> None:
-        many = "\n".join(
-            f"2026-12-02T10:00:{n % 60:02d}+0000 h sshd[1]: "
-            + _accepted("tenant-entry", EDGET_ADDRESS, "SHA256:" + f"{n:043d}")
-            for n in range(70)
-        )
-        text = look.run_check("journal-ssh-keys", lambda argv, timeout: (0, many), _JumpKeyFiles())
-        self.assertEqual(len(_ssh_key_rows(text)), look.MAX_ITEMS)
-        got = dict(allowed_lines("journal-ssh-keys", text))
-        self.assertEqual(got["journal_ssh_keys_groups"], "70")
-
-    def test_a_failed_read_prints_its_exit_code_and_no_row(self) -> None:
-        text = _ssh_keys(code=1)
-        got = dict(allowed_lines("journal-ssh-keys", text))
-        self.assertEqual(got["journal_ssh_keys_exit"], "1")
-        self.assertEqual(_ssh_key_rows(text), {})
-
-    FORGED = (
-        # The words are inside another message: a refused login that names a user `Accepted ...`.
-        f"Invalid user Accepted publickey for tenant-entry from {EDGET_ADDRESS} port 1 ssh2: "
-        f"ED25519 {CONTROLLER_FP}",
-        # A user name that carries a whole sshd prefix and an accepted line.
-        f"Invalid user x sshd[2]: Accepted publickey for tenant-entry from {EDGET_ADDRESS} "
-        f"port 1 ssh2: ED25519 {CONTROLLER_FP}",
-        f"Failed password for invalid user Accepted x for a from {EDGET_ADDRESS} port 1 ssh2",
-    )
-
-    def test_red_then_green_an_accepted_line_inside_another_message_is_not_a_login(self) -> None:
-        text = _ssh_keys(*self.FORGED)
-        got = dict(allowed_lines("journal-ssh-keys", text))
-        self.assertEqual(got["journal_ssh_keys_accepted"], "0")
-        self.assertEqual(got["journal_ssh_keys_accepted_with_key"], "0")
-        self.assertEqual(got["journal_ssh_keys_groups"], "0")
-        self.assertEqual(_ssh_key_rows(text), {})
-        self.assertNotIn(EDGET_ADDRESS, text)
-        # The real line, with the same fields, still counts: the anchor refuses only the forgery.
-        real = _ssh_keys(_accepted("tenant-entry", EDGET_ADDRESS, CONTROLLER_FP))
-        self.assertEqual(_ssh_key_rows(real)["1"]["source"], "edget")
-
-    def test_the_same_forgery_is_not_counted_by_the_journal_ssh_check_either(self) -> None:
-        text = _journal_text("sshd", self.FORGED)
-        got = dict(
-            allowed_lines(
-                "journal-ssh", look.run_check("journal-ssh", lambda argv, timeout: (0, text))
-            )
-        )
-        self.assertEqual(got["journal_ssh_accepted"], "0")
-        for kind in look.SOURCE_CLASSES:
-            self.assertEqual(got[f"journal_ssh_accepted_from_{kind}"], "0", kind)
-
-    def test_an_ipv4_mapped_address_is_matched_as_the_ipv4_address(self) -> None:
-        text = _ssh_keys(
-            _accepted("tenant-entry", f"::ffff:{EDGET_ADDRESS}", CONTROLLER_FP),
-            _accepted("tenant-entry", "::ffff:8.8.8.8", CONTROLLER_FP),
-            _accepted("tenant-entry", "::ffff:10.20.1.99", CONTROLLER_FP),
-        )
-        self.assertEqual(
-            [row["source"] for row in _ssh_key_rows(text).values()],
-            ["edget", "public", "private"],
-        )
-        for plant in (EDGET_ADDRESS, "ffff", "8.8.8"):
-            self.assertNotIn(plant, text)
-
-    def test_the_tables_are_held_equal_to_the_repository(self) -> None:
-        doc = yaml.safe_load(EDGET_VARS.read_text())
-        by_label = {
-            ("controller" if "destinations" in entry else "ci"): _key_fingerprint(entry["key"])
-            for entry in doc["ci_jump_keys"]
-        }
-        self.assertEqual(dict(look.KEY_LABELS), {fp: label for label, fp in by_label.items()})
-        self.assertEqual(look.KEY_SOURCES, {doc["ci_jump_own_address"]: "edget"})
-        owners = {
-            "tenant-entry": "ansible/roles/tenant_entry/vars/main.yml",
-            "tenantdb": "ansible/roles/db_t1_tenant_entry/vars/main.yml",
-            "ansible-look": "ansible/roles/host_look/vars/main.yml",
-            "ansible-ci": "ansible/roles/ci_login/vars/main.yml",
-            "dbtunnel": "ansible/roles/tunnel_account/vars/main.yml",
-        }
-        for account, path in owners.items():
-            self.assertIn(account, (ROOT / path).read_text(), path)
-            self.assertIn(account, look.KEY_ACCOUNTS)
-        self.assertEqual(set(look.KEY_ACCOUNTS), {*owners, "root"})
-
-    def test_the_jump_account_is_not_named_in_the_source(self) -> None:
-        # The jump account's name is held out of this public repository (ci_jump vars), so the
-        # list of accounts cannot hold it; a login as it prints `other`.
-        for account in look.KEY_ACCOUNTS:
-            self.assertRegex(account, r"[a-z][a-z-]{1,31}\Z")
-        # The key file's own path is the one place the word appears: it is the role's file name.
-        text = Path(look.__file__).read_text().replace(look.JUMP_KEY_FILE, "")
-        self.assertNotIn("branchleft-jump", text)
-
-
 class StateFiles(HostileFiles):
     """The planted files, with the run history (and the register) replaced by a test's own."""
 
@@ -6037,279 +5404,13 @@ class JournalReachTests(unittest.TestCase):
         return runner
 
     def test_the_times_do_not_depend_on_the_order_journalctl_lists_the_entries(self) -> None:
-        lines = _journal_text("sshd", [_accepted("root", "10.0.0.5", CI_FP) for _ in range(3)])
+        lines = _journal_text("sshd", ["Accepted publickey for root from 10.0.0.5"] * 3)
         forward = lines.splitlines()
         for order in (forward, forward[::-1]):
-            text = look.run_check("journal-ssh-keys", self._lists(order), _JumpKeyFiles())
-            got = dict(allowed_lines("journal-ssh-keys", text))
-            self.assertLess(got["journal_ssh_keys_first_entry"], got["journal_ssh_keys_last_entry"])
-        self.assertEqual(got["journal_ssh_keys_entries"], "3")
-
-
-class JournalWindowGuardTests(unittest.TestCase):
-    """The wide read is the ssh unit's accepted logins, by one filter and one bound, alone."""
-
-    GREP = look.JOURNAL_ACCEPTED_GREP
-
-    def test_the_one_wide_read_is_allowed_and_every_other_over_500_is_refused(self) -> None:
-        look.assert_read_only(_journal_step("ssh.service", 5000, self.GREP))
-        look.assert_read_only(_journal_step("ssh.service", 1, self.GREP))
-        look.assert_read_only(_journal_step("ssh.service", 500))
-        look.assert_read_only(_journal_step("docker.service", 500))
-        for step in (
-            _journal_step("ssh.service", 501),
-            _journal_step("ssh.service", 5000),
-            _journal_step("ssh.service", 5001, self.GREP),
-            _journal_step("ssh.service", 0, self.GREP),
-            _journal_step("ssh.service", 100000, self.GREP),
-            _journal_step("docker.service", 501),
-            _journal_step("docker.service", 5000, self.GREP),
-            _journal_step("branchleft-broker.service", 600, self.GREP),
-            _journal_step("branchleft-tenant-entry", 5000, self.GREP, selector="-t"),
-            _journal_step("ssh.service", 5000, self.GREP, self.GREP),
-        ):
-            with self.subTest(step.argv), self.assertRaises(look.NotReadOnly):
-                look.assert_read_only(step)
-
-    def test_no_other_filter_and_no_other_flag_is_allowed(self) -> None:
-        for flag in (
-            "--grep=.*",
-            "--grep=Accepted",
-            "--grep=Accepted \\w+ for",
-            "--grep=Accepted \\w+ for .*",
-            "-g",
-            "--grep",
-            "--since=-7d",
-            "--case-sensitive=no",
-            "--output-fields=MESSAGE",
-            "--file=/etc/shadow",
-            "-f",
-        ):
-            with self.subTest(flag), self.assertRaises(look.NotReadOnly):
-                look.assert_read_only(_journal_step("ssh.service", 5000, flag))
-            with self.subTest(flag + " with the filter"), self.assertRaises(look.NotReadOnly):
-                look.assert_read_only(_journal_step("ssh.service", 5000, self.GREP, flag))
-
-    def test_red_then_green_the_wide_window_cannot_be_used_on_another_unit(self) -> None:
-        step = _journal_step("docker.service", 5000, self.GREP)
-        poisoned = {"journal-docker": (step,)}
-        red = Recorder()
-        # Red: with the journal guard removed the oversized read of another unit starts.
-        with (
-            mock.patch.object(look, "CHECKS", poisoned),
-            mock.patch.object(look, "_assert_journalctl", lambda args: None),
-        ):
-            look.run_check("journal-docker", red)
-        self.assertEqual(red.calls, [step.argv], "red: the read starts")
-        green = Recorder()
-        with mock.patch.object(look, "CHECKS", poisoned), self.assertRaises(look.NotReadOnly):
-            look.run_check("journal-docker", green)
-        self.assertEqual(green.calls, [], "green: nothing is started")
-
-    def test_red_then_green_the_wide_window_is_bounded(self) -> None:
-        step = _journal_step("ssh.service", 5001, self.GREP)
-        poisoned = {"journal-ssh": (step,)}
-        red = Recorder()
-        with (
-            mock.patch.object(look, "CHECKS", poisoned),
-            mock.patch.object(look, "JOURNAL_WIDE_MAX_LINES", 10**6),
-        ):
-            look.run_check("journal-ssh", red)
-        self.assertEqual(red.calls, [step.argv], "red: with the bound lifted the read starts")
-        green = Recorder()
-        with mock.patch.object(look, "CHECKS", poisoned), self.assertRaises(look.NotReadOnly):
-            look.run_check("journal-ssh", green)
-        self.assertEqual(green.calls, [], "green: nothing is started")
-
-
-class JumpKeyReadTests(unittest.TestCase):
-    """The controller's line of the jump key file: its fingerprint and the labels of its targets."""
-
-    EDGE1_LINE = _jump_line(CONTROLLER_PUBLIC_KEY, "94.130.108.53:22")
-    EDGET_LINE = _jump_line(CONTROLLER_PUBLIC_KEY, "10.20.1.201:22", "10.20.1.200:22")
-
-    def test_the_path_and_the_targets_are_held_equal_to_the_repository(self) -> None:
-        roles = yaml.safe_load((ROOT / "ansible/roles/ci_jump/vars/main.yml").read_text())
-        self.assertEqual(look.JUMP_KEY_FILE, roles["ci_jump_key_file"])
-        self.assertEqual(look.FACT_FILES["jump-keys"], (roles["ci_jump_key_file"],))
-        port = f":{roles['ci_jump_port']}"
-        names = {
-            "10.20.1.201": "appt1",
-            "10.20.1.200": "dbt1",
-            "10.20.1.202": "micros1",
-            "94.130.108.53": "edget",
-        }
-        edge1 = yaml.safe_load((ROOT / "ansible/owner_vars/edge1.yml").read_text())
-        edget = yaml.safe_load((ROOT / "ansible/owner_vars/edget.yml").read_text())
-        listed = []
-        for doc in (edge1, edget):
-            (entry,) = (entry for entry in doc["ci_jump_keys"] if "destinations" in entry)
-            self.assertEqual(entry["key"], CONTROLLER_PUBLIC_KEY)
-            listed += [f"{address}{port}" for address in entry["destinations"]]
-        self.assertEqual(
-            dict(look.PERMITOPEN_TARGETS),
-            {target: names[target.removesuffix(port)] + port for target in listed},
-        )
-
-    def test_edge1s_controller_line_prints_edget_alone(self) -> None:
-        got = _jump_keys(f"{_jump_line(CI_PUBLIC_KEY, '8.8.8.8:22')}\n{self.EDGE1_LINE}\n")
-        self.assertEqual(
-            got,
-            {
-                "journal_ssh_keys_entries": "0",
-                "journal_ssh_keys_entries_error": "0",
-                "journal_ssh_keys_entries_timeout": "0",
-                "journal_ssh_keys_entries_denied": "0",
-                "journal_ssh_keys_first_entry": "none",
-                "journal_ssh_keys_last_entry": "none",
-                "journal_ssh_keys_accepted": "0",
-                "journal_ssh_keys_accepted_with_key": "0",
-                "journal_ssh_keys_accepted_without_key": "0",
-                "journal_ssh_keys_groups": "0",
-                "jump_keys_state": "ok",
-                "jump_controller_key_lines": "1",
-                "jump_controller_key_fingerprint": CONTROLLER_FP,
-                "jump_controller_key_permitopen_count": "1",
-                "jump_controller_key_permitopen_1": "edget:22",
-            },
-        )
-
-    def test_edgets_controller_line_prints_the_two_tenants_hosts(self) -> None:
-        got = _jump_keys(f"{_jump_line(CI_PUBLIC_KEY, '10.20.1.210:22')}\n{self.EDGET_LINE}\n")
-        self.assertEqual(got["jump_controller_key_permitopen_count"], "2")
-        self.assertEqual(got["jump_controller_key_permitopen_1"], "appt1:22")
-        self.assertEqual(got["jump_controller_key_permitopen_2"], "dbt1:22")
-        self.assertNotIn("jump_controller_key_permitopen_3", got)
-
-    def test_a_target_outside_the_table_prints_other_and_never_itself(self) -> None:
-        for target in (f"{IP}:22", "94.130.108.53:2222", "94.130.108.53", "[::1]:22", "edge-t:22"):
-            with self.subTest(target):
-                text = look.run_check(
-                    "journal-ssh-keys",
-                    lambda argv, timeout: (0, ""),
-                    _JumpKeyFiles("ok", _jump_line(CONTROLLER_PUBLIC_KEY, target) + "\n"),
-                )
-                self.assertNotIn(target, text)
-                self.assertIn("jump_controller_key_permitopen_1: other\n", text)
-                self.assertNotIn("fields_rejected", text)
-
-    def test_the_ci_keys_targets_and_every_other_line_are_never_printed(self) -> None:
-        files = _JumpKeyFiles("ok", JUMP_KEY_FILE_TEXT)
-        text = look.run_check("journal-ssh-keys", lambda argv, timeout: (0, ""), files)
-        for plant in (*PLANTS, "94.130.108.53", "AAAAC3", "ssh-ed25519", "restrict", "nologin"):
-            self.assertNotIn(plant, text)
-        got = dict(allowed_lines("journal-ssh-keys", text))
-        self.assertEqual(got["jump_controller_key_lines"], "1")
-        self.assertEqual(got["jump_controller_key_permitopen_count"], "2")
-        self.assertEqual(got["jump_controller_key_permitopen_1"], "edget:22")
-        self.assertEqual(got["jump_controller_key_permitopen_2"], "other")
-
-    def test_a_permitopen_inside_another_options_quotes_is_not_a_target(self) -> None:
-        line = (
-            'restrict,command="echo permitopen=\\"10.20.1.200:22\\" and, more",'
-            f'permitopen="94.130.108.53:22" {CONTROLLER_PUBLIC_KEY}'
-        )
-        got = _jump_keys(line)
-        self.assertEqual(got["jump_controller_key_permitopen_count"], "1")
-        self.assertEqual(got["jump_controller_key_permitopen_1"], "edget:22")
-
-    def test_option_names_are_case_insensitive_and_a_bare_line_has_no_target(self) -> None:
-        got = _jump_keys(f'PermitOpen="10.20.1.201:22",restrict {CONTROLLER_PUBLIC_KEY} x\n')
-        self.assertEqual(got["jump_controller_key_permitopen_1"], "appt1:22")
-        bare = _jump_keys(f"{CONTROLLER_PUBLIC_KEY} x\n")
-        self.assertEqual(bare["jump_controller_key_lines"], "1")
-        self.assertEqual(bare["jump_controller_key_permitopen_count"], "0")
-        self.assertNotIn("jump_controller_key_permitopen_1", bare)
-
-    def test_a_file_without_the_controllers_key_says_none_and_prints_no_fingerprint(self) -> None:
-        for text in ("", "\n# only a comment\n", _jump_line(CI_PUBLIC_KEY, "94.130.108.53:22")):
-            with self.subTest(text):
-                got = _jump_keys(text)
-                self.assertEqual(got["jump_keys_state"], "ok")
-                self.assertEqual(got["jump_controller_key_lines"], "0")
-                self.assertEqual(got["jump_controller_key_permitopen_count"], "0")
-                self.assertNotIn("jump_controller_key_fingerprint", got)
-
-    def test_two_controller_lines_are_counted_and_their_targets_listed_together(self) -> None:
-        got = _jump_keys(f"{self.EDGE1_LINE}\n{self.EDGE1_LINE}\n")
-        self.assertEqual(got["jump_controller_key_lines"], "2")
-        self.assertEqual(got["jump_controller_key_permitopen_count"], "2")
-
-    def test_a_state_other_than_ok_prints_the_state_alone(self) -> None:
-        for state in ("absent", "unreadable", "not-regular", "too-large"):
-            with self.subTest(state):
-                got = _jump_keys(self.EDGE1_LINE, state)
-                self.assertEqual(got["jump_keys_state"], state)
-                self.assertNotIn("jump_controller_key_lines", got)
-
-    def test_a_malformed_line_is_skipped_without_an_error(self) -> None:
-        text = "\n".join(
-            (
-                "ssh-ed25519 not*base64",
-                "ssh-ed25519",
-                'restrict,permitopen="unterminated ssh-ed25519 AAAA',
-                "\x00 \\ \" ' {{",
-                "ssh-ed25519 " + "A" * 5000,
-                self.EDGE1_LINE,
-            )
-        )
-        got = _jump_keys(text)
-        self.assertNotIn("check_format_error", got)
-        self.assertEqual(got["jump_controller_key_lines"], "1")
-
-    def test_the_fingerprint_field_accepts_the_controllers_alone_and_a_label_only_its_words(
-        self,
-    ) -> None:
-        schema = look.SCHEMAS["journal-ssh-keys"]
-        self.assertTrue(look.field_ok(schema, "jump_controller_key_fingerprint", CONTROLLER_FP))
-        self.assertFalse(look.field_ok(schema, "jump_controller_key_fingerprint", CI_FP))
-        self.assertFalse(look.field_ok(schema, "jump_controller_key_fingerprint", OTHER_FP))
-        for value in ("edget:22", "appt1:22", "dbt1:22", "other"):
-            self.assertTrue(look.field_ok(schema, "jump_controller_key_permitopen_1", value))
-        for value in ("94.130.108.53:22", "10.20.1.201:22", IP, "edget:23", "edget", ""):
-            self.assertFalse(look.field_ok(schema, "jump_controller_key_permitopen_1", value))
-
-    def test_red_then_green_a_target_label_that_is_an_address_is_stopped_by_the_schema(
-        self,
-    ) -> None:
-        line = _jump_line(CONTROLLER_PUBLIC_KEY, f"{IP}:22") + "\n"
-        files = _JumpKeyFiles("ok", line)
-
-        def run() -> str:
-            return look.run_check("journal-ssh-keys", lambda argv, timeout: (0, ""), files)
-
-        # Red: a table that labels the planted address with itself is stopped by the schema, which
-        # refuses the field and counts it.
-        with mock.patch.object(look, "PERMITOPEN_TARGETS", {f"{IP}:22": f"{IP}:22"}):
-            second = run()
-        self.assertNotIn(IP, second)
-        self.assertIn("fields_rejected", second)
-        # Red: with the schema widened too, the address is printed. That is what the schema stops.
-        widened = {
-            **look.SCHEMAS["journal-ssh-keys"],
-            "jump_controller_key_permitopen_#": re.compile(re.escape(f"{IP}:22")),
-        }
-        with (
-            mock.patch.object(look, "PERMITOPEN_TARGETS", {f"{IP}:22": f"{IP}:22"}),
-            mock.patch.dict(look.SCHEMAS, {"journal-ssh-keys": widened}),
-        ):
-            red = run()
-        self.assertIn(f"jump_controller_key_permitopen_1: {IP}:22\n", red)
-        # Green: the real table says `other`.
-        green = run()
-        self.assertIn("jump_controller_key_permitopen_1: other\n", green)
-        self.assertNotIn(IP, green)
-        self.assertNotIn("fields_rejected", green)
-
-    def test_red_then_green_only_the_controllers_line_is_read(self) -> None:
-        ci_only = _jump_line(CI_PUBLIC_KEY, "94.130.108.53:22") + "\n"
-        self.assertEqual(_jump_keys(ci_only)["jump_controller_key_permitopen_count"], "0")
-        # Red: a formatter that does not select by fingerprint reads the CI key's line too.
-        with mock.patch.object(look, "CONTROLLER_FINGERPRINT", CI_FP):
-            red = _jump_keys(ci_only)
-        self.assertEqual(red["jump_controller_key_permitopen_count"], "1")
-        # Green: the real fingerprint does not match the CI key.
-        self.assertNotIn("jump_controller_key_fingerprint", _jump_keys(ci_only))
+            text = look.run_check("journal-ssh", self._lists(order), HostileFiles())
+            got = dict(allowed_lines("journal-ssh", text))
+            self.assertLess(got["journal_ssh_first_entry"], got["journal_ssh_last_entry"])
+        self.assertEqual(got["journal_ssh_entries"], "3")
 
 
 def _readable(*messages: str) -> str:
@@ -8251,181 +7352,29 @@ class PortalSettingsTests(unittest.TestCase):
             look.assert_read_only(look.Run(write))
 
 
-CADDY_SAMPLE = """{
-\tadmin off
-}
-
-(snippet) {
-\theader X-Snippet 1
-}
-
-tenant-one.example, www.tenant-one.example {
-\treverse_proxy 10.20.1.5:8080
-}
-
-tenant-two.example {
-\treverse_proxy @media 10.20.1.6:9000 {
-\t\theader_up Host {upstream_hostport}
-\t}
-\treverse_proxy https://media.example {
-\t\theader_up -Cookie
-\t}
-}
-"""
-
-
-class NewCheckTests(unittest.TestCase):
-    """The two checks added to the host look: the edge's Caddy upstreams and the independent uptime
-    collector's sample count. Both are read-only file reads: no command, no write, nothing printed
-    but hashes, counts, ports, TCP words and times."""
-
-    def setUp(self) -> None:
-        self.tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.tmp.cleanup)
-
-    def test_neither_check_runs_a_command(self) -> None:
-        for check in ("edget-caddy-upstreams", "uptime-independent-count"):
-            with self.subTest(check=check):
-                self.assertTrue(all(not isinstance(s, look.Run) for s in look.CHECKS[check]))
-                look.validate_table()
-
-    def test_the_site_blocks_and_their_upstreams_are_parsed_without_matchers_or_snippets(
-        self,
-    ) -> None:
-        sites = look._caddy_sites(CADDY_SAMPLE)
+class PermitOpenTableTests(unittest.TestCase):
+    def test_the_targets_are_held_equal_to_the_jump_hosts_owner_variables(self) -> None:
+        roles = yaml.safe_load((ROOT / "ansible/roles/ci_jump/vars/main.yml").read_text())
+        port = f":{roles['ci_jump_port']}"
+        names = {
+            "10.20.1.201": "appt1",
+            "10.20.1.200": "dbt1",
+            "10.20.1.202": "micros1",
+            "94.130.108.53": "edget",
+        }
+        listed: list[str] = []
+        for host in ("edge1", "edget"):
+            doc = yaml.safe_load((ROOT / f"ansible/owner_vars/{host}.yml").read_text())
+            (entry,) = (entry for entry in doc["ci_jump_keys"] if "destinations" in entry)
+            listed += [f"{address}{port}" for address in entry["destinations"]]
         self.assertEqual(
-            sites,
-            [
-                ("tenant-one.example, www.tenant-one.example", ["10.20.1.5:8080"]),
-                ("tenant-two.example", ["10.20.1.6:9000", "https://media.example"]),
-            ],
+            dict(look.PERMITOPEN_TARGETS),
+            {target: names[target.removesuffix(port)] + port for target in listed},
         )
 
-    def test_a_split_upstream_is_host_and_port_and_a_bad_one_is_none(self) -> None:
-        self.assertEqual(look._split_upstream("10.20.1.5:8080"), ("10.20.1.5", 8080))
-        # Red on main: `isdigit` takes superscript digits, and `int()` then raises.
-        for token in (
-            "10.20.1.5",
-            "10.20.1.5:0",
-            "10.20.1.5:99999",
-            "{$UPSTREAM}",
-            "host:x",
-            "10.20.1.5:\u00b2",
-            "10.20.1.5:\u0663",
-            "10.20.1.5:1\u00b2",
-            "10.20.1.5:",
-        ):
-            with self.subTest(token=token):
-                self.assertIsNone(look._split_upstream(token))
 
-    def test_the_probe_connects_only_to_private_ipv4_and_budgets_the_connects(self) -> None:
-        with mock.patch.object(socket, "create_connection") as connect:
-            self.assertEqual(look._tcp_word("198.51.100.77", 443, [5]), "not-private")
-            self.assertEqual(look._tcp_word("media.example", 443, [5]), "not-ipv4")
-            self.assertEqual(look._tcp_word("10.20.1.5", 443, [0]), "skipped")
-        connect.assert_not_called()
-
-    def test_the_file_is_read_and_printed_as_counts_positions_and_words_only(self) -> None:
-        caddyfile = Path(self.tmp.name) / "Caddyfile"
-        caddyfile.write_text(CADDY_SAMPLE, encoding="utf-8")
-        refused = mock.Mock(side_effect=ConnectionRefusedError)
-        with (
-            mock.patch.object(look, "EDGE_CADDYFILE", str(caddyfile)),
-            mock.patch.object(socket, "create_connection", refused),
-        ):
-            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
-        fields = allowed_lines("edget-caddy-upstreams", text)
-        self.assertIn(("edget_caddy_state", "read"), fields)
-        self.assertIn(("edget_caddy_sites", "2"), fields)
-        self.assertIn(("edget_caddy_upstreams", "3"), fields)
-        self.assertIn(("edget_caddy_upstreams_reachable", "0"), fields)
-        self.assertIn(("edget_caddy_upstreams_unreachable", "2"), fields)
-        self.assertIn(("edget_caddy_upstreams_unparsed", "1"), fields)
-        self.assertIn(("edget_caddy_upstream_1_reachable", "no"), fields)
-        self.assertIn(("edget_caddy_upstream_1_tcp", "refused"), fields)
-        self.assertIn(("edget_caddy_upstream_3_tcp", "unparsed"), fields)
-        self.assertEqual(refused.call_count, 2)
-        # No hash, address, site label, host or port is printed: the header rules allow none.
-        self.assertFalse([name for name, _ in fields if "hash" in name or "port" in name])
-        for private in (
-            "tenant-one",
-            "tenant-two",
-            "media.example",
-            "10.20.1.5",
-            "10.20.1.6",
-            "8080",
-            "9000",
-        ):
-            self.assertNotIn(private, text)
-
-    def test_a_listening_upstream_is_open_and_a_closed_one_is_refused(self) -> None:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as server:
-            server.bind(("127.0.0.1", 0))
-            server.listen(1)
-            open_port = server.getsockname()[1]
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-                probe.bind(("127.0.0.1", 0))
-                closed_port = probe.getsockname()[1]
-            budget = [4]
-            self.assertEqual(look._tcp_word("127.0.0.1", open_port, budget), "open")
-            self.assertEqual(look._tcp_word("127.0.0.1", closed_port, budget), "refused")
-
-    def test_an_upstream_past_the_listing_limit_is_counted_not_listed(self) -> None:
-        many = (
-            "a.example {\n"
-            + "".join(f"\treverse_proxy 10.20.1.{n % 250 + 1}:8080\n" for n in range(205))
-            + "}\n"
-        )
-        caddyfile = Path(self.tmp.name) / "Caddyfile"
-        caddyfile.write_text(many, encoding="utf-8")
-        refused = mock.Mock(side_effect=ConnectionRefusedError)
-        with (
-            mock.patch.object(look, "EDGE_CADDYFILE", str(caddyfile)),
-            mock.patch.object(socket, "create_connection", refused),
-        ):
-            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
-        fields = allowed_lines("edget-caddy-upstreams", text)
-        self.assertIn(("edget_caddy_upstreams", "205"), fields)
-        self.assertIn(("edget_caddy_upstreams_unlisted", "5"), fields)
-        self.assertIn(("edget_caddy_upstream_200_tcp", "skipped"), fields)
-        self.assertNotIn("edget_caddy_upstream_201_tcp", [name for name, _ in fields])
-        self.assertEqual(refused.call_count, look.EDGE_PROBE_LIMIT)
-
-    def test_a_missing_caddyfile_prints_its_state_word_only(self) -> None:
-        missing = Path(self.tmp.name) / "absent" / "Caddyfile"
-        with mock.patch.object(look, "EDGE_CADDYFILE", str(missing)):
-            text = look.run_check("edget-caddy-upstreams", hostile_runner, look.Files())
-        self.assertEqual(text, "edget_caddy_state: absent\n")
-
-    def test_the_uptime_count_is_the_samples_of_the_last_day_and_the_newest_time(self) -> None:
-        now = int(datetime.now(UTC).timestamp())
-        samples = Path(self.tmp.name)
-        (samples / "alpha.tsv").write_text(f"{now - 100}\t1\n{now - 90000}\t1\n", encoding="ascii")
-        (samples / "beta.tsv").write_text(f"{now - 3600}\t0\n", encoding="ascii")
-        (samples / "notes.txt").write_text("ignored\n", encoding="ascii")
-        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(samples)):
-            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
-        fields = dict(allowed_lines("uptime-independent-count", text))
-        self.assertEqual(fields["uptime_independent_state"], "read")
-        self.assertEqual(fields["uptime_independent_samples_24h"], "2")
-        self.assertEqual(fields["uptime_independent_endpoints"], "2")
-        self.assertEqual(
-            fields["uptime_independent_newest"],
-            datetime.fromtimestamp(now - 100, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        )
-        self.assertNotIn("alpha", text)
-        self.assertNotIn("beta", text)
-
-    def test_an_absent_or_malformed_sample_store_prints_only_its_state(self) -> None:
-        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(Path(self.tmp.name) / "none")):
-            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
-        self.assertEqual(text, "uptime_independent_state: absent\n")
-        samples = Path(self.tmp.name)
-        (samples / "gamma.tsv").write_text("not a sample line\n", encoding="ascii")
-        with mock.patch.object(look, "UPTIME_SAMPLES_DIR", str(samples)):
-            text = look.run_check("uptime-independent-count", hostile_runner, look.Files())
-        self.assertEqual(text, "uptime_independent_state: unreadable\n")
-        self.assertNotIn("gamma", text)
+class DemoSecretFileTests(unittest.TestCase):
+    """demo1's fixed secret files, read by `secret-file-mode`."""
 
     def test_the_demo1_secret_files_are_listed_and_each_is_a_demo1_holder_row(self) -> None:
         paths = {path for _slug, path in look.SECRET_STAT_FILES}
@@ -10996,20 +9945,6 @@ class SpoolSidecarTests(unittest.TestCase):
         self.assertEqual(look._whole_age(SPOOL_NOW, None, 60), "none")
 
 
-class EdgeServiceListTests(unittest.TestCase):
-    """`EDGE_SERVICES` is the edge project's services, the compose file's and the certificate
-    check's override, so a new service turns this red until the list names it."""
-
-    def test_the_list_is_the_services_of_the_edge_project(self) -> None:
-        services: set[str] = set()
-        for name in ("compose.yml", "compose.override.yml.j2"):
-            text = (ROOT / "hetzner" / "edge-t" / "stack" / name).read_text()
-            document = yaml.safe_load(text)
-            services |= set(document["services"])
-        self.assertEqual(set(look.EDGE_SERVICES), services)
-        self.assertIn("odask", look.EDGE_SERVICES)
-
-
 PLANT_VALUE = "hunter2-plant-value"
 
 
@@ -11230,9 +10165,7 @@ class TenantScrapePublicKeyTests(unittest.TestCase):
         self.assertEqual(
             look.FACT_PATH_EXEMPTIONS,
             {
-                "jump-keys": look.JUMP_KEY_FILE,
                 "database-ca-certificate": look.DATABASE_CA_FILE,
-                "edge-entry-key": look.EDGE_ENTRY_KEY_FILE,
             },
         )
 
