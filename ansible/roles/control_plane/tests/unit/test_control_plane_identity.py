@@ -97,6 +97,8 @@ QUIET = {
     "Write the reconciler's configuration",
     "Write the front-door account list from the sealed owner address",
     "Remove the scratch directory",
+    "Write the owner login for the reconciler's runs, root-only",
+    "Remove the owner login file once the runs are over",
     CHECK_RUN,
     CHECK_IMAGE,
     *RECORD_WRITES,
