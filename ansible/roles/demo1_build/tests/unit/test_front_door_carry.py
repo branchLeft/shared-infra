@@ -31,9 +31,9 @@ PIN_PATH = "/etc/branchleft/demo-edge.image.env"
 NOT_A_MAPPING = "a role variables file is not a mapping"
 DNS = "dns hetzner {file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}"
 PINNED = {
-    "branchleft_slot.py": "112d289fe77feb05fdda370382204f3733793a8227b3b06359f8d5ab0c2e646e",
+    "branchleft_slot.py": "64b9e867d7026c06721b14f1f1f8a2719371f55fdf5c112e6d8d5131721ffaf0",
     "render_demo_site.py": "2c5fc3518b53066934b217b7760d9a9383555812b74ec9e85614f7abb381a030",
-    "demo_go_live.py": "fcf0f432d46164db889e2a96661ae1f20a41a593aaed6119a668cdfffa03d3f1",
+    "demo_go_live.py": "27c94abc13d58da57c3ee140b9ae8a943e6541df6b38fe39636a37f94b141408",
 }
 # The values the broker's render gives every demo slot today, copied here with the source of each.
 # The test below holds the role's file to them, so a change on either side is red.

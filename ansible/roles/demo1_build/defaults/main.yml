@@ -7,7 +7,7 @@
 # that does not match stops the role before it writes. The commit must be at or after
 # 0a23634b652a37260d77e656ded3c37ff24d62ec, the commit that moved the drain flags to
 # /var/lib/branchleft-broker/drain-flags.
-demo1_build_source_sha: 6610d52dc675a83bddc961abf15e99062e0e1d85
+demo1_build_source_sha: f21fec208c6258db671360117b5d5f9d9011770f
 
 # The trial form's address, passed to every render as --trial-form: where a stranger's
 # /start redirects. It is the front door's public address (control_plane README, "The
@@ -15,7 +15,7 @@ demo1_build_source_sha: 6610d52dc675a83bddc961abf15e99062e0e1d85
 demo1_build_trial_form_url: 'https://start.publicpress.co.uk/'
 
 # PINS (the front door). Every program below is read from ghost-platform main, at one commit,
-# 6610d52d, with git from that commit (git show 6610d52d:demo-host/provision/<name>). The release directory is
+# f21fec20, with git from that commit (git show f21fec20:demo-host/provision/<name>). The release directory is
 # named for that commit (demo1_build_source_sha). The copies are main's; each is held to its sha256 here.
 # Every program the role carries, one path and one sha256 each, relative to the
 # repository root. This is the import closure of the programs the role runs
@@ -24,9 +24,9 @@ demo1_build_trial_form_url: 'https://start.publicpress.co.uk/'
 # here: the role declares what they create with modules instead (README).
 demo1_build_release_files:
   - path: demo-host/provision/branchleft_slot.py
-    sha256: 112d289fe77feb05fdda370382204f3733793a8227b3b06359f8d5ab0c2e646e
+    sha256: 64b9e867d7026c06721b14f1f1f8a2719371f55fdf5c112e6d8d5131721ffaf0
   - path: demo-host/provision/demo_go_live.py
-    sha256: fcf0f432d46164db889e2a96661ae1f20a41a593aaed6119a668cdfffa03d3f1
+    sha256: 27c94abc13d58da57c3ee140b9ae8a943e6541df6b38fe39636a37f94b141408
   - path: demo-host/provision/demo_sidecar.py
     sha256: 997e2583c0cce416f31a0bd33458ad8075fc747c40e2162dd063cc3f5b526db3
   - path: demo-host/provision/demo_uid_claims.py
