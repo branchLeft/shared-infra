@@ -182,6 +182,10 @@ BROKER_TUNNEL_CONTAINER_BIND_KEY = "broker_tunnel_client_container_bind_address"
 # The digest of the site image a new trial starts on, public. Text only: the demo lifecycle role
 # holds the shape (sha256 and 64 hex), and its timer stays off while the value is absent or empty.
 DEMO_LIFECYCLE_IMAGE_DIGEST_KEY = "demo_lifecycle_image_digest"
+# The digest of the demo gate image demo1 installs, public. Absent or empty means the gate is off.
+# check_demo1_gate_pin.py compares a set value with the attestation; the shape is held here.
+DEMO1_GATE_IMAGE_DIGEST_KEY = "demo1_gate_image_digest"
+DEMO1_GATE_DIGEST_PATTERN = re.compile(r"sha256:[0-9a-f]{64}")
 # The storage gateway's admin origin and the public CA certificate its certificate chains to, for
 # the provisioning_controller_host role. Both are public text, and optional: a file without them
 # leaves the role's empty defaults, which keep the gateway off. The role holds their shapes and
@@ -254,6 +258,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     | MAIL_COLLECTOR_KEYS
     | SPOOL_OPS1_KEYS,
     "appt1": SPOOL_APPT1_KEYS,
+    "demo1": frozenset((DEMO1_GATE_IMAGE_DIGEST_KEY,)),
     **{
         host: SPOOL_JUMP_VARS
         | (
@@ -304,7 +309,9 @@ BROKER_TUNNEL_CLIENT_KEYS = frozenset(
 BROKER_TUNNEL_ACCOUNT_KEYS = frozenset(("demo1_build_tunnel_ops1_public_key",))
 _BASE_OWNER_KEYS = {
     "appt1": SPOOL_APPT1_KEYS,
-    "demo1": BROKER_TUNNEL_ACCOUNT_KEYS | SPOOL_DEMO1_KEYS,
+    "demo1": BROKER_TUNNEL_ACCOUNT_KEYS
+    | SPOOL_DEMO1_KEYS
+    | frozenset((DEMO1_GATE_IMAGE_DIGEST_KEY,)),
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS | frozenset((EDGE_STACK_ACME_EMAIL_KEY,)),
     "mx1": MX1_SWITCH_KEYS,
     "edget": frozenset(
@@ -1389,6 +1396,13 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         doc[DEMO_LIFECYCLE_IMAGE_DIGEST_KEY], str
     ):
         problems.append(f"{DEMO_LIFECYCLE_IMAGE_DIGEST_KEY} must be text")
+    # Empty is off, as the role's default is; any other value must be a sha256 digest.
+    if DEMO1_GATE_IMAGE_DIGEST_KEY in doc:
+        gate_digest = doc[DEMO1_GATE_IMAGE_DIGEST_KEY]
+        if not isinstance(gate_digest, str):
+            problems.append(f"{DEMO1_GATE_IMAGE_DIGEST_KEY} must be text")
+        elif gate_digest and not DEMO1_GATE_DIGEST_PATTERN.fullmatch(gate_digest):
+            problems.append(f"{DEMO1_GATE_IMAGE_DIGEST_KEY} must be sha256:<64 hex>, or empty")
     # Only the one value: any other, empty included, is refused, so a typo never reads as a list.
     if CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY in doc and (
         doc[CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY] != CONTROL_PLANE_IDENTITY_ACCOUNTS_VALUE
