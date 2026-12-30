@@ -76,6 +76,9 @@ host_inputs_required_by_host:
     - provisioning_controller_host_edget_jump_user
     - provisioning_controller_host_demo_tenant_owner_email
     - ring_controller_host_ledger_writer_key
+    - binlog_pull_db_host
+    - binlog_pull_db_user
+    - binlog_pull_db_ca_pem
   db1:
     - db1_stack_exporter_password
     - db1_grants_tenants
@@ -147,6 +150,9 @@ host_inputs_escrow_by_host:
     provisioning_controller_host_edget_jump_user: all
     provisioning_controller_host_demo_tenant_owner_email: all
     ring_controller_host_ledger_writer_key: all
+    binlog_pull_db_host: all
+    binlog_pull_db_user: all
+    binlog_pull_db_ca_pem: all
   db1:
     db1_stack_exporter_password: all
     db1_grants_tenants: all
@@ -220,6 +226,9 @@ host_inputs_class_by_host:
     provisioning_controller_host_edget_jump_user: shared
     provisioning_controller_host_demo_tenant_owner_email: supplied
     ring_controller_host_ledger_writer_key: supplied
+    binlog_pull_db_host: supplied
+    binlog_pull_db_user: supplied
+    binlog_pull_db_ca_pem: supplied
   db1:
     db1_stack_exporter_password: supplied
     db1_grants_tenants: supplied
@@ -259,6 +268,9 @@ host_inputs_optional_by_host:
     - provisioning_controller_host_edget_jump_user
     - provisioning_controller_host_demo_tenant_owner_email
     - ring_controller_host_ledger_writer_key
+    - binlog_pull_db_host
+    - binlog_pull_db_user
+    - binlog_pull_db_ca_pem
   demo1:
     - broker_deploy_owner_due_diligence_email
     - export_bundler_controller_key
