@@ -77,6 +77,19 @@ def _ansible(text: str, values: Mapping[str, object]) -> object:
     return ansible_value(text, values)
 
 
+def _addresses(sealed: str | None, invitees: str = "") -> object:
+    """Return the role's trial addresses; a sealed value of None leaves the fact unset."""
+    values: dict[str, object] = {
+        "control_plane_trial_invitees": invitees,
+        "control_plane_lifecycle_owner_email_pattern": str(
+            _written("control_plane_lifecycle_owner_email_pattern")
+        ),
+    }
+    if sealed is not None:
+        values["control_plane_lifecycle_sealed_owner_email"] = sealed
+    return _ansible(str(_written("control_plane_trial_addresses")), values)
+
+
 def _switch_expression(text: str) -> str:
     task = _named(_tasks(text))[REFUSE_SWITCH]
     that = _mapping(task["ansible.builtin.assert"])["that"]
@@ -147,9 +160,8 @@ class ListTests(unittest.TestCase):
             self.text,
             {
                 "control_plane_lifecycle_arrival_accounts": "listed",
-                "control_plane_lifecycle_sealed_owner_email": SEALED,
-                "control_plane_lifecycle_owner_email_pattern": self.pattern,
-            },
+                "control_plane_trial_addresses": _addresses(SEALED),
+                            },
         )
         self.assertEqual(rendered, f"{SEALED}\n")
         self.assertEqual(rendered.splitlines(), [SEALED])
@@ -166,16 +178,15 @@ class ListTests(unittest.TestCase):
                     self.text,
                     {
                         "control_plane_lifecycle_arrival_accounts": "listed",
-                        "control_plane_lifecycle_sealed_owner_email": address,
-                        "control_plane_lifecycle_owner_email_pattern": self.pattern,
-                    },
+                        "control_plane_trial_addresses": _addresses(address),
+                                            },
                 )
                 self.assertEqual(rendered, "", "no address that is not one plain address is listed")
         rendered = _render(
             self.text,
             {
                 "control_plane_lifecycle_arrival_accounts": "listed",
-                "control_plane_lifecycle_owner_email_pattern": self.pattern,
+                "control_plane_trial_addresses": _addresses(None),
             },
         )
         self.assertEqual(rendered, "", "an absent address holds nothing, and does not fail")
@@ -187,28 +198,22 @@ class ListTests(unittest.TestCase):
             {
                 "control_plane_lifecycle_arrival_accounts": "listed",
                 "control_plane_lifecycle_owner_email": OWNER,
-                "control_plane_lifecycle_sealed_owner_email": "",
-                "control_plane_lifecycle_owner_email_pattern": self.pattern,
-            },
+                "control_plane_trial_addresses": _addresses(""),
+                            },
         )
         self.assertEqual(rendered, "", "the input address must not be listed")
 
-    def test_sabotage_a_malformed_address_is_listed_once_the_check_is_undone(self) -> None:
-        check = (
-            " and (control_plane_lifecycle_sealed_owner_email | default('', true) | string)"
-            " is match(control_plane_lifecycle_owner_email_pattern)"
-        )
-        self.assertIn(check, self.text, "the sabotage must find the check")
-        broken = self.text.replace(check, "")
+    def test_several_invitees_are_listed_and_no_other_address(self) -> None:
         rendered = _render(
-            broken,
+            self.text,
             {
                 "control_plane_lifecycle_arrival_accounts": "listed",
-                "control_plane_lifecycle_sealed_owner_email": "a b@example.invalid",
+                "control_plane_trial_addresses": _addresses(
+                    SEALED, "a@example.invalid,b@example.invalid"
+                ),
             },
         )
-        # Red mechanism: undone, a malformed sealed address is written to the list.
-        self.assertEqual(rendered, "a b@example.invalid\n")
+        self.assertEqual(rendered.splitlines(), [SEALED, "a@example.invalid", "b@example.invalid"])
 
 
 class ListContentTests(unittest.TestCase):
@@ -225,8 +230,7 @@ class ListContentTests(unittest.TestCase):
             self.list_raw,
             {
                 "control_plane_lifecycle_arrival_accounts": accounts,
-                "control_plane_lifecycle_sealed_owner_email": sealed,
-                "control_plane_lifecycle_owner_email_pattern": self.pattern,
+                "control_plane_trial_addresses": _addresses(sealed),
             },
         )
         return _ansible(self.content, {"control_plane_lifecycle_arrival_list_text": list_text})

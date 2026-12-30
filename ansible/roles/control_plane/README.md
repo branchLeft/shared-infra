@@ -596,15 +596,18 @@ its host side in place; it does not build or pull its image.
   trial mail list (read only), and the sink and its own state directory (writable). It is started with `--pull never`
   and `--no-healthcheck` (the image's baked health check probes a port this process does not serve).
 - **The trial mail switch** (`control_plane_lifecycle_arrival_accounts` in `vars/main.yml`, set to
-  `listed` for release 7b). `''` means nobody; `listed` means the one address the owner seals, and only that. `everyone`
+  `listed` for release 7b). `''` means nobody; `listed` means the address the owner seals and the invitees in `control_plane_trial_invitees`, and only those. `everyone`
   is refused by name, before anything is written: opening trials to the public is the owner's decision.
   With `listed`, the environment file names the program's three settings, and the list file
   (`/etc/branchleft/demo-lifecycle/arrival-accounts`, `demo-lifecycle:root 0400`, always present) holds the
-  owner's sealed address, and never an address given in the host's inputs. A missing or malformed sealed
-  address gives an empty list: nobody is mailed, and the play does not stop. Off, the list is emptied on
+  owner's sealed address and the invitees, one a line, and never `demo_lifecycle_owner_email`. The same
+  addresses are the front door's account list and the reconciler's invitations. `control_plane_trial_invitees` is an optional
+  host input of addresses separated by commas; an entry that is not one plain address stops the play.
+  A missing or malformed sealed address adds nothing: with no invitee the list is empty, nobody is
+  mailed, and the play does not stop. Off, the list is emptied on
   the next run, so the address does not stay in the file. The page address
   (`control_plane_lifecycle_trial_page_url`) is `https://portal.publicpress.co.uk/`, so with `listed` real
-  mail goes to the one sealed address, with that page address in it.
+  mail goes to the listed addresses, with that page address in it.
 - **When the timer runs.** One expression, `control_plane_lifecycle_ready` in `vars/main.yml`: the
   three inputs are set and every file and directory in `control_plane_lifecycle_required_paths`
   exists (the signing key, the two copies, the estate file, the trial mail list and the sink
@@ -649,7 +652,7 @@ which is the safe state:
    sealed: a root-only, one-line file at `/etc/branchleft/sealed/demo-lifecycle-owner-email`, made by
    the `host_age_identity` role earlier in the same play. The sealed file is read whenever it exists as a
    regular file, also when the inputs give an address. The worker's copy uses the input when one is
-   given, else the sealed address. The trial mail list holds only the sealed address, never the input.
+   given, else the sealed address. The trial mail list holds the sealed address and `control_plane_trial_invitees`, never the copy's input.
    A sealed value that is not one plain address does not stop the play: it is not used, a debug line
    says so, and the value is never printed. Where the sealed address is missing or bad and no input
    is given, the worker stays off.

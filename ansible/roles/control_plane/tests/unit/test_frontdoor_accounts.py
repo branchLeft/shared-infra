@@ -61,13 +61,23 @@ def _content(accounts: str, sealed: str) -> object:
     )
 
 
-def _render_text(accounts: str, sealed: str) -> object:
+def _addresses(sealed: str, invitees: str = "", text: str | None = None) -> object:
+    return ansible_value(
+        text or str(_written("control_plane_trial_addresses")),
+        {
+            "control_plane_lifecycle_sealed_owner_email": sealed,
+            "control_plane_trial_invitees": invitees,
+            "control_plane_lifecycle_owner_email_pattern": str(_written(PATTERN_NAME)),
+        },
+    )
+
+
+def _render_text(accounts: str, sealed: str, invitees: str = "") -> object:
     return ansible_value(
         str(_written("control_plane_frontdoor_accounts_text")),
         {
             "control_plane_identity_accounts": accounts,
-            "control_plane_lifecycle_sealed_owner_email": sealed,
-            "control_plane_lifecycle_owner_email_pattern": str(_written(PATTERN_NAME)),
+            "control_plane_trial_addresses": _addresses(sealed, invitees),
         },
     )
 
@@ -86,23 +96,30 @@ class ListTextTests(unittest.TestCase):
             with self.subTest(sealed=sealed):
                 self.assertEqual(_content("listed", sealed), "")
 
+    def test_several_invitees_are_listed_once_each_after_the_owner(self) -> None:
+        value = _render_text(
+            "listed", SEALED, f"a@example.invalid, b@example.invalid,{SEALED},a@example.invalid"
+        )
+        self.assertEqual(value, f"{SEALED}\na@example.invalid\nb@example.invalid\n")
+
+    def test_an_address_in_neither_source_is_not_listed(self) -> None:
+        value = str(_render_text("listed", SEALED, "a@example.invalid"))
+        self.assertNotIn("unlisted@example.invalid", value.splitlines())
+        self.assertEqual(value.splitlines(), [SEALED, "a@example.invalid"])
+
+    def test_a_malformed_entry_adds_nobody(self) -> None:
+        self.assertEqual(_addresses("", "not-an-address, ,a b@example.invalid"), [])
+
     def test_sabotage_a_malformed_address_is_listed_once_the_check_is_undone(self) -> None:
         """The address check is the rule under test: without it a bad value would be listed."""
-        text = str(_written("control_plane_frontdoor_accounts_text"))
+        text = str(_written("control_plane_trial_addresses"))
         without_check = text.replace(
-            " and (control_plane_lifecycle_sealed_owner_email | default('', true) | string)"
-            " is match(control_plane_lifecycle_owner_email_pattern)",
-            "",
+            "select('match', control_plane_lifecycle_owner_email_pattern)", "select"
         )
         self.assertNotEqual(text, without_check, "the sabotage did not apply")
-        value = ansible_value(
-            without_check,
-            {
-                "control_plane_identity_accounts": "listed",
-                "control_plane_lifecycle_sealed_owner_email": "a b@example.invalid",
-            },
+        self.assertEqual(
+            _addresses("a b@example.invalid", text=without_check), ["a b@example.invalid"]
         )
-        self.assertEqual(value, "a b@example.invalid\n")
 
 
 class WriteTaskTests(unittest.TestCase):

@@ -61,6 +61,15 @@ argument_specs:
           /etc/branchleft/control-plane/portal-support/smtp-password on every run when given,
           so a rotated value is written; the portal reads it at its start. Not given: nothing is
           written and the portal's support mail stays off.
+      control_plane_trial_invitees:
+        type: str
+        required: false
+        no_log: true
+        description: >-
+          Addresses invited to try the platform, separated by commas, from the host's inputs. With
+          the sealed owner address they are the front door's account list, the reconciler's
+          invitations and the trial mail list; any other address is refused by both. Each must be one
+          plain address or the play stops. Not given or empty: the sealed owner address alone.
       control_plane_bring_up:
         type: bool
         default: true
