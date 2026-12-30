@@ -161,7 +161,7 @@ class ListTests(unittest.TestCase):
             {
                 "control_plane_lifecycle_arrival_accounts": "listed",
                 "control_plane_trial_addresses": _addresses(SEALED),
-                            },
+            },
         )
         self.assertEqual(rendered, f"{SEALED}\n")
         self.assertEqual(rendered.splitlines(), [SEALED])
@@ -179,7 +179,7 @@ class ListTests(unittest.TestCase):
                     {
                         "control_plane_lifecycle_arrival_accounts": "listed",
                         "control_plane_trial_addresses": _addresses(address),
-                                            },
+                    },
                 )
                 self.assertEqual(rendered, "", "no address that is not one plain address is listed")
         rendered = _render(
@@ -199,7 +199,7 @@ class ListTests(unittest.TestCase):
                 "control_plane_lifecycle_arrival_accounts": "listed",
                 "control_plane_lifecycle_owner_email": OWNER,
                 "control_plane_trial_addresses": _addresses(""),
-                            },
+            },
         )
         self.assertEqual(rendered, "", "the input address must not be listed")
 
@@ -372,6 +372,57 @@ class ListTaskTests(unittest.TestCase):
             with self.subTest(task=name):
                 self.assertIs(task.get("no_log"), True, name)
                 self.assertIs(task.get("diff"), False, name)
+
+
+INVITEE_REFUSAL = "Refuse an invitee list with an entry that is not one plain address"
+INVITEE_EXPRESSION = re.compile(
+    r"\(control_plane_trial_invitees \| default\('', true\) \| string\)[\s\S]*?\| length == 0"
+)
+
+
+def _invitee_refusal_passes(text: str, invitees: str) -> bool:
+    """Template the invitee refusal condition as Ansible would; say whether the play goes on."""
+    that = _mapping(_named(_tasks(text))[INVITEE_REFUSAL]["ansible.builtin.assert"])["that"]
+    expression = str(that[0])
+    value = ansible_value(
+        "{{ " + expression + " }}",
+        {
+            "control_plane_trial_invitees": invitees,
+            "control_plane_lifecycle_owner_email_pattern": str(
+                _written("control_plane_lifecycle_owner_email_pattern")
+            ),
+        },
+    )
+    return value is True or str(value) == "True"
+
+
+class InviteeRefusalTests(unittest.TestCase):
+    """The refusal of an invitee list with an entry that is not one plain address."""
+
+    def test_an_empty_one_a_single_and_several_plain_addresses_pass(self) -> None:
+        text = _text(MAIN_TASKS)
+        for invitees in ("", "a@example.invalid", "a@example.invalid, b@example.invalid"):
+            with self.subTest(invitees=invitees):
+                self.assertTrue(_invitee_refusal_passes(text, invitees))
+
+    def test_an_entry_that_is_not_one_plain_address_is_refused(self) -> None:
+        text = _text(MAIN_TASKS)
+        for invitees in (
+            "a@example.invalid,not an address",
+            "a@example.invalid,b@example.invalid,'quoted'@example.invalid",
+            "a@example.invalid,$HOME@example.invalid",
+            "a@example.invalid,b@example.invalid#x",
+        ):
+            with self.subTest(invitees=invitees):
+                self.assertFalse(_invitee_refusal_passes(text, invitees))
+
+    def test_sabotage_a_bad_entry_passes_when_the_refusal_is_undone(self) -> None:
+        text = _text(MAIN_TASKS)
+        self.assertFalse(_invitee_refusal_passes(text, "a@example.invalid,not an address"))
+        # Red mechanism: with the refusal's condition undone to 'true', a bad entry gets through.
+        broken = INVITEE_EXPRESSION.sub("true", text, count=1)
+        self.assertNotEqual(text, broken, "the sabotage must change the text")
+        self.assertTrue(_invitee_refusal_passes(broken, "a@example.invalid,not an address"))
 
 
 if __name__ == "__main__":
