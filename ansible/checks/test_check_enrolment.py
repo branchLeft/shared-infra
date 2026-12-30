@@ -1793,6 +1793,9 @@ class Sabotage(unittest.TestCase):
                     BROKER_TUNNEL_CONTAINER_BIND_KEY,
                     *PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS,
                     *MAIL_COLLECTOR_KEYS,
+                    # The spool paths' owner table and alias block: optional, set with the path.
+                    "spool_paths_hosts",
+                    "spool_paths_alias_block",
                 }
             ),
         )
