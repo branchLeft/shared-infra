@@ -7,6 +7,7 @@ acts on the verdict. A refusal names a rule, a service or a key name, and never 
 value, so the verdict is safe to print.
 """
 
+import fnmatch
 import hashlib
 import json
 import re
@@ -602,6 +603,61 @@ def isolation_refusals(input_rules: str | None, docker_user_rules: str | None) -
     forward = rf"-A DOCKER-USER -i {bridge} ! -o {bridge} -j DROP"
     if not any(re.fullmatch(forward, line) for line in docker_user_rules.splitlines()):
         refusals.append(f"DOCKER-USER does not drop what {SPOOL_BRIDGE} forwards out")
+    refusals.extend(_rules_ahead_of_the_drop(input_rules))
+    return refusals
+
+
+def _iface_matches(pattern: str) -> bool:
+    """Return whether an iptables ``-i`` pattern matches the bridge: a name, or a ``+`` prefix."""
+    if pattern.endswith("+"):
+        return SPOOL_BRIDGE.startswith(pattern[:-1])
+    return fnmatch.fnmatchcase(SPOOL_BRIDGE, pattern)
+
+
+def _rules_ahead_of_the_drop(input_rules: str) -> list[str]:
+    """Return the INPUT rules above the bridge's drop that could let its traffic through.
+
+    Read from the top: a rule that names no interface, a wildcard or a negated one may match the
+    bridge, and an ACCEPT, RETURN (to the accepting policy) or a jump to a chain other than a
+    fail2ban one may let it in. The established-traffic accept is the one allowed rule.
+    """
+    accept = re.compile(
+        rf"-A INPUT -i {re.escape(SPOOL_BRIDGE)} -m conntrack --ctstate {CONNTRACK_STATES}"
+        r" -j ACCEPT"
+    )
+    drop = re.compile(rf"-A INPUT -i {re.escape(SPOOL_BRIDGE)} -j DROP")
+    refusals: list[str] = []
+    for line in input_rules.splitlines():
+        if not line.startswith("-A INPUT "):
+            continue
+        if drop.fullmatch(line):
+            break
+        if accept.fullmatch(line):
+            continue
+        tokens = line.split()
+        if "-j" not in tokens:
+            continue
+        target = tokens[tokens.index("-j") + 1]
+        if target in ("DROP", "REJECT"):
+            continue
+        if "-i" in tokens:
+            index = tokens.index("-i")
+            pattern = tokens[index + 1]
+            negated = index > 0 and tokens[index - 1] == "!"
+            matches = (pattern != SPOOL_BRIDGE) if negated else _iface_matches(pattern)
+        else:
+            matches = True
+        if not matches:
+            continue
+        if target in ("ACCEPT", "RETURN"):
+            refusals.append(
+                f"INPUT has a rule ahead of the {SPOOL_BRIDGE} drop that can accept its "
+                f"traffic: {line}"
+            )
+        elif not target.startswith("f2b-"):
+            refusals.append(
+                f"INPUT jumps to chain {target} ahead of the {SPOOL_BRIDGE} drop: {line}"
+            )
     return refusals
 
 
