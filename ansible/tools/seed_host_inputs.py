@@ -267,7 +267,8 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # Typed once with --set; the role writes it as the two-line file.
     "ring_controller_host_ledger_writer_key": (Source(TYPED, ""),),
     # The binlog pull's database host and account, typed once with --set once the owner turns the
-    # role on; the CA certificate is a whole certificate, asked for with --set as the backup copy's is.
+    # role on; the CA certificate is a whole certificate, asked for with --set as the backup
+    # copy's is.
     "binlog_pull_db_host": (Source(TYPED, ""),),
     "binlog_pull_db_user": (Source(TYPED, ""),),
     "binlog_pull_db_ca_pem": (Source(WHOLE, "dbt1-ca.pem"),),
