@@ -23,6 +23,7 @@ from check_enrolment import (
     CONTROL_PLANE_PROVISIONING_KEY,
     DEMO_LIFECYCLE_BROKER_URL_KEY,
     DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
+    ERASURE_LATE_TEXTFILE_KEY,
     FRONTDOOR_SWITCH_KEY,
     HEALTH_COLLECTOR_HOSTS_KEY,
     HOST_AGE_IDENTITY_HOSTS,
@@ -1769,6 +1770,7 @@ class Sabotage(unittest.TestCase):
                     "tenants_paths_micros1_host_key",
                     BACKUP_WORKER_TIMER_KEY,
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
+                    ERASURE_LATE_TEXTFILE_KEY,
                     CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
                     CONTROL_PLANE_PROVISIONING_KEY,
                     DEMO_LIFECYCLE_BROKER_URL_KEY,
@@ -2040,6 +2042,7 @@ class Sabotage(unittest.TestCase):
                         "control_plane_app_image",
                         BACKUP_WORKER_TIMER_KEY,
                         CONTROL_PLANE_BACKUP_TIMER_KEY,
+                        ERASURE_LATE_TEXTFILE_KEY,
                         CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
                         CONTROL_PLANE_PROVISIONING_KEY,
                         FRONTDOOR_SWITCH_KEY,
@@ -2284,6 +2287,27 @@ class Sabotage(unittest.TestCase):
         with self.subTest(absent=True):
             self._reset()
             self._edit("owner_vars/ops1.yml", f"{BACKUP_WORKER_TIMER_KEY}: true\n", "")
+            self.assertEqual(check(self.root), [])
+
+    # The erasure waiting-count reader's switch is an optional bool on ops1 alone. The real file
+    # passes with it as true, and a non-bool is refused by name.
+    def test_r10_ops1_erasure_late_textfile_is_an_optional_bool(self) -> None:
+        self.assertEqual(check(self.root), [])
+        self.assertIn(ERASURE_LATE_TEXTFILE_KEY, self._ops1_keys())
+        for value in ("'true'", "1", "[true]"):
+            with self.subTest(value=value):
+                self._reset()
+                self._edit(
+                    "owner_vars/ops1.yml",
+                    f"{ERASURE_LATE_TEXTFILE_KEY}: true\n",
+                    f"{ERASURE_LATE_TEXTFILE_KEY}: {value}\n",
+                )
+                self._assert_one(
+                    f"R10 owner_vars/ops1.yml: {ERASURE_LATE_TEXTFILE_KEY} must be a bool"
+                )
+        with self.subTest(absent=True):
+            self._reset()
+            self._edit("owner_vars/ops1.yml", f"{ERASURE_LATE_TEXTFILE_KEY}: true\n", "")
             self.assertEqual(check(self.root), [])
 
     def _set_frontdoor_switch(self, line: str | None) -> None:
