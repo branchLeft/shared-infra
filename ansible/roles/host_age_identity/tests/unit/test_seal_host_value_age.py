@@ -56,8 +56,10 @@ class RealAgeTests(unittest.TestCase):
 
     def test_a_value_sealed_to_a_throwaway_key_opens_to_the_same_bytes(self) -> None:
         identity = self.tmp / "identity.txt"
-        run_tool(["age-keygen", "-o", str(identity)])
+        run_tool(["age-keygen", "-pq", "-o", str(identity)])
         public = run_tool(["age-keygen", "-y", str(identity)]).decode("ascii").strip()
+        self.assertTrue(public.startswith("age1pq1"))
+        self.assertIsNotNone(seal.KEY_PATTERN.fullmatch(public))
         folder = self.tmp / "sealed"
         folder.mkdir()
         (folder / seal.RECIPIENT_FILE).write_bytes((public + "\n").encode("ascii"))
