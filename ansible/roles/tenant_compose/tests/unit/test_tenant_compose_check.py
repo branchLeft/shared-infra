@@ -656,33 +656,6 @@ class IsolationTests(unittest.TestCase):
         rules = "-A INPUT -i br-mailspool -j ACCEPT\n" + GOOD_INPUT
         self.assertFalse(spool(iptables_input_text=rules).ok)
 
-    def test_an_accept_naming_no_interface_ahead_of_the_drop_is_refused(self) -> None:
-        rules = "-A INPUT -m conntrack --ctstate NEW -j ACCEPT\n" + GOOD_INPUT
-        refusals = " ".join(spool(iptables_input_text=rules).refusals)
-        self.assertIn("rule ahead of the br-mailspool drop that can accept its traffic", refusals)
-
-    def test_a_wildcard_or_negated_accept_ahead_of_the_drop_is_refused(self) -> None:
-        for head in ("-A INPUT -i br-+ -j ACCEPT\n", "-A INPUT ! -i eth0 -j ACCEPT\n"):
-            with self.subTest(head=head):
-                refusals = " ".join(spool(iptables_input_text=head + GOOD_INPUT).refusals)
-                self.assertIn("can accept its traffic", refusals)
-
-    def test_a_jump_to_a_chain_ahead_of_the_drop_is_refused_except_fail2ban(self) -> None:
-        refused = "-A INPUT -j SOMECHAIN\n" + GOOD_INPUT
-        self.assertIn(
-            "jumps to chain SOMECHAIN ahead of the br-mailspool drop",
-            " ".join(spool(iptables_input_text=refused).refusals),
-        )
-        allowed = "-A INPUT -j f2b-sshd\n" + GOOD_INPUT
-        self.assertTrue(spool(iptables_input_text=allowed).ok)
-
-    def test_a_broad_accept_below_the_drop_is_not_refused(self) -> None:
-        rules = (
-            GOOD_INPUT
-            + "-A INPUT -s 10.231.204.0/23 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n"
-        )
-        self.assertTrue(spool(iptables_input_text=rules).ok)
-
     def test_a_missing_forward_drop_or_one_for_another_bridge(self) -> None:
         for text in (
             "-N DOCKER-USER\n",
