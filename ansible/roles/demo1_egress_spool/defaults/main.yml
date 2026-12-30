@@ -22,7 +22,7 @@ demo1_egress_spool_files:
   - path: demo-host/provision/branchleft-demo-egress.service
     sha256: 61e92ee046676efa1c3685b46d36cd08bcd038abf8299bed04fc6fb96881a4ae
   - path: render-core/test/golden/mail-spool-compose.demo1.yml
-    sha256: 5f6089506c18cacbac0e61461f156b01d430f1f11c1b8df1cee8fe1ac6a47e7e
+    sha256: 7adb952a77d010c31c57a543b5585138a5d767814a252925994d2b9663caf6b0
 
 # The host port the spool's drain endpoint is published on, on 127.0.0.1 only.
 # The pinned Compose file publishes this port; the role refuses a file that
