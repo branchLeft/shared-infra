@@ -122,6 +122,7 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
         "ring_controller_host_ledger_writer_key",
+        "control_plane_frontdoor_problem_email",
     ),
     "app1": (
         "website_app1_smtp_host",
