@@ -11,6 +11,7 @@ a workflow.
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import re
 import subprocess
@@ -56,6 +57,10 @@ OWNER_WAIT_DETAIL = "every change to this host waits for the owner"
 # What a night release may carry: the classes risk_class proves can be put back. `unprovable` is
 # left for the day run. This is the one place the choice is made.
 RETURNABLE = frozenset({risk_class.EMPTY, risk_class.PROOF})
+# Until this instant a night release is placed exactly as a day one (the owner's decision: before
+# go-live an unstable release is useful to learn from), so RETURNABLE and the night expedite's
+# hold have no effect until then. It ends by itself; from this instant the night rule applies.
+NIGHT_AS_DAY_UNTIL = datetime.datetime(2027, 3, 1, tzinfo=datetime.UTC)
 # The only hosts an attended night expedite may release. At night, with the expedite, a change to
 # one of them is held for the owner's approval instead of left for the day run. release_steps offers
 # the click for these hosts only; every other held host stays held for the day window. Unattended
@@ -638,6 +643,17 @@ def _read_host(
     return _Pending(host, base, len(commits), state)
 
 
+def utc_now() -> datetime.datetime:
+    return datetime.datetime.now(datetime.UTC)
+
+
+def placing_window(window: str) -> str:
+    """Return the window whose rule places the hosts: day for a night before the cut-off."""
+    if window == NIGHT and utc_now() < NIGHT_AS_DAY_UNTIL:
+        return DAY
+    return window
+
+
 def place_by_window(window: str, cls: str) -> str:
     """Return HELD while GO_LIVE is True, else ROUTINE, or LATER at night when not returnable."""
     if go_live.GO_LIVE:
@@ -762,7 +778,8 @@ def split(  # noqa: PLR0913 - the whole request, each part read from its own pla
     for host in hosts:
         outcome = _read_host(root, host, target, history, reader)
         (pending if isinstance(outcome, _Pending) else held).append(outcome)  # type: ignore[arg-type]
-    decisions = hold_always([*held, *_classify(root, pending, target, window, classify, expedite)])
+    placed = _classify(root, pending, target, placing_window(window), classify, expedite)
+    decisions = hold_always([*held, *placed])
     refuse_forbidden_hosts([d.host for d in decisions], delivered)
     refuse_unheld_always(decisions)
     if Counter(d.host for d in decisions) != Counter(hosts):
