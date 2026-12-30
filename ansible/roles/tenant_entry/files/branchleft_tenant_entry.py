@@ -1031,12 +1031,15 @@ def step_enable(host: Host, slug: str) -> list[str]:
     """Enable the tenant's unit, never start it: it has no image pin until its first deploy.
 
     The claim's health router is started here too, so it runs from the claim, not the next release.
+    The router goes first: if its start fails, the tenant's unit stays not enabled, so the
+    controller's retry (which calls enable only while status reads enabled=no) runs it again.
     """
     marker = require_secrets(host, slug)
+    router = start_router(host, marker)
     outcome = host.runner([host.paths.systemctl, "enable", unit_name(slug)], None)
     if outcome.returncode != 0 or not unit_enabled(host, slug):
         fail("enable", detail_of(outcome))
-    return ["enabled", f"router={start_router(host, marker)}"]
+    return ["enabled", f"router={router}"]
 
 
 class VerdictLike(Protocol):

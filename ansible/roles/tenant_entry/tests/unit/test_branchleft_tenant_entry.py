@@ -284,6 +284,8 @@ class FakeHost:
         self.started: list[str] = []
         self.router_started: list[str] = []
         self.restart_returncode = 0
+        # The claim's router start: a nonzero value fails `systemctl start` of the router unit.
+        self.router_start_rc = 0
         # A unit state the fake reports from `is-active` whatever else is true (e.g. "activating").
         self.states: dict[str, str] = {}
         self.volume_returncode = 0
@@ -456,6 +458,8 @@ class FakeHost:
         if args[0] == "start":
             # The claim's router is the only unit `start` names; the tenant's own unit never is.
             self.router_started.append(unit)
+            if self.router_start_rc:
+                return entry.Outcome(self.router_start_rc, "", "EXAMPLE start refusal")
             self.running.add(unit)
             return entry.Outcome(0, "", "")
         if args[0] == "restart":
@@ -1153,7 +1157,11 @@ class EnableTests(EntryTestCase):
         self.host.get_to("secrets")
         code, out, _err = self.host.request(f"enable {SLUG}")
         self.assertEqual((code, out), (entry.EXIT_DONE, "enabled\nrouter=started\n"))
-        argv = [c.argv for c in self.host.calls if "enable" in c.argv][0]
+        argv = [
+            c.argv
+            for c in self.host.calls
+            if "enable" in c.argv and c.argv[-1] == f"branchleft-compose@{SLUG}.service"
+        ][0]
         self.assertEqual(argv, ["/fake/systemctl", "enable", f"branchleft-compose@{SLUG}.service"])
         # Guard: the tenant's own unit is never started or restarted; only the router instance is.
         tenant = f"branchleft-compose@{SLUG}.service"
@@ -1182,6 +1190,27 @@ class EnableTests(EntryTestCase):
             ],
         )
         self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o644)
+
+    def test_a_router_that_fails_to_start_leaves_the_tenant_unit_not_enabled_so_a_retry_runs_it(
+        self,
+    ) -> None:
+        # Red before the fix: the tenant unit was enabled first, so a retry (which calls enable only
+        # while status reads enabled=no) skipped the router and reported success.
+        self.host.get_to("secrets")
+        self.host.router_start_rc = 1
+        code, out, err = self.host.request(f"enable {SLUG}")
+        self.assertEqual((code, out), (entry.EXIT_FAILED, ""))
+        self.assertIn("failed: router", err)
+        self.assertNotIn(f"branchleft-compose@{SLUG}.service", self.host.enabled)
+        self.assertNotIn(
+            f"branchleft-compose@{SLUG}.service",
+            [c.argv[-1] for c in self.host.calls if "enable" in c.argv],
+        )
+        self.host.router_start_rc = 0
+        code, out, _err = self.host.request(f"enable {SLUG}")
+        self.assertEqual((code, out), (entry.EXIT_DONE, "enabled\nrouter=started\n"))
+        self.assertIn(f"branchleft-compose@{SLUG}.service", self.host.enabled)
+        self.assertEqual(len(self.host.router_started), 2)
 
     def test_a_host_without_the_router_unit_writes_nothing_and_starts_nothing(self) -> None:
         self.host.get_to("secrets")
