@@ -178,10 +178,12 @@ _NO_ROUTE = re.compile(
 # gate's routes, the refusals, the policy, the per-slot host matcher and the front
 # door). A directive named elsewhere is refused by name.
 RENDERED_DIRECTIVES = frozenset({
-    "abort", "admin", "copy_headers", "dns", "forward_auth", "handle", "handle_errors",
-    "header", "import", "max_size", "method", "path", "path_regexp", "redir", "request_body",
-    "request_header", "respond", "reverse_proxy", "route", "tls", "uri",
+    "abort", "admin", "copy_headers", "defer", "dns", "forward_auth", "handle", "handle_errors",
+    "header", "import", "max_size", "method", "not", "path", "path_regexp", "redir", "request_body",
+    "request_header", "respond", "reverse_proxy", "route", "set", "tls", "uri", "vars_regexp",
 })
+# The one `set` the renderer writes: a request's own body, put back after it was read.
+SET_BODY = "set {http.request.body}"
 ENV_PLACEHOLDER = "{$"
 
 
@@ -214,8 +216,10 @@ def _read_outside_snippet(number: int, line: str, routed: set[str]) -> None:
         routed.add(imported.group(1))
         return
     first = line.split()[0]
-    if not (line.startswith((">", "@", "*.")) or first in RENDERED_DIRECTIVES):
+    if not (line.startswith((">", "+", "@", "*.")) or first in RENDERED_DIRECTIVES):
         raise _unplaced(number, f"names directive {first}, which the renderer does not write")
+    if first == "set" and line != SET_BODY:
+        raise _unplaced(number, "sets a request body to something other than itself")
     if first in ("reverse_proxy", "forward_auth"):
         args = line.split()
         target = args[1] if len(args) > 1 else ""

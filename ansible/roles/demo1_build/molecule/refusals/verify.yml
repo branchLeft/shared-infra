@@ -76,7 +76,7 @@
 
     - name: Look at the staged release
       ansible.builtin.stat:
-        path: /opt/branchleft/demo-host/releases/7a35844e18523c6d964f507d0c06ab8e9d57960e/demo-host/provision/render_slot_sudoers.py
+        path: /opt/branchleft/demo-host/releases/6610d52dc675a83bddc961abf15e99062e0e1d85/demo-host/provision/render_slot_sudoers.py
         follow: false
         checksum_algorithm: sha256
       register: demo1_build_verify_generator
