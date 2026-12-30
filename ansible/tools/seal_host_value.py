@@ -34,7 +34,11 @@ SEALED_ROOT: Final = REPO_ROOT / "ansible" / "roles" / "host_age_identity" / "fi
 HOSTS: Final = ("ops1", "db1", "edge1", "app1", "micros1")
 ENVELOPE_PREFIX: Final = "branchleft-sealed-v1 access="
 NAME_PATTERN: Final = re.compile(r"[a-z][a-z0-9-]{0,62}")
-KEY_PATTERN: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
+# An age public key, classic (`age1` and 58 bech32 characters) or post-quantum hybrid (`age1pq1`
+# and 1952 bech32 characters). Both are accepted; nothing is narrowed.
+KEY_PATTERN: Final = re.compile(
+    r"age1(?:pq1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{1952}|[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58})"
+)
 RECIPIENT_FILE: Final = "recipient.pub"
 BLOCK_WORD: Final = "SEALED"
 ARMOR_BEGIN: Final = "-----BEGIN AGE ENCRYPTED FILE-----"
