@@ -1472,6 +1472,7 @@
       loop: '{{ control_plane_kept_stack_copies }}'
       loop_control:
         label: '{{ item.dest }}'
+      no_log: true
   rescue:
     # The last lines the deploy wrapper printed, so the job log shows why it refused or failed. The
     # verdict masks the host's own error text, so this is the only place it appears. The filter is
@@ -1514,6 +1515,7 @@
       loop_control:
         label: '{{ item.dest }}'
       diff: false
+      no_log: true
       when: control_plane_stack_start_failed | ansible.builtin.bool
 
     # The version list goes back only now, after the earlier compose files are back on disk: a list put back first
@@ -1613,6 +1615,7 @@
       loop: '{{ control_plane_kept_stack_copies }}'
       loop_control:
         label: '{{ item.dest }}'
+      no_log: true
 
     - name: Remove the kept access rules, now that they are back
       ansible.builtin.file:

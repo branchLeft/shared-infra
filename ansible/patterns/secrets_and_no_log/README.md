@@ -428,6 +428,7 @@ wrong source. To add a secret option, add its row here.
 | `control_plane`                | `control_plane_env_content`                            | none                      |
 | `control_plane`                | `control_plane_masterkey`                              | none                      |
 | `control_plane`                | `control_plane_identity_owner_login`                   | host_inputs: ops1         |
+| `control_plane`                | `control_plane_portal_alpha_owner_subject`             | host_inputs: ops1         |
 | `control_plane`                | `control_plane_portal_support_smtp_password`           | host_inputs: ops1         |
 | `control_plane`                | `control_plane_trial_invitees`                         | host_inputs: ops1         |
 | `control_plane`                | `demo_lifecycle_owner_email`                           | none                      |
