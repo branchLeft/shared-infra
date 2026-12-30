@@ -191,6 +191,8 @@ services:
         condition: service_healthy
     ports:
       - '10.20.1.50:8301:8301'
+    env_file:
+      - /etc/branchleft/control-plane/portal-alpha-owner.env
     environment:
       PORT: '8301'
       PORTAL_ISSUER_URL: https://id.publicpress.co.uk
@@ -346,6 +348,8 @@ services:
         condition: service_healthy
     ports:
       - '10.20.1.50:8304:8304'
+    env_file:
+      - /etc/branchleft/control-plane/portal-alpha-owner.env
     environment:
       PORT: '8304'
       FRONTDOOR_ISSUER_URL: https://id.publicpress.co.uk
