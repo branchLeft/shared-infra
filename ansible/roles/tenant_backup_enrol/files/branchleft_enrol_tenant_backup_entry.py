@@ -421,7 +421,12 @@ def unlisted_escrow(paths: Paths) -> list[str]:
     """The tenants that have a private identity on this host and no line in the tenants file, the
     identity older than an enrolment takes. Such a tenant is backed up by nobody. Only reported:
     this reads, and never removes or changes anything. The nightly run cannot do it (it runs as the
-    backup account, which cannot open the key directory), so root's oneshot does."""
+    backup account, which cannot open the key directory), so root's oneshot does.
+
+    Raises:
+        FatalError: when the identity directory, or the tenants file with an identity present,
+            cannot be read: an unreadable listing must not pass as all backed up.
+    """
     try:
         names = sorted(os.listdir(paths.identity_dir))
     except FileNotFoundError:
@@ -429,7 +434,9 @@ def unlisted_escrow(paths: Paths) -> list[str]:
     except OSError:
         # Fail closed: an identity directory we cannot read may hold an unlisted tenant.
         raise FatalError("unlisted-escrow-unreadable", "identity directory") from None
-    candidates = [name for name in names if IDENTITY_NAME.match(name) is not None]
+    candidates = [
+        match for match in (IDENTITY_NAME.match(name) for name in names) if match is not None
+    ]
     if not candidates:
         return []
     try:
@@ -440,13 +447,11 @@ def unlisted_escrow(paths: Paths) -> list[str]:
         raise FatalError("unlisted-escrow-unreadable", "tenants file") from None
     now = time.time()
     found = []
-    for name in candidates:
-        match = IDENTITY_NAME.match(name)
-        assert match is not None
+    for match in candidates:
         if match.group(1) in listed:
             continue
         try:
-            age = now - os.lstat(os.path.join(paths.identity_dir, name)).st_mtime
+            age = now - os.lstat(os.path.join(paths.identity_dir, match.string)).st_mtime
         except OSError:
             continue
         if age > ENROL_IN_PROGRESS_S:

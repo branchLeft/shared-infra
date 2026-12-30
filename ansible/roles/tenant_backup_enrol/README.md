@@ -21,7 +21,7 @@ Every path component from `/` down is checked with `lstat`: a real directory, ow
 
 ### What a compromised controller could do
 
-At most enrol an extra slug: an empty backup entry for a tenant the controller invents, if the enrolment accepts it. It cannot touch another customer's key: an enrolled or half-enrolled tenant is never replaced, and a repair only completes a tenant with the identity file already on the host. It cannot read a key, because the controller is not given one, and it cannot write a result, because results are root's.
+At most enrol an extra slug whose `ghost_<slug>` database exists on the database server, since the enrolment asks the database server (`--from-database-server`), not the controller. That includes a retired customer's database that was not dropped. It cannot invent a tenant the database server does not hold. It cannot touch another customer's key: an enrolled or half-enrolled tenant is never replaced, and a repair only completes a tenant with the identity file already on the host. It cannot read a key, because the controller is not given one, and it cannot write a result, because results are root's.
 
 ## What it installs when on
 
