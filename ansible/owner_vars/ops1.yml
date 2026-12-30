@@ -188,9 +188,11 @@ broker_tunnel_client_demo1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYv
 # (mail_collector_smtp_host), which is not set here.
 mail_collector_image: 'ghcr.io/branchleft/mail-collector@sha256:20b6174fae6303d2b1c704362cb7da2e072a8e089d344022e3173fe73b149a0b'
 #
-# The mail collector's sending server: mx1's authenticated submission host (587, STARTTLS). Set, the
-# collector runs. Set together with the paths below, so each drained host is reached.
-mail_collector_smtp_host: 'mx1.branchleft.co.uk'
+# The mail collector's sending server: mx1's authenticated submission host (587, STARTTLS). Empty keeps the
+# collector off. Leave it empty until the appt1 row is in mail_collector_hosts with its alias address
+# (shared-infra#2076): set now, the collector would run, fail every drain of demo1's stand-in and withhold
+# its heartbeat. The owner sets 'mx1.branchleft.co.uk' in that later change.
+mail_collector_smtp_host: ''
 #
 # The IPv4 block every spool path's alias address sits in (the spool_paths role; outside 10.20.0.0/16).
 # Empty until the owner sets it from ops1's host look spool-alias-block (shared-infra#2076); empty stops the
