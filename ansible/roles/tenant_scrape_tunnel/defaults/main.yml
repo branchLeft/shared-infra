@@ -5,6 +5,6 @@
 # remove what was installed (README.md, "Turning the tunnel off"). All three are public data: a public
 # key, a host's public key and a DNS name or address. README.md, "Turning the tunnel on", says how
 # they are filled.
-tenant_scrape_tunnel_scraper_public_key: ''
-tenant_scrape_tunnel_target_host_key: ''
-tenant_scrape_tunnel_target_endpoint: ''
+tenant_scrape_tunnel_scraper_public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJrwsnPo0KC6NHFnk7urVyLmO66ZqUrEwu34Ty7oGdcS'
+tenant_scrape_tunnel_target_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIIgjReiZTc5t23ewIP5/bRtv8RzE8tI+V4VbNA2v2Ro5'
+tenant_scrape_tunnel_target_endpoint: '94.130.108.53'
