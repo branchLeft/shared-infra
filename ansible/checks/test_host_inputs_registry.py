@@ -360,6 +360,7 @@ class RealTree(unittest.TestCase):
                     "backup_restore_state_copy_tenant_region",
                     "backup_restore_state_copy_tenant_access_key_id",
                     "control_plane_portal_support_smtp_password",
+                    "control_plane_identity_owner_login",
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
                     "provisioning_controller_host_demo_tenant_owner_email",
@@ -404,6 +405,7 @@ class RealTree(unittest.TestCase):
                 "edge1": ["ntfy_pager_mx1_token", "ci_jump_user"],
                 "ops1": [
                     "control_plane_portal_support_smtp_password",
+                    "control_plane_identity_owner_login",
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
                     "provisioning_controller_host_demo_tenant_owner_email",

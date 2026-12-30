@@ -284,7 +284,8 @@
                       '--add-host', control_plane_identity_hostnames.identity ~ ':127.0.0.1',
                       '-v', control_plane_identity_pat_file ~ ':/state/reconciler.pat:ro',
                       '-e', 'ZITADEL_URL=http://' ~ control_plane_identity_hostnames.identity ~ ':' ~ control_plane_identity_port,
-                      '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat']
+                      '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat',
+                      '-e', 'ZITADEL_OWNER_LOGIN=' ~ (control_plane_identity_owner_login | default(''))]
                      + [control_plane_effective_image, 'node', 'dist/cli.js', '--check', '/dev/stdin'] }}
                 stdin: '{{ control_plane_identity_config | ansible.builtin.to_json(sort_keys=True) }}'
               register: control_plane_identity_check
@@ -456,6 +457,7 @@
                   '-v', control_plane_identity_work_dir ~ ':/work',
                   '-e', 'ZITADEL_URL=http://' ~ control_plane_identity_hostnames.identity ~ ':' ~ control_plane_identity_port,
                   '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat',
+                  '-e', 'ZITADEL_OWNER_LOGIN=' ~ (control_plane_identity_owner_login | default('')),
                   '-e', 'FRONTDOOR_ACCOUNTS=' ~ control_plane_identity_accounts]
                  + (['-v', control_plane_identity_frontdoor_list_path ~ ':/state/frontdoor-accounts.txt:ro',
                      '-e', 'FRONTDOOR_ACCOUNT_LIST_FILE=/state/frontdoor-accounts.txt']
