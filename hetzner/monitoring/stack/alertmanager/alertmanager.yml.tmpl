@@ -25,6 +25,12 @@ route:
       group_interval: 1m
       repeat_interval: 1m
     - matchers:
+        - alertname = "MailHostHealthy"
+      receiver: mailhost-recover
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 1m
+    - matchers:
         - alertname = "GhostReleaseHeld"
       receiver: email
       group_by: ['alertname', 'version']
@@ -185,6 +191,11 @@ receivers:
   - name: mailhost-deadman
     webhook_configs:
       - url: '__MAILHOST_PING_URL__'
+        send_resolved: false
+
+  - name: mailhost-recover
+    webhook_configs:
+      - url: '__MAILHOST_RECOVER_URL__'
         send_resolved: false
 
   - name: discard

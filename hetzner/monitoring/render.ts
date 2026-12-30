@@ -531,6 +531,23 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            here means Prometheus stopped evaluating rules or Alertmanager',
     '            stopped dispatching -- not that a real incident occurred.',
     '',
+    // The success half of mx1-mail-alerts. MailHostDown pings that check's failure
+    // address; this pings its success address while every mail port answers. min()
+    // keeps one healthy port from standing in for a down one. It has no `for:`, so the
+    // ping resumes the minute the last port recovers.
+    '      - alert: MailHostHealthy',
+    '        expr: min(probe_success{job="blackbox_mail"}) == 1',
+    '        labels:',
+    '          severity: none',
+    '        annotations:',
+    '          summary: "Every mail liveness probe is passing."',
+    '          description: >-',
+    '            Always firing while every blackbox_mail target answers, and silent while any',
+    '            one is down. Alertmanager pings the mail-host check on its success address',
+    '            from the mailhost-recover receiver, so the check returns to green on its own.',
+    '            It stays silent when no mail probe reports at all, so the check then goes',
+    '            red on its timeout instead.',
+    '',
     '  - name: estate',
     '    rules:',
     '      - alert: HostOrServiceDown',
@@ -2479,6 +2496,12 @@ export function renderAlertmanagerTemplate(
     '      group_wait: 0s',
     '      group_interval: 1m',
     '      repeat_interval: 1m',
+    '    - matchers:',
+    '        - alertname = "MailHostHealthy"',
+    '      receiver: mailhost-recover',
+    '      group_wait: 0s',
+    '      group_interval: 1m',
+    '      repeat_interval: 1m',
     // A held release groups by version, not by tenant. The daily email is the
     // reminder for as long as the hold lasts, and it ends the chain. The phone
     // gets GhostReleaseHeldNew only: it fires for 45 minutes after the hold is
@@ -2620,6 +2643,11 @@ export function renderAlertmanagerTemplate(
     '    webhook_configs:',
     "      - url: '__MAILHOST_PING_URL__'",
     // See render.comments.md, block 53.
+    '        send_resolved: false',
+    '',
+    '  - name: mailhost-recover',
+    '    webhook_configs:',
+    "      - url: '__MAILHOST_RECOVER_URL__'",
     '        send_resolved: false',
     ...(discardRoute ? ['', renderDiscardReceiverBlock()] : []),
   ].join('\n')}\n`;

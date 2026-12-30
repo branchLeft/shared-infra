@@ -15,6 +15,19 @@ groups:
             here means Prometheus stopped evaluating rules or Alertmanager
             stopped dispatching -- not that a real incident occurred.
 
+      - alert: MailHostHealthy
+        expr: min(probe_success{job="blackbox_mail"}) == 1
+        labels:
+          severity: none
+        annotations:
+          summary: "Every mail liveness probe is passing."
+          description: >-
+            Always firing while every blackbox_mail target answers, and silent while any
+            one is down. Alertmanager pings the mail-host check on its success address
+            from the mailhost-recover receiver, so the check returns to green on its own.
+            It stays silent when no mail probe reports at all, so the check then goes
+            red on its timeout instead.
+
   - name: estate
     rules:
       - alert: HostOrServiceDown

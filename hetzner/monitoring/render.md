@@ -621,7 +621,10 @@ gateway's port to every address and `outside_reachable` reads 1; put it back and
 Alertmanager's config template. `__SMTP_USERNAME__`, `__SMTP_PASSWORD__`,
 `__HEALTHCHECKS_PING_URL__`, `__ALERT_RECIPIENT_EMAIL__` and
 `__MAILHOST_PING_URL__`, with `__NTFY_PAGER_TOKEN__` in the page receiver, are substituted by
-`stack/render_alertmanager_config.py` from `/etc/branchleft/monitoring.env`
+`stack/render_alertmanager_config.py` from `/etc/branchleft/monitoring.env`. `__MAILHOST_RECOVER_URL__`
+is the same mail-host check's success address, the ping URL without its `/fail` suffix; the
+`mailhost-recover` receiver pings it while `MailHostHealthy` fires, so the check returns to green
+by itself after a mail outage. It is derived, not a second input. Both are substituted
 before every start -- see that script's docstring for why this file cannot
 just read the environment itself.
 
