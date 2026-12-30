@@ -238,7 +238,10 @@ def _check_rows(
                     f"of any role on {host}'s list"
                 )
             for role in listed:
-                if role != LOADER and _declared_with_default(ansible, role, name):
+                if (
+                    role != LOADER
+                    and _declared_with_default(ansible, role, name)
+                ):
                     findings.append(f"{label}: role {role} gives {name} a default (ANS-16)")
         playbook = _mapping_list(_read(ansible / "playbooks" / f"{host}.yml"))
         applied = [Path(str(entry.get("role", entry))).name for entry in playbook]
@@ -361,6 +364,8 @@ class RealTree(unittest.TestCase):
                     "backup_restore_state_copy_tenant_access_key_id",
                     "control_plane_portal_support_smtp_password",
                     "control_plane_trial_invitees",
+                    "control_plane_identity_owner_login",
+                    "control_plane_portal_alpha_owner_subject",
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
                     "provisioning_controller_host_demo_tenant_owner_email",
@@ -368,6 +373,7 @@ class RealTree(unittest.TestCase):
                     "binlog_pull_db_host",
                     "binlog_pull_db_user",
                     "binlog_pull_db_ca_pem",
+                    "control_plane_frontdoor_problem_email",
                 ],
                 "db1": [
                     "db1_stack_exporter_password",
@@ -380,6 +386,12 @@ class RealTree(unittest.TestCase):
                     "website_app1_smtp_user",
                     "website_app1_smtp_password",
                     "deploy_slot_keys_slots",
+                    "wedding_website_app1_contact_email",
+                    "wedding_website_app1_smtp_password",
+                    "wedding_website_app1_s3_access_key_id",
+                    "wedding_website_app1_s3_secret_access_key",
+                    "wedding_website_app1_gate_secret",
+                    "wedding_website_app1_legacy_auth_secret",
                 ],
                 "appt1": ["tenant_entry_key", "tenant_entry_from", "tenant_entry_bind_address"],
                 "dbt1": [
@@ -402,10 +414,20 @@ class RealTree(unittest.TestCase):
         self.assertEqual(
             optional_of(ROOT / "ansible"),
             {
+                "app1": [
+                    "wedding_website_app1_contact_email",
+                    "wedding_website_app1_smtp_password",
+                    "wedding_website_app1_s3_access_key_id",
+                    "wedding_website_app1_s3_secret_access_key",
+                    "wedding_website_app1_gate_secret",
+                    "wedding_website_app1_legacy_auth_secret",
+                ],
                 "edge1": ["ntfy_pager_mx1_token", "ci_jump_user"],
                 "ops1": [
                     "control_plane_portal_support_smtp_password",
                     "control_plane_trial_invitees",
+                    "control_plane_identity_owner_login",
+                    "control_plane_portal_alpha_owner_subject",
                     "provisioning_controller_host_edge1_jump_user",
                     "provisioning_controller_host_edget_jump_user",
                     "provisioning_controller_host_demo_tenant_owner_email",
@@ -413,6 +435,7 @@ class RealTree(unittest.TestCase):
                     "binlog_pull_db_host",
                     "binlog_pull_db_user",
                     "binlog_pull_db_ca_pem",
+                    "control_plane_frontdoor_problem_email",
                 ],
                 "edget": ["ci_jump_user", "ci_jump_spool_user"],
                 "mx1": ["mx1_abuse_page_token"],
@@ -441,6 +464,7 @@ class RealTree(unittest.TestCase):
                 "deploy_verifier",
                 "website_app1",
                 "publicpress_website_app1",
+                "wedding_website_app1",
                 "deploy_tooling",
                 "deploy_slot_keys",
                 "promote_host",
@@ -483,6 +507,7 @@ class Mutations(unittest.TestCase):
             "control_plane",
             "website_app1",
             "publicpress_website_app1",
+            "wedding_website_app1",
             "deploy_tooling",
             "deploy_slot_keys",
             "monitoring_stack",

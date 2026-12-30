@@ -427,6 +427,8 @@ wrong source. To add a secret option, add its row here.
 | `ci_jump`                      | `ci_jump_user`                                         | host_inputs: edge1, edget |
 | `control_plane`                | `control_plane_env_content`                            | none                      |
 | `control_plane`                | `control_plane_masterkey`                              | none                      |
+| `control_plane`                | `control_plane_identity_owner_login`                   | host_inputs: ops1         |
+| `control_plane`                | `control_plane_portal_alpha_owner_subject`             | host_inputs: ops1         |
 | `control_plane`                | `control_plane_portal_support_smtp_password`           | host_inputs: ops1         |
 | `control_plane`                | `control_plane_trial_invitees`                         | host_inputs: ops1         |
 | `control_plane`                | `demo_lifecycle_owner_email`                           | none                      |
@@ -456,6 +458,10 @@ wrong source. To add a secret option, add its row here.
 | `tenant_depart_entry`          | `tenant_depart_entry_key`                              | none                      |
 | `typed_module`                 | `typed_module_token`                                   | none                      |
 | `website_app1`                 | `website_app1_smtp_password`                           | host_inputs: app1         |
+| `wedding_website_app1`         | `wedding_website_app1_smtp_password`                   | host_inputs: app1         |
+| `wedding_website_app1`         | `wedding_website_app1_s3_secret_access_key`            | host_inputs: app1         |
+| `wedding_website_app1`         | `wedding_website_app1_gate_secret`                     | host_inputs: app1         |
+| `wedding_website_app1`         | `wedding_website_app1_legacy_auth_secret`              | host_inputs: app1         |
 
 ## The secret names the services will need
 

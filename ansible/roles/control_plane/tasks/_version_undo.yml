@@ -104,6 +104,7 @@
   loop_control:
     label: '{{ item.dest }}'
   when: control_plane_undo_held | ansible.builtin.bool
+  no_log: true
 
 - name: Remove the kept access rules, which are not put back while the change is held
   ansible.builtin.file:

@@ -119,6 +119,8 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "backup_restore_state_copy_tenant_access_key_id",
         "control_plane_portal_support_smtp_password",
         "control_plane_trial_invitees",
+        "control_plane_identity_owner_login",
+        "control_plane_portal_alpha_owner_subject",
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
@@ -126,6 +128,7 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "binlog_pull_db_host",
         "binlog_pull_db_user",
         "binlog_pull_db_ca_pem",
+        "control_plane_frontdoor_problem_email",
     ),
     "app1": (
         "website_app1_smtp_host",
@@ -133,6 +136,12 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "website_app1_smtp_user",
         "website_app1_smtp_password",
         "deploy_slot_keys_slots",
+        "wedding_website_app1_contact_email",
+        "wedding_website_app1_smtp_password",
+        "wedding_website_app1_s3_access_key_id",
+        "wedding_website_app1_s3_secret_access_key",
+        "wedding_website_app1_gate_secret",
+        "wedding_website_app1_legacy_auth_secret",
     ),
     "appt1": ("tenant_entry_key", "tenant_entry_from", "tenant_entry_bind_address"),
     "dbt1": (
@@ -163,6 +172,15 @@ SET_ONLY: Final = frozenset(
         "binlog_pull_db_host",
         "binlog_pull_db_user",
         "binlog_pull_db_ca_pem",
+        "control_plane_identity_owner_login",
+        "control_plane_portal_alpha_owner_subject",
+        "wedding_website_app1_contact_email",
+        "wedding_website_app1_smtp_password",
+        "wedding_website_app1_s3_access_key_id",
+        "wedding_website_app1_s3_secret_access_key",
+        "wedding_website_app1_gate_secret",
+        "wedding_website_app1_legacy_auth_secret",
+        "control_plane_frontdoor_problem_email",
     }
 )
 
@@ -239,6 +257,12 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     ),
     "control_plane_portal_support_smtp_password": (Source(TYPED, ""),),
     "control_plane_trial_invitees": (Source(TYPED, ""),),
+    # The owner's sign-in login, granted the owner role by the identity reconciler. Typed once
+    # with --set; empty or absent grants nothing.
+    "control_plane_identity_owner_login": (Source(TYPED, ""),),
+    # The sign-in subject of the alpha owner (PORTAL_ALPHA_OWNER_SUBJECT). Typed once with --set;
+    # empty or absent allows nobody.
+    "control_plane_portal_alpha_owner_subject": (Source(TYPED, ""),),
     "website_app1_smtp_host": (_env("website.env", "CONTACT_SMTP_HOST"),),
     "website_app1_smtp_port": (_env("website.env", "CONTACT_SMTP_PORT"),),
     "website_app1_smtp_user": (_env("website.env", "CONTACT_SMTP_USER"),),
@@ -247,6 +271,13 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # has on the host. The source's filename is the program, for the notes.
     STACKS_KEY: (Source(STACKS, VOLUME_PROGRAM),),
     "deploy_slot_keys_slots": (Source(SLOTS, ""),),
+    # The wedding site's own values: none has a live file, and each is typed once with --set.
+    "wedding_website_app1_contact_email": (Source(TYPED, ""),),
+    "wedding_website_app1_smtp_password": (Source(TYPED, ""),),
+    "wedding_website_app1_s3_access_key_id": (Source(TYPED, ""),),
+    "wedding_website_app1_s3_secret_access_key": (Source(TYPED, ""),),
+    "wedding_website_app1_gate_secret": (Source(TYPED, ""),),
+    "wedding_website_app1_legacy_auth_secret": (Source(TYPED, ""),),
     "ci_jump_user": (Source(TYPED, ""),),
     "ci_jump_spool_user": (Source(TYPED, ""),),
     "tenant_entry_key": (Source(KEYLINE, ""),),
@@ -275,6 +306,9 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     "binlog_pull_db_host": (Source(TYPED, ""),),
     "binlog_pull_db_user": (Source(TYPED, ""),),
     "binlog_pull_db_ca_pem": (Source(WHOLE, "dbt1-ca.pem"),),
+    # The front door's problem-report address: one plain line, typed with --set. Optional; the fill
+    # never asks for it.
+    "control_plane_frontdoor_problem_email": (Source(TYPED, ""),),
 }
 
 # Fixed texts. Nothing here ever holds a value: an error is a code, and a code is one of these.

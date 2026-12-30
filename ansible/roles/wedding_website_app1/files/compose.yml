@@ -1,0 +1,67 @@
+# The wedding website's Compose stack, deployed as `wedding-website` under
+# /opt/branchleft/wedding-website on app1. The service's image is `${IMAGE}`,
+# written by /usr/local/sbin/branchleft-deploy after CI builds, attests and
+# pushes to GHCR (see hetzner/provision/branchleft_deploy.py in shared-infra), and
+# is always a digest, never a tag.
+#
+# One service, one port: a login gate in front of a private bucket that holds the
+# site's pages and photos. The image holds neither.
+name: wedding-website
+
+services:
+  wedding-website:
+    image: ${IMAGE}
+    restart: unless-stopped
+    environment:
+      PORT: '8082'
+      GATE_STATE_DIR: /state
+      SITE_URL: ${WEDDING_SITE_URL:?set WEDDING_SITE_URL in /etc/branchleft/wedding-website.env}
+      MAIL_FROM: ${WEDDING_MAIL_FROM:?set WEDDING_MAIL_FROM in /etc/branchleft/wedding-website.env}
+      CONTACT_EMAIL: ${WEDDING_CONTACT_EMAIL:?set WEDDING_CONTACT_EMAIL in /etc/branchleft/wedding-website.env}
+      SMTP_HOST: ${WEDDING_SMTP_HOST:?set WEDDING_SMTP_HOST in /etc/branchleft/wedding-website.env}
+      SMTP_PORT: ${WEDDING_SMTP_PORT:?set WEDDING_SMTP_PORT in /etc/branchleft/wedding-website.env}
+      SMTP_USER: ${WEDDING_SMTP_USER:?set WEDDING_SMTP_USER in /etc/branchleft/wedding-website.env}
+      SMTP_PASSWORD: ${WEDDING_SMTP_PASSWORD:?set WEDDING_SMTP_PASSWORD in /etc/branchleft/wedding-website.env}
+      S3_ENDPOINT: ${WEDDING_S3_ENDPOINT:?set WEDDING_S3_ENDPOINT in /etc/branchleft/wedding-website.env}
+      S3_REGION: ${WEDDING_S3_REGION:?set WEDDING_S3_REGION in /etc/branchleft/wedding-website.env}
+      S3_BUCKET: ${WEDDING_S3_BUCKET:?set WEDDING_S3_BUCKET in /etc/branchleft/wedding-website.env}
+      S3_ACCESS_KEY_ID: ${WEDDING_S3_ACCESS_KEY_ID:?set WEDDING_S3_ACCESS_KEY_ID in /etc/branchleft/wedding-website.env}
+      S3_SECRET_ACCESS_KEY: ${WEDDING_S3_SECRET_ACCESS_KEY:?set WEDDING_S3_SECRET_ACCESS_KEY in /etc/branchleft/wedding-website.env}
+      GATE_SECRET: ${WEDDING_GATE_SECRET:?set WEDDING_GATE_SECRET in /etc/branchleft/wedding-website.env}
+      # Optional: empty after the last of the old site's links has expired.
+      LEGACY_AUTH_SECRET: ${WEDDING_LEGACY_AUTH_SECRET:-}
+    ports:
+      # Private address only. app1's Hetzner firewall opens no inbound port but
+      # SSH -- edge1's Caddy is the only thing that will ever reach this, over
+      # the private network, once the edge points a hostname at it.
+      - '10.20.1.100:8082:8082'
+    # The sign-in links already used, so a restart cannot make one work twice.
+    volumes:
+      - state:/state
+    # /api/health answers without a session. Without a healthcheck the deploy
+    # program refuses the stack (health_signal_gaps in branchleft_deploy.py).
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:8082/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    # Real containment, as for the branchleft.co.uk stack: the compose unit is
+    # Type=oneshot, so a systemd limit on it never reaches the container, and
+    # Docker's own per-container limits do.
+    mem_limit: 256m
+    cpus: 0.5
+    cpu_shares: 256
+    pids_limit: 256
+
+volumes:
+  state:

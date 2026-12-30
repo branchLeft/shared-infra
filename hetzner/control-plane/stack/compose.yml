@@ -193,6 +193,7 @@ services:
       - '10.20.1.50:8301:8301'
     environment:
       PORT: '8301'
+      PORTAL_ALPHA_OWNER_SUBJECT: ${PORTAL_ALPHA_OWNER_SUBJECT:-}
       PORTAL_ISSUER_URL: https://id.publicpress.co.uk
       PORTAL_PUBLIC_ORIGIN: https://portal.publicpress.co.uk
       PORTAL_OUTPUTS_FILE: /run/secrets/identity-outputs
@@ -348,10 +349,13 @@ services:
       - '10.20.1.50:8304:8304'
     environment:
       PORT: '8304'
+      PORTAL_ALPHA_OWNER_SUBJECT: ${PORTAL_ALPHA_OWNER_SUBJECT:-}
       FRONTDOOR_ISSUER_URL: https://id.publicpress.co.uk
       FRONTDOOR_PUBLIC_ORIGIN: https://start.publicpress.co.uk
       FRONTDOOR_OUTPUTS_FILE: /run/secrets/identity-outputs
       FRONTDOOR_DATABASE_URL_FILE: /run/secrets/prospect-database-url
+      # Empty when the owner has set no address: the application reads empty as no address.
+      FRONTDOOR_PROBLEM_EMAIL: ${FRONTDOOR_PROBLEM_EMAIL:-}
       FRONTDOOR_TRUSTED_PROXIES: *edge_private_address
       FRONTDOOR_ACCOUNTS: listed
       FRONTDOOR_ACCOUNT_LIST_FILE: /run/secrets/frontdoor-accounts
