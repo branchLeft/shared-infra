@@ -508,6 +508,29 @@ class DiagnosticRouteTests(unittest.TestCase):
         self.assertIs(plan["create"]["singleton"]["useXForwarded"], False)
 
 
+class PlanMtaExtensionsChangeTests(unittest.TestCase):
+    def test_disabled_plans_nothing_even_when_unset(self):
+        self.assertEqual(cs.plan_mta_extensions_change([], enabled=False), {})
+
+    def test_unset_singleton_is_created_with_dsn_on_587_only(self):
+        plan = cs.plan_mta_extensions_change([], enabled=True)
+        self.assertEqual(plan["create"]["singleton"]["dsn"], cs.MTA_DSN_TARGET["dsn"])
+        self.assertEqual(
+            plan["create"]["singleton"]["dsn"]["match"]["0"],
+            {"if": "local_port == 587", "then": "true"},
+        )
+        self.assertEqual(plan["create"]["singleton"]["dsn"]["else"], "false")
+
+    def test_matching_singleton_is_a_no_op(self):
+        current = {"id": "s1", "dsn": copy.deepcopy(cs.MTA_DSN_TARGET["dsn"])}
+        self.assertEqual(cs.plan_mta_extensions_change([current], enabled=True), {})
+
+    def test_wrong_dsn_is_updated_by_id(self):
+        current = {"id": "s1", "dsn": {"else": "true"}}
+        plan = cs.plan_mta_extensions_change([current], enabled=True)
+        self.assertEqual(plan, {"update": {"s1": {"dsn": cs.MTA_DSN_TARGET["dsn"]}}})
+
+
 class PlanMetricsChangeTests(unittest.TestCase):
     def test_unmaterialized_singleton_is_created_with_the_exporter_enabled(self):
         plan = plan_metrics_change([])
