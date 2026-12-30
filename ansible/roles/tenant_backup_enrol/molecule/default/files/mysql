@@ -1,0 +1,23 @@
+#!/bin/sh
+# A stand-in for the mysql client, for the role's container test only. The enrolment asks it one
+# question: the database name a lookup finds on the server. It answers the tenant's own name, decoded from
+# the question's hex literal, unless the tenant's flag file exists in /run/scenario-db-absent; then it
+# answers nothing. A question with no hex literal is one the enrolment cannot read: it fails as a client would.
+# POSIX sh and awk only, so it runs on any image the scenario runs on.
+if [ "$1" = "--version" ]; then
+  echo "mysql  Ver 8.0.99-90 for Linux on x86_64 (Percona Server (GPL), Release 90)"
+  exit 0
+fi
+question=$(cat)
+hex=$(printf '%s' "$question" | sed -n "s/.*X'\([0-9a-f]*\)'.*/\1/p")
+if [ -z "$hex" ]; then
+  echo "scenario: the question is not a database lookup" >&2
+  exit 2
+fi
+name=$(printf '%s' "$hex" | awk 'BEGIN { for (i = 32; i < 127; i++) c[sprintf("%02x", i)] = sprintf("%c", i) }
+  { for (j = 1; j <= length($0); j += 2) printf "%s", c[substr($0, j, 2)] }')
+slug=$(printf '%s' "$name" | sed 's/^ghost_//; s/_/-/g')
+if [ -e "/run/scenario-db-absent/$slug" ]; then
+  exit 0
+fi
+echo "$name"

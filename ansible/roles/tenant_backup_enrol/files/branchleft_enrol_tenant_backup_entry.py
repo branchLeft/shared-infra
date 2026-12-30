@@ -11,15 +11,14 @@ The controller's account holds no privilege here: it writes a request file (the 
 id, nothing else) and reads a result file. Everything in the request directory is hostile input
 until checked: every path component is checked without following links, a file is opened without
 following a link, its size and the number of files are capped, and its shape is checked before any
-slug is used. The controller's record is copied here at request time and validated by the
-enrolment program, which refuses a record it cannot match to exactly one entry for the slug.
+slug is used. The enrolment program asks the database server whether the slug's database exists
+(`--from-database-server`); the controller's record is not read here.
 
 Result files (results/<slug>.json, root-owned, mode 0644):
   {"code": <int>, "id": <request id>, "slug": <slug>, "status": ...,
    "dump"?: ..., "recipient"?: ...}
   status: enrolled (first dump verified), already-enrolled, incomplete (try again),
     refused (owner looks).
-A controller record that cannot be read or is refused prints an ALERT line and the run exits 4.
 Nothing secret is written to a request, a result or a log line: the enrolment prints only public
 values.
 """
@@ -43,11 +42,6 @@ ACCOUNT: Final = "provisioning-controller"
 BASE: Final = "/var/lib/branchleft/backup-enrol"
 REQUESTS: Final = BASE + "/requests"
 RESULTS: Final = BASE + "/results"
-# The controller's record: root's file in root's configuration folder, read by the controller's
-# account through its group. provisioning_controller_host's vars name the same path, and a unit test
-# holds the two to it.
-CONTROLLER_STACK: Final = "/etc/branchleft/provisioning-controller/stack.json"
-CANDIDATE_DIR: Final = "/run/branchleft-enrol-tenant-backup"
 # The backup worker's release: `current` is a link to the pinned release. It is resolved once, and
 # the resolved path is what runs and what is checked.
 ENROL_SCRIPT: Final = (
@@ -69,9 +63,6 @@ MAX_REQUESTS: Final = 64
 MAX_NAMES_SCANNED: Final = 1024
 MAX_REQUEST_BYTES: Final = 512
 MAX_RESULT_BYTES: Final = 1024
-# The enrolment's own limit for the record it reads (MAX_CONFIG_BYTES there): a bigger copy would be
-# refused by it for good, so none is made.
-MAX_STACK_BYTES: Final = 256 * 1024
 # The first dump waits up to two hours and ten minutes; a request gets that plus a margin.
 ENROL_TIMEOUT_S: Final = 2 * 3600 + 1200
 # The oneshot's own limit is three hours. A new request starts only if it can finish inside that.
@@ -81,9 +72,6 @@ EXIT_REFUSED: Final = 1
 # The run finished its work, and an identity on the host has no listing for its tenant (see
 # `unlisted_escrow`): a failing exit, so the unit shows as failed, and nothing else changes.
 EXIT_UNLISTED_ESCROW: Final = 3
-# The controller's record could not be copied or was refused: an ALERT line names the step and the
-# reason, the request's result stays incomplete, and the unit shows as failed.
-EXIT_RECORD_ALERT: Final = 4
 IDENTITY_DIR: Final = "/etc/branchleft/restore-drill/identities"
 TENANTS_FILE: Final = "/etc/branchleft/backup-worker-tenants"
 IDENTITY_NAME: Final = re.compile(r"\A([a-z][a-z0-9-]{0,25})\.key\Z")
@@ -132,8 +120,6 @@ class Paths:
     base: str = BASE
     requests: str = REQUESTS
     results: str = RESULTS
-    stack: str = CONTROLLER_STACK
-    candidate_dir: str = CANDIDATE_DIR
     identity_dir: str = IDENTITY_DIR
     tenants_file: str = TENANTS_FILE
     script: str = ENROL_SCRIPT
@@ -289,39 +275,6 @@ def map_exit(code: int | None, stdout: str, slug: str) -> Outcome:
     return Outcome("refused", code)
 
 
-def copy_record(paths: Paths, slug: str, request_id: str, candidate_owner: int) -> str | None:
-    """Reads the controller's record now, checks its path and its file, and writes root's candidate
-    copy for this run. None when the record is absent. The enrolment validates the copy.
-
-    Raises:
-        OSError: when the record's path or file is refused. The argument is one fixed reason.
-    """
-    try:
-        check_chain(
-            os.path.dirname(paths.stack),
-            owner_uids=[ROOT_UID, paths.root_uid, candidate_owner],
-            word="record-path",
-            anchor=paths.anchor,
-        )
-    except FatalError as exc:
-        raise OSError(str(exc)) from None
-    # Root owns the record. The controller's account writes nothing here, so it is not accepted.
-    raw = read_capped(paths.stack, limit=MAX_STACK_BYTES, owner_uids=[paths.root_uid])
-    if raw is None:
-        return None
-    candidate = os.path.join(paths.candidate_dir, f"{slug}-{request_id}.json")
-    fd = os.open(
-        candidate,
-        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
-        0o600,
-    )
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(raw)
-        handle.flush()
-        os.fsync(handle.fileno())
-    return candidate
-
-
 def resolve_script(paths: Paths) -> str:
     """Resolves `current` once. Every component of the resolved path is checked; the resolved path
     is the one that runs.
@@ -352,12 +305,11 @@ def run_enrolment(
     request_id: str,
     *,
     script: str,
-    record: str,
     runner: Runner,
 ) -> Outcome:
     try:
         completed = runner(
-            [paths.python, "-B", script, "--tenant", slug, "--controller-record", record],
+            [paths.python, "-B", script, "--tenant", slug, "--from-database-server"],
             env=dict(CHILD_ENVIRONMENT),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
@@ -427,15 +379,10 @@ def process(
     check_chain(paths.results, owner_uids=trusted, word="results", anchor=paths.anchor)
     if os.lstat(paths.results).st_uid != paths.root_uid:
         raise FatalError("results-owner")
-    if not os.path.isdir(paths.candidate_dir):
-        os.mkdir(paths.candidate_dir, 0o700)
-    check_chain(paths.candidate_dir, owner_uids=trusted, word="candidate-dir", anchor=paths.anchor)
     script = resolve_script(paths)
 
-    alerted = run_requests(paths, account, script=script, runner=runner, clock=clock)
+    run_requests(paths, account, script=script, runner=runner, clock=clock)
     unlisted = unlisted_escrow(paths)
-    if alerted:
-        return EXIT_RECORD_ALERT
     return EXIT_UNLISTED_ESCROW if unlisted else EXIT_OK
 
 
@@ -446,51 +393,65 @@ def run_requests(
     script: str,
     runner: Runner,
     clock: Callable[[], float],
-) -> bool:
+) -> None:
     """Runs every pending request, and looks again when it is done, so a request that arrived while
     the run was going is taken in the same run. A request is tried once per run; an incomplete one
-    waits for the next run. True when a record could not be copied for any request."""
+    waits for the next run."""
     started = clock()
     attempted: set[tuple[str, str]] = set()
-    alerted = False
     while True:
         pending = pending_requests(paths, account, attempted)
         if not pending:
-            return alerted
+            return
         for slug, request_id in pending[:MAX_REQUESTS]:
             if clock() - started + ENROL_TIMEOUT_S > SERVICE_BUDGET_S:
                 log("the run's time is spent; the rest wait for the next run")
-                return alerted
+                return
             attempted.add((slug, request_id))
-            if enrol_one(paths, slug, request_id, account=account, script=script, runner=runner):
-                alerted = True
+            enrol_one(paths, slug, request_id, script=script, runner=runner)
         if len(pending) > MAX_REQUESTS:
             log(
                 f"{len(pending) - MAX_REQUESTS} pending request(s) beyond the cap wait for the "
                 "next run"
             )
-            return alerted
+            return
 
 
 def unlisted_escrow(paths: Paths) -> list[str]:
     """The tenants that have a private identity on this host and no line in the tenants file, the
     identity older than an enrolment takes. Such a tenant is backed up by nobody. Only reported:
     this reads, and never removes or changes anything. The nightly run cannot do it (it runs as the
-    backup account, which cannot open the key directory), so root's oneshot does."""
+    backup account, which cannot open the key directory), so root's oneshot does.
+
+    Raises:
+        FatalError: when the identity directory, or the tenants file with an identity present,
+            cannot be read: an unreadable listing must not pass as all backed up.
+    """
     try:
-        names = os.listdir(paths.identity_dir)
+        names = sorted(os.listdir(paths.identity_dir))
+    except FileNotFoundError:
+        return []  # no identity directory: no identity can be escrowed
+    except OSError:
+        # Fail closed: an identity directory we cannot read may hold an unlisted tenant.
+        raise FatalError("unlisted-escrow-unreadable", "identity directory") from None
+    candidates = [
+        match for match in (IDENTITY_NAME.match(name) for name in names) if match is not None
+    ]
+    if not candidates:
+        return []
+    try:
         with open(paths.tenants_file, encoding="utf-8") as handle:
             listed = {line.strip() for line in handle if line.strip()}
     except OSError:
-        return []
+        # Fail closed: without the tenants file no identity can be shown to have a listing.
+        raise FatalError("unlisted-escrow-unreadable", "tenants file") from None
     now = time.time()
     found = []
-    for name in sorted(names):
-        match = IDENTITY_NAME.match(name)
-        if match is None or match.group(1) in listed:
+    for match in candidates:
+        if match.group(1) in listed:
             continue
         try:
-            age = now - os.lstat(os.path.join(paths.identity_dir, name)).st_mtime
+            age = now - os.lstat(os.path.join(paths.identity_dir, match.string)).st_mtime
         except OSError:
             continue
         if age > ENROL_IN_PROGRESS_S:
@@ -553,45 +514,18 @@ def pending_requests(
     return found
 
 
-def refuse_record(paths: Paths, slug: str, request_id: str, reason: str) -> None:
-    """Alerts that the record could not be copied, and writes the step as incomplete. Names the
-    step and the reason only, never the record's contents."""
-    log(f"ALERT: enrolment of {slug} stopped at copy-record: {reason}")
-    write_result(paths, slug, request_id, Outcome("incomplete", 1))
-
-
 def enrol_one(
     paths: Paths,
     slug: str,
     request_id: str,
     *,
-    account: int,
     script: str,
     runner: Runner,
-) -> bool:
-    """Copies the record, runs the enrolment once, and writes the one result. True when the record
-    could not be copied (an ALERT line has been printed); the enrolment did not run."""
-    try:
-        record = copy_record(paths, slug, request_id, account)
-    except OSError as exc:
-        reason = exc.args[0] if exc.args and isinstance(exc.args[0], str) else "copy-failed"
-        refuse_record(paths, slug, request_id, reason)
-        return True
-    if record is None:
-        refuse_record(paths, slug, request_id, "missing")
-        return True
-    try:
-        outcome = run_enrolment(
-            paths, slug, request_id, script=script, record=record, runner=runner
-        )
-    finally:
-        try:
-            os.unlink(record)
-        except OSError:
-            pass
+) -> None:
+    """Runs the enrolment once for the slug and writes the one result."""
+    outcome = run_enrolment(paths, slug, request_id, script=script, runner=runner)
     write_result(paths, slug, request_id, outcome)
     log(f"request for {slug}: {outcome.status} (code {outcome.code})")
-    return False
 
 
 def main(argv: Sequence[str]) -> int:

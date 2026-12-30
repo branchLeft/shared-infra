@@ -56,16 +56,23 @@
       loop_control:
         label: '{{ item.path }}'
 
-    - name: Install stand-ins for mysqldump and mysql
+    - name: Install the stand-in for mysqldump
       ansible.builtin.copy:
         src: mysqldump
-        dest: /usr/local/bin/{{ item }}
+        dest: /usr/local/bin/mysqldump
         owner: root
         group: root
         mode: '0755'
-      loop:
-        - mysqldump
-        - mysql
+
+    # The entry runs the enrolment with PATH /usr/sbin:/usr/bin:/sbin:/bin (files/branchleft_enrol_tenant_backup_entry.py,
+    # CHILD_ENVIRONMENT), so the client is found there and not under /usr/local/bin. The real client is at /usr/bin/mysql.
+    - name: Install the stand-in for the mysql client (it answers the database lookup)
+      ansible.builtin.copy:
+        src: mysql
+        dest: /usr/bin/mysql
+        owner: root
+        group: root
+        mode: '0755'
 
     - name: Make the scenario's own directories
       ansible.builtin.file:

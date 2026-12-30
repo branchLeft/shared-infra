@@ -5,8 +5,8 @@
 # Then the first-dump unit, the drill's identity directory and the exchange directories are made (the
 # controller writes requests and reads results; root writes results), the storage key is read from the
 # two values host_age_identity has written, the environment file is written (root's, 0600), the program
-# is installed, and the path unit, the timer and the oneshot are installed and started. The controller's record is NOT copied here: the
-# program reads it at request time, so a tenant added after the last apply is enrolled too.
+# is installed, and the path unit, the timer and the oneshot are installed and started. No controller record is copied here: each request
+# makes the enrolment ask the database server whether the tenant's database exists, so a tenant added after the last apply is enrolled too.
 #
 # Off: the path unit, the timer and the oneshot are stopped and removed, then the program and the environment
 # file. The request and result directories and the host's identity stay.

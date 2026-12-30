@@ -66,8 +66,6 @@ class Tree:
             base=p("var/lib/branchleft/backup-enrol"),
             requests=p("var/lib/branchleft/backup-enrol/requests"),
             results=p("var/lib/branchleft/backup-enrol/results"),
-            stack=p("var/lib/branchleft/provisioning-controller/inputs/stack.json"),
-            candidate_dir=p("run/branchleft-enrol-tenant-backup"),
             script=p(
                 "opt/branchleft/backup-worker/current/infra/provisioning/scripts/"
                 "enrol_tenant_backup.py"
@@ -80,14 +78,10 @@ class Tree:
             self.paths.base,
             self.paths.requests,
             self.paths.results,
-            os.path.dirname(self.paths.stack),
-            os.path.dirname(self.paths.candidate_dir),
             os.path.dirname(self.paths.script),
         ):
             os.makedirs(d, exist_ok=True)
             os.chmod(d, 0o700 if d == self.paths.requests else 0o755)
-        with open(self.paths.stack, "w", encoding="utf-8") as handle:
-            handle.write('{"slots": {}}')
         with open(self.paths.script, "w", encoding="utf-8") as handle:
             handle.write("# fake\n")
         os.chmod(self.paths.script, 0o755)  # noqa: S103 - a test tree's script, not a secret file

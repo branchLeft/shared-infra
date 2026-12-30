@@ -6,7 +6,6 @@ fake runner that returns the exit code and receipt the test chooses.
 """
 
 import contextlib
-import dataclasses
 import io
 import json
 import os
@@ -45,7 +44,7 @@ def done(code: int, stdout: str = "") -> FakeRunner:
 
 
 class Tree(unittest.TestCase):
-    """A temporary root holding the controller's directories, the release and the record."""
+    """A temporary root holding the requests and results directories, and the release."""
 
     def setUp(self) -> None:
         self.root = os.path.realpath(tempfile.mkdtemp(prefix="entry-"))
@@ -70,8 +69,6 @@ class Tree(unittest.TestCase):
             base=self.p("var/lib/branchleft/backup-enrol"),
             requests=self.p("var/lib/branchleft/backup-enrol/requests"),
             results=self.p("var/lib/branchleft/backup-enrol/results"),
-            stack=self.p("var/lib/branchleft/provisioning-controller/inputs/stack.json"),
-            candidate_dir=self.p("run/branchleft-enrol-tenant-backup"),
             identity_dir=self.p("etc/branchleft/restore-drill/identities"),
             tenants_file=self.p("etc/branchleft/backup-worker-tenants"),
             script=self.p(
@@ -91,13 +88,9 @@ class Tree(unittest.TestCase):
         self.mkdir(pa.base)
         self.mkdir(pa.requests, 0o700)
         self.mkdir(pa.results)
-        self.mkdir(os.path.dirname(pa.stack))
-        self.mkdir(os.path.dirname(pa.candidate_dir))
         self.mkdir(pa.identity_dir, 0o700)
         with open(pa.tenants_file, "w", encoding="utf-8") as handle:
             handle.write("legacy\n")
-        with open(pa.stack, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({"slots": {}}))
         release = self.p("opt/branchleft/backup-worker/releases/r1")
         self.mkdir(os.path.join(release, "infra/provisioning/scripts"))
         script = os.path.join(release, "infra/provisioning/scripts/enrol_tenant_backup.py")
@@ -254,7 +247,20 @@ class AnEscrowedKeyNoOneBacksUpIsReported(Tree):
         self.run_process(done(0))
         self.assertTrue(os.path.exists(os.path.join(self.paths.identity_dir, "orphan.key")))
 
-    def test_a_missing_tenants_file_or_key_directory_is_not_a_crash(self) -> None:
+    def test_no_identity_directory_is_nothing_escrowed_and_passes(self) -> None:
+        os.rmdir(self.paths.identity_dir)
+        self.assertEqual(self.run_process(done(0)), entry.EXIT_OK)
+
+    def test_an_unreadable_tenants_file_with_an_identity_present_fails_closed(self) -> None:
+        # Red before the fix: the OSError used to return an empty list, so the run passed silently.
+        self.key("orphan", 86400)
+        os.unlink(self.paths.tenants_file)
+        runner = done(0)
+        with self.assertRaises(entry.FatalError):
+            self.run_process(runner)
+        self.assert_nothing_ran(runner)
+
+    def test_an_unreadable_tenants_file_with_no_identity_present_passes(self) -> None:
         os.unlink(self.paths.tenants_file)
         self.assertEqual(self.run_process(done(0)), entry.EXIT_OK)
 
@@ -282,10 +288,6 @@ class AFifoDoesNotHoldTheRunUp(Tree):
             signal.signal(signal.SIGALRM, previous)
         self.assertEqual(len(runner.calls), 1)
         self.assertEqual(self.result("bravo")["status"], "enrolled")
-
-    def test_the_record_cap_is_the_enrolments_own(self) -> None:
-        # Past this size the enrolment refuses the record for good; a copy that big is not made.
-        self.assertEqual(entry.MAX_STACK_BYTES, 256 * 1024)
 
 
 class ProgramRuns(Tree):
@@ -316,12 +318,13 @@ class ProgramRuns(Tree):
         )
         self.assertEqual(stat.S_IMODE(os.stat(path).st_mode) & 0o022, 0)
 
-    def test_the_record_copy_is_removed_after_the_run(self) -> None:
+    def test_the_enrolment_is_asked_for_the_database_server_and_given_no_record(self) -> None:
         self.request("demo-tenant")
         runner = done(0, receipt("demo-tenant"))
         self.run_process(runner)
-        record = runner.calls[0][runner.calls[0].index("--controller-record") + 1]
-        self.assertFalse(os.path.exists(record))
+        self.assertEqual(runner.calls[0][-1], "--from-database-server")
+        self.assertNotIn("--controller-record", runner.calls[0])
+        self.assertIn("--tenant", runner.calls[0])
 
     def test_a_receipt_without_the_tenant_is_incomplete_not_enrolled(self) -> None:
         self.request("demo-tenant")
@@ -486,85 +489,7 @@ class ScriptResolution(Tree):
             self.run_process(runner)
         self.assert_nothing_ran(runner)
 
-    def test_a_record_path_through_a_link_is_refused_with_an_alert(self) -> None:
-        real = self.p("real-inputs")
-        self.mkdir(real)
-        os.rename(os.path.dirname(self.paths.stack), self.p("moved-inputs"))
-        os.symlink(real, os.path.dirname(self.paths.stack))
-        self.request("demo-tenant")
-        runner = done(0, receipt("demo-tenant"))
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            code = self.run_process(runner)
-        self.assert_nothing_ran(runner)
-        self.assertEqual(code, 4)
-        self.assertIn("ALERT: enrolment of demo-tenant stopped at copy-record", err.getvalue())
-
-
-class RecordAtRequestTime(Tree):
-    def test_a_tenant_added_after_the_last_apply_is_read_from_the_controllers_record(self) -> None:
-        with open(self.paths.stack, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({"slots": {"new-tenant": 1}}))
-        self.request("new-tenant")
-        seen: list[bytes] = []
-
-        def capture(argv: list[str]) -> subprocess.CompletedProcess[str]:
-            with open(argv[argv.index("--controller-record") + 1], "rb") as handle:
-                seen.append(handle.read())
-            return subprocess.CompletedProcess(argv, 0, receipt("new-tenant"), "")
-
-        self.run_process(FakeRunner(capture))
-        self.assertEqual(json.loads(seen[0]), {"slots": {"new-tenant": 1}})
-
-    def test_a_record_that_is_a_link_is_not_copied_and_the_step_stays_incomplete(self) -> None:
-        elsewhere = self.p("secret-elsewhere.json")
-        with open(elsewhere, "w", encoding="utf-8") as handle:
-            handle.write("{}")
-        os.unlink(self.paths.stack)
-        os.symlink(elsewhere, self.paths.stack)
-        self.request("demo-tenant")
-        runner = done(0, receipt("demo-tenant"))
-        self.run_process(runner)
-        self.assertEqual(runner.calls, [])
-        self.assertEqual(self.result("demo-tenant")["status"], "incomplete")
-
-
-class RecordOwnedByRoot(Tree):
-    """The controller's record is root's to read: the controller's account is not its owner. Root is
-    stood in for by `root_uid`, the controller by the test user. A record the root side cannot read
-    or accept raises (step copy-record) and the run alerts and exits 4; the ordinary not-ready
-    cases stay silent."""
-
-    def setUp(self) -> None:
-        super().setUp()
-        self.mkdir(self.paths.candidate_dir, 0o700)
-
-    def test_a_record_owned_by_another_account_is_refused(self) -> None:
-        paths = dataclasses.replace(self.paths, root_uid=self.uid + 1)
-        with self.assertRaises(OSError):
-            entry.copy_record(paths, "demo-tenant", ID, self.uid)
-
-    def test_a_record_owned_by_root_is_copied(self) -> None:
-        candidate = entry.copy_record(self.paths, "demo-tenant", ID, self.uid + 1)
-        self.assertIsNotNone(candidate)
-        with open(str(candidate), "rb") as handle:
-            self.assertEqual(handle.read(), open(self.paths.stack, "rb").read())
-
-    def test_a_missing_record_gives_the_alert_line_and_a_failing_exit(self) -> None:
-        os.unlink(self.paths.stack)
-        self.request("demo-tenant")
-        runner = done(0, receipt("demo-tenant"))
-        err = io.StringIO()
-        with contextlib.redirect_stderr(err):
-            code = self.run_process(runner)
-        self.assert_nothing_ran(runner)
-        self.assertEqual(code, 4)
-        self.assertIn(
-            "ALERT: enrolment of demo-tenant stopped at copy-record: missing", err.getvalue()
-        )
-        self.assertEqual(self.result("demo-tenant")["status"], "incomplete")
-
-    def test_an_ordinary_not_ready_run_stays_quiet_and_exits_zero(self) -> None:
+    def test_a_not_ready_run_stays_quiet_and_exits_zero(self) -> None:
         self.request("demo-tenant")
         err = io.StringIO()
         with contextlib.redirect_stderr(err):
