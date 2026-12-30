@@ -1094,6 +1094,8 @@ describe('the owner_action="true" label', () => {
       'HostCPUSaturated',
       'HostDiskSpaceLow',
       'MySQLConnectionsHigh',
+      'ScannerNotConfigured',
+      'ScannerUploadsRefused',
       'TLSCertificateExpiringSoon',
       'MailCertificateExpiringSoon',
       'NtfyPagerDisabled',

@@ -2323,7 +2323,16 @@ tests:
       - expr: ALERTS{alertname="ScannerNotConfigured", alertstate="firing"}
         eval_time: 11m
         exp_samples:
-          - labels: 'ALERTS{alertname="ScannerNotConfigured", alertstate="firing", severity="warning", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+          - labels: 'ALERTS{alertname="ScannerNotConfigured", alertstate="firing", severity="warning", owner_action="true", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+            value: 1
+      # The page twin: the same inputs, paged only for the configured host.
+      - expr: ALERTS{alertname="ScannerNotConfiguredPage", alertstate="firing"}
+        eval_time: 5m
+        exp_samples: []
+      - expr: ALERTS{alertname="ScannerNotConfiguredPage", alertstate="firing"}
+        eval_time: 11m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ScannerNotConfiguredPage", alertstate="firing", severity="page", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-a"}'
             value: 1
 
   # ScannerUploadsRefused: tenant-a is refused once, at 2m, and clears when
@@ -2344,9 +2353,19 @@ tests:
       - expr: ALERTS{alertname="ScannerUploadsRefused", alertstate="firing"}
         eval_time: 3m
         exp_samples:
-          - labels: 'ALERTS{alertname="ScannerUploadsRefused", alertstate="firing", severity="warning", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-a", reason="unconfigured"}'
+          - labels: 'ALERTS{alertname="ScannerUploadsRefused", alertstate="firing", severity="warning", owner_action="true", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-a", reason="unconfigured"}'
             value: 1
       - expr: ALERTS{alertname="ScannerUploadsRefused", alertstate="firing"}
+        eval_time: 25m
+        exp_samples: []
+      # The page twin: paged for tenant-a's refusal only; tenant-b (verdict),
+      # tenant-c (expected_up="false") and tenant-d (flat) stay silent.
+      - expr: ALERTS{alertname="ScannerUploadsRefusedPage", alertstate="firing"}
+        eval_time: 3m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ScannerUploadsRefusedPage", alertstate="firing", severity="page", job="node", instance="10.20.1.30:9100", host="app1", expected_up="true", tenant="tenant-a", reason="unconfigured"}'
+            value: 1
+      - expr: ALERTS{alertname="ScannerUploadsRefusedPage", alertstate="firing"}
         eval_time: 25m
         exp_samples: []
 
