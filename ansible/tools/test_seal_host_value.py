@@ -28,8 +28,10 @@ from unittest import mock
 
 import seal_host_value as seal
 
-FIXTURE_KEY = "age1qpzry9x8gf2tvdw0s3jn54khce6muqpzry9x8gf2tvdw0s3jn54khce6mu"
-OTHER_KEY = "age1" + "z" * 58
+FIXTURE_KEY = "age1pq1" + "q" * 1952
+OTHER_KEY = "age1pq1" + "z" * 1952
+# A classic X25519 recipient: the sealing tool must refuse it, so no value is sealed to it.
+CLASSIC_KEY = "age1" + "q" * 58
 SECRET = b"s3cr3t-value-9f8e7d"
 ARMOR = b"-----BEGIN AGE ENCRYPTED FILE-----\nQ0lQSEVS\n-----END AGE ENCRYPTED FILE-----\n"
 
@@ -115,6 +117,13 @@ class RecipientFileTests(unittest.TestCase):
     def test_a_good_file_gives_its_key(self) -> None:
         self.path.write_bytes((FIXTURE_KEY + "\n").encode())
         self.assertEqual(seal.read_recipient(self.path), FIXTURE_KEY)
+
+    def test_a_classic_x25519_recipient_is_refused_and_named(self) -> None:
+        self.path.write_bytes((CLASSIC_KEY + "\n").encode())
+        with self.assertRaises(seal.RefusalError) as caught:
+            seal.read_recipient(self.path)
+        self.assertIn("post-quantum", str(caught.exception))
+        self.assertIn(str(self.path), str(caught.exception))
 
 
 class AgeVersionTests(unittest.TestCase):
