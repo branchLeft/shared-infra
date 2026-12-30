@@ -44,7 +44,8 @@ a network does not span hcloud projects, so there is one gateway per network, ed
 and edget for the tenants', and `test_egress_nat_single_gateway.py` refuses a second on either; the
 logical name has no hyphen because `HOST_NAME` allows `[a-z][a-z0-9]*`); app1's
 `deploy_tooling_host_class` with `deploy_tooling_policy_variant`,
-which the role takes with no default for the class and which a host of class app must name; and mx1's `host_baseline_fail2ban_ignoreip_none: true`; no other variable: a
+which the role takes with no default for the class and which a host of class app must name, and
+`wedding_website_app1_enabled: true`, which switches the wedding website's stack on; and mx1's `host_baseline_fail2ban_ignoreip_none: true`; no other variable: a
 templated `lookup`, an `ansible_*` setting or an override of a role's defaults is refused),
 and pins `vars_files`, `roles` and `pre_tasks`, and refuses any play key outside `name`, `hosts`, `gather_facts`, `vars`,
 `vars_files`, `pre_tasks` and `roles`, and `post_tasks` only on ops1 (R2). So a `tasks`, `handlers`,

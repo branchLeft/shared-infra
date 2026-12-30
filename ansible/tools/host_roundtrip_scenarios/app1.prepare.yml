@@ -17,6 +17,11 @@
       website_app1_smtp_port: '587'
       website_app1_smtp_user: fixture-smtp-user
       website_app1_smtp_password: fixture-not-a-password
+      wedding_website_app1_contact_email: fixture@fixture.invalid
+      wedding_website_app1_smtp_password: fixture-not-a-password
+      wedding_website_app1_s3_access_key_id: fixture-not-a-key-id
+      wedding_website_app1_s3_secret_access_key: fixture-not-a-key
+      wedding_website_app1_gate_secret: fixture-not-a-secret-fixture-not-a-secret
       deploy_slot_keys_slots:
         - stack: fixture-stack
           public_key: ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPa14ufstQhrQzfP5miibya1MR9ZVH2kMBMpdN/H2Yph roundtrip-fixture

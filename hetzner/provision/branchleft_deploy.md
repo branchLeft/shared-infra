@@ -227,7 +227,8 @@ lock, the pin write or any restart. `ATTESTED_IMAGES` is the register: each
 attested image name and the one workflow whose attestation it must carry. The
 repository the attestation must come from is the one that owns that workflow
 (`attested_repo`, the first two parts of the signer path): `branchLeft/ghost-platform`
-for the tenant, portal and Percona images, `branchLeft/website` for the website image.
+for the tenant, portal and Percona images, `branchLeft/website` for the website image and
+`branchLeft/wedding-website` for the wedding site's.
 A register signer that is not `owner/repo/.github/workflows/<file>` stops the deploy
 rather than being checked against a guessed repository. The check runs `VERIFIER`,
 the host copy of ghost-platform's `scripts/verify-image-attestation.sh`, always with
@@ -251,8 +252,9 @@ stack (the register holds `ghcr.io/branchleft/ghost-tenant`,
 database image of `db-t1`, signed by the Percona image workflow, and
 `ghcr.io/branchleft/mysqld-exporter`, the `db` stack's exporter sidecar, signed by
 `mysqld-exporter-image.yml`, `ghcr.io/branchleft/odask`, the tenant edge's certificate check, signed by
-`odask-image.yml`, `ghcr.io/branchleft/website`, signed by `branchLeft/website`'s `ci.yml`, and
-`ghcr.io/branchleft/activitypub` and `ghcr.io/branchleft/activitypub-migrate`, both signed by `activitypub-image.yml`).
+`odask-image.yml`, `ghcr.io/branchleft/website`, signed by `branchLeft/website`'s `ci.yml`,
+`ghcr.io/branchleft/activitypub` and `ghcr.io/branchleft/activitypub-migrate`, both signed by `activitypub-image.yml`, and
+`ghcr.io/branchleft/wedding-website`, signed by `branchLeft/wedding-website`'s `gate.yml`).
 Exempt images skip the verifier; adding an entry is a reviewed diff, and the way to remove one is to register the image
 in `ATTESTED_IMAGES`. A new stack or image is refused until one of the two tables
 names it. This holds for every image a stack's Compose files name, not only the pin

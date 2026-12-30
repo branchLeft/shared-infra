@@ -1056,10 +1056,12 @@ describe("the committed posture's general throttle", () => {
       expect(zone).toContain('\t\t\t\tkey {http.request.remote.host}\n');
       expect(zone).toContain(`\t\t\t\twindow ${RATE_LIMIT_WINDOW_SECONDS}s\n`);
       // A Nextcloud site's own zone has its larger budget (posture.md,
-      // "Nextcloud throttle"); every other zone keeps the parity value.
+      // "Nextcloud throttle"), a site may declare its own (posture.md, "Photo
+      // album throttle"), and every other zone keeps the parity value.
+      const own = sites.find((entry) => zone?.startsWith(`\t\t\tzone ${entry.name}_per_ip {`));
       const events = nextcloudZones.some((name) => zone?.includes(name))
         ? NEXTCLOUD_RATE_LIMIT_EVENTS
-        : RATE_LIMIT_EVENTS;
+        : (own?.rateLimitEvents ?? RATE_LIMIT_EVENTS);
       expect(zone).toContain(`\t\t\t\tevents ${events}\n`);
     }
   });
@@ -1390,6 +1392,40 @@ describe('the publicpress.co.uk website', () => {
     expect(website.privateUpstream).toEqual({ host: 'app1', port: 8080 });
     expect(blockOf(rendered, 'branchleft.co.uk')).toContain('reverse_proxy 10.20.1.100:8080');
     expect(blockOf(rendered, 'branchleft.co.uk')).toContain('max_size 1MiB');
+  });
+});
+
+describe('the wedding website', () => {
+  const wedding = sites.find((entry) => entry.name === 'wedding-website') as EdgeSite;
+  const rendered = renderCaddyfile(sites, hostRedirects, POSTURE, staticSites);
+  const block = () =>
+    withoutErrorBlock(rendered.split('\nrobertandadele2026.co.uk {')[1]?.split('\n}')[0] ?? '');
+
+  it('serves exactly the apex hostname and proxies it to its own port on app1', () => {
+    expect(wedding.hostnames).toEqual(['robertandadele2026.co.uk']);
+    expect(rendered).not.toContain('www.robertandadele2026.co.uk');
+    expect(block()).toContain('reverse_proxy 10.20.1.100:8082');
+    expect(block().match(/reverse_proxy/g)).toHaveLength(1);
+  });
+
+  it('has a throttle a whole album fits in, and only it does', () => {
+    expect(block()).toContain('events 900');
+    expect(sites.filter((entry) => entry.rateLimitEvents !== undefined)).toEqual([wedding]);
+  });
+
+  it.each([0, RATE_LIMIT_EVENTS, 300.5, NEXTCLOUD_RATE_LIMIT_EVENTS + 1, Number.NaN])(
+    'refuses a site budget of %s',
+    (rateLimitEvents) => {
+      expect(() => renderCaddyfile([{ ...wedding, rateLimitEvents }], [], POSTURE)).toThrow(
+        /rateLimitEvents/
+      );
+    }
+  );
+
+  it('refuses a budget on a Nextcloud site, whose own figure is fixed', () => {
+    expect(() =>
+      renderCaddyfile([{ ...wedding, backend: 'nextcloud', rateLimitEvents: 900 }], [], POSTURE)
+    ).toThrow(/Nextcloud site/);
   });
 });
 

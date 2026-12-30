@@ -465,6 +465,7 @@ HOST_PLAY_VARS: dict[str, dict[str, object]] = {
         "deploy_tooling_host_class": "app",
         "deploy_tooling_policy_variant": "standard",
         "deploy_tooling_policy_db_host": "10.20.1.20",
+        "wedding_website_app1_enabled": True,
     },
     "ops1": {"deploy_tooling_host_class": "internal"},
     "db1": {"deploy_tooling_host_class": "internal"},

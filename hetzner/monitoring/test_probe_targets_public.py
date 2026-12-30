@@ -33,6 +33,7 @@ ZONE_FILES = (
     DNS / "zone.json",
     DNS / "publicpress.co.uk.json",
     DNS / "trypublicpress.co.uk.json",
+    DNS / "robertandadele2026.co.uk.json",
 )
 PROMETHEUS_FILES = (
     HETZNER / "monitoring" / "stack" / "prometheus" / "prometheus.yml",

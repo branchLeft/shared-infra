@@ -1,0 +1,43 @@
+{
+  "$comment": [
+    "The robertandadele2026.co.uk zone. Unlike publicpress.co.uk's, it is not a copy of what the",
+    "registrar serves: it declares where the site and its mail are going (the edge and mx1), and",
+    "nothing resolves through it until the nameservers are changed at the registrar. The order is",
+    "in ../RUNBOOK-wedding-website.md.",
+    "",
+    "The apex A is 300 seconds, so that a return to the old site is quick: it is made here, not",
+    "at the registrar.",
+    "",
+    "The DKIM record (bl._domainkey) is added from the output of provision_sending_domain.py on",
+    "the mail host, and must be here before the nameservers change.",
+    "",
+    "The apex NS and SOA are absent on purpose: Hetzner serves its own."
+  ],
+  "zone": "robertandadele2026.co.uk",
+  "rrsets": [
+    {
+      "name": "@",
+      "type": "A",
+      "ttl": 300,
+      "values": ["46.225.95.167"]
+    },
+    {
+      "name": "@",
+      "type": "MX",
+      "ttl": 3600,
+      "values": ["10 mx1.branchleft.co.uk."]
+    },
+    {
+      "name": "@",
+      "type": "TXT",
+      "ttl": 3600,
+      "values": ["\"v=spf1 ip4:167.233.252.240 ip6:2a01:4f8:1c18:866::1 -all\""]
+    },
+    {
+      "name": "_dmarc",
+      "type": "TXT",
+      "ttl": 3600,
+      "values": ["\"v=DMARC1; p=none; adkim=s; aspf=s\""]
+    }
+  ]
+}

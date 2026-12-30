@@ -98,7 +98,7 @@ describe('dns.ts, wired to the project-marker guard', () => {
     // rejected guard must make the zone resource itself unregisterable --
     // not just leave a sibling output unread.
     // Every zone in the project goes through the one guard, the second as much as the first.
-    expect(zonesIn(program, 'dns')).toHaveLength(2);
+    expect(zonesIn(program, 'dns')).toHaveLength(3);
     for (const built of zonesIn(program, 'dns')) {
       await expect(promiseOf(built.zone.urn)).rejects.toThrow(
         /addresses the demo-dns project, not the dns project/
@@ -122,7 +122,7 @@ describe('dns.ts, wired to the project-marker guard', () => {
     await expect(promiseOf(program.dnsOnlyProjectVerified)).rejects.toThrow(
       /cannot see the firewall project-marker-dns/
     );
-    expect(zonesIn(program, 'dns')).toHaveLength(2);
+    expect(zonesIn(program, 'dns')).toHaveLength(3);
     for (const built of zonesIn(program, 'dns')) {
       await expect(promiseOf(built.zone.urn)).rejects.toThrow(
         /cannot see the firewall project-marker-dns/
@@ -141,7 +141,7 @@ describe('dns.ts, wired to the project-marker guard', () => {
     await expect(promiseOf(program.zones[0].zone.urn)).resolves.toMatch(/branchleft-co-uk/);
     await expect(promiseOf(program.zones[1].zone.urn)).resolves.toMatch(/publicpress-co-uk/);
     await expect(promiseOf(program.zones[2].zone.urn)).resolves.toMatch(/trypublicpress-co-uk/);
-    expect(registered.filter((r) => r.type === 'hcloud:index/zone:Zone')).toHaveLength(3);
+    expect(registered.filter((r) => r.type === 'hcloud:index/zone:Zone')).toHaveLength(4);
   });
 });
 
@@ -159,7 +159,7 @@ describe('dns.ts, wired to the demo-dns project guard', () => {
     await drainRrsets(program);
     // Nothing of the demo zone is registered, while the company zones are.
     expect(registered.filter((r) => r.name.startsWith('trypublicpress-co-uk'))).toEqual([]);
-    expect(registered.filter((r) => r.type === 'hcloud:index/zone:Zone')).toHaveLength(2);
+    expect(registered.filter((r) => r.type === 'hcloud:index/zone:Zone')).toHaveLength(3);
   });
 
   it('refuses the demo zone when its marker is not visible at all', async () => {

@@ -36,6 +36,10 @@
     {
       "instance": "publicpress-website",
       "services": ["publicpress-website"]
+    },
+    {
+      "instance": "wedding-website",
+      "services": ["wedding-website"]
     }
   ],
   "ports": [],

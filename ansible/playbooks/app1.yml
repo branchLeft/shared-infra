@@ -2,8 +2,10 @@
 # app1: the gated pull. Two pull roles, in order: the Ansible toolchain this
 # playbook runs with, then the trigger that runs it. After them, in order: the loader
 # of the host's private inputs (host_inputs), the host baseline (which installs Docker),
-# the break-glass grant (breakglass_grant_host), then the website stack (website_app1) and
-# the publicpress website stack (publicpress_website_app1), then the deploy tooling and the
+# the break-glass grant (breakglass_grant_host), then the website stack (website_app1),
+# the publicpress website stack (publicpress_website_app1) and the wedding website stack
+# (wedding_website_app1, switched on here; its inputs must be on the host first:
+# hetzner/RUNBOOK-wedding-website.md, Part 3), then the deploy tooling and the
 # deploy slot keys, then the host applier of the signed-image route (promote_host, which needs
 # the wrapper the deploy tooling installs and is inert until the owner gives it a ledger URL and a
 # signer), then the tenant onboarding role (which installs the volume program the tenant compose
@@ -44,6 +46,7 @@
     deploy_tooling_host_class: app
     deploy_tooling_policy_variant: standard
     deploy_tooling_policy_db_host: '10.20.1.20'
+    wedding_website_app1_enabled: true
   vars_files:
     - '{{ playbook_dir }}/includes/pull_trigger_common.yml'
     - '{{ playbook_dir }}/../trust/app1.yml'
@@ -69,6 +72,7 @@
     - role: ../roles/deploy_verifier # noqa: role-name[path]
     - role: ../roles/website_app1 # noqa: role-name[path]
     - role: ../roles/publicpress_website_app1 # noqa: role-name[path]
+    - role: ../roles/wedding_website_app1 # noqa: role-name[path]
     - role: ../roles/deploy_tooling # noqa: role-name[path]
     - role: ../roles/deploy_slot_keys # noqa: role-name[path]
     - role: ../roles/promote_host # noqa: role-name[path]

@@ -188,6 +188,21 @@ export const sites: EdgeSite[] = [
     // only HSTS to a proxied site and leaves every other response header alone.
     requestBodyMaxSize: '64KiB',
   },
+  {
+    // The wedding website: a login gate on app1 in front of a private bucket. The apex
+    // alone, as above.
+    name: 'wedding-website',
+    hostnames: ['robertandadele2026.co.uk'],
+    // Port matches the `wedding_website_app1` role's compose file in this repository; the
+    // two must move together.
+    privateUpstream: { host: 'app1', port: 8082 },
+    backend: 'other',
+    // Its forms post an email address or a photo's id. Nothing is uploaded through it, and
+    // it sets its own security headers.
+    requestBodyMaxSize: '64KiB',
+    // Its album page loads about 200 photos. See hetzner/edge/posture.md, "Photo album throttle".
+    rateLimitEvents: 900,
+  },
 
   {
     // The public status page, served by the Gatus stack on ops1 (the status_page role). See sites.comments.md, block 6.

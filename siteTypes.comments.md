@@ -207,3 +207,14 @@ a `publicPaths` entry. Needs `publicPaths`; an entry outside it, or one that
 would cover a whole `publicPaths` entry, refuses to render. Why:
 `hetzner/edge/render.md`, "`siteBlock`: public path allow-list".
 ```
+
+## Block 20 (`EdgeSite.rateLimitEvents`)
+
+```text
+The general throttle's budget for this one site, in the usual 60-second
+window, for a site whose ordinary page makes more requests than the general
+figure allows. Absent on every other site. The renderer accepts a whole
+number above the general figure and no higher than the Nextcloud one, so the
+field can neither switch the throttle off nor tighten it by accident. The
+measurement behind each use: `hetzner/edge/posture.md`, "Photo album throttle".
+```

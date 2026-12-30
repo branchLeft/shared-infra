@@ -253,7 +253,7 @@ describe('ZONE_FILES', () => {
   });
 
   it('adds publicpress.co.uk second, every resource name prefixed', () => {
-    expect(ZONE_FILES).toHaveLength(3);
+    expect(ZONE_FILES).toHaveLength(4);
     const [, second] = ZONE_FILES;
     expect(second.zoneResource).toBe('publicpress-co-uk');
     const spec = read(second.file);
@@ -292,6 +292,32 @@ describe('the checked-in publicpress.co.uk zone', () => {
     expect(find('_dmarc', 'TXT').some((v) => v.startsWith('"v=DMARC1;'))).toBe(true);
     expect(find('s1-ionos._domainkey', 'CNAME')).toEqual(['s1.dkim.ionos.com.']);
     expect(find('s2-ionos._domainkey', 'CNAME')).toEqual(['s2.dkim.ionos.com.']);
+  });
+});
+
+describe('the robertandadele2026.co.uk zone', () => {
+  const { rrsets } = validateZone(
+    JSON.parse(
+      fs.readFileSync(path.join(__dirname, 'dns', 'robertandadele2026.co.uk.json'), 'utf8')
+    )
+  );
+  const find = (name: string, type: string) =>
+    rrsets.find((r) => r.name === name && r.type === type);
+
+  it('sends the site to the edge, with a short TTL so a return is quick', () => {
+    expect(find('@', 'A')).toMatchObject({ ttl: 300, values: ['46.225.95.167'] });
+  });
+
+  it('sends mail to the mail host, and lets no other server send as the domain', () => {
+    expect(find('@', 'MX')?.values).toEqual(['10 mx1.branchleft.co.uk.']);
+    expect(find('@', 'TXT')?.values).toEqual([
+      '"v=spf1 ip4:167.233.252.240 ip6:2a01:4f8:1c18:866::1 -all"',
+    ]);
+    expect(find('_dmarc', 'TXT')?.values[0]).toMatch(/^"v=DMARC1;/);
+  });
+
+  it('carries nothing of the old providers', () => {
+    expect(JSON.stringify(rrsets)).not.toMatch(/ionos|google/i);
   });
 });
 

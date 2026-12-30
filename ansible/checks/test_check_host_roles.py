@@ -78,12 +78,12 @@ TRIGGER_ENTRY = "    - role: ../roles/pull_trigger # noqa: role-name[path]\n"
 # roles (exporters_and_collectors, edge_ban_owner, ntfy_pager, host_tls_identity, then
 # monitoring_stack: the stack mounts the identity's directory, so the role goes first), then
 # sweego_receiver (last of all: it refuses to run until its secret files exist), app1's host_inputs,
-# host_baseline, breakglass_grant_host, website_app1 and publicpress_website_app1 (both after
-# host_baseline has installed Docker), then app1's deploy_tooling and deploy_slot_keys (in that
-# order: the slot keys need the wrapper the tooling installs), app1's promote_host (the host applier
-# of the signed-image route, which hands each move to that wrapper), app1's tenant_onboarding, and
-# app1's export_bundler, then the node exporter (last of all, so a disk refusal holds nothing else
-# back),
+# host_baseline, breakglass_grant_host, website_app1, publicpress_website_app1 and
+# wedding_website_app1 (all after host_baseline has installed Docker), then app1's deploy_tooling
+# and deploy_slot_keys (in that order: the slot keys need the wrapper the tooling installs), app1's
+# promote_host (the host applier of the signed-image route, which hands each move to that wrapper),
+# app1's tenant_onboarding, and app1's export_bundler, then the node exporter (last of all, so a
+# disk refusal holds nothing else back),
 
 # db1's host_baseline, egress_nat (bare: the host has no public address), host_look, db1_stack,
 # db1_backup_timers and db1_grants (after the loader, which goes first; db1_grants follows the
@@ -179,6 +179,7 @@ APPLIED_ON_MAIN = {
         "deploy_verifier",
         "website_app1",
         "publicpress_website_app1",
+        "wedding_website_app1",
         "deploy_tooling",
         "deploy_slot_keys",
         "promote_host",
@@ -223,6 +224,7 @@ PINNED_PLAY_VARS = {
     "app1": (
         "    deploy_tooling_host_class: app\n    deploy_tooling_policy_variant: standard\n"
         "    deploy_tooling_policy_db_host: '10.20.1.20'\n"
+        "    wedding_website_app1_enabled: true\n"
     ),
     "ops1": "    deploy_tooling_host_class: internal\n",
     "db1": "    deploy_tooling_host_class: internal\n",
@@ -804,6 +806,7 @@ class HostRoleLists(unittest.TestCase):
                 "deploy_verifier",
                 "website_app1",
                 "publicpress_website_app1",
+                "wedding_website_app1",
                 "deploy_tooling",
                 "deploy_slot_keys",
                 "promote_host",
@@ -820,6 +823,7 @@ class HostRoleLists(unittest.TestCase):
                 "deploy_tooling_host_class": "app",
                 "deploy_tooling_policy_variant": "standard",
                 "deploy_tooling_policy_db_host": "10.20.1.20",
+                "wedding_website_app1_enabled": True,
             },
         )
         # The slots are private and the play must not carry them, nor tenant data of any kind.

@@ -1012,6 +1012,14 @@ repository. Mint and record it with the owner's steps:
 If step 1 reports an orphaned credential (see "If the create response is lost"
 above), the secret is gone; destroy that credential and mint again.
 
+## Wedding site submission credential
+
+`71-provision-wedding-submission-credential.py` is the `wedding` row of the same mint table, with
+`MAIL_DOMAIN=robertandadele2026.co.uk`, `SEND_AS_LOCAL=info`, `CREDENTIAL_LABEL=wedding-website-smtp`
+and `APP_PASSWORD_DESCRIPTION=wedding-website-transactional-submission`. The wedding site's login
+gate on app1 sends its sign-in links with it. The domain and the mailbox must exist first: the order
+is in `hetzner/RUNBOOK-wedding-website.md`, Part 2.
+
 ## DNSBL blocklist monitoring
 
 A listed IP silently kills deliverability for everyone sending through this

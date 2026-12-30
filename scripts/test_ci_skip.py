@@ -47,6 +47,7 @@ READERS = {
     "hetzner/dns/zone.json": {"mail-provision-checks", "monitoring-config-validate"},
     "hetzner/dns/publicpress.co.uk.json": {"mail-provision-checks", "monitoring-config-validate"},
     "hetzner/dns/trypublicpress.co.uk.json": {"monitoring-config-validate"},
+    "hetzner/dns/robertandadele2026.co.uk.json": {"monitoring-config-validate"},
     "hetzner/status/stack/config.yaml": {"monitoring-config-validate"},
     "hetzner/edge/render.ts": {"edge-config-validate"},
     "hetzner/edge/stack/Caddyfile": {"edge-config-validate"},
