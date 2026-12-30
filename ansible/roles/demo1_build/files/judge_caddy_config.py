@@ -283,16 +283,19 @@ def judge(config: object, base: str, token_file: str) -> str | None:
 
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--env", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--env")
+    source.add_argument("--stdin", action="store_true")
     parser.add_argument("--base", required=True)
     parser.add_argument("--token-file", required=True)
     parser.add_argument("--what", choices=["config", "candidate"], default="config")
     args = parser.parse_args(argv)
+    text = sys.stdin.read() if args.stdin else os.environ.get(args.env, "")
     if args.what == "candidate":
-        code = judge_text(os.environ.get(args.env, ""), args.token_file)
+        code = judge_text(text, args.token_file)
     else:
         try:
-            config = json.loads(os.environ.get(args.env, ""))
+            config = json.loads(text)
         except ValueError:
             config = None
         code = judge(config, args.base, args.token_file)

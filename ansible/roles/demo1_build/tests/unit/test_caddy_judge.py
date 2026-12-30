@@ -592,9 +592,8 @@ class ErrorsKeyTests(unittest.TestCase):
         route = config["apps"]["http"]["servers"]["srv0"]["errors"]["routes"][0]
         route["handle"].append({"handler": "reverse_proxy"})
         done = subprocess.run(
-            [sys.executable, "-I", str(JUDGE), "--env", ENV, "--base", BASE]
-            + ["--token-file", TOKEN],
-            env={ENV: json.dumps(config)},
+            [sys.executable, "-I", str(JUDGE), "--stdin", "--base", BASE] + ["--token-file", TOKEN],
+            input=json.dumps(config),
             capture_output=True,
             text=True,
         )
@@ -620,14 +619,13 @@ class FixtureTests(unittest.TestCase):
                         sys.executable,
                         "-I",
                         str(JUDGE),
-                        "--env",
-                        ENV,
+                        "--stdin",
                         "--base",
                         BASE,
                         "--token-file",
                         TOKEN,
                     ],
-                    env={ENV: fixture_path(name).read_text()},
+                    input=fixture_path(name).read_text(),
                     capture_output=True,
                     text=True,
                 )
@@ -635,10 +633,23 @@ class FixtureTests(unittest.TestCase):
                 self.assertRegex(done.stdout, rf"^REFUSED {expected}: .+\n$")
                 self.assertNotIn("site-fixture", done.stdout + done.stderr)
 
-    def test_the_good_case_is_accepted_through_the_program(self) -> None:
+    def test_the_role_path_accepts_the_compact_good_config_through_the_environment(self) -> None:
+        # The role passes Caddy's compact JSON in an environment variable (--env). Caddy prints
+        # about 27 KB compact, under the per-variable limit; this keeps that path tested.
+        compact = json.dumps(json.loads(fixture_path("good").read_text()), separators=(",", ":"))
+        self.assertLess(len(compact.encode()), 128 * 1024)
         done = subprocess.run(
             [sys.executable, "-I", str(JUDGE), "--env", ENV, "--base", BASE, "--token-file", TOKEN],
-            env={ENV: fixture_path("good").read_text()},
+            env={ENV: compact},
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual((done.returncode, done.stdout), (0, "OK\n"))
+
+    def test_the_good_case_is_accepted_through_the_program(self) -> None:
+        done = subprocess.run(
+            [sys.executable, "-I", str(JUDGE), "--stdin", "--base", BASE, "--token-file", TOKEN],
+            input=fixture_path("good").read_text(),
             capture_output=True,
             text=True,
         )
@@ -652,14 +663,13 @@ class FixtureTests(unittest.TestCase):
                         sys.executable,
                         "-I",
                         str(JUDGE),
-                        "--env",
-                        ENV,
+                        "--stdin",
                         "--base",
                         BASE,
                         "--token-file",
                         TOKEN,
                     ],
-                    env={ENV: text},
+                    input=text,
                     capture_output=True,
                     text=True,
                 )
@@ -710,8 +720,7 @@ class FixtureTests(unittest.TestCase):
                         sys.executable,
                         "-I",
                         str(JUDGE),
-                        "--env",
-                        ENV,
+                        "--stdin",
                         "--base",
                         BASE,
                         "--token-file",
@@ -719,7 +728,7 @@ class FixtureTests(unittest.TestCase):
                         "--what",
                         "candidate",
                     ],
-                    env={ENV: change(good)},
+                    input=change(good),
                     capture_output=True,
                     text=True,
                 )
@@ -789,8 +798,7 @@ class FixtureTests(unittest.TestCase):
                 sys.executable,
                 "-I",
                 str(JUDGE),
-                "--env",
-                ENV,
+                "--stdin",
                 "--base",
                 BASE,
                 "--token-file",
@@ -798,7 +806,7 @@ class FixtureTests(unittest.TestCase):
                 "--what",
                 "candidate",
             ],
-            env={ENV: render_good()},
+            input=render_good(),
             capture_output=True,
             text=True,
         )
@@ -1256,14 +1264,13 @@ class RealCaddyTests(unittest.TestCase):
                         sys.executable,
                         "-I",
                         str(JUDGE),
-                        "--env",
-                        ENV,
+                        "--stdin",
                         "--base",
                         BASE,
                         "--token-file",
                         TOKEN,
                     ],
-                    env={ENV: done.stdout},
+                    input=done.stdout,
                     capture_output=True,
                     text=True,
                 )
