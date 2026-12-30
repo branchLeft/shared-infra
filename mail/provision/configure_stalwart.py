@@ -187,6 +187,19 @@ ALLOWED_IPS: list[tuple[str, str]] = [
 ]
 
 
+# Reasoning: see configure_stalwart.md, "Delivery reports on submission".
+# Stalwart offers DSN only to a session that has logged in, so the collector
+# (which reads the greeting before its login) only gets the extension when
+# the server offers it on the submission port (587). Port 25 is left alone.
+MTA_DSN_ENABLE_VARIABLE = "STALWART_DSN_ON_SUBMISSION"
+MTA_DSN_TARGET: dict[str, Any] = {
+    "dsn": {
+        "match": {"0": {"if": "local_port == 587", "then": "true"}},
+        "else": "false",
+    },
+}
+
+
 def _field_diff(current: dict[str, Any], target: dict[str, Any]) -> dict[str, Any]:
     """Field-by-field diff of only the managed listener fields.
     See configure_stalwart.comments.md, block 2.
@@ -277,6 +290,24 @@ def plan_metrics_change(metrics_singletons: list[dict[str, Any]]) -> dict[str, A
     if _prometheus_is_reconciled(current.get("prometheus")):
         return {}
     return {"update": {current["id"]: dict(METRICS_TARGET)}}
+
+
+def plan_mta_extensions_change(
+    mta_singletons: list[dict[str, Any]], enabled: bool
+) -> dict[str, Any]:
+    """Pure diff: x:MtaExtensions/set arguments for DSN on submission, or {}.
+    Off by default: when not enabled nothing is planned at all.
+    """
+    if not enabled:
+        return {}
+    if not mta_singletons:
+        return {"create": {"singleton": dict(MTA_DSN_TARGET)}}
+
+    current = mta_singletons[0]
+    diff = _field_diff(current, MTA_DSN_TARGET)
+    if not diff:
+        return {}
+    return {"update": {current["id"]: diff}}
 
 
 def plan_acme_provider(providers: list[dict[str, Any]]) -> tuple[dict[str, Any], str | None]:
@@ -571,6 +602,22 @@ def _reconcile_metrics(auth: tuple[str, str]) -> bool:
     return True
 
 
+def _reconcile_mta_extensions(auth: tuple[str, str]) -> bool:
+    raw = os.environ.get(MTA_DSN_ENABLE_VARIABLE, "false").strip().lower()
+    if raw not in ("true", "false"):
+        raise ValueError(f"{MTA_DSN_ENABLE_VARIABLE} must be 'true' or 'false', got {raw!r}")
+    if raw == "false":
+        return False
+    mta_singletons = _jmap_call(auth, "x:MtaExtensions/get", {"ids": ["singleton"]})["list"]
+    mta_args = plan_mta_extensions_change(mta_singletons, enabled=True)
+    if not mta_args:
+        print("configure_stalwart: DSN on submission already set, no-op")
+        return False
+    _jmap_call(auth, "x:MtaExtensions/set", mta_args)
+    print("configure_stalwart: offered DSN on submission (port 587 only)")
+    return True
+
+
 def _reconcile_tracer(auth: tuple[str, str]) -> bool:
     tracers = _jmap_call(auth, "x:Tracer/get", {})["list"]
     tracer_args = plan_tracer_change(tracers)
@@ -675,6 +722,7 @@ def main() -> int:
             _reconcile_http_access(auth),
             _reconcile_metrics(auth),
             _reconcile_tracer(auth),
+            _reconcile_mta_extensions(auth),
             _reconcile_security(auth),
             _reconcile_allowed_ips(auth),
             _reconcile_report_delivery(auth),
