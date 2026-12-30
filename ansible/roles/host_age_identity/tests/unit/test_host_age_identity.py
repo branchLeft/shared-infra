@@ -164,8 +164,8 @@ class PublishedNewlineTests(unittest.TestCase):
 
     def test_verify_requires_the_key_and_one_newline_in_63_bytes(self) -> None:
         verify = (ROLE / "molecule" / "default" / "verify.yml").read_text(encoding="utf-8")
-        self.assertIn("== 63", verify)
-        self.assertIn("{58}\\n\\Z", verify)
+        self.assertIn("length in [63, 1960]", verify)
+        self.assertIn("age1pq1[a-z0-9]{1952})\\n\\Z", verify)
 
 
 class OrphanRefusalTests(unittest.TestCase):
