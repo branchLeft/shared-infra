@@ -390,17 +390,17 @@
           changed_when: false
 
         # Invitations: nobody unless the owner sets `listed` and the list comes from a file. With no list
-        # file of the host's own, the list is the sealed owner address alone, written root-only into the
-        # scratch directory for the image user. A missing or malformed sealed value writes nothing.
+        # file of the host's own, the list is control_plane_trial_addresses, written root-only into the
+        # scratch directory for the image user. With no address, nothing is written.
         - name: Remove the front-door account list an earlier run left
           ansible.builtin.file:
             path: '{{ control_plane_identity_work_dir }}/frontdoor-accounts.txt'
             state: absent
           when: control_plane_identity_account_list_file | length == 0
 
-        - name: Write the front-door account list from the sealed owner address
+        - name: Write the front-door account list from the trial addresses
           ansible.builtin.copy:
-            content: "{{ control_plane_lifecycle_sealed_owner_email }}\n"
+            content: "{% for address in control_plane_trial_addresses %}{{ address }}\n{% endfor %}"
             dest: '{{ control_plane_identity_work_dir }}/frontdoor-accounts.txt'
             owner: '{{ control_plane_identity_image_user.split(":")[0] }}'
             group: '{{ control_plane_identity_image_user.split(":")[1] }}'
@@ -408,11 +408,19 @@
           when:
             - control_plane_identity_accounts == 'listed'
             - control_plane_identity_account_list_file | length == 0
-            - control_plane_lifecycle_sealed_owner_email | length > 0
-            - control_plane_lifecycle_sealed_owner_email is match(control_plane_lifecycle_owner_email_pattern)
+            - control_plane_trial_addresses | length > 0
           no_log: true
           diff: false
           changed_when: false
+
+        # Looked at on the host, not worked out from the addresses, so the path the run is given carries
+        # nothing of them.
+        - name: Look for the front-door account list this run wrote
+          ansible.builtin.stat:
+            path: '{{ control_plane_identity_work_dir }}/frontdoor-accounts.txt'
+            follow: false
+            get_checksum: false
+          register: control_plane_identity_frontdoor_list_stat
 
         - name: Name the front-door account list the reconciler reads
           ansible.builtin.set_fact:
@@ -420,9 +428,7 @@
               {{ control_plane_identity_account_list_file
                  if control_plane_identity_account_list_file | length > 0
                  else (control_plane_identity_work_dir ~ '/frontdoor-accounts.txt'
-                       if (control_plane_identity_accounts == 'listed'
-                           and control_plane_lifecycle_sealed_owner_email | length > 0
-                           and control_plane_lifecycle_sealed_owner_email is match(control_plane_lifecycle_owner_email_pattern))
+                       if control_plane_identity_frontdoor_list_stat.stat.exists | default(false)
                  else '') }}
           no_log: true
           diff: false
@@ -435,7 +441,7 @@
               - control_plane_identity_accounts != 'listed' or control_plane_identity_frontdoor_list_path | length > 0
             fail_msg: >-
               control_plane_identity_accounts must be empty or 'listed', and 'listed' needs a list: a list
-              file of the host's own, or a sealed owner address that is one plain address. Nothing was run.
+              file of the host's own, or at least one trial address. Nothing was run.
           no_log: true
 
         # The token is a mounted file the reconciler reads itself: the argument names the path and the

@@ -108,15 +108,25 @@ control_plane_frontdoor_outputs_pattern: '(?s)\A(?=.*"prospectOrgId"\s*:\s*"[^"]
 control_plane_frontdoor_only_secret_files:
   - '{{ control_plane_frontdoor_credential_file }}'
 
+# Who may ask for a trial and who is mailed about one: the sealed owner address and the invitees of the
+# optional host input control_plane_trial_invitees (comma-separated). Only plain addresses are kept, so a
+# missing or malformed value adds nobody. The front door's list, the reconciler's invitations and the
+# trial mail list are all written from this one value.
+control_plane_trial_addresses: >-
+  {{ ([control_plane_lifecycle_sealed_owner_email | default('', true) | string]
+      + (control_plane_trial_invitees | default('', true) | string).split(',') | map('trim') | list)
+     | select('match', control_plane_lifecycle_owner_email_pattern) | unique | list }}
+
 # The front door's account list (compose.yml's `frontdoor` service reads it with FRONTDOOR_ACCOUNTS=listed):
-# the sealed owner address alone, and only while the identity switch is listed. It is always written, empty
-# when the switch is off or the sealed address is not one plain address, so the mount never meets a missing
+# control_plane_trial_addresses, one a line, and only while the identity switch is listed. It is always written, empty
+# when the switch is off or there is no address, so the mount never meets a missing
 # file. Owned by root and readable by the image user's group, as the outputs file is.
 control_plane_frontdoor_accounts_file: /etc/branchleft/control-plane/frontdoor-accounts
 control_plane_frontdoor_accounts_text: |
-  {% if control_plane_identity_accounts == 'listed'
-        and (control_plane_lifecycle_sealed_owner_email | default('', true) | string) is match(control_plane_lifecycle_owner_email_pattern) -%}
-  {{ control_plane_lifecycle_sealed_owner_email }}
+  {% if control_plane_identity_accounts == 'listed' -%}
+  {% for address in control_plane_trial_addresses -%}
+  {{ address }}
+  {% endfor -%}
   {% endif -%}
 control_plane_frontdoor_container: control-plane-frontdoor-1
 
@@ -618,7 +628,7 @@ control_plane_lifecycle_timer_name: branchleft-demo-lifecycle.timer
 
 # ----- The trial mail switch (listed for release 7b) -----
 # Whose trial mail may go to a real prospect address. Constants, not inputs: a change is a reviewed
-# commit. Allowed: '' (nobody) or 'listed' (the one address on the list below). 'everyone' is refused
+# commit. Allowed: '' (nobody) or 'listed' (the addresses on the list below). 'everyone' is refused
 # by name in tasks/main.yml: opening trials to the public is the owner's decision.
 control_plane_lifecycle_arrival_accounts: 'listed'
 # The page the trial mail points at: the portal's own address, until the portal has a page for the
@@ -627,17 +637,17 @@ control_plane_lifecycle_arrival_accounts: 'listed'
 control_plane_lifecycle_trial_page_url: https://portal.publicpress.co.uk/
 # The list file the worker reads, owned by its own account, mounted read-only at the path the program
 # reads (LIFECYCLE_ARRIVAL_ACCOUNT_LIST_FILE). It always exists so the unit's mount never fails: when the
-# switch is off, or the owner's address is not one plain address, it is empty and nobody is mailed.
+# switch is off, or there is no address, it is empty and nobody is mailed.
 control_plane_lifecycle_arrival_list_file: '{{ control_plane_lifecycle_config_dir }}/arrival-accounts'
 control_plane_lifecycle_arrival_list_path: /run/lifecycle/arrival-accounts
-# The list's text: the sealed owner address and a line feed only when listed and the sealed address is
-# valid; otherwise nothing. It reads the sealed fact alone, never the owner address the copy uses, so an
-# address given in the host's inputs can never reach the list. The task that writes it gives a string
-# even when this renders to nothing (see tasks/_demo_lifecycle_worker.yml).
+# The list's text: control_plane_trial_addresses, one a line, only when listed; otherwise nothing. It
+# never reads the owner address the copy uses (demo_lifecycle_owner_email). The task that writes it gives
+# a string even when this renders to nothing (see tasks/_demo_lifecycle_worker.yml).
 control_plane_lifecycle_arrival_list_text: |
-  {% if control_plane_lifecycle_arrival_accounts == 'listed'
-        and (control_plane_lifecycle_sealed_owner_email | default('', true) | string) is match(control_plane_lifecycle_owner_email_pattern) -%}
-  {{ control_plane_lifecycle_sealed_owner_email }}
+  {% if control_plane_lifecycle_arrival_accounts == 'listed' -%}
+  {% for address in control_plane_trial_addresses -%}
+  {{ address }}
+  {% endfor -%}
   {% endif -%}
 # The three settings the program reads, present only when listed. Appended to the environment file.
 control_plane_lifecycle_arrival_env_text: |

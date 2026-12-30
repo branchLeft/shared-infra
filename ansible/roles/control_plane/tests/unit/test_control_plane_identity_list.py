@@ -22,16 +22,19 @@ from test_control_plane_identity import (
 )
 
 ROLE = Path(__file__).resolve().parents[2]
-WRITE_LIST = "Write the front-door account list from the sealed owner address"
+WRITE_LIST = "Write the front-door account list from the trial addresses"
 REMOVE_LIST = "Remove the front-door account list an earlier run left"
 REFUSAL = "Check the front-door account setting has a list it can read"
 LIST_PATH = "control_plane_identity_frontdoor_list_path"
 
 
 class FrontdoorListFromSealedAddress(unittest.TestCase):
-    def test_the_list_is_written_from_the_sealed_address_into_the_scratch_directory(self) -> None:
+    def test_the_list_is_written_from_the_trial_addresses_into_the_scratch_directory(self) -> None:
         copy = _section(_by_name()[WRITE_LIST], "ansible.builtin.copy")
-        self.assertEqual(copy["content"], "{{ control_plane_lifecycle_sealed_owner_email }}\n")
+        self.assertEqual(
+            copy["content"],
+            "{% for address in control_plane_trial_addresses %}{{ address }}\n{% endfor %}",
+        )
         self.assertEqual(
             copy["dest"], "{{ control_plane_identity_work_dir }}/frontdoor-accounts.txt"
         )
@@ -56,9 +59,7 @@ class FrontdoorListFromSealedAddress(unittest.TestCase):
         for fragment in (
             "control_plane_identity_accounts == 'listed'",
             "control_plane_identity_account_list_file | length == 0",
-            "control_plane_lifecycle_sealed_owner_email | length > 0",
-            "control_plane_lifecycle_sealed_owner_email "
-            "is match(control_plane_lifecycle_owner_email_pattern)",
+            "control_plane_trial_addresses | length > 0",
         ):
             with self.subTest(fragment=fragment):
                 self.assertIn(fragment, when)
