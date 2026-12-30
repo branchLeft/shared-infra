@@ -413,14 +413,22 @@
           diff: false
           changed_when: false
 
+        # Looked at on the host, not worked out from the addresses, so the path the run is given carries
+        # nothing of them.
+        - name: Look for the front-door account list this run wrote
+          ansible.builtin.stat:
+            path: '{{ control_plane_identity_work_dir }}/frontdoor-accounts.txt'
+            follow: false
+            get_checksum: false
+          register: control_plane_identity_frontdoor_list_stat
+
         - name: Name the front-door account list the reconciler reads
           ansible.builtin.set_fact:
             control_plane_identity_frontdoor_list_path: >-
               {{ control_plane_identity_account_list_file
                  if control_plane_identity_account_list_file | length > 0
                  else (control_plane_identity_work_dir ~ '/frontdoor-accounts.txt'
-                       if (control_plane_identity_accounts == 'listed'
-                           and control_plane_trial_addresses | length > 0)
+                       if control_plane_identity_frontdoor_list_stat.stat.exists | default(false)
                  else '') }}
           no_log: true
           diff: false
