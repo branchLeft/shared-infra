@@ -892,7 +892,7 @@ jobs:
               - '.github/workflows/ci.yml'
             # The release-records program (releaseRecords.ts, project dir
             # hetzner/release-records/) imports releaseRecordsBucket.ts,
-            # releaseRecordsBucketResources.ts and mediaBucketResources.ts (the
+            # releaseRecordsBucketResources.ts, weddingWebsiteBucket.ts and mediaBucketResources.ts (the
             # S3-compatible provider), and mediaBuckets.ts through them. It reads
             # no other stack. The runbook is not an input: a docs-only edit parks no
             # apply. Pinned against the real import graph by
@@ -901,6 +901,7 @@ jobs:
               - 'hetzner/releaseRecords.ts'
               - 'hetzner/releaseRecordsBucket.ts'
               - 'hetzner/releaseRecordsBucketResources.ts'
+              - 'hetzner/weddingWebsiteBucket.ts'
               - 'hetzner/mediaBucketResources.ts'
               - 'hetzner/mediaBuckets.ts'
               - 'hetzner/release-records/Pulumi.yaml'
@@ -3445,6 +3446,8 @@ jobs:
           RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
           RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
           RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
+          # Optional: the wedding site's bucket is declared only while this is set.
+          WEDDING_WEBSITE_GATE_KEY: ${{ vars.WEDDING_WEBSITE_GATE_KEY }}
         run: |
           set -euo pipefail
           printf '%s' "$RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID" | pulumi config set --stack production --secret releaseRecords:accessKey
@@ -3452,6 +3455,9 @@ jobs:
           printf '%s' "$RELEASE_RECORDS_ADMIN_KEY" | pulumi config set --stack production releaseRecords:adminKey
           printf '%s' "$RELEASE_RECORDS_WRITER_KEY" | pulumi config set --stack production releaseRecords:writerKey
           printf '%s' "$RELEASE_RECORDS_READER_KEY" | pulumi config set --stack production releaseRecords:readerKey
+          if [ -n "$WEDDING_WEBSITE_GATE_KEY" ]; then
+            printf '%s' "$WEDDING_WEBSITE_GATE_KEY" | pulumi config set --stack production releaseRecords:weddingGateKey
+          fi
 
       - name: Preview the plan
         id: preview
@@ -3694,6 +3700,8 @@ jobs:
           RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
           RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
           RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
+          # Optional: the wedding site's bucket is declared only while this is set.
+          WEDDING_WEBSITE_GATE_KEY: ${{ vars.WEDDING_WEBSITE_GATE_KEY }}
         run: |
           set -euo pipefail
           printf '%s' "$RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID" | pulumi config set --stack production --secret releaseRecords:accessKey
@@ -3701,6 +3709,9 @@ jobs:
           printf '%s' "$RELEASE_RECORDS_ADMIN_KEY" | pulumi config set --stack production releaseRecords:adminKey
           printf '%s' "$RELEASE_RECORDS_WRITER_KEY" | pulumi config set --stack production releaseRecords:writerKey
           printf '%s' "$RELEASE_RECORDS_READER_KEY" | pulumi config set --stack production releaseRecords:readerKey
+          if [ -n "$WEDDING_WEBSITE_GATE_KEY" ]; then
+            printf '%s' "$WEDDING_WEBSITE_GATE_KEY" | pulumi config set --stack production releaseRecords:weddingGateKey
+          fi
 
       - name: Preview the plan
         env:

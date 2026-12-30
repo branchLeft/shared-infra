@@ -159,5 +159,6 @@ WHITEBOARD_INTRO_TEXT
 | `pull_trigger`             | [README](../ansible/roles/pull_trigger/README.md)             |
 | `tunnel_account`           | [README](../ansible/roles/tunnel_account/README.md)           |
 | `website_app1`             | [README](../ansible/roles/website_app1/README.md)             |
+| `wedding_website_app1`     | [README](../ansible/roles/wedding_website_app1/README.md)     |
 
 Each row's defence is a placeholder until the owner supplies it: ROLE_DEFENCE_PLACEHOLDER.
