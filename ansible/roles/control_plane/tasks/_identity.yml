@@ -258,6 +258,8 @@
         fail_msg: 'control_plane[identity-owner-login]: the owner login has a line break. Nothing was run.'
       no_log: true
 
+    # Written only where a run reads it: an apply, or a plan whose check runs. A plan on a host without the
+    # check writes nothing, so it cannot fail on a host whose state directory does not exist yet.
     - name: Write the owner login for the reconciler's runs, root-only
       ansible.builtin.copy:
         content: "ZITADEL_OWNER_LOGIN={{ control_plane_identity_owner_login | default('') }}\n"
@@ -265,6 +267,7 @@
         owner: root
         group: root
         mode: '0600'
+      when: not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool
       no_log: true
       diff: false
       check_mode: false
@@ -735,15 +738,6 @@
             control_plane_identity_run: {}
           diff: false
           no_log: true
-
-        - name: Remove the owner login file once the runs are over
-          ansible.builtin.file:
-            path: '{{ control_plane_identity_owner_env_file }}'
-            state: absent
-          check_mode: false
-          changed_when: false
-          diff: false
-          no_log: true
   # Any failure above lands here, whatever its cause. The identifiers file is left as it was, the roles
   # after this one run, and the play's last task fails on the fact set here, so the run ends red with
   # this text. A task with no_log shows no message of its own, only that it was hidden.
@@ -794,3 +788,14 @@
       when: control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode
       changed_when: false
       failed_when: false
+
+  # Removed on every run, the check and the rescue included, so the login file never outlives the step.
+  always:
+    - name: Remove the owner login file once the runs are over
+      ansible.builtin.file:
+        path: '{{ control_plane_identity_owner_env_file }}'
+        state: absent
+      check_mode: false
+      changed_when: false
+      diff: false
+      no_log: true
