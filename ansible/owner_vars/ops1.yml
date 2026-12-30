@@ -188,15 +188,34 @@ broker_tunnel_client_demo1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYv
 # (mail_collector_smtp_host), which is not set here.
 mail_collector_image: 'ghcr.io/branchleft/mail-collector@sha256:20b6174fae6303d2b1c704362cb7da2e072a8e089d344022e3173fe73b149a0b'
 #
-# The demo host, in the mail collector's drain list. It is also what the demo lifecycle worker reads for
-# the address in a demo's descriptor, and the worker starts no demo without it. The address is a stand-in
-# on this host, not the demo host's own: a demo binds to loopback there. No path to the demo host's mail
-# spool is built yet (spool_paths_hosts is unset), so its site mail is not collected. Set the sending
-# server only together with that path, or the collector dials an address nothing answers on.
+# The mail collector's sending server: mx1's authenticated submission host (587, STARTTLS). Set, the
+# collector runs. Set together with the paths below, so each drained host is reached.
+mail_collector_smtp_host: 'mx1.branchleft.co.uk'
+#
+# The IPv4 block every spool path's alias address sits in (the spool_paths role; outside 10.20.0.0/16).
+# The owner reads it from ops1's host look spool-alias-block (shared-infra#2076) and sets it here. Empty or
+# a placeholder stops the spool_paths role before anything changes.
+spool_paths_alias_block: 'PLACEHOLDER-SPOOL-ALIAS-BLOCK-CIDR'
+#
+# The far hosts whose mail spool ops1 collects from by a path: one row per host the drain list names too.
+# appt1 (app-t1): its private address, reached directly; its sshd host key as held in provisioning_controller_host_app_t1_host_key.
+spool_paths_hosts:
+  - slug: appt1
+    ssh_host: '10.20.1.201'
+    spool_port: 8095
+    host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQahQopfKbFgJ7gHiuTIJXTbW/tAdZvTsTxg0BovtiQ'
+#
+# The hosts the mail collector drains. demo1 is the demo host: it has no spool path yet, so its drain
+# goes to a stand-in address nothing answers (its mail stays unacked at its own spool). appt1 is the tenant
+# app host: its alias address is one address inside spool_paths_alias_block, set by the owner the same way.
 mail_collector_hosts:
   - slug: demo1
     kind: demo
     app_host_ip: '10.233.0.1'
+  - slug: appt1
+    kind: tenant
+    app_host_ip: 'PLACEHOLDER-APPT1-ALIAS-ADDRESS-IN-SPOOL-ALIAS-BLOCK'
+    identity: sites
 mail_collector_demo_mail_domain: 'trypublicpress.co.uk'
 #
 # The container forward's bind address: the trial broker network's gateway, one private address. Set, the
