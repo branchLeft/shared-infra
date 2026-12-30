@@ -944,17 +944,30 @@
 # and where the portal and the console find it, from the one switch, and holds no secret, so the
 # plan shows its diff. It is written after the compose file it is read with and before the unit
 # starts the stack.
+# This task is the only writer of the interpolation file. The file holds the provisioning switch and,
+# when the host input is set, the alpha owner's sign-in subject (PORTAL_ALPHA_OWNER_SUBJECT, read by the
+# portal and the front door as named variables in compose.yml). The subject is in the content, so the
+# copy is no_log and diff-free: the subject never shows in a plan's diff or a log, and a second apply of
+# one commit reports no change. Empty input adds no line, which allows nobody (the default).
 - name: Write the stack's interpolation file from whether the provisioning API is enabled
   ansible.builtin.copy:
-    content: >-
+    content: |-
       {{ control_plane_project_env_enabled if (control_plane_provisioning_enabled | ansible.builtin.bool)
-         else control_plane_project_env_disabled }}
+         else control_plane_project_env_disabled }}{% set subject = control_plane_portal_alpha_owner_subject | default('', true) | string %}{% if subject | length > 0 %}PORTAL_ALPHA_OWNER_SUBJECT={{ subject }}
+      {% endif %}
     dest: '{{ control_plane_project_env_file }}'
     owner: root
     group: root
     mode: '0644'
     backup: true
+  no_log: true
+  diff: false
   register: control_plane_env_delivery
+
+# The copy above is diff-free, so the plan still shows the provisioning switch from this task.
+- name: Show the provisioning switch that the interpolation file carries
+  ansible.builtin.debug:
+    msg: "Provisioning API in the interpolation file: {{ 'enabled' if (control_plane_provisioning_enabled | ansible.builtin.bool) else 'not enabled' }}"
 
 # The owner credential and the estate tenant key are service-to-service secrets that no person types or holds. The apply makes
 # each one on the host, once, when its file is absent (openssl rand -hex 32, as nextcloud_stack does
@@ -1204,24 +1217,6 @@
   no_log: true
   diff: false
   when: control_plane_portal_support_smtp_password | default('', true) | string | length > 0
-
-# The alpha owner's sign-in subject (ghost-platform PORTAL_ALPHA_OWNER_SUBJECT), from the host's inputs
-# (host_inputs, optional key). Compose reads it as the named variable in the portal's and the front
-# door's `environment:`, from the interpolation file beside compose.yml. It is one line added to that
-# file after the copy above, with no_log and diff off, so the subject never shows in the plan's diff or a
-# log, and the copy's own diff keeps the provisioning switch visible. Empty removes the line, which
-# allows nobody (the default).
-- name: Set the alpha owner's sign-in subject line in the interpolation file
-  ansible.builtin.lineinfile:
-    path: '{{ control_plane_project_env_file }}'
-    regexp: '^PORTAL_ALPHA_OWNER_SUBJECT='
-    line: "PORTAL_ALPHA_OWNER_SUBJECT={{ control_plane_portal_alpha_owner_subject | default('', true) | string }}"
-    state: "{{ 'present' if (control_plane_portal_alpha_owner_subject | default('', true) | string | length > 0) else 'absent' }}"
-    owner: root
-    group: root
-    mode: '0644'
-  no_log: true
-  diff: false
 
 # The access rules are delivered inside a block, with the steps that follow them: the
 # bring-up, the deploy wrapper, the unit check and the reload. The copy keeps the file it

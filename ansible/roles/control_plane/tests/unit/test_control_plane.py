@@ -879,7 +879,9 @@ class ProvisioningApiTests(unittest.TestCase):
         self.assertEqual(
             _vars()["control_plane_project_env_file"], "{{ control_plane_project_dir }}/.env"
         )
-        self.assertNotIn("no_log", task)
+        # The task carries the alpha owner's sign-in subject in its content, so it is no_log and diff-free.
+        self.assertIs(task.get("no_log"), True)
+        self.assertIs(task.get("diff"), False)
         self.assertIn("control_plane_provisioning_enabled", str(copy["content"]))
         self.assertLess(
             self.names.index(WRITE_ENV),
