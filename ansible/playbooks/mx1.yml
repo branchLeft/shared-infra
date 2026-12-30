@@ -24,8 +24,8 @@
 # The host's one private input is the pager token that lets it post an abuse-report page. It
 # reaches mx1_abuse_page through the loader (host_inputs, first of the roles), and it is optional
 # (host_inputs_optional_by_host): until the owner seeds /etc/branchleft/host-inputs.json with
-# seed_host_inputs.py --host mx1 the plan stops at host_inputs[file-missing]; with the file but no
-# token the page stays off.
+# seed_host_inputs.py --host mx1 the page stays off. With no file the plan still runs, because this
+# host reads no required input; with the file but no token the page stays off.
 #
 # The host's trigger runs this file on a signed checkout with the inventory `localhost,`,
 # which loads no group variables, so every value the roles read comes from vars_files and
