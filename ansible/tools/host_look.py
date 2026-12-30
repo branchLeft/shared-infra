@@ -119,6 +119,10 @@ UNITS: Final[tuple[str, ...]] = (
     "branchleft-demo-egress-revert.timer",
     # The unit that timer starts, for its journal (`journal-egress-revert`).
     "branchleft-demo-egress-revert.service",
+    # demo1: the egress metric's timer and its one-shot unit, which write the egress policy's
+    # textfile metric for the node exporter (the role demo1_egress_spool).
+    "branchleft-demo-egress-metric.service",
+    "branchleft-demo-egress-metric.timer",
     # demo1: the demo edge's unit (written by demo1_edge; it starts only once the owner's go-live
     # has placed the live Caddyfile, so it reads inactive until then).
     "branchleft-demo-edge.service",
