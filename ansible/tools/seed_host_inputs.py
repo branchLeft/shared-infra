@@ -128,6 +128,7 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "binlog_pull_db_host",
         "binlog_pull_db_user",
         "binlog_pull_db_ca_pem",
+        "control_plane_frontdoor_problem_email",
     ),
     "app1": (
         "website_app1_smtp_host",
@@ -179,6 +180,7 @@ SET_ONLY: Final = frozenset(
         "wedding_website_app1_s3_secret_access_key",
         "wedding_website_app1_gate_secret",
         "wedding_website_app1_legacy_auth_secret",
+        "control_plane_frontdoor_problem_email",
     }
 )
 
@@ -304,6 +306,8 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     "binlog_pull_db_host": (Source(TYPED, ""),),
     "binlog_pull_db_user": (Source(TYPED, ""),),
     "binlog_pull_db_ca_pem": (Source(WHOLE, "dbt1-ca.pem"),),
+    # The front door's problem-report address: one plain line, typed once with --set. Optional.
+    "control_plane_frontdoor_problem_email": (Source(TYPED, ""),),
 }
 
 # Fixed texts. Nothing here ever holds a value: an error is a code, and a code is one of these.
