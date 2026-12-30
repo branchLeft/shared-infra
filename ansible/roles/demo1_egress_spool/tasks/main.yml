@@ -31,6 +31,11 @@
 - name: Refuse the host's own outbound to GitHub and its registry
   ansible.builtin.include_tasks: _host_deny.yml
 
+# The egress policy's metric: a textfile that says whether the policy is in force, which the alert reads.
+# It reads the live tables and changes nothing, so it comes after the policy is read back.
+- name: Install the egress policy metric
+  ansible.builtin.include_tasks: _metric.yml
+
 - name: Deliver the mail spool
   ansible.builtin.include_tasks: _spool.yml
 
