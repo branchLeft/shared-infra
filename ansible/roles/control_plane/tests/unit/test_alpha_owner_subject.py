@@ -1,11 +1,12 @@
 """Unit tests for the alpha owner's sign-in subject that the tenant portal and the front door read.
 
 The subject arrives as the optional host input `control_plane_portal_alpha_owner_subject`
-(host_inputs, ops1, typed once with seed_host_inputs.py --set). It reaches both services as the named
-variable PORTAL_ALPHA_OWNER_SUBJECT in their `environment:`. The one task that writes the interpolation
-file carries it in the content, under no_log and diff off. These tests fail when a second writer of
-that file returns, when the subject leaves the content or stops being no_log, or when a service takes
-it through env_file (refused by stack_keys_check.py).
+(host_inputs, ops1, typed once with seed_host_inputs.py --set). It reaches both services
+as the named variable PORTAL_ALPHA_OWNER_SUBJECT in their `environment:`. The one task
+that writes the interpolation file carries it in the content, under no_log and diff off.
+These tests fail when a second writer of that file returns, when the subject leaves the
+content or stops being no_log, or when a service takes it through env_file (refused by
+stack_keys_check.py).
 """
 
 import re
@@ -37,7 +38,7 @@ class AlphaOwnerSubjectReachesBothServices(unittest.TestCase):
         # Whitespace is collapsed so the Jinja can be wrapped across lines inside its tags.
         block = re.sub(r"\s+", " ", _task_block(_text(TASKS), WRITE_TITLE))
         self.assertIn(f"{{% set subject = {KEY} | default('', true) | string %}}", block)
-        self.assertIn(f"PORTAL_ALPHA_OWNER_SUBJECT={{{{ subject }}}}", block)
+        self.assertIn("PORTAL_ALPHA_OWNER_SUBJECT={{ subject }}", block)
         self.assertIn("{% if subject | length > 0 %}", block)
         self.assertIn("no_log: true", block)
         self.assertIn("diff: false", block)
@@ -52,7 +53,8 @@ class AlphaOwnerSubjectReachesBothServices(unittest.TestCase):
         self.assertEqual(len(writers), 1)
         self.assertTrue(writers[0].startswith(" Write the stack's interpolation file from whether"))
         self.assertNotIn("lineinfile", tasks)
-        self.assertNotIn("PORTAL_ALPHA_OWNER_SUBJECT=", tasks.replace("PORTAL_ALPHA_OWNER_SUBJECT={{ subject }}", ""))
+        bare = tasks.replace("PORTAL_ALPHA_OWNER_SUBJECT={{ subject }}", "")
+        self.assertNotIn("PORTAL_ALPHA_OWNER_SUBJECT=", bare)
 
     def test_the_portal_and_the_front_door_take_the_variable_by_name_and_no_env_file(self) -> None:
         compose = _text(COMPOSE)
