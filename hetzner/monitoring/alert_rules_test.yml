@@ -2293,6 +2293,71 @@ tests:
   # series at all must raise nothing (the group uses no absent()). Read
   # through ALERTS for the reason given at the top of the backup cases.
   #
+  # An unconfigured site while the picture check is off: neither scanner alert fires.
+  - interval: 30s
+    input_series:
+      - series: 'scanning_storage_unconfigured_instances{job="node", instance="app1:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+        values: '1x40'
+      - series: 'scanning_storage_metrics_written_timestamp_seconds{job="node", instance="app1:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+        values: '0+30x40'
+      - series: 'branchleft_storage_gateway_picture_check{job="node", instance="micros1:9100", host="micros1", expected_up="true"}'
+        values: '0x40'
+      - series: 'branchleft_storage_gateway_probe_timestamp_seconds{job="node", instance="micros1:9100", host="micros1", expected_up="true"}'
+        values: '0+30x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ScannerNotConfigured", alertstate="firing"}
+        eval_time: 11m
+        exp_samples: []
+      - expr: ALERTS{alertname="ScannerNotConfiguredPage", alertstate="firing"}
+        eval_time: 11m
+        exp_samples: []
+
+  # An unconfigured site while the picture check is on: both fire.
+  - interval: 30s
+    input_series:
+      - series: 'scanning_storage_unconfigured_instances{job="node", instance="app1:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+        values: '1x40'
+      - series: 'scanning_storage_metrics_written_timestamp_seconds{job="node", instance="app1:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+        values: '0+30x40'
+      - series: 'branchleft_storage_gateway_picture_check{job="node", instance="micros1:9100", host="micros1", expected_up="true"}'
+        values: '1x40'
+      - series: 'branchleft_storage_gateway_probe_timestamp_seconds{job="node", instance="micros1:9100", host="micros1", expected_up="true"}'
+        values: '0+30x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ScannerNotConfigured", alertstate="firing"}
+        eval_time: 11m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ScannerNotConfigured", alertstate="firing", severity="warning", owner_action="true", job="node", instance="app1:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+            value: 1
+      - expr: ALERTS{alertname="ScannerNotConfiguredPage", alertstate="firing"}
+        eval_time: 11m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ScannerNotConfiguredPage", alertstate="firing", severity="page", job="node", instance="app1:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+            value: 1
+
+  # An unconfigured site while the check reads off but the probe stopped: both fire.
+  - interval: 30s
+    input_series:
+      - series: 'scanning_storage_unconfigured_instances{job="node", instance="app1:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+        values: '1x40'
+      - series: 'scanning_storage_metrics_written_timestamp_seconds{job="node", instance="app1:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+        values: '0+30x40'
+      - series: 'branchleft_storage_gateway_picture_check{job="node", instance="micros1:9100", host="micros1", expected_up="true"}'
+        values: '0x40'
+      - series: 'branchleft_storage_gateway_probe_timestamp_seconds{job="node", instance="micros1:9100", host="micros1", expected_up="true"}'
+        values: '-3600x40'
+    promql_expr_test:
+      - expr: ALERTS{alertname="ScannerNotConfigured", alertstate="firing"}
+        eval_time: 11m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ScannerNotConfigured", alertstate="firing", severity="warning", owner_action="true", job="node", instance="app1:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+            value: 1
+      - expr: ALERTS{alertname="ScannerNotConfiguredPage", alertstate="firing"}
+        eval_time: 11m
+        exp_samples:
+          - labels: 'ALERTS{alertname="ScannerNotConfiguredPage", alertstate="firing", severity="page", job="node", instance="app1:9100", host="app1", expected_up="true", tenant="tenant-a"}'
+            value: 1
+
   # ScannerNotConfigured: tenant-a is unconfigured with a fresh file and
   # fires once `for: 10m` is met. tenant-b is configured (0). tenant-c is
   # unconfigured on a host not yet expected up. tenant-d is unconfigured but

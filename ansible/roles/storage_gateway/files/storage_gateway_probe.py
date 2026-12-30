@@ -16,6 +16,8 @@ What it reports (all gauges):
 * ``picture_reader_up``: only when the picture reader is on (its socket is named in the
   environment file): 1 when the reader answers its health route on its socket, 0 otherwise. Absent
   when the reader is off, so an off host raises nothing.
+* ``picture_check``: 1 when the gateway's picture check is switched on, 0 when it is off. Absent
+  when the environment file does not say, so the rules that rest on it keep firing.
 """
 
 from __future__ import annotations
@@ -48,6 +50,8 @@ COMMAND_TIMEOUT_SECONDS = 20
 READER_SOCKET_ENV = "STORAGE_GATEWAY_READER_PROBE_SOCKET"
 READER_HEALTH_PATH = "/healthz"
 READER_TIMEOUT_SECONDS = 3.0
+# The gateway's picture check switch, `on` or `off`, as the environment file names it.
+PICTURE_CHECK_ENV = "STORAGE_GATEWAY_PROBE_PICTURE_CHECK"
 
 
 @dataclass(frozen=True)
@@ -195,6 +199,7 @@ def render_metrics(
     counts: LogCounts,
     exposure: Exposure,
     reader_up: bool | None = None,
+    picture_check: bool | None = None,
 ) -> str:
     """Return the textfile body, with the exposition format's HELP and TYPE lines."""
     rows: list[tuple[str, str, int | float]] = [
@@ -230,11 +235,20 @@ def render_metrics(
                 int(reader_up),
             )
         )
+    if picture_check is not None:
+        rows.append(
+            ("picture_check", "1 when the picture check is on, 0 when off.", int(picture_check))
+        )
     out: list[str] = []
     for name, help_text, value in rows:
         full = METRIC_PREFIX + name
         out.extend((f"# HELP {full} {help_text}", f"# TYPE {full} gauge", f"{full} {value}"))
     return "\n".join(out) + "\n"
+
+
+def picture_check_setting(value: str | None) -> bool | None:
+    """Return the switch for `on` or `off`, and None for anything else."""
+    return {"on": True, "off": False}.get(value or "")
 
 
 def write_atomically(path: Path, text: str) -> None:
@@ -368,6 +382,7 @@ def main(argv: Sequence[str]) -> int:
         counts=count_log_lines(journal.splitlines()),
         exposure=exposure,
         reader_up=None if not reader_socket else reader_healthy(reader_socket),
+        picture_check=picture_check_setting(os.environ.get(PICTURE_CHECK_ENV)),
     )
     write_atomically(Path(arguments.output), text)
     return 0
