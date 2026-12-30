@@ -32,7 +32,7 @@ def _load(path: Path) -> object:
 def _write_task() -> Mapping[str, object]:
     tasks = _load(TASKS)
     if not isinstance(tasks, list):
-        raise TypeError("tasks/main.yml is not a list")
+        raise TypeError("tasks/main.yml is not a list")  # noqa: TRY003
     for task in tasks:
         if isinstance(task, dict) and task.get("name") == WRITE_INTERPOLATION:
             return task
@@ -42,12 +42,14 @@ def _write_task() -> Mapping[str, object]:
 def _copy_task() -> Mapping[str, object]:
     copy = _write_task()["ansible.builtin.copy"]
     if not isinstance(copy, dict):
-        raise TypeError("copy section is not a mapping")
+        raise TypeError("copy section is not a mapping")  # noqa: TRY003
     return copy
 
 
 def _render(content: str, email: str | None) -> str:
-    environment = Environment(undefined=StrictUndefined, keep_trailing_newline=True)
+    environment = Environment(  # noqa: S701 - plain text env file, not HTML
+        undefined=StrictUndefined, keep_trailing_newline=True
+    )
     environment.filters["ansible.builtin.bool"] = bool
     variables: dict[str, object] = {
         "control_plane_provisioning_enabled": False,
@@ -106,7 +108,9 @@ class ProblemEmailTest(unittest.TestCase):
         self.assertEqual(default, PUBLIC_CONTACT)
         content = str(_copy_task()["content"])
         rendered = _render(content, str(default))
-        self.assertEqual(rendered, "PROVISIONING_SCALE=0\nFRONTDOOR_PROBLEM_EMAIL=" + PUBLIC_CONTACT)
+        self.assertEqual(
+            rendered, "PROVISIONING_SCALE=0\nFRONTDOOR_PROBLEM_EMAIL=" + PUBLIC_CONTACT
+        )
 
 
 if __name__ == "__main__":
