@@ -1227,7 +1227,7 @@ The first apply that turns it on recreates the database container (its command l
 interruption of the portal and the console. The group must exist (the controller role makes the account), or the
 role refuses by name before it changes anything.
 
-## The provisioning API's socket (off until `control_plane_db_api_enabled` is true)
+## The provisioning API's socket (on while `control_plane_db_api_enabled` is true)
 
 With the switch on, the database listens on a second Unix socket in `/var/lib/branchleft/control-plane-db-api-socket`
 (owner uid 70, group 1000, mode 0710), mounted into the `db` service and, read-only, into the `provisioning`

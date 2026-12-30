@@ -181,7 +181,7 @@ control_plane_db_controller_logins:
 # owned by the image's user (1000) and readable by it alone (0400): the service mounts it as a secret and
 # refuses a password file that another user owns or can read (its own trusted-file rule); no other service
 # mounts it.
-control_plane_db_api_enabled: false
+control_plane_db_api_enabled: true
 control_plane_db_api_login: portal_provisioning_api_login
 control_plane_db_api_credential_file: '{{ control_plane_db_config_dir }}/provisioning-api-password'
 control_plane_db_api_logins:
