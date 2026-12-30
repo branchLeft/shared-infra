@@ -45,6 +45,15 @@ DELIVERY_ENABLED = True
 # switch): once live, every automatic start at night delivers nothing.
 NIGHT_DELIVERY = not go_live.GO_LIVE
 
+# The attended night expedite ends here: from 1 March 2027 00:00 UTC, the MVP go-live date, a manual
+# run is judged as it was before the expedite existed. Until then a manual run by a person, with its
+# expedite reason, may apply ops1 and edge1 at night, each only through the owner's approval (the
+# gate holds them; see release_gate.EXPEDITE_NIGHT_HOSTS). One name, tested either side of it.
+NIGHT_EXPEDITE_UNTIL = datetime.datetime(2027, 3, 1, tzinfo=datetime.UTC)
+# The only held hosts one night expedite's approval click covers. Must equal
+# release_gate.EXPEDITE_NIGHT_HOSTS; the tests pin the two together. Other held hosts stay held.
+EXPEDITE_APPROVAL_HOSTS = frozenset({"ops1", "edge1"})
+
 # The window of every run is read from the clock when it starts: the day window is from
 # DAY_FROM_HOUR up to, not including, DAY_UNTIL_HOUR (UTC), the night window the rest. While
 # NIGHT_DELIVERY is False, a push, a scheduled start or a follow-on that starts outside the day
@@ -390,6 +399,26 @@ def choose_window(event: str, now: datetime.datetime) -> str:
     raise StepRefused(message)
 
 
+def expedites_at_night(event: str, triggering_actor: str, now: datetime.datetime) -> bool:
+    """Return whether this night run is an attended expedite: a person's manual run, before expiry.
+
+    A follow-on is a manual dispatch started by the bot, not by a person, so it is never attended.
+    """
+    attended = event == DISPATCH_EVENT and triggering_actor != BOT_ACTOR
+    return attended and now.astimezone(datetime.UTC) < NIGHT_EXPEDITE_UNTIL
+
+
+def approval_hosts(held: Sequence[str], expedite: bool) -> tuple[str, ...]:
+    """Return the held hosts the owner's approval click covers for this run.
+
+    A day run's click covers every held host. A night expedite's click covers only the held hosts
+    in EXPEDITE_APPROVAL_HOSTS; any other held host stays held for the day window.
+    """
+    if not expedite:
+        return tuple(held)
+    return tuple(host for host in held if host in EXPEDITE_APPROVAL_HOSTS)
+
+
 def check_expedite(event: str, text: str) -> str:
     """Return the justification of a manual release, or an empty string for a scheduled one.
 
@@ -579,10 +608,22 @@ def decide(
     clock = now or datetime.datetime.now(datetime.UTC)
     window = choose_window(event, clock)
     justification = check_expedite(event, env.get("EXPEDITE", ""))
+    expedite = window == NIGHT and expedites_at_night(event, env.get("TRIGGERING_ACTOR", ""), clock)
     if DELIVERY_ENABLED:
         check_approval_environment(run, env, repository)
     command = gate_command(
-        root, repository, ["split", "--target", target, "--ref", MAIN_REF, "--window", window]
+        root,
+        repository,
+        [
+            "split",
+            "--target",
+            target,
+            "--ref",
+            MAIN_REF,
+            "--window",
+            window,
+            *(["--expedite"] if expedite else []),
+        ],
     )
     done = run(command, env)
     if done.returncode != 0:
@@ -591,6 +632,7 @@ def decide(
         )
         raise StepRefused(message)
     answer = parse_split(done.stdout)
+    approved = approval_hosts(answer.held, expedite)
     waiting = None
     if DELIVERY_ENABLED:
         waiting = (
@@ -618,6 +660,11 @@ def decide(
             "Approve only the newest run's request; if a newer run has delivered without asking, "
             "start a day run by hand."
         )
+    if expedite:
+        summary.append(
+            f"- night expedite: the owner's approval covers only {only_hosts_value(approved)}; "
+            "every other held host stays held for the day window"
+        )
     if justification:
         summary.append(
             f"- expedited by {one_line(env.get('ACTOR', ''))}"
@@ -644,8 +691,10 @@ def decide(
             "switch": switch,
             "changes": changes,
             "window": window,
+            "approvable": "yes" if window == DAY or (expedite and approved) else "no",
+            "expedite": "yes" if expedite else "no",
             "routine_only": only_hosts_value(answer.routine),
-            "held_only": only_hosts_value(answer.held),
+            "held_only": only_hosts_value(approved),
             "held_hosts": answer.held_hosts,
             "held_tags": answer.held_tags,
         },
@@ -653,15 +702,31 @@ def decide(
     return 0
 
 
-def recheck(env: Mapping[str, str], run: Runner = run_command, root: Path = REPO_ROOT) -> int:
+def recheck(
+    env: Mapping[str, str],
+    run: Runner = run_command,
+    root: Path = REPO_ROOT,
+    now: datetime.datetime | None = None,
+) -> int:
     """Run the gate's recheck on the hosts that waited for the owner.
 
+    An attended night expedite's approval expires at NIGHT_EXPEDITE_UNTIL, so a run decided before
+    then is refused once the clock has passed it, however long the owner waited.
+
     Raises:
-        StepRefused: there is no held host, or the gate does not answer ``recheck=ok``.
+        StepRefused: there is no held host, the expedite has expired, or the gate does not answer
+            ``recheck=ok``.
     """
     target = required(env, "TARGET")
     if COMMIT.fullmatch(target) is None:
         message = "the target is not a full commit id"
+        raise StepRefused(message)
+    clock = now or datetime.datetime.now(datetime.UTC)
+    if env.get("NIGHT_EXPEDITE", "") == "yes" and clock >= NIGHT_EXPEDITE_UNTIL:
+        message = (
+            "this night expedite's approval expired at 1 March 2027 00:00 UTC, so nothing is "
+            "applied: start a new run of the Release workflow"
+        )
         raise StepRefused(message)
     held_hosts = required(env, "HELD_HOSTS")
     if not parse_list(held_hosts, "held_hosts"):
@@ -1264,7 +1329,9 @@ def cut_held(env: Mapping[str, str], run: Runner = run_command, root: Path = REP
     Raises:
         StepRefused: no host is held, a value cannot be read, or the rulesets cannot be listed.
     """
-    held = set(parse_list(required(env, "HELD_HOSTS"), "held hosts"))
+    # HELD_HOSTS is the click's list as only_hosts_value writes it: space-separated, or ``none``.
+    approved = required(env, "HELD_HOSTS")
+    held = set() if approved == NONE else set(settled_names(approved))
     if not held:
         message = "no host is held, so there is no held host to tag"
         raise StepRefused(message)

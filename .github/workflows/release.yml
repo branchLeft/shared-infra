@@ -42,9 +42,11 @@ name: Release
 #                 with no host is the word `none`, never an empty value: an empty `only-hosts`
 #                 means every host downstream. It also prints `changes`: `no` when every host is
 #                 already at the target, `yes` otherwise.
+#                 (`expedite` says whether a night expedite; `held_only` is the click's list.)
 #   deliver       plans every host and applies only the routine hosts, through ansible-hosts.
-#   approve       the wait for the owner, in release-approval (no secret). It runs only by day and
-#                 only when a host that is held would change. Its first step re-reads the held
+#   approve       the wait for the owner, in release-approval (no secret). It runs by day, and at
+#                 night only for an attended expedite (approvable), and only when a host that is
+#                 held would change. Its first step re-reads the held
 #                 hosts' tags and refuses if any moved.
 #   deliver-held  runs only when approve passed: plans again and applies only the held hosts.
 #   cut           writes the tag of each routine host that settled, never a held host's, through
@@ -130,6 +132,8 @@ jobs:
       switch: ${{ steps.decide.outputs.switch }}
       changes: ${{ steps.decide.outputs.changes }}
       window: ${{ steps.decide.outputs.window }}
+      approvable: ${{ steps.decide.outputs.approvable }}
+      expedite: ${{ steps.decide.outputs.expedite }}
       routine_only: ${{ steps.decide.outputs.routine_only }}
       held_only: ${{ steps.decide.outputs.held_only }}
       held_hosts: ${{ steps.decide.outputs.held_hosts }}
@@ -209,7 +213,7 @@ jobs:
       needs.decide.outputs.switch == 'on'
       && github.run_attempt == 1
       && needs.decide.outputs.changes == 'yes'
-      && needs.decide.outputs.window == 'day'
+      && needs.decide.outputs.approvable == 'yes'
       && needs.decide.outputs.held_hosts != 'none'
       && needs.deliver.result == 'success'
       && needs.deliver.outputs.unnamed_changing_hosts != ''
@@ -238,6 +242,7 @@ jobs:
           REPOSITORY: ${{ github.repository }}
           HELD_HOSTS: ${{ needs.decide.outputs.held_hosts }}
           HELD_TAGS: ${{ needs.decide.outputs.held_tags }}
+          NIGHT_EXPEDITE: ${{ needs.decide.outputs.expedite }}
         run: python3 ansible/checks/release_steps.py recheck
 
   deliver-held:
@@ -407,7 +412,7 @@ jobs:
           TARGET: ${{ github.sha }}
           REPOSITORY: ${{ github.repository }}
           SETTLED_HELD: ${{ needs.deliver-held.outputs.settled_hosts }}
-          HELD_HOSTS: ${{ needs.decide.outputs.held_hosts }}
+          HELD_HOSTS: ${{ needs.decide.outputs.held_only }}
         run: python3 ansible/checks/release_steps.py cut-held
 
   # After the deliveries and the cuts have ended in any way: a merge that landed while this run
