@@ -449,7 +449,8 @@ place; it does not build or pull its image.
   name or an id already held by something else stops the run (`control_plane[sink-id-held]`) and
   nothing is moved.
 - **The sink directory** (`/var/lib/branchleft/mail-sink`, `root:mailsink`, `2770`, setgid so that a
-  file the reader makes keeps the group), made only on a host that declares a journey test user.
+  file made there keeps the group), made on every host the role serves: the demo lifecycle worker is
+  held off until it exists.
 - **The unit** (`branchleft-sink-reader.service`) runs the broker image's mail sink reader. It
   publishes one port on one private address, mounts the token file and the sink directory and
   nothing else, and is given no database address, no signing key and no mail login. It is enabled

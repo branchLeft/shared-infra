@@ -31,7 +31,7 @@ SINK_GROUP = "{{ control_plane_sink_group }}"
 REFUSE_TASK = (
     "Refuse a sink group or account that exists at another id, in another group or with a shell"
 )
-SINK_DIR_TASK = "Make the sink directory when a journey test user is declared"
+SINK_DIR_TASK = "Make the sink directory"
 
 
 def _yaml(text: str) -> object:
