@@ -2,4 +2,4 @@
 # below and no others. The mail spool on this host is on; its drain token's SHA-256 is the one value
 # ops1's host look reads (shared-infra#2076). The placeholder is refused by the role until it is set.
 tenant_mail_spool_enabled: true
-tenant_mail_spool_drain_token_sha256: 'PLACEHOLDER-DRAIN-TOKEN-SHA256-FROM-OPS1-LOOK'
+tenant_mail_spool_drain_token_sha256: '90ee45a7a6d88ba43a25916a6095b03ce01cb81d88166e20c9446d0578aed601'
