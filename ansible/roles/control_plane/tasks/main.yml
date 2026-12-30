@@ -836,6 +836,11 @@
 - name: Make the approval-signing key and its compose override, when the switch is on
   ansible.builtin.include_tasks: _approval_signing.yml
 
+# Break-glass key for trial sign-in links: made once and its public half published, when the switch is on.
+# Off (the default), it touches nothing on the host.
+- name: Make the break-glass key and publish its public half, when the switch is on
+  ansible.builtin.include_tasks: _break_glass_key.yml
+
 # A sign-in service version change needs a copy of the databases that is proven before anything below
 # changes the stack: the copy runs only where the stack is deployed and the digest differs, and a refusal
 # here delivers nothing (tasks/_version_copy.yml).
