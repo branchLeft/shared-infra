@@ -354,6 +354,8 @@ services:
       FRONTDOOR_PUBLIC_ORIGIN: https://start.publicpress.co.uk
       FRONTDOOR_OUTPUTS_FILE: /run/secrets/identity-outputs
       FRONTDOOR_DATABASE_URL_FILE: /run/secrets/prospect-database-url
+      # Empty when the owner has set no address: the application reads empty as no address.
+      FRONTDOOR_PROBLEM_EMAIL: ${FRONTDOOR_PROBLEM_EMAIL:-}
       FRONTDOOR_TRUSTED_PROXIES: *edge_private_address
       FRONTDOOR_ACCOUNTS: listed
       FRONTDOOR_ACCOUNT_LIST_FILE: /run/secrets/frontdoor-accounts

@@ -82,6 +82,7 @@ host_inputs_required_by_host:
     - binlog_pull_db_host
     - binlog_pull_db_user
     - binlog_pull_db_ca_pem
+    - control_plane_frontdoor_problem_email
   db1:
     - db1_stack_exporter_password
     - db1_grants_tenants
@@ -165,6 +166,7 @@ host_inputs_escrow_by_host:
     binlog_pull_db_host: all
     binlog_pull_db_user: all
     binlog_pull_db_ca_pem: all
+    control_plane_frontdoor_problem_email: all
   db1:
     db1_stack_exporter_password: all
     db1_grants_tenants: all
@@ -250,6 +252,7 @@ host_inputs_class_by_host:
     binlog_pull_db_host: supplied
     binlog_pull_db_user: supplied
     binlog_pull_db_ca_pem: supplied
+    control_plane_frontdoor_problem_email: supplied
   db1:
     db1_stack_exporter_password: supplied
     db1_grants_tenants: supplied
@@ -308,6 +311,7 @@ host_inputs_optional_by_host:
     - binlog_pull_db_host
     - binlog_pull_db_user
     - binlog_pull_db_ca_pem
+    - control_plane_frontdoor_problem_email
   demo1:
     - broker_deploy_owner_due_diligence_email
     - export_bundler_controller_key

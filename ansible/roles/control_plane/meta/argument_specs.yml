@@ -110,6 +110,12 @@ argument_specs:
           control_plane_app_image is given, because the applications image the stack already runs
           may not carry the service. Off, the role writes an interpolation file that keeps it at
           scale 0. Not a secret.
+      control_plane_frontdoor_problem_email:
+        type: str
+        required: false
+        description: >-
+          The problem-report address the front door shows on the sign-up form, passed to the front door as
+          FRONTDOOR_PROBLEM_EMAIL. Empty writes no line. Set from the owner's host input; never printed.
       control_plane_identity_enabled:
         type: bool
         default: false

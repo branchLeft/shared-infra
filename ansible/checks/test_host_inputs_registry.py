@@ -370,6 +370,7 @@ class RealTree(unittest.TestCase):
                     "binlog_pull_db_host",
                     "binlog_pull_db_user",
                     "binlog_pull_db_ca_pem",
+                    "control_plane_frontdoor_problem_email",
                 ],
                 "db1": [
                     "db1_stack_exporter_password",
@@ -431,6 +432,7 @@ class RealTree(unittest.TestCase):
                     "binlog_pull_db_host",
                     "binlog_pull_db_user",
                     "binlog_pull_db_ca_pem",
+                    "control_plane_frontdoor_problem_email",
                 ],
                 "edget": ["ci_jump_user", "ci_jump_spool_user"],
                 "mx1": ["mx1_abuse_page_token"],
