@@ -466,6 +466,8 @@
                  + (['-v', control_plane_identity_frontdoor_list_path ~ ':/state/frontdoor-accounts.txt:ro',
                      '-e', 'FRONTDOOR_ACCOUNT_LIST_FILE=/state/frontdoor-accounts.txt']
                     if control_plane_identity_frontdoor_list_path | length > 0 else [])
+                 + (['-e', 'FRONTDOOR_RESEND_INVITES=1']
+                    if control_plane_identity_resend_invites | ansible.builtin.bool else [])
                  + [control_plane_effective_image, 'node', 'dist/cli.js', '/work/config.json', '/work/outputs.json'] }}
           register: control_plane_identity_run
           environment:
