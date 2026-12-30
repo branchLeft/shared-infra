@@ -843,6 +843,57 @@ tests:
         alertname: AlertEmailDeliveryFailing
         exp_alerts: []
 
+  # MailHostHealthy: the success half of MailHostDown. It fires only while
+  # every blackbox_mail target answers, so one healthy port cannot stand in
+  # for a down one (min(), not max()), and it stays silent while alert email
+  # is still failing, so a success ping never undoes the failure ping.
+  - interval: 30s
+    input_series:
+      - series: 'probe_success{job="blackbox_mail", instance="mx1.branchleft.co.uk:465"}'
+        values: '1x60'
+      - series: 'probe_success{job="blackbox_mail", instance="mx1.branchleft.co.uk:993"}'
+        values: '1x60'
+      - series: 'alertmanager_notifications_failed_total{integration="email", job="alertmanager", instance="alertmanager:9093", host="edge1", expected_up="true"}'
+        values: '3+0x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MailHostHealthy
+        exp_alerts:
+          - exp_labels:
+              severity: none
+            exp_annotations:
+              summary: 'Every mail liveness probe is passing.'
+              description: 'Always firing while every blackbox_mail target answers, and silent while any one is down. Alertmanager pings the mail-host check on its success address from the mailhost-recover receiver, so the check returns to green on its own. It is also silent while AlertEmailDeliveryFailing holds, so a failure ping is never undone while alert email is still failing. It stays silent when no mail probe reports at all, so the check then goes red on its timeout instead.'
+
+  # One mail port down (465 answers, 993 does not): min() is 0, so silent.
+  - interval: 30s
+    input_series:
+      - series: 'probe_success{job="blackbox_mail", instance="mx1.branchleft.co.uk:465"}'
+        values: '1x60'
+      - series: 'probe_success{job="blackbox_mail", instance="mx1.branchleft.co.uk:993"}'
+        values: '0x60'
+      - series: 'alertmanager_notifications_failed_total{integration="email", job="alertmanager", instance="alertmanager:9093", host="edge1", expected_up="true"}'
+        values: '3+0x60'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: MailHostHealthy
+        exp_alerts: []
+
+  # Every port answers, but the email failure counter climbs: AlertEmailDeliveryFailing
+  # holds, so MailHostHealthy is silent and the failure ping stands.
+  - interval: 30s
+    input_series:
+      - series: 'probe_success{job="blackbox_mail", instance="mx1.branchleft.co.uk:465"}'
+        values: '1x60'
+      - series: 'probe_success{job="blackbox_mail", instance="mx1.branchleft.co.uk:993"}'
+        values: '1x60'
+      - series: 'alertmanager_notifications_failed_total{integration="email", job="alertmanager", instance="alertmanager:9093", host="edge1", expected_up="true"}'
+        values: '0+1x60'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: MailHostHealthy
+        exp_alerts: []
+
   # NtfyPagerDisabled: the monitoring_stack role writes
   # branchleft_pager_route_configured as 0 when the pager's secrets file is missing
   # or lacks a key, and the renderer then switches the pager off with only a journal

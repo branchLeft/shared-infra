@@ -625,7 +625,7 @@ class HeartbeatRouteTests(unittest.TestCase):
         env = dict(
             FULL_ENV,
             HEALTHCHECKS_PING_URL=HEARTBEAT_FIXTURE_URL,
-            MAILHOST_PING_URL="https://example.invalid/ping/fixture-mailhost",
+            MAILHOST_PING_URL="https://example.invalid/ping/fixture-mailhost/fail",
         )
         rendered = render(self.template, env)
         self.assertIn(
@@ -635,6 +635,32 @@ class HeartbeatRouteTests(unittest.TestCase):
         self.assertEqual(rendered.count(HEARTBEAT_FIXTURE_URL), 1)
         self.assertNotIn("hc-ping.com", self.template)
         self.assertNotIn("hc-ping.com", rendered)
+
+
+class MailhostRecoverTests(unittest.TestCase):
+    """The mail-host check goes green again by itself: its success address is the failure address
+    without the /fail suffix, rendered into a receiver of its own that the template carries."""
+
+    def test_success_address_is_the_failure_address_without_fail(self) -> None:
+        self.assertEqual(
+            render_alertmanager_config.mailhost_recover_url("https://hc-ping.com/deadbeef/fail"),
+            "https://hc-ping.com/deadbeef",
+        )
+
+    def test_a_ping_address_without_fail_is_refused(self) -> None:
+        with self.assertRaises(ValueError):
+            render_alertmanager_config.mailhost_recover_url("https://hc-ping.com/deadbeef")
+
+    def test_render_fills_the_recover_placeholder_from_the_ping_address(self) -> None:
+        template = (
+            "  - name: mailhost-recover\n"
+            "    webhook_configs:\n"
+            "      - url: '__MAILHOST_RECOVER_URL__'\n"
+        )
+        rendered = render(template, FULL_ENV)
+        self.assertIn("      - url: 'https://hc-ping.com/deadbeef'\n", rendered)
+        self.assertNotIn("__MAILHOST_RECOVER_URL__", rendered)
+        self.assertNotIn("/fail", rendered)
 
 
 DEMO_TEMPLATE_PATH = MODULE_PATH.parent / "prometheus" / "demo_tls_probe.yml.tmpl"

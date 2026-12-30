@@ -1167,6 +1167,18 @@ describe('the Alertmanager template', () => {
     );
   });
 
+  it('gives the mailhost-deadman route its own short timings, so a relapse soon after a recovery sends /fail again', () => {
+    // Without its own timings the route inherits the root's 1h group and 24h repeat:
+    // a second outage inside a day would not re-send the failure ping.
+    const routeSection = rendered.split('receivers:')[0];
+    const deadmanRoute = routeSection
+      .slice(routeSection.indexOf('receiver: mailhost-deadman'))
+      .split('- matchers:')[0];
+    expect(deadmanRoute).toContain('group_wait: 0s');
+    expect(deadmanRoute).toContain('group_interval: 1m');
+    expect(deadmanRoute).toContain('repeat_interval: 1m');
+  });
+
   it('keeps notify="on-host" alerts on mx1: a local recipient, and no continue into the off-host root receiver', () => {
     // CI's `amtool config routes test` step proves the walk itself; this pins
     // the two properties that make the receiver it lands on local.

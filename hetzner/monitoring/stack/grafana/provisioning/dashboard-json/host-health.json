@@ -123,7 +123,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "count(ALERTS{alertstate=\"firing\", alertname!=\"Watchdog\", alertname!=\"MailHostHeartbeat\", alertname!=\"MailPathHeartbeat\"}) or vector(0)",
+          "expr": "count(ALERTS{alertstate=\"firing\", alertname!=\"Watchdog\", alertname!=\"MailHostHeartbeat\", alertname!=\"MailHostHealthy\", alertname!=\"MailPathHeartbeat\"}) or vector(0)",
           "legendFormat": "",
           "instant": true,
           "range": false
@@ -167,7 +167,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "ALERTS{alertstate=\"firing\", alertname!=\"Watchdog\", alertname!=\"MailHostHeartbeat\", alertname!=\"MailPathHeartbeat\"}",
+          "expr": "ALERTS{alertstate=\"firing\", alertname!=\"Watchdog\", alertname!=\"MailHostHeartbeat\", alertname!=\"MailHostHealthy\", alertname!=\"MailPathHeartbeat\"}",
           "legendFormat": "",
           "instant": true,
           "range": false,

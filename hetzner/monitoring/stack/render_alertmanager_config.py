@@ -101,6 +101,28 @@ RULES_DIR_REL_PATH = ("prometheus", "rules.d")
 MAIL_HEARTBEAT_RULES_NAME = "mail-heartbeat.yml"
 
 
+# The mail-host check (MAILHOST_PING_URL) is a Healthchecks check with two addresses: its failure
+# address ends in /fail, and its success address is the same URL without it. Alertmanager's
+# webhook sends one URL per receiver and no status, so the recovery ping needs its own receiver.
+MAILHOST_RECOVER_PLACEHOLDER = "__MAILHOST_RECOVER_URL__"
+MAILHOST_FAIL_SUFFIX = "/fail"
+
+
+def mailhost_recover_url(ping_url: str) -> str:
+    """The mail-host check's success address: its failure address without the /fail suffix.
+
+    Raises:
+        ValueError: when the address is not a failure address, so a recovery ping would
+            send the check red.
+    """
+    if not ping_url.endswith(MAILHOST_FAIL_SUFFIX):
+        raise ValueError(
+            "MAILHOST_PING_URL must end in /fail, the check's failure address -- "
+            "without it the recovery ping cannot be derived"
+        )
+    return ping_url[: -len(MAILHOST_FAIL_SUFFIX)]
+
+
 def render(template: str, env: dict[str, str]) -> str:
     """Pure substitution -- no I/O, so this is what the unit tests exercise."""
     missing = [var for var in PLACEHOLDERS.values() if not env.get(var)]
@@ -119,6 +141,9 @@ def render(template: str, env: dict[str, str]) -> str:
     rendered = template
     for placeholder, var in PLACEHOLDERS.items():
         rendered = rendered.replace(placeholder, env[var])
+    rendered = rendered.replace(
+        MAILHOST_RECOVER_PLACEHOLDER, mailhost_recover_url(env["MAILHOST_PING_URL"])
+    )
     for placeholder, value in ntfy_values.items():
         rendered = rendered.replace(placeholder, value)
     if not problems and env.get(NTFY_MX1_VAR) and not mx1_token_problems(env):
