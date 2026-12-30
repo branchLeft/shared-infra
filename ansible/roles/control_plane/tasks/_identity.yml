@@ -44,7 +44,6 @@
 # value and cannot disagree. An apply never starts the reconciler unless control_plane_identity_enabled is set.
 
 - name: Run the identity reconciler when the host enables it, or its read-only check on a supported image
-  no_log: true
   when: >-
     control_plane_identity_enabled | ansible.builtin.bool
     or control_plane_identity_check_supported | ansible.builtin.bool
@@ -68,6 +67,9 @@
     control_plane_identity_state_dir: /var/lib/branchleft/control-plane
     control_plane_identity_pat_dir: '{{ control_plane_identity_state_dir }}/zitadel-state'
     control_plane_identity_pat_file: '{{ control_plane_identity_pat_dir }}/reconciler.pat'
+    # The owner's login, as one environment line, root-only. Both docker runs read it with --env-file, so the
+    # login is on no command line and in no log.
+    control_plane_identity_owner_env_file: '{{ control_plane_identity_state_dir }}/identity-owner.env'
     control_plane_identity_work_dir: '{{ control_plane_identity_state_dir }}/identity-work'
     control_plane_identity_outputs_file: /etc/branchleft/control-plane/identity-outputs.json
     control_plane_identity_port: 8300
@@ -246,6 +248,28 @@
     # directory is not made. The image user and the token mount are those of the apply. The check's reason
     # for check_mode false: it must run in a plan, and it is read-only (--check writes no identifiers file,
     # no password file and changes nothing in the instance).
+    # The login is refused when it spans lines (it would inject a variable), without showing it. Then one
+    # no_log task writes it; it runs in check mode too, because the check reads it from the same file.
+    - name: Check the owner login is one line, without showing it
+      ansible.builtin.assert:
+        that:
+          - (control_plane_identity_owner_login | default('')) is not search('[\r\n]')
+        quiet: true
+        fail_msg: 'control_plane[identity-owner-login]: the owner login has a line break. Nothing was run.'
+      no_log: true
+
+    - name: Write the owner login for the reconciler's runs, root-only
+      ansible.builtin.copy:
+        content: "ZITADEL_OWNER_LOGIN={{ control_plane_identity_owner_login | default('') }}\n"
+        dest: '{{ control_plane_identity_owner_env_file }}'
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+      diff: false
+      check_mode: false
+      changed_when: false
+
     - name: Check the identity configuration against the sign-in service, read-only, on a supported image
       when: >-
         control_plane_identity_check_supported | ansible.builtin.bool
@@ -278,15 +302,14 @@
               ansible.builtin.command:
                 argv: >-
                   {{ ['docker', 'run', '--rm', '-i', '--pull', 'never', '--label', 'branchleft.task=identity-reconciler-check',
-                      '--network', 'host',
+                      '--network', 'host', '--env-file', control_plane_identity_owner_env_file,
                       '--user', control_plane_identity_image_user, '--memory', '256m',
                       '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                       '-w', '/app/services/identity',
                       '--add-host', control_plane_identity_hostnames.identity ~ ':127.0.0.1',
                       '-v', control_plane_identity_pat_file ~ ':/state/reconciler.pat:ro',
                       '-e', 'ZITADEL_URL=http://' ~ control_plane_identity_hostnames.identity ~ ':' ~ control_plane_identity_port,
-                      '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat',
-                      '-e', 'ZITADEL_OWNER_LOGIN=' ~ (control_plane_identity_owner_login | default(''))]
+                      '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat']
                      + [control_plane_effective_image, 'node', 'dist/cli.js', '--check', '/dev/stdin'] }}
                 stdin: '{{ control_plane_identity_config | ansible.builtin.to_json(sort_keys=True) }}'
               register: control_plane_identity_check
@@ -298,14 +321,12 @@
               no_log: true
 
             - name: Show what the identity check finds for each object
-              no_log: true
               ansible.builtin.debug:
                 msg: '{{ control_plane_identity_check_lines }}'
 
             # With the switch off, the plan cannot fail on the check: its exit code is shown instead, with what
             # the code means. A code the list does not name is "unexpected".
             - name: Show the identity check's exit code and what it means, when the switch is off
-              no_log: true
               ansible.builtin.debug:
                 msg: >-
                   identity check exit {{ control_plane_identity_check.rc | default('none') }}:
@@ -317,7 +338,6 @@
             # Exit 3 is drift: an object the reconciler would create, or one that differs. The plan reports it
             # and fails, so nobody approves a plan the check did not read as clean.
             - name: Refuse a plan that finds drift or an object the reconciler would create
-              no_log: true
               when: control_plane_identity_enabled | ansible.builtin.bool
               ansible.builtin.assert:
                 that:
@@ -329,7 +349,6 @@
                   {{ control_plane_identity_check_lines }}
 
             - name: Refuse a plan whose identity check did not run clean
-              no_log: true
               when: control_plane_identity_enabled | ansible.builtin.bool
               ansible.builtin.assert:
                 that:
@@ -341,8 +360,6 @@
                   quote a request. The lines it printed: {{ control_plane_identity_check_lines }}
 
     - name: Leave what the identity check found for host-look, as kinds alone
-      no_log: true
-      diff: false
       ansible.builtin.copy:
         content: >-
           {{ {'exit': control_plane_identity_check.rc, 'create': control_plane_identity_check_create,
@@ -461,7 +478,7 @@
           ansible.builtin.command:
             argv: >-
               {{ ['docker', 'run', '--rm', '--pull', 'never', '--label', 'branchleft.task=identity-reconciler',
-                  '--network', 'host',
+                  '--network', 'host', '--env-file', control_plane_identity_owner_env_file,
                   '--user', control_plane_identity_image_user, '--memory', '256m',
                   '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                   '-w', '/app/services/identity',
@@ -470,7 +487,6 @@
                   '-v', control_plane_identity_work_dir ~ ':/work',
                   '-e', 'ZITADEL_URL=http://' ~ control_plane_identity_hostnames.identity ~ ':' ~ control_plane_identity_port,
                   '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat',
-                  '-e', 'ZITADEL_OWNER_LOGIN=' ~ (control_plane_identity_owner_login | default('')),
                   '-e', 'FRONTDOOR_ACCOUNTS=' ~ control_plane_identity_accounts]
                  + (['-v', control_plane_identity_frontdoor_list_path ~ ':/state/frontdoor-accounts.txt:ro',
                      '-e', 'FRONTDOOR_ACCOUNT_LIST_FILE=/state/frontdoor-accounts.txt']
@@ -506,7 +522,6 @@
         # What the reconciler did to each object, for the apply's log, before any refusal below, so a
         # drift is seen where it is. Status, kind and name only; every other line is withheld.
         - name: Show what the reconciler did to each object
-          no_log: true
           ansible.builtin.debug:
             msg: '{{ control_plane_identity_status_lines }}'
 
@@ -514,7 +529,6 @@
         # here, before the identifiers are installed: the file the stack reads stays the last good one.
         # The reconciler itself overwrites nothing it reports as drift.
         - name: Refuse drift between the sign-in service and the committed configuration
-          no_log: true
           ansible.builtin.assert:
             that:
               - control_plane_identity_run.stdout_lines | default([]) | select('match', control_plane_identity_drift_pattern) | list | length == 0
@@ -525,7 +539,6 @@
               lines it reported: {{ control_plane_identity_status_lines | select('match', control_plane_identity_drift_pattern) | list }}
 
         - name: Refuse a reconciler run that did not end clean
-          no_log: true
           ansible.builtin.assert:
             that:
               - control_plane_identity_run.rc | default(-1) == 0
@@ -698,8 +711,6 @@
         # Last in the apply: written only when every step above passed. It names no kinds, and a failure to
         # write it leaves `running` in the file and does not fail the step.
         - name: Write the identity outcome record as clean
-          no_log: true
-          diff: false
           ansible.builtin.copy:
             content: >-
               {{ {'outcome': 'clean', 'kinds': [], 'exit': control_plane_identity_run_exit | default(none)}
@@ -722,6 +733,15 @@
         - name: Empty the reconciler's output from memory
           ansible.builtin.set_fact:
             control_plane_identity_run: {}
+          diff: false
+          no_log: true
+
+        - name: Remove the owner login file once the runs are over
+          ansible.builtin.file:
+            path: '{{ control_plane_identity_owner_env_file }}'
+            state: absent
+          check_mode: false
+          changed_when: false
           diff: false
           no_log: true
   # Any failure above lands here, whatever its cause. The identifiers file is left as it was, the roles
@@ -755,8 +775,6 @@
     # apply with the switch on writes the record. They are task variables: a fact cannot be read in the
     # task that sets it.
     - name: Write the identity outcome record of the failed task
-      no_log: true
-      diff: false
       vars:
         control_plane_identity_outcome: "{{ control_plane_identity_outcome_words.get(ansible_failed_task.name | default(''), 'other') }}"
         control_plane_identity_outcome_kinds: >-
