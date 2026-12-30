@@ -1337,26 +1337,26 @@ describe('the tenant hosts', () => {
     .map((file) => readFileSync(join(__dirname, file), 'utf8'))
     .join('\n');
 
-  it("reads each one's node_exporter through edge1's tunnel, relabelled to its tenants-network address, expected down until it is enrolled", () => {
+  it("reads each one's node_exporter through edge1's tunnel, relabelled to its tenants-network address, expected up", () => {
     for (const { name, address } of tenantHosts) {
       const host = MONITORED_NODE_HOSTS.find((candidate) => candidate.name === name);
       expect(host?.address, `${name} address`).toBe(address);
-      expect(host?.expectedUp, `${name} expectedUp`).toBe(false);
+      expect(host?.expectedUp, `${name} expectedUp`).toBe(true);
       // edge1 cannot reach the tenants network, so the tunnel's local port stands in for a direct row.
       expect(promConfig).not.toContain(`targets: ['${address}:${NODE_EXPORTER_PORT}']`);
-      expect(promConfig).toContain(`labels: {host: ${name}, expected_up: 'false'}`);
+      expect(promConfig).toContain(`labels: {host: ${name}, expected_up: 'true'}`);
       expect(promConfig).toContain(`replacement: '${address}:${NODE_EXPORTER_PORT}'`);
     }
   });
 
-  it('never lists a tenant host as expected up while no scrape path reaches the tenants network', () => {
-    // The flip is a reviewed change made when a host is enrolled and read back
-    // answering live (RUNBOOK-monitoring.md); this holds it from moving alone.
+  it('lists every tenant host as expected up, because the tunnel from edge1 is its scrape path', () => {
+    // Each host's expected-up flip is one reviewed change, made once its tunnel
+    // row is live (RUNBOOK-monitoring.md); this holds the three rows together.
     expect(
       MONITORED_NODE_HOSTS.filter((host) => tenantHosts.some((t) => t.name === host.name)).map(
         (host) => host.expectedUp
       )
-    ).toEqual([false, false, false]);
+    ).toEqual([true, true, true]);
   });
 
   it('evaluates the disk and memory rules for every host, because neither rule selects on a host or on expected_up', () => {

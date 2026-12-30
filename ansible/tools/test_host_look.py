@@ -11400,10 +11400,12 @@ class TenantScrapeUpTests(unittest.TestCase):
         config = yaml.safe_load(PROMETHEUS_CONFIG.read_text(encoding="utf-8"))
         (node,) = [job for job in config["scrape_configs"] if job["job_name"] == "node"]
         self.assertEqual(look.TENANT_SCRAPE_JOB, "node")
+        tenant_hosts = {host for host, _field in look.TENANT_SCRAPE_HOSTS}
         labelled = {
             target["labels"]["host"]
             for target in node["static_configs"]
-            if target["labels"].get("expected_up") == "false"
+            if target["labels"].get("host") in tenant_hosts
+            and target["labels"].get("expected_up") == "true"
         }
         self.assertEqual(labelled, {host for host, _field in look.TENANT_SCRAPE_HOSTS})
         self.assertEqual(
