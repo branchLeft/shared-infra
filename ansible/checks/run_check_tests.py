@@ -23,12 +23,15 @@ CHECKS = Path(__file__).resolve().parent
 # slow part is these modules, and the `main` part is every other module. Times are from the
 # GitHub logs of three green runs (the "Slowest test durations" and the "Ran N tests" lines) and
 # from timing a module alone here: test_check_host_roles 179 s serial, the longest module of
-# `main`. Moving a module between the parts changes only which leg runs it;
+# `main`. test_ci_select (141 tests, 58 s serial here, with the slowest single test of `main`
+# at 28 to 54 s in CI) moved to `slow` on 2026-12-30, when the `checks` leg was cancelled at
+# its 15 minute limit in a merge queue run (52748111795). Moving a module between the parts changes only which leg runs it;
 # test_run_check_tests.py holds that nothing is left out.
 SLOW_MODULES: tuple[str, ...] = (
     "test_check_secret_no_log",
     "test_return_never_record",
     "test_check_host_roles",
+    "test_ci_select",
 )
 
 PARTS = ("main", "slow")
