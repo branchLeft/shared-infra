@@ -614,17 +614,133 @@ def _iface_matches(pattern: str) -> bool:
     return fnmatch.fnmatchcase(SPOOL_BRIDGE, pattern)
 
 
-def _rules_ahead_of_the_drop(input_rules: str) -> list[str]:
-    """Return the INPUT rules above the bridge's drop that could let its traffic through.
+_ESTABLISHED_ONLY = frozenset(("ESTABLISHED", "RELATED"))
+_BUILTIN_TARGETS = frozenset(("ACCEPT", "DROP", "REJECT", "RETURN"))
+_WALK_DEPTH = 8
 
-    Read from the top: a rule that names no interface, a wildcard or a negated one may match the
-    bridge, and an ACCEPT, RETURN (to the accepting policy) or a jump to a chain other than a
-    fail2ban one may let it in. The established-traffic accept is the one allowed rule.
+
+def _rule_matches_bridge(tokens: list[str]) -> bool:
+    """Return whether a rule's ``-i`` may match the bridge: none, a wildcard, or a negation."""
+    if "-i" not in tokens or tokens.index("-i") + 1 >= len(tokens):
+        return "-i" not in tokens
+    index = tokens.index("-i")
+    pattern = tokens[index + 1]
+    negated = index > 0 and tokens[index - 1] == "!"
+    return (pattern != SPOOL_BRIDGE) if negated else _iface_matches(pattern)
+
+
+def _admits_new(tokens: list[str]) -> bool:
+    """Return whether a rule can match a NEW connection: no state match, or one that names NEW."""
+    for flag in ("--ctstate", "--state"):
+        if flag in tokens:
+            index = tokens.index(flag)
+            if index + 1 >= len(tokens):
+                return True
+            return not set(tokens[index + 1].split(",")) <= _ESTABLISHED_ONLY
+    return True
+
+
+def _unconditional(words: list[str]) -> bool:
+    """Return whether a rule matches every packet of its interface, once its state is allowed.
+
+    Only an interface, a state, a conntrack match and the target are allowed. A source, a port or
+    any other match makes the rule conditional: it may not catch all the bridge's traffic.
     """
-    accept = re.compile(
-        rf"-A INPUT -i {re.escape(SPOOL_BRIDGE)} -m conntrack --ctstate {CONNTRACK_STATES}"
-        r" -j ACCEPT"
-    )
+    i = 0
+    while i < len(words):
+        word = words[i]
+        if word in ("-i", "-j", "-g", "--ctstate", "--state"):
+            i += 2
+        elif word == "-m" and i + 1 < len(words) and words[i + 1] in ("conntrack", "state"):
+            i += 2
+        elif word == "!" and i + 1 < len(words) and words[i + 1] == "-i":
+            i += 1
+        else:
+            return False
+    return True
+
+
+def _target(tokens: list[str]) -> tuple[str, str] | None:
+    """Return the flag (``-j`` or ``-g``) and the target name of a rule, if it has one."""
+    for flag in ("-j", "-g"):
+        if flag in tokens and tokens.index(flag) + 1 < len(tokens):
+            return flag, tokens[tokens.index(flag) + 1]
+    return None
+
+
+def _chains(input_rules: str) -> dict[str, list[list[str]]]:
+    """Return each chain's rules, as their tokens after the chain name, from ``iptables -S``."""
+    chains: dict[str, list[list[str]]] = {}
+    for line in input_rules.splitlines():
+        parts = line.split()
+        if len(parts) >= 2 and parts[0] == "-N":
+            chains.setdefault(parts[1], [])
+        elif len(parts) >= 2 and parts[0] == "-A":
+            chains.setdefault(parts[1], []).append(parts[2:])
+    return chains
+
+
+def _rule_verdict(
+    tokens: list[str], chains: dict[str, list[list[str]]], depth: int, top: bool
+) -> str:
+    """Return what a rule does to a NEW bridge connection.
+
+    One of ``drop``, ``accept``, ``leave`` or ``return``.
+
+    ``leave`` is an unconditional RETURN: it ends the chain it is in, and the caller goes on.
+
+    ``drop`` ends the packet's path for good, so it fences the bridge; ``accept`` may let it in, so
+    it is refused; ``return`` hands it back to the rule after the jump. A conditional drop catches
+    only some traffic, so it does not end the path. A goto never returns: a chain that falls off
+    its end reaches INPUT's policy, which is ACCEPT. A RETURN straight out of INPUT is that policy.
+    """
+    target = _target(tokens)
+    if target is None:
+        return "return"
+    flag, name = target
+    unconditional = _unconditional(tokens)
+    if name in ("DROP", "REJECT"):
+        return "drop" if unconditional else "return"
+    if name == "ACCEPT":
+        return "accept"
+    if name == "RETURN":
+        if top:
+            return "accept"
+        return "leave" if unconditional else "return"
+    if name.startswith("f2b-"):
+        return "return"
+    if name not in chains or depth >= _WALK_DEPTH:
+        return "accept"
+    verdict = _walk_chain(name, chains, depth + 1)
+    if verdict == "return":
+        return "accept" if flag == "-g" else "return"
+    if verdict == "drop" and not unconditional:
+        return "return"
+    return verdict
+
+
+def _walk_chain(name: str, chains: dict[str, list[list[str]]], depth: int) -> str:
+    """Return what a user chain does to a NEW bridge connection that reaches it."""
+    for tokens in chains[name]:
+        if not (_rule_matches_bridge(tokens) and _admits_new(tokens)):
+            continue
+        verdict = _rule_verdict(tokens, chains, depth, top=False)
+        if verdict in ("drop", "accept"):
+            return verdict
+        if verdict == "leave":
+            break
+    return "return"
+
+
+def _rules_ahead_of_the_drop(input_rules: str) -> list[str]:
+    """Return the INPUT rules above the bridge's drop that could let its NEW traffic through.
+
+    Read from the top. A rule that cannot match a NEW connection (its state lists only ESTABLISHED
+    and RELATED) is passed whatever its interface, and so is a rule whose chain rejects NEW. A rule
+    that may match the bridge is refused when it can accept NEW traffic: an ACCEPT, a RETURN out of
+    INPUT, a goto that falls through, or a jump into a chain that does. A fail2ban chain is passed.
+    """
+    chains = _chains(input_rules)
     drop = re.compile(rf"-A INPUT -i {re.escape(SPOOL_BRIDGE)} -j DROP")
     refusals: list[str] = []
     for line in input_rules.splitlines():
@@ -632,32 +748,24 @@ def _rules_ahead_of_the_drop(input_rules: str) -> list[str]:
             continue
         if drop.fullmatch(line):
             break
-        if accept.fullmatch(line):
+        tokens = line.split()[2:]
+        if not (_rule_matches_bridge(tokens) and _admits_new(tokens)):
             continue
-        tokens = line.split()
-        if "-j" not in tokens:
-            continue
-        target = tokens[tokens.index("-j") + 1]
-        if target in ("DROP", "REJECT"):
-            continue
-        if "-i" in tokens:
-            index = tokens.index("-i")
-            pattern = tokens[index + 1]
-            negated = index > 0 and tokens[index - 1] == "!"
-            matches = (pattern != SPOOL_BRIDGE) if negated else _iface_matches(pattern)
-        else:
-            matches = True
-        if not matches:
-            continue
-        if target in ("ACCEPT", "RETURN"):
-            refusals.append(
-                f"INPUT has a rule ahead of the {SPOOL_BRIDGE} drop that can accept its "
-                f"traffic: {line}"
-            )
-        elif not target.startswith("f2b-"):
-            refusals.append(
-                f"INPUT jumps to chain {target} ahead of the {SPOOL_BRIDGE} drop: {line}"
-            )
+        verdict = _rule_verdict(tokens, chains, 0, top=True)
+        if verdict == "drop":
+            break
+        if verdict == "accept":
+            target = _target(tokens)
+            if target is None or target[1] in _BUILTIN_TARGETS:
+                refusals.append(
+                    f"INPUT has a rule ahead of the {SPOOL_BRIDGE} drop that can accept its "
+                    f"traffic: {line}"
+                )
+            else:
+                verb = "jumps" if target[0] == "-j" else "goes"
+                refusals.append(
+                    f"INPUT {verb} to chain {target[1]} ahead of the {SPOOL_BRIDGE} drop: {line}"
+                )
     return refusals
 
 
