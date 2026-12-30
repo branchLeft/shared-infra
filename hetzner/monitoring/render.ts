@@ -2573,6 +2573,11 @@ export function renderAlertmanagerTemplate(
     '    - matchers:',
     '        - alertname =~ "^(MailHostDown|AlertEmailDeliveryFailing)$"',
     '      receiver: mailhost-deadman',
+    // Own timings, not the root's 1h group / 24h repeat: a relapse soon after a
+    // recovery must send /fail again at once, or the check stays green for a day.
+    '      group_wait: 0s',
+    '      group_interval: 1m',
+    '      repeat_interval: 1m',
     '      continue: true',
     '    - matchers:',
     '        - alertname =~ "^(MailHostDown|AlertEmailDeliveryFailing)$"',

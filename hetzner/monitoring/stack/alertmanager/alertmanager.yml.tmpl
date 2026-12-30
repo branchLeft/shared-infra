@@ -87,6 +87,9 @@ route:
     - matchers:
         - alertname =~ "^(MailHostDown|AlertEmailDeliveryFailing)$"
       receiver: mailhost-deadman
+      group_wait: 0s
+      group_interval: 1m
+      repeat_interval: 1m
       continue: true
     - matchers:
         - alertname =~ "^(MailHostDown|AlertEmailDeliveryFailing)$"
