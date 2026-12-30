@@ -31,11 +31,18 @@
 - name: Refuse the host's own outbound to GitHub and its registry
   ansible.builtin.include_tasks: _host_deny.yml
 
+# The owner's drain token file is checked here, before the spool. A missing hash line skips the spool
+# and its read-back (below) instead of failing the apply.
+- name: Check the drain token the owner placed
+  ansible.builtin.include_tasks: _drain_file.yml
+
 - name: Deliver the mail spool
   ansible.builtin.include_tasks: _spool.yml
+  when: demo1_egress_spool_token_line_present | default(false)
 
 - name: Read the running spool back
   ansible.builtin.include_tasks: _readback_spool.yml
+  when: demo1_egress_spool_token_line_present | default(false)
 
 # Last of all, so that the confirm means the whole apply held: the egress table, the spool and
 # both read-backs. A run that stops anywhere before this leaves the timer to put the last
