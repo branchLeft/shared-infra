@@ -1217,16 +1217,20 @@
   when: control_plane_portal_support_smtp_password | default('', true) | string | length > 0
 
 # The alpha owner's sign-in subject (ghost-platform PORTAL_ALPHA_OWNER_SUBJECT), from the host's inputs
-# (host_inputs, optional key). Compose hands it to the tenant portal and the front door through
-# env_file, so it is never in the plan's diff, the interpolation file or a log. Always written: an empty
-# file allows nobody, which is the default.
-- name: Write the alpha owner's sign-in subject from the host's inputs
-  ansible.builtin.copy:
-    content: "PORTAL_ALPHA_OWNER_SUBJECT={{ control_plane_portal_alpha_owner_subject | default('', true) | string }}\n"
-    dest: /etc/branchleft/control-plane/portal-alpha-owner.env
+# (host_inputs, optional key). Compose reads it as the named variable in the portal's and the front
+# door's `environment:`, from the interpolation file beside compose.yml. It is one line added to that
+# file after the copy above, with no_log and diff off, so the subject never shows in the plan's diff or a
+# log, and the copy's own diff keeps the provisioning switch visible. Empty removes the line, which
+# allows nobody (the default).
+- name: Set the alpha owner's sign-in subject line in the interpolation file
+  ansible.builtin.lineinfile:
+    path: '{{ control_plane_project_env_file }}'
+    regexp: '^PORTAL_ALPHA_OWNER_SUBJECT='
+    line: "PORTAL_ALPHA_OWNER_SUBJECT={{ control_plane_portal_alpha_owner_subject | default('', true) | string }}"
+    state: "{{ 'present' if (control_plane_portal_alpha_owner_subject | default('', true) | string | length > 0) else 'absent' }}"
     owner: root
     group: root
-    mode: '0600'
+    mode: '0644'
   no_log: true
   diff: false
 
