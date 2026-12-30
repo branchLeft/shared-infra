@@ -1277,10 +1277,10 @@ class ReleaseExemptionTests(unittest.TestCase):
                 "the job does not need deliver",
                 ("    needs: [decide, deliver]\n    if: >-\n      needs.decide.outputs.switch == 'on'\n"
                  "      && github.run_attempt == 1\n      && needs.decide.outputs.changes == 'yes'\n"
-                 "      && needs.decide.outputs.window == 'day'"),
+                 "      && needs.decide.outputs.approvable == 'yes'"),
                 ("    needs: [decide]\n    if: >-\n      needs.decide.outputs.switch == 'on'\n"
                  "      && github.run_attempt == 1\n      && needs.decide.outputs.changes == 'yes'\n"
-                 "      && needs.decide.outputs.window == 'day'"),
+                 "      && needs.decide.outputs.approvable == 'yes'"),
                 no_cancel_ok,
             ),
             ("the if: lacks deliver's success",
