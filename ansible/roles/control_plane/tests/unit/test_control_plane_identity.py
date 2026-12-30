@@ -95,7 +95,7 @@ RECORD_WRITES = (REMOVE_RECORD, WRITE_RUNNING, WRITE_CLEAN, WRITE_FAILED)
 QUIET = {
     "Make the scratch directory for the reconciler's configuration and outputs",
     "Write the reconciler's configuration",
-    "Write the front-door account list from the sealed owner address",
+    "Write the front-door account list from the trial addresses",
     "Remove the scratch directory",
     CHECK_RUN,
     CHECK_IMAGE,

@@ -208,6 +208,9 @@ stays unconfigured. They are never in the repository or in a log. The owner adds
 `seed_host_inputs.py --host ops1 --set KEY` (see `ansible/tools/README.md`), and the role that takes
 them delivers the value at the next gated apply.
 
+ops1's file may also hold the optional `control_plane_trial_invitees`: the addresses invited to try the platform, separated by
+commas, which `control_plane` adds to the front door's account list and the trial mail list.
+
 ## Requirements
 
 - ansible-core at the version pinned in `ansible/requirements.txt`; the role's

@@ -118,6 +118,7 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "backup_restore_state_copy_tenant_region",
         "backup_restore_state_copy_tenant_access_key_id",
         "control_plane_portal_support_smtp_password",
+        "control_plane_trial_invitees",
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
@@ -151,6 +152,7 @@ NOT_YET_ROUTED: Final = frozenset({STACKS_KEY})
 SET_ONLY: Final = frozenset(
     {
         "export_bundler_controller_key",
+        "control_plane_trial_invitees",
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
@@ -230,6 +232,7 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
         _env("state-copy.env", "STATE_COPY_TENANT_ACCESS_KEY_ID"),
     ),
     "control_plane_portal_support_smtp_password": (Source(TYPED, ""),),
+    "control_plane_trial_invitees": (Source(TYPED, ""),),
     "website_app1_smtp_host": (_env("website.env", "CONTACT_SMTP_HOST"),),
     "website_app1_smtp_port": (_env("website.env", "CONTACT_SMTP_PORT"),),
     "website_app1_smtp_user": (_env("website.env", "CONTACT_SMTP_USER"),),

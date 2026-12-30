@@ -426,6 +426,17 @@
       (control_plane_sealed_owner_email_raw.content | ansible.builtin.b64decode | ansible.builtin.trim)
       is not match(control_plane_lifecycle_owner_email_pattern)
 
+- name: Refuse an invitee list with an entry that is not one plain address
+  ansible.builtin.assert:
+    that:
+      - >-
+        (control_plane_trial_invitees | default('', true) | string).split(',') | map('trim') | select
+        | reject('match', control_plane_lifecycle_owner_email_pattern) | list | length == 0
+    quiet: true
+    fail_msg: >-
+      control_plane[trial-invitees]: control_plane_trial_invitees must be empty or plain addresses
+      separated by commas. No address is shown here. Nothing was written.
+
 - name: Refuse an owner address that is set and is not one plain address
   ansible.builtin.assert:
     that:
