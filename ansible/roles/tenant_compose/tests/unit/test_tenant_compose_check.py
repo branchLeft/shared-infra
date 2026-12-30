@@ -741,6 +741,52 @@ class IsolationTests(unittest.TestCase):
         goto_rejects = "-A INPUT -g NOPE\n-A NOPE -j REJECT\n" + GOOD_INPUT
         self.assertEqual(check.isolation_refusals(goto_rejects, GOOD_FORWARD), [])
 
+    def test_a_negated_state_match_admits_new_and_is_refused(self) -> None:
+        for head in (
+            "-A INPUT -m conntrack ! --ctstate ESTABLISHED,RELATED -j ACCEPT\n",
+            "-A INPUT -m state ! --state ESTABLISHED,RELATED -j ACCEPT\n",
+        ):
+            with self.subTest(head=head):
+                refusals = " ".join(check.isolation_refusals(head + GOOD_INPUT, GOOD_FORWARD))
+                self.assertIn("can accept its traffic", refusals)
+
+    def test_a_goto_whose_chain_returns_some_new_then_rejects_is_refused(self) -> None:
+        # Reviewer's example: port 22 returns to INPUT's policy (ACCEPT), the rest is rejected.
+        rules = "-A INPUT -g A\n-A A -p tcp --dport 22 -j RETURN\n-A A -j REJECT\n"
+        refusals = " ".join(check.isolation_refusals(rules + GOOD_INPUT, GOOD_FORWARD))
+        self.assertIn("goes to chain A ahead of the br-mailspool drop", refusals)
+
+    def test_a_jump_whose_chain_returns_some_new_continues_to_a_later_accept(self) -> None:
+        rules = (
+            "-A INPUT -j A\n-A A -p tcp --dport 22 -j RETURN\n-A A -j REJECT\n-A INPUT -j ACCEPT\n"
+        )
+        refusals = " ".join(check.isolation_refusals(rules + GOOD_INPUT, GOOD_FORWARD))
+        self.assertIn("ahead of the br-mailspool drop", refusals)
+
+    def test_a_jump_whose_chain_returns_some_new_passes_when_nothing_above_accepts(self) -> None:
+        # The returned share falls through to the bridge's own DROP below: still fenced.
+        rules = "-A INPUT -j A\n-A A -p tcp --dport 22 -j RETURN\n-A A -j REJECT\n"
+        self.assertEqual(check.isolation_refusals(rules + GOOD_INPUT, GOOD_FORWARD), [])
+
+    def test_the_whole_iptables_listing_is_read_and_unreached_chains_are_ignored(self) -> None:
+        # What tenant_compose reads now: every chain. demo1's jump, plus an unrelated chain that
+        # accepts everything and is not reached from INPUT, plus DOCKER-USER after INPUT.
+        listing = (
+            "-P INPUT ACCEPT\n-N BRANCHLEFT-DEMO-INPUT\n-N UNRELATED\n"
+            "-A UNRELATED -j ACCEPT\n"
+            "-A INPUT -i br-+ -j BRANCHLEFT-DEMO-INPUT\n"
+            "-A BRANCHLEFT-DEMO-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN\n"
+            "-A BRANCHLEFT-DEMO-INPUT -j REJECT\n" + GOOD_INPUT
+        )
+        self.assertEqual(check.isolation_refusals(listing, GOOD_FORWARD), [])
+
+    def test_the_task_reads_every_chain_not_only_input(self) -> None:
+        tasks = (Path(__file__).resolve().parents[2] / "tasks" / "main.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("-t, filter, -S]", tasks)
+        self.assertNotIn("-S, INPUT]", tasks)
+
     def test_a_missing_forward_drop_or_one_for_another_bridge(self) -> None:
         for text in (
             "-N DOCKER-USER\n",
