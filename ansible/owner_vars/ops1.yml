@@ -193,29 +193,21 @@ mail_collector_image: 'ghcr.io/branchleft/mail-collector@sha256:20b6174fae6303d2
 mail_collector_smtp_host: 'mx1.branchleft.co.uk'
 #
 # The IPv4 block every spool path's alias address sits in (the spool_paths role; outside 10.20.0.0/16).
-# The owner reads it from ops1's host look spool-alias-block (shared-infra#2076) and sets it here. Empty or
-# a placeholder stops the spool_paths role before anything changes.
-spool_paths_alias_block: 'PLACEHOLDER-SPOOL-ALIAS-BLOCK-CIDR'
+# Empty until the owner sets it from ops1's host look spool-alias-block (shared-infra#2076); empty stops the
+# spool_paths role before anything changes.
+spool_paths_alias_block: ''
 #
-# The far hosts whose mail spool ops1 collects from by a path: one row per host the drain list names too.
-# appt1 (app-t1): its private address, reached directly; its sshd host key as held in provisioning_controller_host_app_t1_host_key.
-spool_paths_hosts:
-  - slug: appt1
-    ssh_host: '10.20.1.201'
-    spool_port: 8095
-    host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGQahQopfKbFgJ7gHiuTIJXTbW/tAdZvTsTxg0BovtiQ'
+# The far hosts whose mail spool ops1 collects from by a path. Empty until the appt1 row can carry its real
+# alias address (shared-infra#2076); the appt1 row is added with that value, not as a placeholder.
+spool_paths_hosts: []
 #
 # The hosts the mail collector drains. demo1 is the demo host: it has no spool path yet, so its drain
-# goes to a stand-in address nothing answers (its mail stays unacked at its own spool). appt1 is the tenant
-# app host: its alias address is one address inside spool_paths_alias_block, set by the owner the same way.
+# goes to a stand-in address nothing answers (its mail stays unacked at its own spool). The appt1 row is
+# added with its alias address once that value is known (shared-infra#2076).
 mail_collector_hosts:
   - slug: demo1
     kind: demo
     app_host_ip: '10.233.0.1'
-  - slug: appt1
-    kind: tenant
-    app_host_ip: 'PLACEHOLDER-APPT1-ALIAS-ADDRESS-IN-SPOOL-ALIAS-BLOCK'
-    identity: sites
 mail_collector_demo_mail_domain: 'trypublicpress.co.uk'
 #
 # The container forward's bind address: the trial broker network's gateway, one private address. Set, the
