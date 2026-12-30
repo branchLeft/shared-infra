@@ -246,7 +246,7 @@
               - mail_reconcilers_verify_plain_dir.stat.isdir
               - mail_reconcilers_verify_plain_dir.stat.pw_name == 'root'
               - mail_reconcilers_verify_plain_dir.stat.mode == '0755'
-              - mail_reconcilers_verify_plain_found.matched == 20
+              - mail_reconcilers_verify_plain_found.matched == 21
               - mail_reconcilers_verify_plain_found.files | map(attribute='mode') | unique | list == ['0755']
               - mail_reconcilers_verify_plain_found.files | map(attribute='pw_name') | unique | list == ['root']
               - mail_reconcilers_verify_plain_found.files | map(attribute='path') | map('basename') | select('search', verify_foreign) | list | length == 0
