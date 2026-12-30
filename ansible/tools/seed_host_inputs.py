@@ -155,6 +155,7 @@ SET_ONLY: Final = frozenset(
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
         "ring_controller_host_ledger_writer_key",
+        "control_plane_frontdoor_problem_email",
     }
 )
 
@@ -260,6 +261,8 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # The ledger writer key: one hidden line, the access key id and the secret key split by a space.
     # Typed once with --set; the role writes it as the two-line file.
     "ring_controller_host_ledger_writer_key": (Source(TYPED, ""),),
+    # The front door's problem-report address: one plain line, typed once with --set. Optional.
+    "control_plane_frontdoor_problem_email": (Source(TYPED, ""),),
 }
 
 # Fixed texts. Nothing here ever holds a value: an error is a code, and a code is one of these.
