@@ -520,6 +520,18 @@ jobs:
       - name: Control-plane port policy proof
         run: python3 hetzner/scripts/prove_control_plane_port_policy.py
 
+      # Runs the pinned Prometheus image from compose.yml, restarts it on the same
+      # volume, and fails if a restart resets an alert's pending time. Without
+      # --rules.alert.for-grace-period=0s the 5m alert's clock restarts on every redeploy.
+      - name: Prometheus pending-time restart proof
+        run: python3 hetzner/monitoring/prove_for_state_restart.py
+
+      # The red half of the proof: the same compose.yml without the grace-period
+      # flag must print the reset line. A crash exits non-zero without it, so it
+      # cannot pass as the red.
+      - name: Prometheus pending-time proof is red without the flag
+        run: python3 hetzner/monitoring/prove_for_state_restart.py --without-flag=--rules.alert.for-grace-period=0s --expect fail
+
       # probe-object-storage.py signs its own requests, and a wrong signature
       # is an opaque 403 against this endpoint -- indistinguishable from a
       # wrong key or a wrong region, and debugged in the wrong place.

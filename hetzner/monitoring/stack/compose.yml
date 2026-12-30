@@ -38,6 +38,9 @@ services:
       - --storage.tsdb.path=/prometheus
       - --storage.tsdb.retention.time=15d
       - --web.listen-address=0.0.0.0:9090
+      # Without this, the default 10m grace period drops a restored pending time for
+      # any alert whose `for:` is shorter, so a redeploy restarts a page's clock.
+      - --rules.alert.for-grace-period=0s
     # Loopback only -- reached over an SSH tunnel for owner debugging, same
     # mechanism the runbook uses for Grafana. Nothing in this stack needs
     # Prometheus's own port; every internal scrape and query goes by Compose
