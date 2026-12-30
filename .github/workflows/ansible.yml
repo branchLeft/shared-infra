@@ -342,7 +342,7 @@ jobs:
   # slow runner reached the 20 minute limit. The tests of the checks alone took 7 to 12 minutes
   # in one leg, so they run in three (`checks`, `rest` and `slow`, see run_check_tests.py).
   # `slow` runs the modules that run_check_tests.py names; `checks` runs two shares of the other
-  # modules and `rest` the third, with the step "Test the tools". Each leg restores the same tool environment; a
+  # modules and the step "Test the tools", and `rest` the third. Each leg restores the same tool environment; a
   # step carries `if: matrix.part == '<leg>'` and a step with no condition runs in every leg.
   # test_ci_gate_order.py holds every condition to a leg of the matrix, so a typo cannot
   # skip a step in all of them. `needs.lint.result` is success only when every leg is.
@@ -472,9 +472,10 @@ jobs:
       # compare bytes, and read hetzner-host/cloudInit.ts and the fixed values it shares with
       # the tool, hetzner-host/pullBootstrapFixed.json; the filter above names both.
       # The interpreter is the venv's, so ansible-playbook is found beside it. It runs in the
-      # `rest` leg, beside the third share of the checks' tests.
+      # `checks` leg, after its two shares (about 4 minutes measured), so the `rest` leg holds
+      # only the third share (8m11s measured in run 52722463136, the leg 12m14s with the tools).
       - name: Test the tools
-        if: matrix.part == 'rest'
+        if: matrix.part == 'checks'
         run: '"$RUNNER_TEMP/ansible-venv/bin/python" -m unittest discover -b -s ansible/tools -p "test_*.py"'
 
       # A role that ships a program in files/ names that directory as the mypy_path of its
