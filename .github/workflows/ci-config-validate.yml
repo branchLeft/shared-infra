@@ -344,6 +344,7 @@ jobs:
           route email-on-host alertname=HostDiskSpaceLow severity=warning
           # The mail-host pair keeps its dead-man route and its email, and pages too.
           route ntfy-page,mailhost-deadman,email alertname=MailHostDown severity=critical
+          route mailhost-recover alertname=MailHostHealthy severity=none
           route heartbeat alertname=Watchdog
           # The page register (hetzner/monitoring/pageRegister.ts): every
           # live entry pages the ntfy receiver and nothing else.

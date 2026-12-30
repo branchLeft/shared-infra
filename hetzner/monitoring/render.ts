@@ -536,7 +536,7 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     // keeps one healthy port from standing in for a down one. It has no `for:`, so the
     // ping resumes the minute the last port recovers.
     '      - alert: MailHostHealthy',
-    '        expr: min(probe_success{job="blackbox_mail"}) == 1',
+    '        expr: min(probe_success{job="blackbox_mail"}) == 1 unless on() increase(alertmanager_notifications_failed_total{integration="email"}[30m]) > 0',
     '        labels:',
     '          severity: none',
     '        annotations:',
@@ -545,6 +545,8 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            Always firing while every blackbox_mail target answers, and silent while any',
     '            one is down. Alertmanager pings the mail-host check on its success address',
     '            from the mailhost-recover receiver, so the check returns to green on its own.',
+    '            It is also silent while AlertEmailDeliveryFailing holds, so a failure ping',
+    '            is never undone while alert email is still failing.',
     '            It stays silent when no mail probe reports at all, so the check then goes',
     '            red on its timeout instead.',
     '',
