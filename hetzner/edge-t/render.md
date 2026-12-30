@@ -283,7 +283,12 @@ this branch, so nothing writes it yet). A name the map does not hold gets the em
 its paths go to the tenant site as before. The proxy sets `Host` to the request's own host and
 overwrites `X-Forwarded-For` with the client's address.
 
-The registration route `/.ghost/activitypub/v1/site*` is answered 404 to every source except
-`TENANT_EGRESS_ADDRESS`, a required value in `/etc/branchleft/edge.env` that the Compose file reads
-(`stack/compose.yml`). It is not written in this repository. The refusal sits before the proxy.
-Tests check the rendered text only; no Caddy binary runs in them.
+The registration route `/.ghost/activitypub/v1/site*` is answered 404 to every source. The egress
+address is an argument to the renderer, never a literal in this repository: with none, the route is
+a 404 for every source (fail closed, and the committed Caddyfile is this case); with one, every
+source but that address is answered 404 (`not remote_ip <address>`). A value that is not an IP
+literal is refused at render time. `TENANT_EGRESS_ADDRESS` in `stack/compose.yml` defaults to empty
+and is not read by Caddy; it is recorded for the host. Until the `edge_stack` tenant profile supplies
+the address, registration is denied. The proxy strips `Set-Cookie` from the service's responses
+(`header_down -Set-Cookie`), so the service cannot set cookies on the tenant's origin. The refusal
+sits before the proxy. Tests check the rendered text only; no Caddy binary runs in them.
