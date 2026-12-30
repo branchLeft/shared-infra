@@ -46,15 +46,18 @@ def _copy_task() -> Mapping[str, object]:
     return copy
 
 
-def _render(content: str, email: str | None) -> str:
+def _render(content: str, email: str | None, subject: str = "") -> str:
+    # Ansible renders templates with trim_blocks on (its default): a newline right after a
+    # block tag is dropped, so the content must not depend on one.
     environment = Environment(  # noqa: S701 - plain text env file, not HTML
-        undefined=StrictUndefined, keep_trailing_newline=True
+        undefined=StrictUndefined, keep_trailing_newline=True, trim_blocks=True
     )
     environment.filters["ansible.builtin.bool"] = bool
     variables: dict[str, object] = {
         "control_plane_provisioning_enabled": False,
         "control_plane_project_env_enabled": "PROVISIONING_SCALE=1",
         "control_plane_project_env_disabled": "PROVISIONING_SCALE=0",
+        "control_plane_portal_alpha_owner_subject": subject,
     }
     if email is not None:
         variables["control_plane_frontdoor_problem_email"] = email
@@ -65,10 +68,27 @@ class ProblemEmailTest(unittest.TestCase):
     def test_the_copy_task_does_not_print_its_diff(self) -> None:
         self.assertIs(_write_task().get("diff"), False)
 
+    def test_the_content_has_no_literal_backslash_n(self) -> None:
+        # Ansible keeps a backslash-n in a block scalar as two characters, so it would be
+        # written into the file as the text "\\n" and not as a line break.
+        content = str(_copy_task()["content"])
+        self.assertNotIn("\\n", content)
+
     def test_the_line_is_written_on_its_own_line_when_set(self) -> None:
         content = str(_copy_task()["content"])
         rendered = _render(content, EMAIL)
         self.assertEqual(rendered, "PROVISIONING_SCALE=0\n" + ENV_LINE)
+
+    def test_the_subject_and_the_address_are_each_on_their_own_line(self) -> None:
+        content = str(_copy_task()["content"])
+        self.assertEqual(
+            _render(content, None, "sub-1"),
+            "PROVISIONING_SCALE=0\nPORTAL_ALPHA_OWNER_SUBJECT=sub-1",
+        )
+        self.assertEqual(
+            _render(content, EMAIL, "sub-1"),
+            "PROVISIONING_SCALE=0\nPORTAL_ALPHA_OWNER_SUBJECT=sub-1\n" + ENV_LINE,
+        )
 
     def test_no_line_is_written_when_unset_or_blank(self) -> None:
         content = str(_copy_task()["content"])
