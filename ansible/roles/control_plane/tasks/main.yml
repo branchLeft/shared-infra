@@ -962,17 +962,17 @@
 # portal and the front door as named variables in compose.yml). The subject is in the content, so the
 # copy is no_log and diff-free: the subject never shows in a plan's diff or a log, and a second apply of
 # one commit reports no change. Empty input adds no line, which allows nobody (the default).
-# Each added line begins after an empty `{{ '' }}` tag, not after a block tag: Ansible renders with
-# trim_blocks on, which drops a newline that directly follows a block tag. The line break is kept
-# by the variable tag, and the content has no backslash-n, which Ansible would write as two characters.
+# The two switch values end in a line break (they are block scalars), so each added line follows
+# with no break of its own. The content has no backslash-n: a backslash and an n, written in the
+# content, reach the file as two characters, so the address line's name was not the variable.
 - name: Write the stack's interpolation file from whether the provisioning API is enabled
   ansible.builtin.copy:
     content: |-
       {{ control_plane_project_env_enabled if (control_plane_provisioning_enabled | ansible.builtin.bool)
          else control_plane_project_env_disabled }}{% set subject =
-         control_plane_portal_alpha_owner_subject | default('', true) | string %}{% if subject | length > 0 %}{{ '' }}
-      PORTAL_ALPHA_OWNER_SUBJECT={{ subject }}{% endif %}{% if control_plane_frontdoor_problem_email | default('') | trim %}{{ '' }}
-      FRONTDOOR_PROBLEM_EMAIL={{ control_plane_frontdoor_problem_email }}{% endif %}
+         control_plane_portal_alpha_owner_subject | default('', true) | string %}{% if subject | length > 0 %}PORTAL_ALPHA_OWNER_SUBJECT={{ subject }}
+      {% endif %}{% if control_plane_frontdoor_problem_email | default('') | trim %}FRONTDOOR_PROBLEM_EMAIL={{
+        control_plane_frontdoor_problem_email }}{% endif %}
     dest: '{{ control_plane_project_env_file }}'
     owner: root
     group: root

@@ -47,16 +47,16 @@ def _copy_task() -> Mapping[str, object]:
 
 
 def _render(content: str, email: str | None, subject: str = "") -> str:
-    # Ansible renders templates with trim_blocks on (its default): a newline right after a
-    # block tag is dropped, so the content must not depend on one.
+    # Ansible renders templates with trim_blocks on (its default).
     environment = Environment(  # noqa: S701 - plain text env file, not HTML
         undefined=StrictUndefined, keep_trailing_newline=True, trim_blocks=True
     )
     environment.filters["ansible.builtin.bool"] = bool
     variables: dict[str, object] = {
         "control_plane_provisioning_enabled": False,
-        "control_plane_project_env_enabled": "PROVISIONING_SCALE=1",
-        "control_plane_project_env_disabled": "PROVISIONING_SCALE=0",
+        # The role's own values are block scalars, so each ends in a line break.
+        "control_plane_project_env_enabled": "PROVISIONING_SCALE=1\n",
+        "control_plane_project_env_disabled": "PROVISIONING_SCALE=0\n",
         "control_plane_portal_alpha_owner_subject": subject,
     }
     if email is not None:
@@ -83,7 +83,7 @@ class ProblemEmailTest(unittest.TestCase):
         content = str(_copy_task()["content"])
         self.assertEqual(
             _render(content, None, "sub-1"),
-            "PROVISIONING_SCALE=0\nPORTAL_ALPHA_OWNER_SUBJECT=sub-1",
+            "PROVISIONING_SCALE=0\nPORTAL_ALPHA_OWNER_SUBJECT=sub-1\n",
         )
         self.assertEqual(
             _render(content, EMAIL, "sub-1"),
@@ -95,7 +95,7 @@ class ProblemEmailTest(unittest.TestCase):
         for email in (None, "", "   "):
             with self.subTest(email=email):
                 rendered = _render(content, email)
-                self.assertEqual(rendered, "PROVISIONING_SCALE=0")
+                self.assertEqual(rendered, "PROVISIONING_SCALE=0\n")
                 self.assertNotIn("FRONTDOOR_PROBLEM_EMAIL", rendered)
 
     def test_the_front_door_environment_takes_the_value_from_the_interpolation_file(self) -> None:
