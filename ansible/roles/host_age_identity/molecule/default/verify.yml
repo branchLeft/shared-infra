@@ -27,8 +27,8 @@
     - name: Check the public half is one age public key
       ansible.builtin.assert:
         that:
-          - (host_age_identity_verify_public.content | b64decode) | length == 63
-          - (host_age_identity_verify_public.content | b64decode) is match('^age1[a-z0-9]{58}\n\Z')
+          - (host_age_identity_verify_public.content | b64decode) | length in [63, 1959]
+          - (host_age_identity_verify_public.content | b64decode) is match('^(age1[a-z0-9]{58}|age1pq1[a-z0-9]{1952})\n\Z')
         quiet: true
         fail_msg: The published public half is not one age key and one newline, 63 bytes.
 
