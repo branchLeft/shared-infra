@@ -72,51 +72,29 @@ Expect a file list including `configure_stalwart.py` and `docker-compose.yml`,
 and a `sent … bytes` summary. Staging only — nothing has changed on the running
 server yet.
 
-## Step 2 — write the secret into the compose environment file
+## Step 2 — the secret file is made by the `mx1_stack` role
 
-**If `/opt/stalwart/.env` already exists, skip to step 3 and take the secret
-from it** — `30-deploy-stalwart.sh` mints one on a rebuilt host and never
-overwrites an existing file, so writing over it here would break a scrape that
-is already working:
+Covered by the role, not by hand. Its first apply mints `/opt/stalwart/.env` with
+`STALWART_PROMETHEUS_SECRET` (mode `0600`, generated on the host, never printed or
+rotated), and it never overwrites an existing file. See
+`ansible/roles/mx1_stack/README.md`, "Stalwart's project". Nothing is pasted at a
+prompt.
 
-```bash
-ssh -i ~/.ssh/id_ed25519_hetzner root@"$MX1_IPV4" \
-  'test -f /opt/stalwart/.env && echo EXISTS || echo ABSENT'
-```
-
-Otherwise run this and **paste the secret at the prompt**; it is not echoed and
-does not enter your shell history.
-
-```bash
-ssh -t -i ~/.ssh/id_ed25519_hetzner root@"$MX1_IPV4" \
-  'read -rs -p "secret: " S; echo; printf "STALWART_PROMETHEUS_SECRET=%s\n" "$S" > /opt/stalwart/.env; chmod 600 /opt/stalwart/.env; unset S; ls -l /opt/stalwart/.env'
-```
-
-Expect `-rw------- 1 root root 76 … /opt/stalwart/.env`. `STALWART_PROMETHEUS_SECRET=`
-is 27 characters plus a newline, so the count is `len(secret) + 28`; for a
-48-character secret, **76**.
-
-**Check that number.** A `read -rs -p` that received nothing writes a file of
-**28** bytes and fails silently rather than erroring — the same shape that has
-already cost a passphrase write elsewhere in this estate. 28 bytes here means
-re-run this step.
-
-The `-t` is load-bearing: with no TTY allocated, the remote `read -s` cannot
-disable echo and the secret is displayed by your local terminal instead.
-
-## Step 3 — recreate the container so it carries the variable
+Check the file exists, and note its byte count (names only, never the value):
 
 ```bash
 ssh -i ~/.ssh/id_ed25519_hetzner root@"$MX1_IPV4" \
-  'bash /root/mail-provision/30-deploy-stalwart.sh'
+  'test -f /opt/stalwart/.env && stat -c "%s bytes, mode %a" /opt/stalwart/.env || echo ABSENT'
 ```
 
-Expect `30-deploy-stalwart: updated /opt/stalwart/docker-compose.yml`, compose
-recreating the container, then `30-deploy-stalwart: stalwart is healthy`.
+Step 5 needs the secret's value on edge1. The role never prints it, so how the
+owner reads it for step 5 is an open point (see the issue's Needs your attention).
 
-If it fails with `STALWART_PROMETHEUS_SECRET: set in .env beside this compose
-file`, step 2 did not write the file where compose reads it. That is the
-fail-closed path working — fix step 2 rather than working around it.
+## Step 3 — the role recreates the container so it carries the variable
+
+Covered by the role's Stalwart class run (`mx1_stack`, stamp
+`mx1_stack_stalwart_stamp`), which brings the project up when its inputs change,
+including the environment file. Its README is the reference.
 
 Confirm the variable actually reached the process:
 
