@@ -25,7 +25,7 @@ hetzner/tenants/RUNBOOK-adopt-console-servers.md:
   reason: pending-role
   role: host_baseline
 mail/RUNBOOK-mx1-prometheus-metrics.md:
-  steps: 6
+  steps: 4
   reason: pending-role
   role: mx1_stack
 # Five, not three: the two steps that wire the DNSBL check to Healthchecks.io are owner-run

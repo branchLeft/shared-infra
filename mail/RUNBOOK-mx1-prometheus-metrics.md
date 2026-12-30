@@ -2,7 +2,7 @@
 
 Enables Stalwart's authenticated Prometheus exporter on `mx1`, for `edge1`'s Prometheus to scrape.
 
-The `mx1_stack` role (`ansible/roles/mx1_stack`, which `ansible/playbooks/mx1.yml` does not apply) creates the
+The `mx1_stack` role (`ansible/roles/mx1_stack`, applied to mx1 by `ansible/playbooks/mx1.yml`) creates the
 `STALWART_PROMETHEUS_SECRET` line in `/opt/stalwart/.env` on its own first apply and never prints
 or rotates it; the Prometheus scrape-side steps below stay owner steps and are not part of the role.
 
@@ -39,20 +39,14 @@ rest — on a Prometheus endpoint that is simply switched off.
 
 ## Before you start
 
-1. **You have a generated secret.** Generate it now, on your Mac, and paste it
-   into ProtonPass as `mx1 Stalwart Prometheus exporter` before going further —
-   it is written to two hosts and read back from neither:
-
-   ```bash
-   LC_ALL=C tr -dc 'A-Za-z0-9' < /dev/urandom | head -c 48; echo
-   ```
-
-   Alphanumeric only, deliberately: this value goes into a shell-sourced `.env`
-   on `mx1` and a `KEY=value` env file on `edge1`, and a `$` or a quote in
-   either is a silent truncation rather than an error.
-
-2. `~/.ssh/id_ed25519_hetzner` present. Every `ssh`/`rsync` below needs `-i`
+1. `~/.ssh/id_ed25519_hetzner` present. Every `ssh`/`rsync` below needs `-i`
    with it.
+
+Nothing to generate or paste. The `mx1_stack` role mints the secret on mx1
+(Step 2), and Steps 5 and V3 copy it from mx1 without printing it. Its
+alphabet is letters and digits only, deliberately: the value goes into a
+shell-sourced `.env` on `mx1` and a `KEY=value` env file on `edge1`, where a
+`$` or a quote would be a silent truncation rather than an error.
 
 Throughout: **never paste the secret into an issue, a PR, a commit or a chat
 message.** It reaches its two files by the commands below and nowhere else.
@@ -72,51 +66,29 @@ Expect a file list including `configure_stalwart.py` and `docker-compose.yml`,
 and a `sent … bytes` summary. Staging only — nothing has changed on the running
 server yet.
 
-## Step 2 — write the secret into the compose environment file
+## Step 2 — the secret file is made by the `mx1_stack` role
 
-**If `/opt/stalwart/.env` already exists, skip to step 3 and take the secret
-from it** — `30-deploy-stalwart.sh` mints one on a rebuilt host and never
-overwrites an existing file, so writing over it here would break a scrape that
-is already working:
+Covered by the role, not by hand. Its first apply mints `/opt/stalwart/.env` with
+`STALWART_PROMETHEUS_SECRET` (mode `0600`, generated on the host, never printed or
+rotated), and it never overwrites an existing file. See
+`ansible/roles/mx1_stack/README.md`, "Stalwart's project". Nothing is pasted at a
+prompt.
 
-```bash
-ssh -i ~/.ssh/id_ed25519_hetzner root@"$MX1_IPV4" \
-  'test -f /opt/stalwart/.env && echo EXISTS || echo ABSENT'
-```
-
-Otherwise run this and **paste the secret at the prompt**; it is not echoed and
-does not enter your shell history.
-
-```bash
-ssh -t -i ~/.ssh/id_ed25519_hetzner root@"$MX1_IPV4" \
-  'read -rs -p "secret: " S; echo; printf "STALWART_PROMETHEUS_SECRET=%s\n" "$S" > /opt/stalwart/.env; chmod 600 /opt/stalwart/.env; unset S; ls -l /opt/stalwart/.env'
-```
-
-Expect `-rw------- 1 root root 76 … /opt/stalwart/.env`. `STALWART_PROMETHEUS_SECRET=`
-is 27 characters plus a newline, so the count is `len(secret) + 28`; for a
-48-character secret, **76**.
-
-**Check that number.** A `read -rs -p` that received nothing writes a file of
-**28** bytes and fails silently rather than erroring — the same shape that has
-already cost a passphrase write elsewhere in this estate. 28 bytes here means
-re-run this step.
-
-The `-t` is load-bearing: with no TTY allocated, the remote `read -s` cannot
-disable echo and the secret is displayed by your local terminal instead.
-
-## Step 3 — recreate the container so it carries the variable
+Check the file exists, and note its byte count (names only, never the value):
 
 ```bash
 ssh -i ~/.ssh/id_ed25519_hetzner root@"$MX1_IPV4" \
-  'bash /root/mail-provision/30-deploy-stalwart.sh'
+  'test -f /opt/stalwart/.env && stat -c "%s bytes, mode %a" /opt/stalwart/.env || echo ABSENT'
 ```
 
-Expect `30-deploy-stalwart: updated /opt/stalwart/docker-compose.yml`, compose
-recreating the container, then `30-deploy-stalwart: stalwart is healthy`.
+Step 5 copies the value from this file to edge1. Nothing in this runbook asks you
+to read it.
 
-If it fails with `STALWART_PROMETHEUS_SECRET: set in .env beside this compose
-file`, step 2 did not write the file where compose reads it. That is the
-fail-closed path working — fix step 2 rather than working around it.
+## Step 3 — the role recreates the container so it carries the variable
+
+Covered by the role's Stalwart class run (`mx1_stack`, stamp
+`mx1_stack_stalwart_stamp`), which brings the project up when its inputs change,
+including the environment file. Its README is the reference.
 
 Confirm the variable actually reached the process:
 
@@ -234,7 +206,8 @@ public listener — and roll back before diagnosing further.
 your Mac, with the real credential:
 
 ```bash
-read -rs "PROMETHEUS_METRICS_SECRET?paste the mx1 Stalwart Prometheus exporter secret from ProtonPass: " && export PROMETHEUS_METRICS_SECRET
+PROMETHEUS_METRICS_SECRET=$(ssh -i ~/.ssh/id_ed25519_hetzner root@"$MX1_IPV4" \
+  'sed -n "s/^STALWART_PROMETHEUS_SECRET=//p" /opt/stalwart/.env') && export PROMETHEUS_METRICS_SECRET
  curl -4 -sk -o /dev/null -w "%{http_code}\n" \
   -u "prometheus:$PROMETHEUS_METRICS_SECRET" https://mx1.branchleft.co.uk/metrics/prometheus
 ```
@@ -248,22 +221,28 @@ Expect `421`. **A `200` here is the finding that matters**: it means the source
 pin is inert and the endpoint is internet-reachable behind one password. V1 and
 V2 both pass in that state, which is why this check exists.
 
-(This is the one command that puts the secret on a command line. It is on your
-own machine, and it is worth it: nothing else distinguishes "pinned to edge1"
-from "open to the world with a password". Clear it afterwards with
-`history -d` or run it prefixed by a space.)
+(This is the one command that puts the secret on a command line: the shell
+expands `$PROMETHEUS_METRICS_SECRET` into it, so it is visible in the process
+list while curl runs. It is on your own machine, and it is worth it: nothing
+else distinguishes "pinned to edge1" from "open to the world with a password".
+Afterwards run `unset PROMETHEUS_METRICS_SECRET`.)
 
 ## Step 5 — write the credential on edge1
 
 V1 depends on this, so run it before V1 — before "Verify" has derived
 `$EDGE1_IPV4` for its own use, so this step derives its own copy rather than
-pointing back at a section that has not run yet. Same prompt-based pattern:
+pointing back at a section that has not run yet. It copies the line from mx1 rather than prompting for it:
 
 ```bash
 EDGE1_IPV4=$(hcloud server ip edge1)
-ssh -t -i ~/.ssh/id_ed25519_hetzner root@"$EDGE1_IPV4" \
-  'read -rs -p "secret: " S; echo; printf "STALWART_PROMETHEUS_SECRET=%s\n" "$S" >> /etc/branchleft/monitoring.env; unset S; grep -c "^STALWART_PROMETHEUS_SECRET=" /etc/branchleft/monitoring.env'
+ssh -i ~/.ssh/id_ed25519_hetzner root@"$MX1_IPV4" \
+  'grep "^STALWART_PROMETHEUS_SECRET=" /opt/stalwart/.env' \
+  | ssh -i ~/.ssh/id_ed25519_hetzner root@"$EDGE1_IPV4" \
+    'cat >> /etc/branchleft/monitoring.env; grep -c "^STALWART_PROMETHEUS_SECRET=" /etc/branchleft/monitoring.env'
 ```
+
+The line travels from mx1's `.env` through this machine's pipe to edge1's file. It
+is never printed and never written to disk on your Mac.
 
 Expect `1`. **A `2` means the line was appended twice** — the last one wins for
 most parsers, but two copies drift the moment one is rotated. Remove the
