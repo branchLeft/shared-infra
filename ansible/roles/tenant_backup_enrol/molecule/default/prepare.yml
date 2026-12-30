@@ -64,10 +64,12 @@
         group: root
         mode: '0755'
 
+    # The entry runs the enrolment with PATH /usr/sbin:/usr/bin:/sbin:/bin (files/branchleft_enrol_tenant_backup_entry.py,
+    # CHILD_ENVIRONMENT), so the client is found there and not under /usr/local/bin. The real client is at /usr/bin/mysql.
     - name: Install the stand-in for the mysql client (it answers the database lookup)
       ansible.builtin.copy:
         src: mysql
-        dest: /usr/local/bin/mysql
+        dest: /usr/bin/mysql
         owner: root
         group: root
         mode: '0755'
