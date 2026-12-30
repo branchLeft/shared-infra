@@ -443,6 +443,13 @@ writer, so without it a torn-down tenant's last `1` would hold the alert open
 forever. The counter rules need no such clause: a frozen counter has no
 `increase()`.
 
+Both `ScannerNotConfigured` alerts are also silent while the storage gateway's
+probe reports, on a run under ten minutes old, that the picture check is switched
+off (`branchleft_storage_gateway_picture_check` at 0): until it is switched on, a
+site with no verdict source is expected. No reading, or a stopped probe, leaves
+them firing. The refused-upload alerts are not gated, so a person who is told no
+is still reported.
+
 Routing is the default for a warning (the on-host mailbox) and none of these
 carries `owner_action` or a page register entry. Both are the owner's to decide
 and are one reviewed line each; see `pageRegister.md` and the

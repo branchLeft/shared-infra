@@ -1490,12 +1490,33 @@ class ProbeTest(unittest.TestCase):
         self.assertIn("branchleft_storage_gateway_outside_reachable 0", text)
         self.assertTrue(text.endswith("\n"))
 
+    def test_the_probe_reports_the_picture_switch_and_says_nothing_when_unset(self) -> None:
+        for value, expected in (("on", 1), ("off", 0), (None, None), ("true", None)):
+            with self.subTest(value=value):
+                text = probe.render_metrics(
+                    now=0,
+                    up=True,
+                    counts=probe.LogCounts(0, 0, 0),
+                    exposure=probe.Exposure(0, 0, 0),
+                    picture_check=probe.picture_check_setting(value),
+                )
+                line = f"branchleft_storage_gateway_picture_check {expected}"
+                if expected is None:
+                    self.assertNotIn("picture_check", text)
+                else:
+                    self.assertIn(line, text)
+
+    def test_the_probe_environment_names_the_switch_the_probe_reads(self) -> None:
+        template = (ROLE / "templates" / "service.env.j2").read_text(encoding="utf-8")
+        line = f"{probe.PICTURE_CHECK_ENV}={{{{ 'on' if storage_gateway_picture_check | bool "
+        self.assertIn(line + "else 'off' }}\n", template)
+
     def test_every_metric_the_rules_read_is_one_the_probe_writes(self) -> None:
         rules = RENDER_TS.read_text(encoding="utf-8")
         used = set(re.findall(r"branchleft_storage_gateway_\w+", rules))
         text = probe.render_metrics(
             now=0, up=False, counts=probe.LogCounts(0, 0, 0), exposure=probe.Exposure(0, 0, 0),
-            reader_up=True,
+            reader_up=True, picture_check=True,
         )  # fmt: skip
         written = set(re.findall(r"^# TYPE (\S+) gauge$", text, re.MULTILINE))
         self.assertTrue(used, "the rules read no gateway metric")

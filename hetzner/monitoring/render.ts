@@ -160,6 +160,13 @@ const SCANNER_SELECTOR = 'job="node", expected_up="true"';
 const STORAGE_GATEWAY_HOST = 'micros1';
 const STORAGE_GATEWAY_SELECTOR = `job="node", expected_up="true", host="${STORAGE_GATEWAY_HOST}"`;
 const STORAGE_GATEWAY_SPOOL_MOUNTPOINT = '/';
+// Off only on a fresh reading of off: no reading leaves the scanner alerts firing.
+const PICTURE_CHECK_OFF_CLAUSE: readonly string[] = [
+  '          unless on() (',
+  `            branchleft_storage_gateway_picture_check{${STORAGE_GATEWAY_SELECTOR}} == 0`,
+  `            and on(instance) (time() - branchleft_storage_gateway_probe_timestamp_seconds{${STORAGE_GATEWAY_SELECTOR}} < 600)`,
+  '          )',
+];
 /** The content-safety service runs on ops1; its hash-source gauge is a textfile on that host's node target. */
 const SAFETY_HASH_SOURCE_SELECTOR = `job="node", expected_up="true", ${OPS1_SERIES}`;
 /** The service's own unit, on the same node target. Its state is read from the systemd collector. */
@@ -1460,6 +1467,7 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '        expr: >-',
     `          scanning_storage_unconfigured_instances{${SCANNER_SELECTOR}} > 0`,
     `          and on(instance, tenant) (time() - scanning_storage_metrics_written_timestamp_seconds{${SCANNER_SELECTOR}} < 600)`,
+    ...PICTURE_CHECK_OFF_CLAUSE,
     '        for: 10m',
     '        labels:',
     '          severity: warning',
@@ -1473,13 +1481,15 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            boot line, so it is known before anyone uploads. The',
     '            freshness clause drops a series whose file has stopped',
     '            being rewritten, so a tenant that was torn down cannot hold',
-    '            it open. A warning, never a page: it goes to the owner_action',
-    '            route, which reaches the off-host mailbox.',
+    '            it open. Silent while the storage gateway reports its picture',
+    '            check switched off. A warning, never a page: it goes to the',
+    '            owner_action route, which reaches the off-host mailbox.',
     '',
     '      - alert: ScannerNotConfiguredPage',
     '        expr: >-',
     `          scanning_storage_unconfigured_instances{${SCANNER_SELECTOR}} > 0`,
     `          and on(instance, tenant) (time() - scanning_storage_metrics_written_timestamp_seconds{${SCANNER_SELECTOR}} < 600)`,
+    ...PICTURE_CHECK_OFF_CLAUSE,
     '        for: 10m',
     '        labels:',
     '          severity: page',
@@ -1488,7 +1498,8 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '          description: >-',
     '            The same condition as ScannerNotConfigured, paged to the owner',
     '            as well as emailed. The adapter has no verdict source, so every',
-    '            new upload is refused.',
+    '            new upload is refused. Silent while the storage gateway reports',
+    '            its picture check switched off.',
     '',
     '      - alert: TenantMetricsReaderStopped',
     '        expr: >-',
