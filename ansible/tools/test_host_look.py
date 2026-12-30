@@ -302,6 +302,13 @@ class RefusalTests(unittest.TestCase):
             with self.subTest(label), self.assertRaises(look.NotReadOnly):
                 look.assert_read_only(step)
 
+    def test_a_journal_flag_off_the_allowlist_is_refused_by_its_own_rule(self) -> None:
+        # Only the flag allowlist refuses these: --cursor-file writes a file as root.
+        for flag in ("--cursor-file=/root/x", "--grep=.*"):
+            with self.subTest(flag=flag), self.assertRaises(look.NotReadOnly) as caught:
+                look.assert_read_only(_journal_step("ssh.service", 500, flag))
+            self.assertEqual(str(caught.exception), "journalctl-flag-not-allowed")
+
     def test_a_table_with_a_write_in_it_runs_nothing(self) -> None:
         recorder = Recorder()
         poisoned = {
