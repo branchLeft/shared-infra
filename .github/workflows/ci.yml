@@ -14,7 +14,6 @@ name: CI
 
 on:
   push:
-    needs: [changeset-gate]
     branches: [main]
   pull_request:
     branches: [main]
@@ -4384,10 +4383,10 @@ jobs:
   changeset-gate:
     # Pull requests only: it compares the PR against its base branch. Root package
     # (see .changeset/README.md): a PR that changes shipped code adds a changeset.
-    # Shipped means any file outside docs/, .claude/, .github/, .changeset/ and any
-    # Markdown file. The release pull request (changeset-release/main, opened by the
-    # branchleft-release App) is the one exemption; release.yml writes only
-    # package.json, CHANGELOG.md and changeset deletes there.
+    # The rule lives in scripts/changeset_gate.py and is proven red and green by
+    # scripts/test_changeset_gate.py, which runs first here. The release pull request
+    # (changeset-release/main, by branchleft-release[bot]) is exempt only while its diff
+    # is the version bump.
     name: changeset gate
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -4401,6 +4400,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Test the gate and the release commit script
+        run: python3 -m unittest scripts/test_changeset_gate.py scripts/test_release_commit.py -v
+
       - name: Require a changeset for shipped-code changes
         # Branch and author go through env so they are never parsed as shell.
         env:
@@ -4408,30 +4410,7 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           HEAD_REF: ${{ github.head_ref }}
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
-        run: |
-          set -euo pipefail
-          if [ "$EVENT_NAME" != "pull_request" ]; then
-            echo "changeset gate: ok (not a pull request)"
-            exit 0
-          fi
-          if [ "$HEAD_REF" = "changeset-release/main" ] && [ "$PR_AUTHOR" = "branchleft-release[bot]" ]; then
-            echo "changeset gate: ok (release pull request)"
-            exit 0
-          fi
-          base="origin/$BASE_REF"
-          changed=$(git diff --name-only --diff-filter=ACDMR "$base...HEAD")
-          shipped=$(printf '%s\n' "$changed" | grep -Ev '^(\.changeset/|docs/|\.claude/|\.github/)|\.md$' | grep -v '^$' || true)
-          if [ -z "$shipped" ]; then
-            echo "changeset gate: ok (no shipped code changed)"
-            exit 0
-          fi
-          added=$(git diff --name-only --diff-filter=A "$base...HEAD" | grep -E '^\.changeset/[^/]+\.md$' | grep -v '^\.changeset/README\.md$' || true)
-          if [ -n "$added" ]; then
-            echo "changeset gate: ok (changeset added: $added)"
-            exit 0
-          fi
-          echo "::error::shipped code changed with no changeset added. Run 'npx @changesets/cli@3 add' (or '--empty' to opt out) and commit the .changeset/*.md file. Changed: $(echo "$shipped" | tr '\n' ' ')"
-          exit 1
+        run: python3 scripts/changeset_gate.py --base "origin/$BASE_REF"
 
   hetzner-promotion-ledger-values:
     # Says whether the owner's values for the promotion-ledger stack are set. It reads
