@@ -27,6 +27,10 @@ control_plane_identity_enabled: false
 # It lives in defaults/ so that owner_vars/ops1.yml (loaded by vars_files) can turn it on.
 control_plane_frontdoor_switch_on: false
 
+# The front door's problem-report address, shown on the sign-up form. A public organisation address, not a secret. It lives
+# in defaults/ because an argument_specs default never reaches the role: the owner's host input (--set) overrides it.
+control_plane_frontdoor_problem_email: contact@branchleft.co.uk
+
 # Whether a plan runs the reconciler's read-only --check and prints what differs in the sign-in service, and
 # whether an apply with the reconciler off runs it and leaves the kinds it named for host-look.
 # On exactly while control_plane_identity_enabled is off, so the list can be read before the reconciler is
