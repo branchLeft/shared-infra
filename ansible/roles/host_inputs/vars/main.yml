@@ -89,6 +89,12 @@ host_inputs_required_by_host:
     - website_app1_smtp_user
     - website_app1_smtp_password
     - deploy_slot_keys_slots
+    - wedding_website_app1_contact_email
+    - wedding_website_app1_smtp_password
+    - wedding_website_app1_s3_access_key_id
+    - wedding_website_app1_s3_secret_access_key
+    - wedding_website_app1_gate_secret
+    - wedding_website_app1_legacy_auth_secret
   appt1:
     - tenant_entry_key
     - tenant_entry_from
@@ -163,6 +169,12 @@ host_inputs_escrow_by_host:
     website_app1_smtp_user: all
     website_app1_smtp_password: all
     deploy_slot_keys_slots: all
+    wedding_website_app1_contact_email: all
+    wedding_website_app1_smtp_password: all
+    wedding_website_app1_s3_access_key_id: all
+    wedding_website_app1_s3_secret_access_key: all
+    wedding_website_app1_gate_secret: all
+    wedding_website_app1_legacy_auth_secret: all
   appt1:
     tenant_entry_key: all
     tenant_entry_from: all
@@ -239,6 +251,12 @@ host_inputs_class_by_host:
     website_app1_smtp_user: supplied
     website_app1_smtp_password: supplied
     deploy_slot_keys_slots: supplied
+    wedding_website_app1_contact_email: supplied
+    wedding_website_app1_smtp_password: supplied
+    wedding_website_app1_s3_access_key_id: supplied
+    wedding_website_app1_s3_secret_access_key: supplied
+    wedding_website_app1_gate_secret: supplied
+    wedding_website_app1_legacy_auth_secret: supplied
   appt1:
     tenant_entry_key: shared
     tenant_entry_from: supplied
@@ -262,6 +280,13 @@ host_inputs_class_by_host:
 # Left out of the file the input is simply not set; present, it must hold a usable value like
 # any other, and a name outside the row is refused as ever.
 host_inputs_optional_by_host:
+  app1:
+    - wedding_website_app1_contact_email
+    - wedding_website_app1_smtp_password
+    - wedding_website_app1_s3_access_key_id
+    - wedding_website_app1_s3_secret_access_key
+    - wedding_website_app1_gate_secret
+    - wedding_website_app1_legacy_auth_secret
   ops1:
     - control_plane_portal_support_smtp_password
     - provisioning_controller_host_edge1_jump_user

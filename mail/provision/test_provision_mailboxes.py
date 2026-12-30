@@ -579,6 +579,7 @@ class DmarcMailboxTests(unittest.TestCase):
 
 
 BLOG = "blog.branchleft.co.uk"
+WEDDING = "robertandadele2026.co.uk"
 
 
 class TargetedRunValidationTests(unittest.TestCase):
@@ -638,7 +639,7 @@ class TargetedRunValidationTests(unittest.TestCase):
             self.assertIsNone(pm.validate_target("branchleft.co.uk", local))
 
     def test_the_allowed_set_is_exactly_the_two_domains(self):
-        self.assertEqual(pm.ALLOWED_DOMAINS, ("branchleft.co.uk", BLOG))
+        self.assertEqual(pm.ALLOWED_DOMAINS, ("branchleft.co.uk", BLOG, WEDDING))
 
 
 class ParseArgsTests(unittest.TestCase):

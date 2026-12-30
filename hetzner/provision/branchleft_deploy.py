@@ -73,6 +73,8 @@ ATTESTED_IMAGES: dict[str, str] = {
     "ghcr.io/branchleft/percona-server": f"{ATTESTED_REPO}/.github/workflows/percona-image.yml",
     # The website image, built and attested by branchLeft/website's own CI workflow.
     "ghcr.io/branchleft/website": "branchLeft/website/.github/workflows/ci.yml",
+    # The wedding site's login gate, built and attested by its own repository.
+    "ghcr.io/branchleft/wedding-website": "branchLeft/wedding-website/.github/workflows/gate.yml",
     "ghcr.io/branchleft/mysqld-exporter": f"{ATTESTED_REPO}/.github/workflows/mysqld-exporter-image.yml",
     # The certificate check beside the tenant edge's Caddy (hetzner/edge-t/stack/compose.override.yml.j2).
     "ghcr.io/branchleft/odask": f"{ATTESTED_REPO}/.github/workflows/odask-image.yml",

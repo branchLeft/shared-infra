@@ -379,6 +379,12 @@ class RealTree(unittest.TestCase):
                     "website_app1_smtp_user",
                     "website_app1_smtp_password",
                     "deploy_slot_keys_slots",
+                    "wedding_website_app1_contact_email",
+                    "wedding_website_app1_smtp_password",
+                    "wedding_website_app1_s3_access_key_id",
+                    "wedding_website_app1_s3_secret_access_key",
+                    "wedding_website_app1_gate_secret",
+                    "wedding_website_app1_legacy_auth_secret",
                 ],
                 "appt1": ["tenant_entry_key", "tenant_entry_from", "tenant_entry_bind_address"],
                 "dbt1": [
@@ -401,6 +407,14 @@ class RealTree(unittest.TestCase):
         self.assertEqual(
             optional_of(ROOT / "ansible"),
             {
+                "app1": [
+                    "wedding_website_app1_contact_email",
+                    "wedding_website_app1_smtp_password",
+                    "wedding_website_app1_s3_access_key_id",
+                    "wedding_website_app1_s3_secret_access_key",
+                    "wedding_website_app1_gate_secret",
+                    "wedding_website_app1_legacy_auth_secret",
+                ],
                 "edge1": ["ntfy_pager_mx1_token", "ci_jump_user"],
                 "ops1": [
                     "control_plane_portal_support_smtp_password",
@@ -439,6 +453,7 @@ class RealTree(unittest.TestCase):
                 "deploy_verifier",
                 "website_app1",
                 "publicpress_website_app1",
+                "wedding_website_app1",
                 "deploy_tooling",
                 "deploy_slot_keys",
                 "promote_host",
@@ -481,6 +496,7 @@ class Mutations(unittest.TestCase):
             "control_plane",
             "website_app1",
             "publicpress_website_app1",
+            "wedding_website_app1",
             "deploy_tooling",
             "deploy_slot_keys",
             "monitoring_stack",
