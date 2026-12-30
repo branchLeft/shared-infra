@@ -1,0 +1,15 @@
+#!/bin/bash
+# Rendered by the activitypub_firewall role. Edit the role, never the file on the host.
+# Idempotent: run at every apply and at boot by activitypub-firewall.service.
+# It replaces only the two own chains, then makes sure DOCKER-USER and INPUT jump to them once.
+set -euo pipefail
+
+iptables-restore --noflush {{ activitypub_firewall_rules_file }}
+
+ensure_jump() {
+  local parent="$1" chain="$2"
+  iptables -C "$parent" -j "$chain" 2>/dev/null || iptables -I "$parent" 1 -j "$chain"
+}
+
+ensure_jump DOCKER-USER {{ activitypub_firewall_chain }}
+ensure_jump INPUT {{ activitypub_firewall_input_chain }}

@@ -36,6 +36,10 @@ services:
       STORAGE_DRIVER: local
       STORAGE_LOCAL_PATH: /var/lib/activitypub/storage
       STORAGE_PUBLIC_URL: ${ACTIVITYPUB_STORAGE_PUBLIC_URL:?set ACTIVITYPUB_STORAGE_PUBLIC_URL in the host's activitypub environment file}
+    networks:
+      activitypub-net:
+        # Pinned: the firewall role matches this address (activitypub_firewall_service_address).
+        ipv4_address: ${ACTIVITYPUB_IPV4_ADDRESS:?set ACTIVITYPUB_IPV4_ADDRESS in the activitypub environment file}
     ports:
       # Private address only. No other port is published on the host.
       - '${ACTIVITYPUB_PRIVATE_ADDRESS:?set ACTIVITYPUB_PRIVATE_ADDRESS in the activitypub environment file}:${ACTIVITYPUB_PORT}:${ACTIVITYPUB_PORT}'
@@ -67,3 +71,11 @@ services:
 
 volumes:
   activitypub-storage: {}
+
+networks:
+  # Its own bridge network with a fixed subnet, so the service's address does not move.
+  activitypub-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${ACTIVITYPUB_SUBNET:?set ACTIVITYPUB_SUBNET in the activitypub environment file}
