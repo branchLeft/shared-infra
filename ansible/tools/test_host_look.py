@@ -46,6 +46,8 @@ COMPOSE = ROOT / "hetzner" / "monitoring" / "stack" / "compose.yml"
 ROLE_DEFAULTS = ROOT / "ansible" / "roles" / "host_age_identity" / "defaults" / "main.yml"
 # A well-formed age public key shape (58 bech32 characters after age1), public by design.
 AGE_PUBLIC_KEY = "age1" + "q" * 58
+# A post-quantum hybrid public key shape (`age1pq1` and 1952 characters), public by design.
+AGE_PQ_PUBLIC_KEY = "age1pq1" + "q" * 1952
 SSH_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
 # A public stand-in of the request-signing half: 64 lower-case hex digits, never a real key.
 BROKER_REQUEST_PUBLIC = "ab" * 32
@@ -7743,6 +7745,11 @@ class HostAgeKeyTests(unittest.TestCase):
             "sealed_status": "absent",
         }
         self.assertEqual(expected, got)
+
+    def test_a_well_formed_post_quantum_key_is_printed(self) -> None:
+        got = self.run_with("ok", AGE_PQ_PUBLIC_KEY + "\n")
+        self.assertEqual("ok", got["host_age_public_status"])
+        self.assertEqual(AGE_PQ_PUBLIC_KEY, got["host_age_public_key"])
 
     def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
         got = self.run_with("absent", "")
