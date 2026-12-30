@@ -193,6 +193,7 @@ LEFT_RETURNABLE_ROLES = (
     "tenant_entry",
     "warmup_controller",
     "website_app1",
+    "wedding_website_app1",
 )
 PAYLOAD_PATHS = (
     "templates/x.j2",
