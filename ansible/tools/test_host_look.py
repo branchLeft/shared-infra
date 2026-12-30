@@ -8592,7 +8592,8 @@ class PortalNewReadsTests(unittest.TestCase):
         self.assertIn("portal_controller_grants_within_expected: true\n", text)
 
     def test_the_expected_grants_are_the_ones_the_pinned_image_grants(self) -> None:
-        # The list is the one ghost-platform e05c620b grants (migrations 0031-0032, manifest.ts; 0033-0050 add no grant here).
+        # The list is the one ghost-platform e05c620b grants (migrations 0031-0032, manifest.ts;
+        # 0033-0050 add no grant here).
         # The digest beside it must be the one the ops1 portal image is pinned to, so a pin that
         # moves without this list (or this list without its pin) fails here, not silently.
         ops1 = yaml.safe_load((ROOT / "ansible/owner_vars/ops1.yml").read_text())
