@@ -423,16 +423,27 @@ def unlisted_escrow(paths: Paths) -> list[str]:
     this reads, and never removes or changes anything. The nightly run cannot do it (it runs as the
     backup account, which cannot open the key directory), so root's oneshot does."""
     try:
-        names = os.listdir(paths.identity_dir)
+        names = sorted(os.listdir(paths.identity_dir))
+    except FileNotFoundError:
+        return []  # no identity directory: no identity can be escrowed
+    except OSError:
+        # Fail closed: an identity directory we cannot read may hold an unlisted tenant.
+        raise FatalError("unlisted-escrow-unreadable", "identity directory") from None
+    candidates = [name for name in names if IDENTITY_NAME.match(name) is not None]
+    if not candidates:
+        return []
+    try:
         with open(paths.tenants_file, encoding="utf-8") as handle:
             listed = {line.strip() for line in handle if line.strip()}
     except OSError:
-        return []
+        # Fail closed: without the tenants file no identity can be shown to have a listing.
+        raise FatalError("unlisted-escrow-unreadable", "tenants file") from None
     now = time.time()
     found = []
-    for name in sorted(names):
+    for name in candidates:
         match = IDENTITY_NAME.match(name)
-        if match is None or match.group(1) in listed:
+        assert match is not None
+        if match.group(1) in listed:
             continue
         try:
             age = now - os.lstat(os.path.join(paths.identity_dir, name)).st_mtime

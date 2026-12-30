@@ -247,7 +247,20 @@ class AnEscrowedKeyNoOneBacksUpIsReported(Tree):
         self.run_process(done(0))
         self.assertTrue(os.path.exists(os.path.join(self.paths.identity_dir, "orphan.key")))
 
-    def test_a_missing_tenants_file_or_key_directory_is_not_a_crash(self) -> None:
+    def test_no_identity_directory_is_nothing_escrowed_and_passes(self) -> None:
+        os.rmdir(self.paths.identity_dir)
+        self.assertEqual(self.run_process(done(0)), entry.EXIT_OK)
+
+    def test_an_unreadable_tenants_file_with_an_identity_present_fails_closed(self) -> None:
+        # Red before the fix: the OSError used to return an empty list, so the run passed silently.
+        self.key("orphan", 86400)
+        os.unlink(self.paths.tenants_file)
+        runner = done(0)
+        with self.assertRaises(entry.FatalError):
+            self.run_process(runner)
+        self.assert_nothing_ran(runner)
+
+    def test_an_unreadable_tenants_file_with_no_identity_present_passes(self) -> None:
         os.unlink(self.paths.tenants_file)
         self.assertEqual(self.run_process(done(0)), entry.EXIT_OK)
 
