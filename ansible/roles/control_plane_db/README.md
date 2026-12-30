@@ -538,8 +538,8 @@ user owns or can read. Only the `provisioning` service mounts it. The module nev
 step is `no_log`.
 
 To switch it off: set `control_plane_db_api_enabled: false` in `vars/main.yml` in a reviewed change, then apply. The
-switch is read on every plain apply, so it also works on a host whose migration is already done: the principals step
-makes the login and its password file then, and the migration is not run again. The portal image the stack runs must
+switch is read on every plain apply, so it also works on a host whose migration is already done: with the switch off,
+the principals step makes neither the login nor its password file, and the migration is not run again. The portal image the stack runs must
 name the login (`portal_provisioning_api_login`); an image that does not is refused by name before any file is made.
 With the switch on and the password file absent, a login the database already has is given a new password and the
 file (`reissue_without_file`), because no one holds its old one. A login missing on the server after the step is
