@@ -1,0 +1,89 @@
+# The break-glass signing key for trial sign-in links. Made once on the host by this role and kept: the
+# creates guard means a later run never rewrites it. Its private half is root-only (0400) in a folder only
+# root reads, and is never printed, logged, passed as an argument or shown in a diff. Only the public half
+# (base64 of the Ed25519 SPKI DER, the form the sign-in adapter takes) is written, at a fixed path, for the
+# lifecycle worker that writes each demo's description. The approval-signing key is a different key and is
+# not reused. Off (control_plane_break_glass_enabled false): nothing here touches the host.
+
+- name: Make the folder of the break-glass key, closed to every other account
+  ansible.builtin.file:
+    path: '{{ control_plane_break_glass_key_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+  when:
+    - control_plane_break_glass_enabled | bool
+    - not ansible_check_mode
+
+- name: Make the break-glass key once, on the host, with no passphrase
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/openssl
+      - genpkey
+      - -algorithm
+      - ed25519
+      - -out
+      - '{{ control_plane_break_glass_key_dir }}/key.pem'
+    creates: '{{ control_plane_break_glass_key_dir }}/key.pem'
+  changed_when: true
+  when:
+    - control_plane_break_glass_enabled | bool
+    - not ansible_check_mode
+  no_log: true
+  diff: false
+
+- name: Let only root read the break-glass key
+  ansible.builtin.file:
+    path: '{{ control_plane_break_glass_key_dir }}/key.pem'
+    state: file
+    owner: root
+    group: root
+    mode: '0400'
+  when:
+    - control_plane_break_glass_enabled | bool
+    - not ansible_check_mode
+  no_log: true
+  diff: false
+
+- name: Look for the break-glass key before anything reads it
+  ansible.builtin.stat:
+    path: '{{ control_plane_break_glass_key_dir }}/key.pem'
+    follow: false
+    get_checksum: false
+  register: control_plane_break_glass_key
+  no_log: true
+  diff: false
+
+# Switched on without the key, the run stops here, before any public half is published.
+- name: Refuse break-glass on with no key in place
+  ansible.builtin.assert:
+    that:
+      - control_plane_break_glass_key.stat.exists
+    quiet: true
+    fail_msg: >-
+      control_plane_break_glass_enabled is on, but the break-glass key is not in place
+      (control_plane_break_glass_key_dir). Nothing was published.
+  when:
+    - control_plane_break_glass_enabled | bool
+    - not ansible_check_mode
+
+# The public half is derived on the host and piped straight into the file; it is never registered as a fact,
+# printed or diffed. The key's bytes are never rewritten here.
+- name: Publish the public half of the break-glass key at the fixed path the lifecycle worker reads
+  ansible.builtin.shell:
+    cmd: >-
+      set -o pipefail;
+      /usr/bin/openssl pkey -in '{{ control_plane_break_glass_key_dir }}/key.pem' -pubout -outform DER
+      | /usr/bin/base64 -w0
+      > '{{ control_plane_break_glass_public_file }}.tmp'
+      && mv '{{ control_plane_break_glass_public_file }}.tmp' '{{ control_plane_break_glass_public_file }}'
+    executable: /bin/bash
+  args:
+    creates: '{{ control_plane_break_glass_public_file }}'
+  when:
+    - control_plane_break_glass_enabled | bool
+    - not ansible_check_mode
+  changed_when: true
+  no_log: true
+  diff: false
