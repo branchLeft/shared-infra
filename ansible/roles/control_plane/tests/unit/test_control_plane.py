@@ -1088,6 +1088,7 @@ class _WrapperTail(Protocol):
 
     WRAPPER: Path
     KEYWORD_NAMES: tuple[str, ...]
+    STACK_NAMES: frozenset[str]
     _redactor: _CacheClear
 
     def wrapper_tail_for_log(self, lines: Iterable[str]) -> str: ...
@@ -2085,6 +2086,46 @@ class WrapperTailTests(unittest.TestCase):
         for line in safe:
             with self.subTest(line=line):
                 self.assertEqual(self.filter_module.wrapper_tail_for_log([line]), line)
+
+    def test_a_closed_shape_line_of_a_known_stack_is_printed(self) -> None:
+        safe = [
+            "exit code 137",
+            "exit status 1",
+            "branchleft-compose@control-plane.service: active (running)",
+            "branchleft-compose@edge-t.service: failed (exited)",
+        ]
+        for line in safe:
+            with self.subTest(line=line):
+                self.assertEqual(self.filter_module.wrapper_tail_for_log([line]), line)
+
+    def test_a_planted_secret_appended_to_a_closed_shape_line_is_withheld(self) -> None:
+        planted = [
+            "exit code 137 hunter2hunter2",
+            "exit code 137 SMTP_PW=hunter2hunter2",
+            "exit code 137 JWT=eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ4In0.c2ln",
+            "branchleft-compose@control-plane.service: active (running) abcdefghijklmnop",
+            "branchleft-compose@control-plane.service: active (running) Bearer abcdefghijklmnop",
+            "branchleft-compose@control-plane.service: active (running) token=abcdef",
+        ]
+        for line in planted:
+            with self.subTest(line=line):
+                self.assertTrue(self._withheld(line))
+
+    def test_a_planted_secret_in_a_closed_shape_slot_is_withheld(self) -> None:
+        planted = [
+            "branchleft-compose@sk-live-abc123xyz.service: active (running)",
+            "branchleft-compose@control-plane.service: active (SMTPpw9Xq)",
+            "branchleft-compose@control-plane.service: hunter2hunter2 (running)",
+            "exit code hunter2hunter2",
+        ]
+        for line in planted:
+            with self.subTest(line=line):
+                self.assertTrue(self._withheld(line))
+
+    def test_the_closed_stack_names_are_the_expected_services_files(self) -> None:
+        directory = ROLE.parents[2] / "hetzner" / "provision" / "expected_services"
+        names = frozenset(path.stem for path in directory.glob("*.txt"))
+        self.assertEqual(self.filter_module.STACK_NAMES, names)
 
     def test_withheld_lines_count_toward_the_last_twelve(self) -> None:
         lines = [f"line {number}" for number in range(20)] + ["JWT=secret-value"] + ["x" * 500]
