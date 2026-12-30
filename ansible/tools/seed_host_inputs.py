@@ -122,6 +122,9 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
         "ring_controller_host_ledger_writer_key",
+        "binlog_pull_db_host",
+        "binlog_pull_db_user",
+        "binlog_pull_db_ca_pem",
     ),
     "app1": (
         "website_app1_smtp_host",
@@ -155,6 +158,9 @@ SET_ONLY: Final = frozenset(
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
         "ring_controller_host_ledger_writer_key",
+        "binlog_pull_db_host",
+        "binlog_pull_db_user",
+        "binlog_pull_db_ca_pem",
     }
 )
 
@@ -260,6 +266,12 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # The ledger writer key: one hidden line, the access key id and the secret key split by a space.
     # Typed once with --set; the role writes it as the two-line file.
     "ring_controller_host_ledger_writer_key": (Source(TYPED, ""),),
+    # The binlog pull's database host and account, typed once with --set once the owner turns the
+    # role on; the CA certificate is a whole certificate, asked for with --set as the backup
+    # copy's is.
+    "binlog_pull_db_host": (Source(TYPED, ""),),
+    "binlog_pull_db_user": (Source(TYPED, ""),),
+    "binlog_pull_db_ca_pem": (Source(WHOLE, "dbt1-ca.pem"),),
 }
 
 # Fixed texts. Nothing here ever holds a value: an error is a code, and a code is one of these.
