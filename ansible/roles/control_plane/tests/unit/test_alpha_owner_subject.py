@@ -2,9 +2,10 @@
 
 The subject arrives as the optional host input `control_plane_portal_alpha_owner_subject`
 (host_inputs, ops1, typed once with seed_host_inputs.py --set). It reaches both services as the named
-variable PORTAL_ALPHA_OWNER_SUBJECT in their `environment:`, filled from the interpolation file by a
-no_log line task. These tests fail when it stops reaching that file, stops being no_log, or stops
-being a named variable (env_file is refused by stack_keys_check.py).
+variable PORTAL_ALPHA_OWNER_SUBJECT in their `environment:`. The one task that writes the interpolation
+file carries it in the content, under no_log and diff off. These tests fail when a second writer of
+that file returns, when the subject leaves the content or stops being no_log, or when a service takes
+it through env_file (refused by stack_keys_check.py).
 """
 
 import re
@@ -19,29 +20,38 @@ COMPOSE = REPO / "hetzner" / "control-plane" / "stack" / "compose.yml"
 TASKS = ROLE / "tasks" / "main.yml"
 HOST_INPUTS_TASK = REPO / "ansible" / "roles" / "host_inputs" / "tasks" / "main.yml"
 HOST_INPUTS_VARS = REPO / "ansible" / "roles" / "host_inputs" / "vars" / "main.yml"
+WRITE_TITLE = "- name: Write the stack's interpolation file"
 
 
 def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _task_block(tasks: str, title: str) -> str:
+    block = tasks.split(title, 1)[1]
+    return block.split("\n- name:", 1)[0]
+
+
 class AlphaOwnerSubjectReachesBothServices(unittest.TestCase):
-    def test_the_interpolation_line_is_set_from_the_input_without_logging_it(self) -> None:
-        tasks = _text(TASKS)
-        block = tasks.split("- name: Set the alpha owner's sign-in subject line", 1)[1]
-        block = block.split("\n- name:", 1)[0]
-        self.assertIn(f"{{{{ {KEY} | default('', true) | string }}}}", block)
-        self.assertIn(f"regexp: '^{VAR}='", block)
-        self.assertIn("state:", block)
+    def test_the_subject_is_in_the_interpolation_write_without_logging_or_diffing_it(self) -> None:
+        block = _task_block(_text(TASKS), WRITE_TITLE)
+        self.assertIn(f"{{% set subject = {KEY} | default('', true) | string %}}", block)
+        self.assertIn(f"PORTAL_ALPHA_OWNER_SUBJECT={{{{ subject }}}}", block)
+        self.assertIn("{% if subject | length > 0 %}", block)
         self.assertIn("no_log: true", block)
         self.assertIn("diff: false", block)
 
-    def test_the_line_task_runs_after_the_interpolation_file_is_written(self) -> None:
+    def test_the_interpolation_file_has_exactly_one_writer(self) -> None:
         tasks = _text(TASKS)
-        self.assertLess(
-            tasks.index("- name: Write the stack's interpolation file"),
-            tasks.index("- name: Set the alpha owner's sign-in subject line"),
-        )
+        writers = [
+            chunk
+            for chunk in tasks.split("\n- name:")
+            if "dest: '{{ control_plane_project_env_file }}'" in chunk
+        ]
+        self.assertEqual(len(writers), 1)
+        self.assertTrue(writers[0].startswith(" Write the stack's interpolation file from whether"))
+        self.assertNotIn("lineinfile", tasks)
+        self.assertNotIn("PORTAL_ALPHA_OWNER_SUBJECT=", tasks.replace("PORTAL_ALPHA_OWNER_SUBJECT={{ subject }}", ""))
 
     def test_the_portal_and_the_front_door_take_the_variable_by_name_and_no_env_file(self) -> None:
         compose = _text(COMPOSE)
