@@ -56,6 +56,24 @@ class OwnerLoginReachesTheReconciler(unittest.TestCase):
         self.assertIn("mode: '0600'", write)
         self.assertEqual(identity.count("control_plane_identity_owner_login"), 2)
 
+    def test_the_write_is_skipped_in_a_plan_unless_the_check_runs(self) -> None:
+        identity = _text(ROLE / "tasks" / "_identity.yml")
+        write = _task(identity, WRITE_TASK)
+        self.assertIn(
+            "when: not ansible_check_mode or "
+            "control_plane_identity_check_supported | ansible.builtin.bool",
+            write,
+        )
+
+    def test_the_login_file_is_removed_in_an_always_block_on_every_run(self) -> None:
+        identity = _text(ROLE / "tasks" / "_identity.yml")
+        self.assertIn("\n  always:\n", identity)
+        always = identity.split("\n  always:\n", 1)[1]
+        removal = _task(always, "    - name: Remove the owner login file once the runs are over")
+        self.assertIn("state: absent", removal)
+        self.assertIn("path: '{{ control_plane_identity_owner_env_file }}'", removal)
+        self.assertEqual(identity.count("Remove the owner login file"), 1)
+
     def test_the_reconciler_run_and_check_read_the_env_file_and_never_the_login(self) -> None:
         identity = _text(ROLE / "tasks" / "_identity.yml")
         start = "- name: Run the identity reconciler against the sign-in service"
