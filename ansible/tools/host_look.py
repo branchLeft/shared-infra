@@ -2649,7 +2649,7 @@ ENTRY_REASON_WORDS: Final = (
     "judge-unsafe", "judge-yaml-missing", "marker", "no-free-port", "no-free-uid",
     "not-claimed-here", "owner", "path-outside-slot", "payload-keys", "payload-not-json",
     "payload-not-object", "payload-too-large", "pin-not-accepted", "program-missing", "pull",
-    "register-unsafe", "request-shape",
+    "register-unsafe", "request-shape", "router",
     "restart", "secrets", "secrets-file", "secrets-first", "slot", "slot-exists", "slot-register",
     "stack-read", "slug-in-use", "slug-shape", "stack-exists", "stack-first", "timeout",
     "unknown-verb", "volumes", "write",

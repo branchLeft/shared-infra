@@ -248,6 +248,8 @@ class FakeHost:
             judge_module=str(JUDGE),
             systemctl="/fake/systemctl",
             docker="/fake/docker",
+            router_env_dir=str(self.etc / "tenant-health"),
+            router_unit_file=str(self.etc / "systemd" / "branchleft-tenant-health@.service"),
             node="/fake/node",
             import_dir=str(root / "import"),
             awaiting_dir=str(root / "awaiting"),
@@ -257,6 +259,10 @@ class FakeHost:
         )
         self.entry.mkdir(parents=True)
         os.chmod(self.entry, 0o700)
+        # The router is on: the release has installed its unit template and env directory.
+        (self.etc / "systemd").mkdir()
+        (self.etc / "systemd" / "branchleft-tenant-health@.service").write_text("[Unit]\n")
+        (self.etc / "tenant-health").mkdir()
         self.import_dir = root / "import"
         self.import_dir.mkdir()
         os.chmod(self.import_dir, 0o700)
@@ -276,7 +282,10 @@ class FakeHost:
         # program must never use for a stopped unit. Both are recorded, so a test tells them apart.
         self.restarted: list[str] = []
         self.started: list[str] = []
+        self.router_started: list[str] = []
         self.restart_returncode = 0
+        # The claim's router start: a nonzero value fails `systemctl start` of the router unit.
+        self.router_start_rc = 0
         # A unit state the fake reports from `is-active` whatever else is true (e.g. "activating").
         self.states: dict[str, str] = {}
         self.volume_returncode = 0
@@ -445,6 +454,13 @@ class FakeHost:
                 self.restarted.append(unit)
             if self.restart_returncode:
                 return entry.Outcome(self.restart_returncode, "", "EXAMPLE restart refusal")
+            return entry.Outcome(0, "", "")
+        if args[0] == "start":
+            # The claim's router is the only unit `start` names; the tenant's own unit never is.
+            self.router_started.append(unit)
+            if self.router_start_rc:
+                return entry.Outcome(self.router_start_rc, "", "EXAMPLE start refusal")
+            self.running.add(unit)
             return entry.Outcome(0, "", "")
         if args[0] == "restart":
             self.started.append(unit)
@@ -1140,12 +1156,69 @@ class EnableTests(EntryTestCase):
         # Guard: the enable argument list. A start would fail: the unit has no image pin yet.
         self.host.get_to("secrets")
         code, out, _err = self.host.request(f"enable {SLUG}")
-        self.assertEqual((code, out), (entry.EXIT_DONE, "enabled\n"))
-        argv = [c.argv for c in self.host.calls if "enable" in c.argv][0]
+        self.assertEqual((code, out), (entry.EXIT_DONE, "enabled\nrouter=started\n"))
+        argv = [
+            c.argv
+            for c in self.host.calls
+            if "enable" in c.argv and c.argv[-1] == f"branchleft-compose@{SLUG}.service"
+        ][0]
         self.assertEqual(argv, ["/fake/systemctl", "enable", f"branchleft-compose@{SLUG}.service"])
+        # Guard: the tenant's own unit is never started or restarted; only the router instance is.
+        tenant = f"branchleft-compose@{SLUG}.service"
         for call in self.host.calls:
-            for word in ("--now", "start", "restart", "daemon-reload"):
-                self.assertNotIn(word, call.argv)
+            if tenant in call.argv:
+                for word in ("--now", "start", "restart", "daemon-reload"):
+                    self.assertNotIn(word, call.argv)
+        self.assertEqual(self.host.started, [])
+        self.assertEqual(
+            self.host.router_started, [f"branchleft-tenant-health@{self.host.claims[SLUG]}.service"]
+        )
+
+    def test_the_claims_router_env_file_is_written_and_the_router_started(self) -> None:
+        self.host.get_to("secrets")
+        code, out, _err = self.host.request(f"enable {SLUG}")
+        self.assertEqual((code, out), (entry.EXIT_DONE, "enabled\nrouter=started\n"))
+        uid = self.host.claims[SLUG]
+        marker = json.loads((self.host.entry / f"{SLUG}.json").read_text(encoding="utf-8"))
+        env_file = self.host.etc / "tenant-health" / f"{uid}.env"
+        self.assertEqual(
+            env_file.read_text(encoding="ascii").splitlines()[1:],
+            [
+                f"APP_PORT={marker['port']}",
+                f"HEALTH_PORT={marker['port'] + 2}",
+                f"BIND_ADDRESS={BIND}",
+            ],
+        )
+        self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o644)
+
+    def test_a_router_that_fails_to_start_leaves_the_tenant_unit_not_enabled_so_a_retry_runs_it(
+        self,
+    ) -> None:
+        # Red before the fix: the tenant unit was enabled first, so a retry (which calls enable only
+        # while status reads enabled=no) skipped the router and reported success.
+        self.host.get_to("secrets")
+        self.host.router_start_rc = 1
+        code, out, err = self.host.request(f"enable {SLUG}")
+        self.assertEqual((code, out), (entry.EXIT_FAILED, ""))
+        self.assertIn("failed: router", err)
+        self.assertNotIn(f"branchleft-compose@{SLUG}.service", self.host.enabled)
+        self.assertNotIn(
+            f"branchleft-compose@{SLUG}.service",
+            [c.argv[-1] for c in self.host.calls if "enable" in c.argv],
+        )
+        self.host.router_start_rc = 0
+        code, out, _err = self.host.request(f"enable {SLUG}")
+        self.assertEqual((code, out), (entry.EXIT_DONE, "enabled\nrouter=started\n"))
+        self.assertIn(f"branchleft-compose@{SLUG}.service", self.host.enabled)
+        self.assertEqual(len(self.host.router_started), 2)
+
+    def test_a_host_without_the_router_unit_writes_nothing_and_starts_nothing(self) -> None:
+        self.host.get_to("secrets")
+        (self.host.etc / "systemd" / "branchleft-tenant-health@.service").unlink()
+        code, out, _err = self.host.request(f"enable {SLUG}")
+        self.assertEqual((code, out), (entry.EXIT_DONE, "enabled\nrouter=absent\n"))
+        self.assertEqual(list((self.host.etc / "tenant-health").iterdir()), [])
+        self.assertEqual(self.host.router_started, [])
 
     def test_a_secrets_file_that_is_too_open_stops_the_service_step(self) -> None:
         self.host.get_to("secrets")
@@ -3078,8 +3151,12 @@ class RoleContractTests(unittest.TestCase):
 
     def test_the_program_never_names_a_start_or_a_shell(self) -> None:
         source = (ROLE / "files" / "branchleft_tenant_entry.py").read_text(encoding="utf-8")
-        for needle in ("shell=True", "os.system", "--now", '"start"', "eval(", "exec("):
+        for needle in ("shell=True", "os.system", "--now", "eval(", "exec("):
             self.assertNotIn(needle, source)
+        # Guard: `start` is named only by start_router, which starts the claim's router alone.
+        self.assertEqual(source.count('"start"'), 1)
+        body = source.split("def start_router")[1].split("\ndef step_enable")[0]
+        self.assertIn('"start"', body)
 
 
 class ImportKeyTests(EntryTestCase):
