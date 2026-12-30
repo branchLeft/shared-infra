@@ -1244,5 +1244,5 @@ capability, no write to it.
 The directory and the password file are given to the numbers uid 1000 and gid 1000, the image's. While the
 switch is on the role first asks the host who holds those numbers and refuses by name
 (`control_plane[api-id-1000-held]`, nothing made) if an account or group other than those in
-`control_plane_api_host_id_1000_allowed_names` (`deploy` on ops1 only, by the owner's decision in workspace#4946 comment 8229086423; the owner's to widen in `vars/main.yml`) does,
+`control_plane_api_host_id_1000_allowed_names` (`deploy` on ops1 only, by the owner's decision of 30 Dec 2026, "Allow deploy"; the owner's to widen in `vars/main.yml`) does,
 because that account could open the socket and read the password.
