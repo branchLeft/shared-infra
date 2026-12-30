@@ -231,6 +231,37 @@ def facts_from_known_hosts(saved: str, committed: str, names: Sequence[str]) -> 
     return [HostFact(name, min(found[name]), keys[name]) for name in names]
 
 
+def first_key_fact(
+    saved: str, committed: str, name: str, address: str, others: Sequence[HostFact]
+) -> HostFact:
+    """The fact for a host with no committed key yet: its key is the saved line at `address`.
+
+    Only ssh-ed25519 lines at that exact address count. The address must show one key, that key
+    must be well formed, and it must not be the committed key of any other host, nor may the
+    address be one that another host in `others` is reached at. Every refusal names the host only.
+    """
+    check_address(name, address)
+    committed_now = committed_keys(committed)
+    if name in committed_now:
+        refuse(f"{name}: already has a committed key; it is not enrolled this way")
+    shown: set[str] = set()
+    for raw in saved.splitlines():
+        parts = raw.split()
+        if len(parts) >= 3 and parts[0] == address and parts[1] == "ssh-ed25519":
+            shown.add(f"{parts[1]} {parts[2]}")
+    if not shown:
+        refuse(f"{name}: no ssh-ed25519 line of the saved file is at the given address")
+    if len(shown) > 1:
+        refuse(f"{name}: the given address shows more than one ssh-ed25519 key")
+    (key,) = shown
+    check_host_key(name, key)
+    if address in {fact.address for fact in others}:
+        refuse(f"{name}: the given address belongs to another host")
+    if key in committed_now.values():
+        refuse(f"{name}: the key at the given address is another host's committed key")
+    return HostFact(name, address, key)
+
+
 def look_trust_drift(facts: Sequence[HostFact], committed: str) -> list[str]:
     """The host names whose line in the committed look_known_hosts is not the fact's key, sorted."""
     have = committed_keys(committed)

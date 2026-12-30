@@ -1821,6 +1821,17 @@ Run with `python3 -I`, from any folder:
   hop that refuses the `--via` login all fail, and a hop that refuses shows as NOT verified.
 - Every value reaches `gh` on standard input, never on its command line. Nothing is printed but
   host names and secret names.
+- `--first-key NAME=ADDRESS` (with `--addresses` only) adds one host that has no committed key yet.
+  NAME must be in `NOT_YET_ENROLLED` (today only `micros1`), and ADDRESS must be the address
+  that shows exactly one ssh-ed25519 key in the saved file, which becomes the host's key. Refused:
+  no such line, two keys at the address, a key that is another host's committed key, an address
+  that is another host's, or a name that already has a committed key. The host is checked live
+  through both hops like the others, and is then in all three lists, behind the second hop (so in
+  `SSH_JUMP2_HOSTS` too). After a successful write the tool prints one line,
+  `micros1 ssh-ed25519 KEY  (public: add to ansible/tools/look_known_hosts)`; commit that line
+  to `look_known_hosts`, or the look has no committed key for the host.
+  Run `publish_host_secrets.py` again without `--first-key` to put the lists back to the eight
+  release hosts.
 
 Exit codes: 0 every secret written; 2 the facts, the committed keys or the logins are refused, nothing checked or
 written; 3 a host failed its check, nothing written; 4 a write failed, and the secrets written

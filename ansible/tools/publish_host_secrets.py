@@ -10,6 +10,10 @@ The addresses checked are the addresses written. Each host's key is its line in 
 look_known_hosts (the file the plan checks against every host): --addresses finds each address by
 that key, and a --facts key that differs from it is refused.
 
+--first-key NAME=ADDRESS adds one host that has no committed key yet (NOT_YET_ENROLLED, with
+--addresses only). Its key is the saved line at that address; the lists then name it too, and a
+line to commit to look_known_hosts is printed after a successful write.
+
 --via is the operator's login on the two hops; its keys must be in ssh-agent (ssh-add first).
 The checked host is offered no key. A hop that refuses the --via login shows as NOT verified.
 SSH_PUSH_HOSTS, SSH_JUMP_HOST and SSH_JUMP2_HOST are not touched by this script.
@@ -54,11 +58,20 @@ RELEASE_HOSTS: Final[tuple[str, ...]] = (
     "edget",
     "ops1",
 )
+# Hosts that have no committed key yet and may join the lists only through --first-key. Closed: a
+# name not here is refused, and so is one that already has a committed key. Remove a name from
+# here once its line is committed.
+NOT_YET_ENROLLED: Final[tuple[str, ...]] = ("micros1",)
+
+
+def second_hop_names(required: Sequence[str]) -> frozenset[str]:
+    """The hosts of `required` behind the second hop: look's permit-open names, minus edget."""
+    behind = frozenset(target.partition(":")[0] for target in look.PERMITOPEN_TARGETS.values())
+    return (behind - frozenset({SECOND_HOP})) & frozenset(required)
+
+
 # The release hosts behind the second hop: the names look's permit-open targets give, minus edget.
-SECOND_HOP_NAMES: Final[frozenset[str]] = (
-    frozenset(target.partition(":")[0] for target in look.PERMITOPEN_TARGETS.values())
-    - frozenset({SECOND_HOP})
-) & frozenset(RELEASE_HOSTS)
+SECOND_HOP_NAMES: Final[frozenset[str]] = second_hop_names(RELEASE_HOSTS)
 # ssh's own words for a refused host key. Either one is a failed check, whatever else ssh printed.
 HOST_KEY_REFUSED: Final = (
     "Host key verification failed",
@@ -144,16 +157,20 @@ def run_gh(argv: Sequence[str], body: bytes) -> int:
     return done.returncode
 
 
-def build_lists(checked: Sequence[hsv.HostFact], login: str) -> dict[str, str]:
+def build_lists(
+    checked: Sequence[hsv.HostFact],
+    login: str,
+    second_hop: frozenset[str] = SECOND_HOP_NAMES,
+) -> dict[str, str]:
     """The three lists the environments read, keyed by repository secret name.
 
-    `checked` must be the output of hsv.checked_facts(facts, RELEASE_HOSTS), so every list holds
-    exactly the release hosts.
+    `checked` must be the output of hsv.checked_facts(facts, required), so every list holds
+    exactly the required hosts; `second_hop` is second_hop_names(required).
     """
     return {
         "SSH_KNOWN_HOSTS": hsv.known_hosts(checked),
         "SSH_HOSTS": hsv.ssh_hosts(checked, login),
-        "SSH_JUMP2_HOSTS": hsv.push_hosts(checked, login, sorted(SECOND_HOP_NAMES)),
+        "SSH_JUMP2_HOSTS": hsv.push_hosts(checked, login, sorted(second_hop)),
     }
 
 
@@ -175,11 +192,11 @@ def write_private_file(folder: Path, name: str, text: str) -> Path:
     return path
 
 
-def _hop_aliases(name: str) -> tuple[str, ...]:
+def _hop_aliases(name: str, second_hop: frozenset[str] = SECOND_HOP_NAMES) -> tuple[str, ...]:
     """The hop aliases a host is reached through, in order. Empty for edge1, which is direct."""
     if name == FIRST_HOP:
         return ()
-    if name in SECOND_HOP_NAMES:
+    if name in second_hop:
         return (HOP_FIRST_ALIAS, HOP_SECOND_ALIAS)
     return (HOP_FIRST_ALIAS,)
 
@@ -209,6 +226,7 @@ def render_config(
     via: str,
     hops: Mapping[str, hsv.HostFact],
     known: Mapping[str, Path],
+    second_hop: frozenset[str] = SECOND_HOP_NAMES,
 ) -> str:
     """The ssh config for one check. Every option is here, because -o options do not reach the hops.
 
@@ -223,7 +241,7 @@ def render_config(
         known[SECOND_HOP],
         extra=(f"  ProxyJump {HOP_FIRST_ALIAS}",),
     )
-    chain = _hop_aliases(target.name)
+    chain = _hop_aliases(target.name, second_hop)
     target_extra = [
         "  IdentityFile none",
         "  IdentityAgent none",
@@ -274,6 +292,7 @@ def check_hosts(
     via: str,
     folder: Path,
     ssh: SshRunner,
+    second_hop: frozenset[str] = SECOND_HOP_NAMES,
 ) -> list[str]:
     """Check every host through its hops. Returns the names that failed, every host being tried.
 
@@ -291,7 +310,7 @@ def check_hosts(
     hops = {name: by_name[name] for name in (FIRST_HOP, SECOND_HOP)}
     failed: list[str] = []
     for index, fact in enumerate(checked):
-        text = render_config(fact, login, via, hops, known)
+        text = render_config(fact, login, via, hops, known, second_hop)
         config = write_private_file(folder, f"config_{index}", text)
         probe = ssh(ssh_check_argv(config))
         if host_key_matched(probe, login, fact.address):
@@ -343,12 +362,22 @@ def main(
     parser.add_argument(
         "--via", required=True, help="the operator's own login on the hops, keys in ssh-agent"
     )
+    parser.add_argument(
+        "--first-key",
+        metavar="NAME=ADDRESS",
+        help="add a host with no committed key yet (one of: "
+        + ", ".join(NOT_YET_ENROLLED)
+        + "); its key is the saved line at ADDRESS; needs --addresses",
+    )
     args = parser.parse_args(argv)
+    if args.first_key is not None and args.addresses is None:
+        parser.error("--first-key is used with --addresses only")
 
     try:
         hsv.check_login(args.login)
         hsv.check_login(args.via)
         committed = KNOWN_HOSTS_PATH.read_text()
+        saved: str | None = None
         if args.addresses is not None:
             saved = args.addresses.read_text(errors="replace")
             facts = hsv.facts_from_known_hosts(saved, committed, RELEASE_HOSTS)
@@ -357,8 +386,15 @@ def main(
         drift = hsv.look_trust_drift(facts, committed)
         if drift:
             hsv.refuse("the facts' host keys differ from look_known_hosts for: " + ", ".join(drift))
-        checked = hsv.checked_facts(facts, RELEASE_HOSTS)
-        values = build_lists(checked, args.login)
+        required: tuple[str, ...] = RELEASE_HOSTS
+        extra: list[hsv.HostFact] = []
+        if args.first_key is not None and saved is not None:
+            first_name, first_address = parse_first_key(args.first_key)
+            extra.append(hsv.first_key_fact(saved, committed, first_name, first_address, facts))
+            required = (*RELEASE_HOSTS, first_name)
+        checked = hsv.checked_facts([*facts, *extra], required)
+        second_hop = second_hop_names(required)
+        values = build_lists(checked, args.login, second_hop)
     except OSError:
         print("refused: the address source or the committed keys cannot be read", file=sys.stderr)
         return EXIT_LISTS_REFUSED
@@ -368,7 +404,7 @@ def main(
 
     folder = Path(tempfile.mkdtemp(prefix="publish-host-secrets-"))
     try:
-        failed = check_hosts(checked, args.login, args.via, folder, ssh)
+        failed = check_hosts(checked, args.login, args.via, folder, ssh, second_hop)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     if failed:
@@ -382,7 +418,19 @@ def main(
         )
         return EXIT_HOST_CHECK
 
-    return write_all(write_steps(values), gh)
+    code = write_all(write_steps(values), gh)
+    if code == EXIT_WRITTEN and extra:
+        added = extra[0]
+        print(f"{added.name} {added.host_key}  (public: add to ansible/tools/look_known_hosts)")
+    return code
+
+
+def parse_first_key(text: str) -> tuple[str, str]:
+    """Split --first-key NAME=ADDRESS. The name must be in NOT_YET_ENROLLED; refusals name none."""
+    name, separator, address = text.partition("=")
+    if not separator or name not in NOT_YET_ENROLLED:
+        hsv.refuse("--first-key names no host that may be added this way")
+    return name, address
 
 
 if __name__ == "__main__":

@@ -654,5 +654,144 @@ class AddressesComeFromASavedKnownHostsFile(PublishTestCase):
             phs.main(argv, ssh=FakeSsh(), gh=FakeGh())
 
 
+MICROS1_ADDRESS = "10.20.1.202"
+
+
+class FirstKey(PublishTestCase):
+    """--first-key adds micros1, the one host with no committed key, and only with --addresses."""
+
+    def saved_file(self, *extra: str) -> Path:
+        saved = self.root / "saved_known_hosts"
+        lines = [f"{fact.address} {fact.host_key}" for fact in self.facts]
+        saved.write_text("".join(f"{line}\n" for line in [*lines, *extra]))
+        return saved
+
+    def micros_line(self) -> str:
+        return f"{MICROS1_ADDRESS} {key_line('micros1')}"
+
+    def run_first(
+        self,
+        saved: Path,
+        first: str = f"micros1={MICROS1_ADDRESS}",
+        ssh: FakeSsh | None = None,
+        gh: FakeGh | None = None,
+    ) -> tuple[int, str, str, FakeSsh, FakeGh]:
+        ssh = ssh or FakeSsh()
+        gh = gh or FakeGh()
+        argv = ["--addresses", str(saved), "--login", LOGIN, "--via", VIA, "--first-key", first]
+        out = io.StringIO()
+        err = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = phs.main(argv, ssh=ssh, gh=gh)
+        return code, out.getvalue(), err.getvalue(), ssh, gh
+
+    def refused(self, saved: Path, first: str = f"micros1={MICROS1_ADDRESS}") -> str:
+        code, _, err, ssh, gh = self.run_first(saved, first)
+        self.assertEqual(code, phs.EXIT_LISTS_REFUSED)
+        self.assertEqual(ssh.argvs, [])
+        self.assertEqual(gh.calls, [])
+        return err
+
+    def test_micros1_joins_all_three_lists_behind_the_second_hop(self) -> None:
+        code, out, _, ssh, gh = self.run_first(self.saved_file(self.micros_line()))
+        self.assertEqual(code, phs.EXIT_WRITTEN)
+        self.assertEqual(len(ssh.argvs), len(phs.RELEASE_HOSTS) + 1)
+        via_micros = [c for c in ssh.configs if c["target"]["HostName"] == MICROS1_ADDRESS]
+        self.assertEqual(len(via_micros), 1)
+        self.assertEqual(via_micros[0]["target"]["ProxyJump"], "hop-edge1,hop-edget")
+        lists: dict[str, str] = {}
+        for argv, body in gh.calls:
+            lists[argv[3]] = body.decode()
+        self.assertEqual(len(lists["SSH_KNOWN_HOSTS"].splitlines()), len(phs.RELEASE_HOSTS) + 1)
+        self.assertIn(f"{MICROS1_ADDRESS} {key_line('micros1')}\n", lists["SSH_KNOWN_HOSTS"])
+        self.assertIn(f"{LOGIN}@{MICROS1_ADDRESS}\n", lists["SSH_HOSTS"])
+        self.assertEqual(
+            lists["SSH_JUMP2_HOSTS"].splitlines(),
+            [f"{LOGIN}@{address_of(self.facts, name)}" for name in ("appt1", "dbt1")]
+            + [f"{LOGIN}@{MICROS1_ADDRESS}"],
+        )
+        self.assertEqual(
+            out.splitlines()[-1],
+            f"micros1 {key_line('micros1')}  (public: add to ansible/tools/look_known_hosts)",
+        )
+
+    def test_without_the_flag_micros1_stays_out_and_the_lists_are_the_eight(self) -> None:
+        saved = self.saved_file(self.micros_line())
+        ssh = FakeSsh()
+        gh = FakeGh()
+        argv = ["--addresses", str(saved), "--login", LOGIN, "--via", VIA]
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = phs.main(argv, ssh=ssh, gh=gh)
+        self.assertEqual(code, phs.EXIT_WRITTEN)
+        self.assertEqual(len(ssh.argvs), len(phs.RELEASE_HOSTS))
+        known = [body for argv_, body in gh.calls if argv_[3] == "SSH_KNOWN_HOSTS"][0]
+        self.assertEqual(len(known.decode().splitlines()), len(phs.RELEASE_HOSTS))
+
+    def test_the_second_hop_names_of_the_required_set_include_micros1(self) -> None:
+        required = (*phs.RELEASE_HOSTS, "micros1")
+        self.assertEqual(phs.second_hop_names(required), SECOND_HOP_EXPECTED | {"micros1"})
+        self.assertEqual(phs.second_hop_names(phs.RELEASE_HOSTS), SECOND_HOP_EXPECTED)
+
+    def test_a_failed_live_check_of_micros1_writes_nothing(self) -> None:
+        ssh = FakeSsh({MICROS1_ADDRESS: REFUSED})
+        gh = FakeGh()
+        code, _, _, ssh, gh = self.run_first(self.saved_file(self.micros_line()), ssh=ssh, gh=gh)
+        self.assertEqual(code, phs.EXIT_HOST_CHECK)
+        self.assertEqual(gh.calls, [])
+
+    def test_a_micros1_hop_refusal_is_not_a_pass(self) -> None:
+        ssh = FakeSsh({MICROS1_ADDRESS: HOP_REFUSED})
+        code, _, _, _, gh = self.run_first(self.saved_file(self.micros_line()), ssh=ssh)
+        self.assertEqual(code, phs.EXIT_HOST_CHECK)
+        self.assertEqual(gh.calls, [])
+
+    def test_no_line_at_the_address_is_refused_and_named(self) -> None:
+        self.assertIn("micros1", self.refused(self.saved_file()))
+
+    def test_two_differing_keys_at_the_address_are_refused(self) -> None:
+        other = f"{MICROS1_ADDRESS} {key_line('other')}"
+        self.assertIn("micros1", self.refused(self.saved_file(self.micros_line(), other)))
+
+    def test_a_name_outside_the_closed_set_is_refused(self) -> None:
+        saved = self.saved_file(self.micros_line())
+        self.assertNotIn(MICROS1_ADDRESS, self.refused(saved, f"app1={MICROS1_ADDRESS}"))
+
+    def test_a_name_with_a_committed_key_is_refused(self) -> None:
+        self.write_committed(
+            [(fact.name, fact.host_key) for fact in self.facts] + [("micros1", key_line("micros1"))]
+        )
+        self.assertIn("micros1", self.refused(self.saved_file(self.micros_line())))
+
+    def test_a_first_key_without_an_address_is_refused(self) -> None:
+        err = self.refused(self.saved_file(self.micros_line()), "micros1")
+        self.assertIn("--first-key names no host", err)
+
+    def test_first_key_without_addresses_is_a_usage_error(self) -> None:
+        argv = ["--facts", str(self.facts_path), "--login", LOGIN, "--via", VIA]
+        argv += ["--first-key", f"micros1={MICROS1_ADDRESS}"]
+        with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            phs.main(argv, ssh=FakeSsh(), gh=FakeGh())
+
+    def test_the_first_key_fact_refuses_a_key_of_another_host(self) -> None:
+        committed = self.known_path.read_text()
+        saved = f"{MICROS1_ADDRESS} {self.facts[0].host_key}\n"
+        with self.assertRaises(hsv.HostSecretError) as caught:
+            hsv.first_key_fact(saved, committed, "micros1", MICROS1_ADDRESS, self.facts)
+        self.assertIn("another host", str(caught.exception))
+
+    def test_the_first_key_fact_refuses_an_address_of_another_host(self) -> None:
+        committed = self.known_path.read_text()
+        saved = f"{self.facts[0].address} {key_line('micros1')}\n"
+        with self.assertRaises(hsv.HostSecretError) as caught:
+            hsv.first_key_fact(saved, committed, "micros1", self.facts[0].address, self.facts)
+        self.assertIn("belongs to another host", str(caught.exception))
+
+    def test_the_first_key_fact_refuses_a_malformed_key(self) -> None:
+        committed = self.known_path.read_text()
+        saved = f"{MICROS1_ADDRESS} ssh-ed25519 AAAA\n"
+        with self.assertRaises(hsv.HostSecretError):
+            hsv.first_key_fact(saved, committed, "micros1", MICROS1_ADDRESS, self.facts)
+
+
 if __name__ == "__main__":
     unittest.main()
