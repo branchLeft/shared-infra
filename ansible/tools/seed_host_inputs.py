@@ -129,6 +129,12 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "website_app1_smtp_user",
         "website_app1_smtp_password",
         "deploy_slot_keys_slots",
+        "wedding_website_app1_contact_email",
+        "wedding_website_app1_smtp_password",
+        "wedding_website_app1_s3_access_key_id",
+        "wedding_website_app1_s3_secret_access_key",
+        "wedding_website_app1_gate_secret",
+        "wedding_website_app1_legacy_auth_secret",
     ),
     "appt1": ("tenant_entry_key", "tenant_entry_from", "tenant_entry_bind_address"),
     "dbt1": (
@@ -155,6 +161,12 @@ SET_ONLY: Final = frozenset(
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
         "ring_controller_host_ledger_writer_key",
+        "wedding_website_app1_contact_email",
+        "wedding_website_app1_smtp_password",
+        "wedding_website_app1_s3_access_key_id",
+        "wedding_website_app1_s3_secret_access_key",
+        "wedding_website_app1_gate_secret",
+        "wedding_website_app1_legacy_auth_secret",
     }
 )
 
@@ -238,6 +250,13 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # has on the host. The source's filename is the program, for the notes.
     STACKS_KEY: (Source(STACKS, VOLUME_PROGRAM),),
     "deploy_slot_keys_slots": (Source(SLOTS, ""),),
+    # The wedding site's own values: none has a live file, and each is typed once with --set.
+    "wedding_website_app1_contact_email": (Source(TYPED, ""),),
+    "wedding_website_app1_smtp_password": (Source(TYPED, ""),),
+    "wedding_website_app1_s3_access_key_id": (Source(TYPED, ""),),
+    "wedding_website_app1_s3_secret_access_key": (Source(TYPED, ""),),
+    "wedding_website_app1_gate_secret": (Source(TYPED, ""),),
+    "wedding_website_app1_legacy_auth_secret": (Source(TYPED, ""),),
     "ci_jump_user": (Source(TYPED, ""),),
     "ci_jump_spool_user": (Source(TYPED, ""),),
     "tenant_entry_key": (Source(KEYLINE, ""),),

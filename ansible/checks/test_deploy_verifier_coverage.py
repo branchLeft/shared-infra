@@ -29,6 +29,7 @@ WRAPPER_ROLES = frozenset(
         "db1_stack",
         "website_app1",
         "publicpress_website_app1",
+        "wedding_website_app1",
         "db_t1",
         "tenant_compose",
         "promote_host",
