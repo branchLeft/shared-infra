@@ -1888,7 +1888,7 @@ class CutHeldTests(Quiet):
             "TAG_TOKEN": "app-token",
             "GH_TOKEN": "read-token",
             "SETTLED_HELD": "ops1 dbx1",
-            "HELD_HOSTS": "ops1,dbx1",
+            "HELD_HOSTS": release_steps.only_hosts_value(("dbx1", "ops1")),
         }
         env.update(overrides)
         return env
@@ -1901,10 +1901,24 @@ class CutHeldTests(Quiet):
             sorted(fake.created),
         )
 
+    def test_two_approved_held_hosts_from_the_real_click_value_are_both_tagged(self) -> None:
+        # The workflow passes decide's held_only, which only_hosts_value writes: spaces, not commas.
+        fake = FakeRunner()
+        held_only = release_steps.only_hosts_value(("edge1", "ops1"))
+        env = self.env(SETTLED_HELD="edge1 ops1", HELD_HOSTS=held_only)
+        self.assertEqual(0, release_steps.cut_held(env, fake))
+        self.assertEqual(
+            ["ref=refs/tags/edge1/2026.12.12.1", "ref=refs/tags/ops1/2026.12.12.1"],
+            sorted(fake.created),
+        )
+
     def test_a_clean_held_host_outside_the_clicks_list_is_not_tagged(self) -> None:
         # Night click covers ops1 and edge1 only; micros1 and mx1 planned clean in deliver-held.
         fake = FakeRunner()
-        env = self.env(SETTLED_HELD="edge1 micros1 mx1 ops1", HELD_HOSTS="edge1,ops1")
+        env = self.env(
+            SETTLED_HELD="edge1 micros1 mx1 ops1",
+            HELD_HOSTS=release_steps.only_hosts_value(("edge1", "ops1")),
+        )
         self.assertEqual(0, release_steps.cut_held(env, fake))
         self.assertEqual(
             ["ref=refs/tags/edge1/2026.12.12.1", "ref=refs/tags/ops1/2026.12.12.1"],

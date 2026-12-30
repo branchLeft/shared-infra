@@ -1329,7 +1329,9 @@ def cut_held(env: Mapping[str, str], run: Runner = run_command, root: Path = REP
     Raises:
         StepRefused: no host is held, a value cannot be read, or the rulesets cannot be listed.
     """
-    held = set(parse_list(required(env, "HELD_HOSTS"), "held hosts"))
+    # HELD_HOSTS is the click's list as only_hosts_value writes it: space-separated, or ``none``.
+    approved = required(env, "HELD_HOSTS")
+    held = set() if approved == NONE else set(settled_names(approved))
     if not held:
         message = "no host is held, so there is no held host to tag"
         raise StepRefused(message)
