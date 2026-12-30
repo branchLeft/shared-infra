@@ -953,7 +953,8 @@
   ansible.builtin.copy:
     content: |-
       {{ control_plane_project_env_enabled if (control_plane_provisioning_enabled | ansible.builtin.bool)
-         else control_plane_project_env_disabled }}{% set subject = control_plane_portal_alpha_owner_subject | default('', true) | string %}{% if subject | length > 0 %}PORTAL_ALPHA_OWNER_SUBJECT={{ subject }}
+         else control_plane_project_env_disabled }}{% set subject =
+         control_plane_portal_alpha_owner_subject | default('', true) | string %}{% if subject | length > 0 %}PORTAL_ALPHA_OWNER_SUBJECT={{ subject }}
       {% endif %}
     dest: '{{ control_plane_project_env_file }}'
     owner: root
