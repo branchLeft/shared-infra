@@ -656,6 +656,153 @@ class IsolationTests(unittest.TestCase):
         rules = "-A INPUT -i br-mailspool -j ACCEPT\n" + GOOD_INPUT
         self.assertFalse(spool(iptables_input_text=rules).ok)
 
+    def test_an_accept_naming_no_interface_ahead_of_the_drop_is_refused(self) -> None:
+        rules = "-A INPUT -m conntrack --ctstate NEW -j ACCEPT\n" + GOOD_INPUT
+        refusals = " ".join(spool(iptables_input_text=rules).refusals)
+        self.assertIn("rule ahead of the br-mailspool drop that can accept its traffic", refusals)
+
+    def test_a_wildcard_or_negated_accept_ahead_of_the_drop_is_refused(self) -> None:
+        for head in ("-A INPUT -i br-+ -j ACCEPT\n", "-A INPUT ! -i eth0 -j ACCEPT\n"):
+            with self.subTest(head=head):
+                refusals = " ".join(spool(iptables_input_text=head + GOOD_INPUT).refusals)
+                self.assertIn("can accept its traffic", refusals)
+
+    def test_a_jump_to_a_chain_ahead_of_the_drop_is_refused_except_fail2ban(self) -> None:
+        refused = "-A INPUT -j SOMECHAIN\n" + GOOD_INPUT
+        self.assertIn(
+            "jumps to chain SOMECHAIN ahead of the br-mailspool drop",
+            " ".join(spool(iptables_input_text=refused).refusals),
+        )
+        allowed = "-A INPUT -j f2b-sshd\n" + GOOD_INPUT
+        self.assertTrue(spool(iptables_input_text=allowed).ok)
+
+    def test_a_broad_accept_below_the_drop_is_not_refused(self) -> None:
+        rules = (
+            GOOD_INPUT
+            + "-A INPUT -s 10.231.204.0/23 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT\n"
+        )
+        self.assertTrue(spool(iptables_input_text=rules).ok)
+
+    def test_the_real_v4_deploy_tooling_fixtures_pass(self) -> None:
+        # The two chains deploy_tooling's program writes on an app host, read from its fixtures.
+        fixtures = Path(__file__).resolve().parents[3] / "deploy_tooling" / "tests" / "unit"
+        for name in ("v4-standard.txt", "v4-protected_no_db.txt"):
+            with self.subTest(fixture=name):
+                text = (fixtures / "fixtures" / name).read_text(encoding="utf-8")
+                self.assertEqual(check.isolation_refusals(text, GOOD_FORWARD), [])
+
+    def test_an_established_only_accept_passes_whatever_its_interface(self) -> None:
+        for head in (
+            "-A INPUT -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT\n",
+            "-A INPUT -i br-+ -m conntrack --ctstate ESTABLISHED -j ACCEPT\n",
+            "-A INPUT ! -i eth0 -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN\n",
+        ):
+            with self.subTest(head=head):
+                self.assertEqual(check.isolation_refusals(head + GOOD_INPUT, GOOD_FORWARD), [])
+
+    def test_a_state_list_that_names_new_is_refused(self) -> None:
+        for head in (
+            "-A INPUT -m conntrack --ctstate NEW,ESTABLISHED -j ACCEPT\n",
+            "-A INPUT -i br-+ -m conntrack --ctstate RELATED,NEW -j ACCEPT\n",
+            "-A INPUT -i br-mailspool -j ACCEPT\n",
+        ):
+            with self.subTest(head=head):
+                refusals = " ".join(check.isolation_refusals(head + GOOD_INPUT, GOOD_FORWARD))
+                self.assertIn("can accept its traffic", refusals)
+
+    def test_the_demo_egress_jump_to_a_chain_that_rejects_new_passes(self) -> None:
+        # demo1 egress program: the jump at the top, and the chain it names.
+        demo = (
+            "-A INPUT -i br-+ -j BRANCHLEFT-DEMO-INPUT\n"
+            "-A BRANCHLEFT-DEMO-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN\n"
+            "-A BRANCHLEFT-DEMO-INPUT -j REJECT\n"
+        )
+        self.assertEqual(check.isolation_refusals(demo + GOOD_INPUT, GOOD_FORWARD), [])
+
+    def test_the_demo_jump_is_refused_when_its_chain_accepts_new(self) -> None:
+        demo = (
+            "-A INPUT -i br-+ -j BRANCHLEFT-DEMO-INPUT\n"
+            "-A BRANCHLEFT-DEMO-INPUT -m conntrack --ctstate NEW -j ACCEPT\n"
+            "-A BRANCHLEFT-DEMO-INPUT -j REJECT\n"
+        )
+        refusals = " ".join(check.isolation_refusals(demo + GOOD_INPUT, GOOD_FORWARD))
+        self.assertIn("jumps to chain BRANCHLEFT-DEMO-INPUT", refusals)
+
+    def test_a_goto_above_the_drop_is_read_not_skipped(self) -> None:
+        unknown = "-A INPUT -g SOMECHAIN\n" + GOOD_INPUT
+        self.assertIn(
+            "goes to chain SOMECHAIN ahead of the br-mailspool drop",
+            " ".join(check.isolation_refusals(unknown, GOOD_FORWARD)),
+        )
+        goto_accepts = (
+            "-A INPUT -g ALLOWNEW\n-A ALLOWNEW -m conntrack --ctstate NEW -j ACCEPT\n" + GOOD_INPUT
+        )
+        self.assertTrue(check.isolation_refusals(goto_accepts, GOOD_FORWARD))
+        goto_rejects = "-A INPUT -g NOPE\n-A NOPE -j REJECT\n" + GOOD_INPUT
+        self.assertEqual(check.isolation_refusals(goto_rejects, GOOD_FORWARD), [])
+
+    def test_a_negated_state_match_admits_new_and_is_refused(self) -> None:
+        for head in (
+            "-A INPUT -m conntrack ! --ctstate ESTABLISHED,RELATED -j ACCEPT\n",
+            "-A INPUT -m state ! --state ESTABLISHED,RELATED -j ACCEPT\n",
+        ):
+            with self.subTest(head=head):
+                refusals = " ".join(check.isolation_refusals(head + GOOD_INPUT, GOOD_FORWARD))
+                self.assertIn("can accept its traffic", refusals)
+
+    def test_a_goto_whose_chain_returns_some_new_then_rejects_is_refused(self) -> None:
+        # Reviewer's example: port 22 returns to INPUT's policy (ACCEPT), the rest is rejected.
+        rules = "-A INPUT -g A\n-A A -p tcp --dport 22 -j RETURN\n-A A -j REJECT\n"
+        refusals = " ".join(check.isolation_refusals(rules + GOOD_INPUT, GOOD_FORWARD))
+        self.assertIn("goes to chain A ahead of the br-mailspool drop", refusals)
+
+    def test_a_jump_whose_chain_returns_some_new_continues_to_a_later_accept(self) -> None:
+        rules = (
+            "-A INPUT -j A\n-A A -p tcp --dport 22 -j RETURN\n-A A -j REJECT\n-A INPUT -j ACCEPT\n"
+        )
+        refusals = " ".join(check.isolation_refusals(rules + GOOD_INPUT, GOOD_FORWARD))
+        self.assertIn("ahead of the br-mailspool drop", refusals)
+
+    def test_a_jump_whose_chain_returns_some_new_passes_when_nothing_above_accepts(self) -> None:
+        # The returned share falls through to the bridge's own DROP below: still fenced.
+        rules = "-A INPUT -j A\n-A A -p tcp --dport 22 -j RETURN\n-A A -j REJECT\n"
+        self.assertEqual(check.isolation_refusals(rules + GOOD_INPUT, GOOD_FORWARD), [])
+
+    def test_the_whole_iptables_listing_is_read_and_unreached_chains_are_ignored(self) -> None:
+        # What tenant_compose reads now: every chain. demo1's jump, plus an unrelated chain that
+        # accepts everything and is not reached from INPUT, plus DOCKER-USER after INPUT.
+        listing = (
+            "-P INPUT ACCEPT\n-N BRANCHLEFT-DEMO-INPUT\n-N UNRELATED\n"
+            "-A UNRELATED -j ACCEPT\n"
+            "-A INPUT -i br-+ -j BRANCHLEFT-DEMO-INPUT\n"
+            "-A BRANCHLEFT-DEMO-INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN\n"
+            "-A BRANCHLEFT-DEMO-INPUT -j REJECT\n" + GOOD_INPUT
+        )
+        self.assertEqual(check.isolation_refusals(listing, GOOD_FORWARD), [])
+
+    def test_the_task_reads_every_chain_not_only_input(self) -> None:
+        tasks = (Path(__file__).resolve().parents[2] / "tasks" / "main.yml").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("-t, filter, -S]", tasks)
+        self.assertNotIn("-S, INPUT]", tasks)
+
+    def test_an_invalid_only_drop_does_not_fence_so_a_later_port_accept_is_refused(self) -> None:
+        # Reviewer's example: the DROP catches INVALID only, not NEW, so it fences nothing.
+        rules = (
+            "-A INPUT -m conntrack --ctstate INVALID -j DROP\n"
+            "-A INPUT -p tcp --dport 22 -j ACCEPT\n"
+        )
+        refusals = " ".join(check.isolation_refusals(rules + GOOD_INPUT, GOOD_FORWARD))
+        self.assertIn("can accept its traffic", refusals)
+
+    def test_a_new_naming_drop_still_fences(self) -> None:
+        rules = (
+            "-A INPUT -m conntrack --ctstate NEW,INVALID -j DROP\n"
+            "-A INPUT -p tcp --dport 22 -j ACCEPT\n"
+        )
+        self.assertEqual(check.isolation_refusals(rules + GOOD_INPUT, GOOD_FORWARD), [])
+
     def test_a_missing_forward_drop_or_one_for_another_bridge(self) -> None:
         for text in (
             "-N DOCKER-USER\n",

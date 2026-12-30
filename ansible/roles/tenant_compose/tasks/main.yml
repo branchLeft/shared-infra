@@ -79,9 +79,9 @@
 
 # ----- The spool's firewall, read back before the spool is judged -----
 
-- name: Read the INPUT chain
+- name: Read every chain (iptables -S)
   ansible.builtin.command:
-    argv: ['{{ tenant_compose_iptables }}', -t, filter, -S, INPUT]
+    argv: ['{{ tenant_compose_iptables }}', -t, filter, -S]
   register: tenant_compose_firewall_input
   changed_when: false
   failed_when: false
