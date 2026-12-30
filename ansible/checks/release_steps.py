@@ -101,7 +101,8 @@ BLOCKING_JOBS = ("deliver", "deliver-held", "cut", "cut-held")
 # The conclusions that say a delivering job did not settle its hosts. A host it did not settle has
 # no tag, so the next run would read its tag as older and send it the same commits again. A
 # follow-on whose own run has one of these does not start. A push or a manual start still carries
-# the merge; a scheduled start does not while the newest run that delivered failed (scheduled_hold).
+# the merge; once live, a scheduled start does not while the newest run that delivered failed
+# (scheduled_hold).
 FAILED_CONCLUSIONS = frozenset(
     {"failure", "cancelled", "timed_out", "startup_failure", "action_required"}
 )
@@ -1562,8 +1563,9 @@ def scheduled_hold(
     The newest earlier run of this workflow that delivered decides: a run whose deliver or
     deliver-held job ran (not skipped). If that run's delivering job ended in HELD_CONCLUSIONS, a
     host it did not settle has no tag, and a schedule would send it the same commits again. Runs
-    that delivered nothing do not hide it, and a later delivery that ended well releases it. A run
-    that cannot be read whole holds the schedule: nothing is delivered.
+    that delivered nothing do not hide it, and a later delivery that ended well releases it. While
+    go_live.GO_LIVE is False that failure only warns and None is returned. A run that cannot be
+    read whole holds the schedule either way: nothing is delivered.
     """
     unreadable = (
         "the earlier runs of this workflow could not be read whole, so a scheduled start delivers "
@@ -1592,11 +1594,18 @@ def scheduled_hold(
             failed = failed_in(rows, HELD_CONCLUSIONS)
             if failed is None:
                 return None
-            return (
+            reason = (
                 f"the newest run that delivered is run {number}, and its {failed}: a host that run "
                 "did not settle has no tag, so a scheduled start delivers nothing. A new merge "
                 "or a manual start is needed"
             )
+            if go_live.GO_LIVE:
+                return reason
+            sys.stdout.write(
+                "::warning::Not blocked before go-live. Once live this would block: "
+                f"{one_line(reason)}\n"
+            )
+            return None
     except StepRefused:
         return unreadable
     return None
@@ -1639,8 +1648,8 @@ def follow_plan(
                 "## Follow-on",
                 f"main moved on to {tip[:12]}, but this run's {failed}, so the follow-on is not "
                 "started: a host that this release did not settle would get the same commits "
-                "again. A new push, or a manual start, carries the merge; a scheduled start "
-                "delivers nothing while the newest run that delivered has failed.",
+                "again. A new push, or a manual start, carries the merge; once live, a scheduled "
+                "start delivers nothing while the newest run that delivered has failed.",
             ],
         )
         return None
