@@ -238,7 +238,7 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
         _env("state-copy.env", "STATE_COPY_TENANT_ACCESS_KEY_ID"),
     ),
     "control_plane_portal_support_smtp_password": (Source(TYPED, ""),),
-    # The owner's existing sign-in login, granted the owner role by the identity reconciler. Typed once
+    # The owner's sign-in login, granted the owner role by the identity reconciler. Typed once
     # with --set; empty or absent grants nothing.
     "control_plane_identity_owner_login": (Source(TYPED, ""),),
     "website_app1_smtp_host": (_env("website.env", "CONTACT_SMTP_HOST"),),
