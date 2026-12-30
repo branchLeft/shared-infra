@@ -13,7 +13,7 @@ standard sets for a role README (ANS-14).
    not turn it on changes nothing on the host.
 2. Installs `age` from the Debian archive (not in check mode).
 3. Makes `/etc/branchleft/host-age`, root-only, mode 0700.
-4. Makes the identity `/etc/branchleft/host-age/identity.txt` once, with `age-keygen -o`, and only
+4. Makes the identity `/etc/branchleft/host-age/identity.txt` once, with `age-keygen -pq -o` (a post-quantum identity; needs age 1.2 or later), and only
    while that file is absent. The task has `creates:` on the same path and is `no_log`, `diff: false`.
 5. Keeps the identity mode 0600 by changing only its mode and owner. No content is written, so an
    identity that is already there stays byte-identical.

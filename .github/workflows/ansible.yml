@@ -579,15 +579,28 @@ jobs:
       # keeps this the only copy, run in the "Test the checks" step above and in
       # scripts/test_merge_group_triggers.py.
       # host_age_identity's byte test skips when age and age-keygen are not on PATH, and a skip
-      # fails this leg (run_role_unit_tests.py). The runner image has neither, so the distro
-      # package is installed at its exact version. The Docker test in tenant_entry runs with
-      # BRANCHLEFT_TENANT_ENTRY_DOCKER=1 below, for the same reason: a skip fails this leg.
-      - name: Install age for the role unit tests
+      # fails this leg (run_role_unit_tests.py). The runner image has neither. Ubuntu 24.04's archive
+      # ships age 1.1.1, which cannot make or open post-quantum keys, so the upstream release is
+      # downloaded and its sha256 checked (age 1.2.1, the first release with `age-keygen -pq`; the
+      # digest is of https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz).
+      # The Docker test in tenant_entry runs with BRANCHLEFT_TENANT_ENTRY_DOCKER=1 below, for the same
+      # reason: a skip fails this leg.
+      - name: Install age 1.2.1 for the role unit tests
         if: matrix.part == 'units'
+        env:
+          AGE_URL: https://github.com/FiloSottile/age/releases/download/v1.2.1/age-v1.2.1-linux-amd64.tar.gz
+          AGE_SHA256: 7df45a6cc87d4da11cc03a539a7470c15b1041ab2b396af088fe9990f7c79d50
         run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends age=1.1.1-1ubuntu0.24.04.3
+          set -euo pipefail
+          work="$RUNNER_TEMP/age-1.2.1"
+          mkdir -p "$work"
+          curl -fsSL -o "$work/age.tar.gz" "$AGE_URL"
+          echo "$AGE_SHA256  $work/age.tar.gz" | sha256sum --check --strict
+          tar -xzf "$work/age.tar.gz" -C "$work"
+          install -m 0755 "$work/age/age" "$work/age/age-keygen" "$RUNNER_TEMP"/
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
           age --version
+          age-keygen --help 2>&1 | grep -q -- '-pq' || { echo 'age-keygen has no -pq flag'; exit 1; }
           command -v age-keygen
 
       - name: Run every role's unit tests
