@@ -22,3 +22,24 @@ describe('the abuse contact on the shared tenant domain', () => {
     }
   });
 });
+
+describe('the served text files on the shared tenant domain', () => {
+  const files = SHARED_TENANT_FILES['sites-tenant-signals'] ?? [];
+  const robots = files.find((file) => file.path === '/robots.txt');
+  const security = files.find((file) => file.path === '/.well-known/security.txt');
+
+  it('end each body with a newline', () => {
+    for (const file of files) {
+      expect(file.body.endsWith('\n')).toBe(true);
+    }
+  });
+
+  it('carry the notice comment lines unchanged, in the same order, at the top of both', () => {
+    const notice = (robots?.body ?? '').split('\n').filter((line) => line.startsWith('#'));
+    expect(notice.length).toBeGreaterThan(0);
+    for (const file of files) {
+      expect(file.body.split('\n').slice(0, notice.length)).toEqual(notice);
+    }
+    expect(security?.body.split('\n').slice(0, notice.length)).toEqual(notice);
+  });
+});
