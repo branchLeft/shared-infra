@@ -70,6 +70,14 @@ argument_specs:
           the sealed owner address they are the front door's account list, the reconciler's
           invitations and the trial mail list; any other address is refused by both. Each must be one
           plain address or the play stops. Not given or empty: the sealed owner address alone.
+      control_plane_identity_owner_login:
+        type: str
+        required: false
+        no_log: true
+        description: >-
+          The owner's existing sign-in login, which the identity reconciler grants the owner project role
+          (ZITADEL_OWNER_LOGIN). A private host input from host_inputs, typed once by the owner. Not given or
+          empty: nothing is granted. The reconciler only grants to an existing, verified, active person.
       control_plane_bring_up:
         type: bool
         default: true
