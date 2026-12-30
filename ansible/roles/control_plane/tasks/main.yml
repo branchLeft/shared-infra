@@ -1205,6 +1205,20 @@
   diff: false
   when: control_plane_portal_support_smtp_password | default('', true) | string | length > 0
 
+# The alpha owner's sign-in subject (ghost-platform PORTAL_ALPHA_OWNER_SUBJECT), from the host's inputs
+# (host_inputs, optional key). Compose hands it to the tenant portal and the front door through
+# env_file, so it is never in the plan's diff, the interpolation file or a log. Always written: an empty
+# file allows nobody, which is the default.
+- name: Write the alpha owner's sign-in subject from the host's inputs
+  ansible.builtin.copy:
+    content: "PORTAL_ALPHA_OWNER_SUBJECT={{ control_plane_portal_alpha_owner_subject | default('', true) | string }}\n"
+    dest: /etc/branchleft/control-plane/portal-alpha-owner.env
+    owner: root
+    group: root
+    mode: '0600'
+  no_log: true
+  diff: false
+
 # The access rules are delivered inside a block, with the steps that follow them: the
 # bring-up, the deploy wrapper, the unit check and the reload. The copy keeps the file it
 # replaces (Ansible's own backup, made only when the new file differs). If any task of the
