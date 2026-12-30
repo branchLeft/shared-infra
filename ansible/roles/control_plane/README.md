@@ -529,8 +529,9 @@ secret files and nothing else: the identity outputs file and the prospect login'
   `etc-branchleft` host look says whether it does.
 - **The problem-report address.** The owner's host input `control_plane_frontdoor_problem_email` (ops1, optional) is
   written to the stack's `.env` as `FRONTDOOR_PROBLEM_EMAIL=` on its own line, and `compose.yml` passes it to the
-  `frontdoor` service as `${FRONTDOOR_PROBLEM_EMAIL:-}`. Unset, no line is written and the service gets an empty value,
-  which the application reads as no address. The copy task has `diff: false`, so a plan never prints the address.
+  `frontdoor` service as `${FRONTDOOR_PROBLEM_EMAIL:-}`. The role argument defaults to `contact@branchleft.co.uk`, the
+  organisation's public contact address, so the owner need not type it; the host input (`--set`) overrides it. Empty
+  writes no line and the service gets an empty value, which the application reads as no address. The copy task has `diff: false`, so a plan never prints the address.
 - **Still refused.** The credential file's group and mode are the one thing the role refuses outright: an apply
   stops before it writes anything, with `control_plane[frontdoor-credential-unsafe]`, when the file exists but is
   not group 1000 mode 0640. A plan only warns, because the database role earlier in the same apply sets the group
