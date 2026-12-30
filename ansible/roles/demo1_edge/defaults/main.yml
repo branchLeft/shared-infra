@@ -9,7 +9,7 @@ demo1_edge_enabled: false
 # same image, so the pin file must hold exactly DEMO_EDGE_IMAGE=<this value>. It takes the signed digest
 # that demo-edge-image.yml on main publishes (its attested push, pinned in one change). Empty means
 # off: the role refuses the switch while this is empty, and writes nothing.
-demo1_edge_image: ''
+demo1_edge_image: 'branchleft/demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d'
 
 # The owner's switch for the edge. False (the default) writes nothing. When a pull request sets it
 # true, the role runs the pinned demo_go_live.py after the candidate has been checked. That program
