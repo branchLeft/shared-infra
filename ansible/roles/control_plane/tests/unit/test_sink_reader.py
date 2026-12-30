@@ -182,6 +182,16 @@ class TokenGuardTests(unittest.TestCase):
         self.assertEqual((file["owner"], file["group"]), ("root", SINK_GROUP))
         self.assertEqual(_resolved_vars()["control_plane_sink_dir_mode"], "2770")
 
+    def test_the_sink_directory_is_made_with_no_journey_test_user(self) -> None:
+        """The demo lifecycle worker is held off until this directory exists."""
+        task = _named(_tasks(_text(SINK_TASKS)))[SINK_DIR_TASK]
+        context: dict[str, object] = {
+            "control_plane_journey_sink_token_wanted": False,
+            "control_plane_sink_principals_present": True,
+        }
+        environment = _environment()
+        self.assertTrue(all(_truth(environment, c, context) for c in _when(task)))
+
     def test_sabotage_the_token_group_is_another_group(self) -> None:
         red = self.findings(
             sink_text=_changed(

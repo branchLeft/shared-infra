@@ -82,19 +82,19 @@
          == (control_plane_sink_principals | length) }}
 
 # ----- The sink directory and the read token's group -----
-# Both only on a host that declares a journey test user, the condition the token is made under. The
-# directory is root's, in the sink group, setgid so that a file the reader makes keeps the group.
-# The token's own directory is not touched here: it stays root:root 0700.
-- name: Make the sink directory when a journey test user is declared
+# The directory is made on every host the role serves: the demo lifecycle worker writes there and is
+# held off until it exists, with or without a journey test user. It is root's, in the sink group,
+# setgid so that a file made in it keeps the group. The token's group is set only on a host that
+# declares a journey test user, the condition the token is made under. The token's own directory is
+# not touched here: it stays root:root 0700.
+- name: Make the sink directory
   ansible.builtin.file:
     path: '{{ control_plane_sink_dir }}'
     state: directory
     owner: root
     group: '{{ control_plane_sink_group }}'
     mode: '{{ control_plane_sink_dir_mode }}'
-  when:
-    - control_plane_journey_sink_token_wanted | ansible.builtin.bool
-    - control_plane_sink_principals_present | ansible.builtin.bool
+  when: control_plane_sink_principals_present | ansible.builtin.bool
 
 - name: Look at the journey mail sink token before its group is set
   ansible.builtin.stat:
