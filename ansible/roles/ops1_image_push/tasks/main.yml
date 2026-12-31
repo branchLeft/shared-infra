@@ -67,6 +67,7 @@
         owner: root
         group: root
         mode: '0644'
+      diff: false
 
 - name: Off until switched on
   when: ops1_image_push_command | default([]) | length > 0
