@@ -382,6 +382,25 @@ EDGE_BLOCKED_PAGE_EOF 403
 		file_server @widget_assets {
 			root /srv
 		}
+		@activitypub_registration {
+			path /.ghost/activitypub/v1/site*
+			not remote_ip {env.TENANT_EGRESS_ADDRESS}
+		}
+		respond @activitypub_registration 404
+		map {http.request.host} {activitypub_upstream} {
+			default ""
+			import /etc/caddy-tenants/activitypub/*.map
+		}
+		@activitypub_routed {
+			path /.ghost/activitypub/* /.well-known/webfinger /.well-known/nodeinfo
+			expression `{activitypub_upstream} != ""`
+		}
+		handle @activitypub_routed {
+			reverse_proxy {activitypub_upstream} {
+				header_up Host {http.request.host}
+				header_up X-Forwarded-For {remote_host}
+			}
+		}
 		map {http.request.host} {tenant_upstream} {
 			default ""
 			import /etc/caddy-tenants/*.map

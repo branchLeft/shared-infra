@@ -33,6 +33,9 @@ services:
     environment:
       CROWDSEC_BOUNCER_KEY: ${CROWDSEC_BOUNCER_KEY:?set CROWDSEC_BOUNCER_KEY in /etc/branchleft/edge.env}
       ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in /etc/branchleft/edge.env}
+      # The tenants' egress source as this edge sees it: the only source the ActivityPub
+      # registration route (`/.ghost/activitypub/v1/site*`) answers (render.md, "ActivityPub paths").
+      TENANT_EGRESS_ADDRESS: ${TENANT_EGRESS_ADDRESS:?set TENANT_EGRESS_ADDRESS in /etc/branchleft/edge.env}
     volumes:
       # The directory, not the file (see the estate's compose.yml).
       - ./caddy:/etc/caddy:ro

@@ -196,6 +196,7 @@ describe('the tenant Caddyfile', () => {
       'http://:18080',
     ]);
     expect(caddyfile.match(/reverse_proxy (\S+)/g)).toEqual([
+      'reverse_proxy {activitypub_upstream}',
       'reverse_proxy {tenant_upstream}',
       'reverse_proxy 127.0.0.1:18081',
       'reverse_proxy media-cache:8080',
@@ -350,5 +351,88 @@ describe('the tenant edge serves /bl-assets/ itself', () => {
   it('serves no directory listing and has no browse directive', () => {
     expect(httpsBlock(renderTenantCaddyfile())).not.toMatch(/\bbrowse\b/);
     expect(httpsBlock(renderTenantCaddyfile())).not.toMatch(/\bpass_thru\b/);
+  });
+});
+
+// Why: render.md, "ActivityPub paths" (#5606, #5611). The per-path upstream and the registration
+// refusal are the host's data and one environment value, never a literal here. Each check has a
+// control that shows it can fail. No Caddy binary runs in these tests, so they check the rendered
+// text; the behaviour is the host's to prove on the edge.
+
+/** The ActivityPub lines of the :443 route, in the order they are rendered. */
+function activityPubFacts(block: string): {
+  registrationAt: number;
+  refusal: string;
+  mapAt: number;
+  proxyAt: number;
+  widgetAt: number;
+} {
+  return {
+    registrationAt: block.indexOf('@activitypub_registration {'),
+    refusal: block.slice(
+      block.indexOf('@activitypub_registration {'),
+      block.indexOf('respond @activitypub_registration 404')
+    ),
+    mapAt: block.indexOf('map {http.request.host} {activitypub_upstream}'),
+    proxyAt: block.indexOf('\t\treverse_proxy {activitypub_upstream}'),
+    widgetAt: block.indexOf('\t\t@widget_assets {'),
+  };
+}
+
+/** Returns why the registration route is not refused to everyone but the egress source; empty when it is. */
+function registrationProblems(caddyfile: string): string[] {
+  const block = httpsBlock(caddyfile);
+  const facts = activityPubFacts(block);
+  if (facts.registrationAt < 0) return ['no @activitypub_registration matcher'];
+  const problems: string[] = [];
+  if (!facts.refusal.includes('\tpath /.ghost/activitypub/v1/site*'))
+    problems.push('matcher is not the registration path');
+  if (!facts.refusal.includes('\tnot remote_ip {env.TENANT_EGRESS_ADDRESS}'))
+    problems.push('matcher does not refuse every source but the egress address');
+  if (!block.includes('respond @activitypub_registration 404'))
+    problems.push('refusal is not a 404');
+  return problems;
+}
+
+describe('the ActivityPub paths on the tenant edge', () => {
+  const caddyfile = renderTenantCaddyfile();
+  const block = httpsBlock(caddyfile);
+
+  it('sends the three path families to the flagged name’s upstream, after the protections', () => {
+    expect(block).toContain(
+      '\t\t@activitypub_routed {\n\t\t\tpath /.ghost/activitypub/* /.well-known/webfinger /.well-known/nodeinfo\n'
+    );
+    expect(block).toContain('\t\t\texpression `{activitypub_upstream} != ""`');
+    const facts = activityPubFacts(block);
+    expect(facts.mapAt).toBeGreaterThan(facts.widgetAt);
+    expect(facts.proxyAt).toBeGreaterThan(facts.mapAt);
+  });
+
+  it('reads the flagged names from the host’s data directory, and no other', () => {
+    expect(block).toContain('\t\timport /etc/caddy-tenants/activitypub/*.map');
+    expect(block).toContain('\t\tdefault ""');
+  });
+
+  it('keeps Host and overwrites X-Forwarded-For with the real client address', () => {
+    expect(block).toContain('header_up Host {http.request.host}');
+    expect(block).toContain('header_up X-Forwarded-For {remote_host}');
+  });
+
+  it('refuses the registration route to every source but the egress address (#5611)', () => {
+    expect(registrationProblems(caddyfile)).toEqual([]);
+    const facts = activityPubFacts(block);
+    expect(facts.registrationAt).toBeLessThan(facts.proxyAt);
+  });
+
+  it('outside-refused control: a registration route open to any source is reported', () => {
+    const widened = caddyfile.replace('\tnot remote_ip {env.TENANT_EGRESS_ADDRESS}\n', '');
+    expect(registrationProblems(widened)).toContain(
+      'matcher does not refuse every source but the egress address'
+    );
+  });
+
+  it('holds no literal address or name for the egress source, the service or a flagged name', () => {
+    expect(block).not.toMatch(/remote_ip (?!\{env\.)/);
+    expect(block).not.toMatch(/\b10\.20\.1\.\d+/);
   });
 });
