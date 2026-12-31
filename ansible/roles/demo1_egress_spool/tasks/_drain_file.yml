@@ -26,8 +26,7 @@
       is not mode 0600, or is empty. The owner places this file once; the role never writes or generates the token.
 
 # grep -q prints nothing and the task has no_log, so the token cannot reach the
-# log. A line with a name and no value is refused: the spool would refuse to
-# start on it, and the drain endpoint would have no token to check.
+# log. A file without a SHA-256 line is not refused here: main.yml skips the spool.
 - name: Check the drain token file holds a SHIM_DRAIN_TOKEN_SHA256 line with a hash
   ansible.builtin.command:
     argv:
