@@ -301,7 +301,7 @@ tests:
             exp_annotations:
               summary: 'https://example.branchleft.co.uk failed its external probe for 5 minutes.'
               description: >-
-                The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, and blackbox_object_storage, which has ObjectStorageProbeFailed.
+                The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, blackbox_object_storage, which has ObjectStorageProbeFailed, and blackbox_federation, which has FederationDown.
 
   # TLSCertificateExpiringSoon: a public HTTPS certificate 13 days from expiry
   # fires the warning; one 15 days out stays silent. Values are seconds from
@@ -542,7 +542,7 @@ tests:
             exp_annotations:
               summary: 'https://other.branchleft.co.uk failed its external probe for 5 minutes.'
               description: >-
-                The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, and blackbox_object_storage, which has ObjectStorageProbeFailed.
+                The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, blackbox_object_storage, which has ObjectStorageProbeFailed, and blackbox_federation, which has FederationDown.
 
   # RateLimitDeclinesSustained: the exact live label schema on edge1
   # (verified 2026-08-30) is a keyless zone-aggregate series and a
@@ -2567,7 +2567,7 @@ tests:
             exp_annotations:
               summary: 'https://other.branchleft.co.uk failed its external probe for 5 minutes.'
               description: >-
-                The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, and blackbox_object_storage, which has ObjectStorageProbeFailed.
+                The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, blackbox_object_storage, which has ObjectStorageProbeFailed, and blackbox_federation, which has FederationDown.
 
   # TargetDownUnmarked: a target with no expected_up mark that reads up == 0
   # for 24 hours fires; the same series marked expected_up="false" does not.
@@ -5290,3 +5290,125 @@ tests:
       - expr: ALERTS{alertname="DemoSlotUnhealthy", alertstate="firing"}
         eval_time: 25m
         exp_samples: []
+
+  # The federation group (branchLeft/workspace#4366). Its probe job is not rendered while
+  # FEDERATION_HEALTH_PROBE_URL is a placeholder, and two of its inputs have no exporter yet, so
+  # these series are hand-written. Each rule has a firing case and a control where nothing fires.
+
+  # FederationDown: the health route answers 0 for 10 minutes fires, and a route answering 1 does not.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox_federation", instance="https://federation.placeholder/health"}'
+        values: '0+0x12'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FederationDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: blackbox_federation
+              instance: https://federation.placeholder/health
+            exp_annotations:
+              summary: 'The federation service has not answered its health route for 5 minutes.'
+              description: "The probe asks the federation service's health route every scrape interval. Either the service is down or the route is not answering 200."
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox_federation", instance="https://federation.placeholder/health"}'
+        values: '1+0x12'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FederationDown
+        exp_alerts: []
+
+  # FederationDatabaseAccountDown: the account unable to connect for 10 minutes fires; connected does not.
+  # PLACEHOLDER metric, no exporter yet.
+  - interval: 1m
+    input_series:
+      - series: 'federation_db_account_up{job="federation", instance="federation-db:3306"}'
+        values: '0+0x14'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: FederationDatabaseAccountDown
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: FederationDatabaseAccountDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: federation
+              instance: federation-db:3306
+            exp_annotations:
+              summary: "The federation service's database account cannot connect for 10 minutes."
+              description: "The federation service cannot reach its database with its own account. Check the database and the account before the service itself."
+  - interval: 1m
+    input_series:
+      - series: 'federation_db_account_up{job="federation", instance="federation-db:3306"}'
+        values: '1+0x14'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: FederationDatabaseAccountDown
+        exp_alerts: []
+
+  # FederationMigrationFailed: the textfile metric reads 1 at once, so it fires at the first evaluation;
+  # a last run that succeeded (0) does not. Unbacked: no textfile is written yet.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_federation_migration_last_run_failed{job="node", expected_up="true", host="federation-placeholder", instance="10.20.1.99:9100"}'
+        values: '1+0x5'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: FederationMigrationFailed
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              expected_up: 'true'
+              host: federation-placeholder
+              instance: 10.20.1.99:9100
+              job: node
+            exp_annotations:
+              summary: 'The last federation database migration run failed.'
+              description: "The migration run writes its outcome as a textfile metric. It stays firing until a later run succeeds. Read the migration run's log before re-running it."
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_federation_migration_last_run_failed{job="node", expected_up="true", host="federation-placeholder", instance="10.20.1.99:9100"}'
+        values: '0+0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FederationMigrationFailed
+        exp_alerts: []
+
+  # FederationHostFillsUp: under 15% free for 15 minutes fires (10% free here); 50% free does not.
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node", expected_up="true", host="federation-placeholder", instance="10.20.1.99:9100", fstype="ext4", mountpoint="/srv/federation"}'
+        values: '10+0x22'
+      - series: 'node_filesystem_size_bytes{job="node", expected_up="true", host="federation-placeholder", instance="10.20.1.99:9100", fstype="ext4", mountpoint="/srv/federation"}'
+        values: '100+0x22'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: FederationHostFillsUp
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: FederationHostFillsUp
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              expected_up: 'true'
+              host: federation-placeholder
+              instance: 10.20.1.99:9100
+              job: node
+              fstype: ext4
+              mountpoint: /srv/federation
+            exp_annotations:
+              summary: 'A filesystem on the federation host is under 15% free.'
+              description: "Covers the stored-files volume and the database if either sits on a filesystem of this host. Free the space or grow the volume before the writes start to fail."
+  - interval: 1m
+    input_series:
+      - series: 'node_filesystem_avail_bytes{job="node", expected_up="true", host="federation-placeholder", instance="10.20.1.99:9100", fstype="ext4", mountpoint="/srv/federation"}'
+        values: '50+0x22'
+      - series: 'node_filesystem_size_bytes{job="node", expected_up="true", host="federation-placeholder", instance="10.20.1.99:9100", fstype="ext4", mountpoint="/srv/federation"}'
+        values: '100+0x22'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: FederationHostFillsUp
+        exp_alerts: []

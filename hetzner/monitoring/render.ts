@@ -195,6 +195,21 @@ export const BLACKBOX_MODULE_TLS_CONNECT = 'tls_connect';
 export const OBJECT_STORAGE_ENDPOINT_HOST = 'hel1.your-objectstorage.com';
 export const BLACKBOX_MODULE_OBJECT_STORAGE = 'http_object_storage';
 
+// The federation service (branchLeft/workspace#4366). Everything below is a PLACEHOLDER until
+// branchLeft/workspace#4361 is closed: the host, port and health route come from its contract.
+// Until then no federation probe target is rendered, so no probe_success{job="blackbox_federation"}
+// series exists and the federation rules stay silent. Set the URL when the contract lands.
+/** The federation service's health route, as the contract names it. PLACEHOLDER: undefined until #4361 closes. */
+export const FEDERATION_HEALTH_PROBE_URL: string | undefined = undefined;
+export const FEDERATION_PROBE_JOB = 'blackbox_federation';
+/** PLACEHOLDER, no exporter exists: 1 while the federation database account can connect. Unbacked. */
+export const FEDERATION_DB_ACCOUNT_METRIC = 'federation_db_account_up';
+/** PLACEHOLDER, unbacked: a node_exporter textfile, 1 when the last migration run failed. */
+export const FEDERATION_MIGRATION_FAILED_METRIC = 'branchleft_federation_migration_last_run_failed';
+/** PLACEHOLDER host label of the federation host's node target. It matches no target until set, so the rules are silent. */
+export const FEDERATION_HOST = 'federation-placeholder';
+const FEDERATION_NODE_SELECTOR = `job="node", expected_up="true", host="${FEDERATION_HOST}"`;
+
 /** See render.comments.md, block 19. */
 const MX1_HOSTNAME = 'mx1.branchleft.co.uk';
 
@@ -312,6 +327,31 @@ export function blackboxTargets(sites: readonly EdgeSite[]): string[] {
 /** See render.comments.md, block 27. */
 export interface PrometheusConfigOptions {
   demo1Scrape?: boolean;
+  /** Overrides FEDERATION_HEALTH_PROBE_URL; tests use it to see the target rendered. */
+  federationHealthUrl?: string;
+}
+
+/** The blackbox job for the federation health route. Empty while the URL is undefined (a placeholder). */
+function federationProbeLines(url: string | undefined): string[] {
+  if (url === undefined) return [];
+  return [
+    `  - job_name: ${FEDERATION_PROBE_JOB}`,
+    '    metrics_path: /probe',
+    '    params:',
+    `      module: ['${BLACKBOX_MODULE}']`,
+    '    static_configs:',
+    '      - targets:',
+    `          - ${url}`,
+    `        labels: ${EDGE1_SERVICE_LABELS}`,
+    '    relabel_configs:',
+    '      - source_labels: [__address__]',
+    '        target_label: __param_target',
+    '      - source_labels: [__param_target]',
+    '        target_label: instance',
+    '      - target_label: __address__',
+    `        replacement: 'blackbox-exporter:${BLACKBOX_EXPORTER_PORT}'`,
+    '',
+  ];
 }
 
 export function renderPrometheusConfig(
@@ -445,6 +485,7 @@ export function renderPrometheusConfig(
     '      - target_label: __address__',
     `        replacement: 'blackbox-exporter:${BLACKBOX_EXPORTER_PORT}'`,
     '',
+    ...federationProbeLines(options.federationHealthUrl ?? FEDERATION_HEALTH_PROBE_URL),
     '  - job_name: stalwart',
     '    scheme: https',
     `    metrics_path: ${STALWART_METRICS_PATH}`,
@@ -1701,6 +1742,56 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            service is stopped after it was set up; or it runs without writing its gauge. On ops1, read',
     '            journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.',
     '',
+    // The federation service (branchLeft/workspace#4366). Its probe job is rendered only once
+    // FEDERATION_HEALTH_PROBE_URL is set; the database and migration metrics have no exporter yet
+    // (see the constants above), so those two rules are silent until one is built.
+    '  - name: federation',
+    '    rules:',
+    '      - alert: FederationDown',
+    `        expr: probe_success{job="${FEDERATION_PROBE_JOB}"} == 0`,
+    '        for: 5m',
+    '        labels:',
+    '          severity: critical',
+    '        annotations:',
+    '          summary: "The federation service has not answered its health route for 5 minutes."',
+    '          description: >-',
+    '            The probe asks the federation service\'s health route every scrape interval.',
+    '            Either the service is down or the route is not answering 200.',
+    '',
+    '      - alert: FederationDatabaseAccountDown',
+    `        expr: ${FEDERATION_DB_ACCOUNT_METRIC} == 0`,
+    '        for: 10m',
+    '        labels:',
+    '          severity: critical',
+    '        annotations:',
+    '          summary: "The federation service\'s database account cannot connect for 10 minutes."',
+    '          description: >-',
+    '            The federation service cannot reach its database with its own account. Check the',
+    '            database and the account before the service itself.',
+    '',
+    '      - alert: FederationMigrationFailed',
+    `        expr: ${FEDERATION_MIGRATION_FAILED_METRIC}{${FEDERATION_NODE_SELECTOR}} == 1`,
+    '        labels:',
+    '          severity: critical',
+    '        annotations:',
+    '          summary: "The last federation database migration run failed."',
+    '          description: >-',
+    '            The migration run writes its outcome as a textfile metric. It stays firing until a',
+    '            later run succeeds. Read the migration run\'s log before re-running it.',
+    '',
+    '      - alert: FederationHostFillsUp',
+    '        expr: >-',
+    `          (node_filesystem_avail_bytes{${FEDERATION_NODE_SELECTOR}, fstype!~"tmpfs|overlay"}`,
+    `          / node_filesystem_size_bytes{${FEDERATION_NODE_SELECTOR}, fstype!~"tmpfs|overlay"}) < 0.15`,
+    '        for: 15m',
+    '        labels:',
+    '          severity: critical',
+    '        annotations:',
+    '          summary: "A filesystem on the federation host is under 15% free."',
+    '          description: >-',
+    '            Covers the stored-files volume and the database if either sits on a filesystem of',
+    '            this host. Free the space or grow the volume before the writes start to fail.',
+    '',
     // The storage gateway host's own probe, written as a node_exporter textfile
     // (ansible/roles/storage_gateway). Every rule is scoped to expected_up="true" on the
     // host's node target, so the group is silent until the host exists, is in
@@ -1806,13 +1897,13 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     // Excludes blackbox_mail rather than naming blackbox_http: every
     // blackbox job is covered by exactly one alert, and a job with no
     // dedicated alert of its own should still fall through to this one.
-    '        expr: probe_success{job!~"blackbox_mail|blackbox_object_storage"} == 0',
+    `        expr: probe_success{job!~"blackbox_mail|blackbox_object_storage|${FEDERATION_PROBE_JOB}"} == 0`,
     '        for: 5m',
     '        labels:',
     '          severity: critical',
     '        annotations:',
     '          summary: "{{ $labels.instance }} failed its external probe for 5 minutes."',
-    '          description: "The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, and blackbox_object_storage, which has ObjectStorageProbeFailed."',
+    '          description: "The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, blackbox_object_storage, which has ObjectStorageProbeFailed, and blackbox_federation, which has FederationDown."',
     '',
     // Warns before the certificate expires: Caddy renews automatically, so a
     // failed renewal shows only at hard expiry, when probe_success drops and

@@ -42,6 +42,7 @@ import {
   renderAlertmanagerTemplate,
   renderAlertRules,
   renderAlertRulesWithDeadline,
+  FEDERATION_HEALTH_PROBE_URL,
   renderPrometheusConfig,
 } from './render';
 import { EDGE_RULES, HOST_IPS, INTERNAL_RULES, TENANTS_HOST_IPS } from '@branchleft/hetzner-host';
@@ -117,7 +118,7 @@ describe("the pager's own liveness", () => {
   it('pages by another path when it is dead: BlackboxProbeFailed is critical and routes to email, not to ntfy', () => {
     const rules = renderAlertRules();
     expect(rules).toMatch(
-      /alert: BlackboxProbeFailed\n\s+expr: probe_success\{job!~"blackbox_mail\|blackbox_object_storage"\} == 0/
+      /alert: BlackboxProbeFailed\n\s+expr: probe_success\{job!~"blackbox_mail\|blackbox_object_storage\|blackbox_federation"\} == 0/
     );
     expect(rules).toMatch(/alert: BlackboxProbeFailed[\s\S]*?severity: critical/);
   });
@@ -515,7 +516,7 @@ describe('the rendered alert rules', () => {
   it('alerts on a failed public probe, excluding the mail job so it is not double-alerted with MailHostDown', () => {
     expect(rendered).toContain('alert: BlackboxProbeFailed');
     expect(rendered).toContain(
-      'expr: probe_success{job!~"blackbox_mail|blackbox_object_storage"} == 0'
+      'expr: probe_success{job!~"blackbox_mail|blackbox_object_storage|blackbox_federation"} == 0'
     );
   });
 
@@ -1573,5 +1574,29 @@ describe("the config Prometheus loads before the owner has supplied demo1's cert
     const dir = join(__dirname, 'stack', 'prometheus');
     expect(readFileSync(join(dir, 'prometheus.yml'), 'utf8')).toBe(withoutDemo1);
     expect(readFileSync(join(dir, 'prometheus.demo1.yml'), 'utf8')).toBe(withDemo1);
+  });
+});
+
+describe('the federation service (branchLeft/workspace#4366)', () => {
+  it('renders no federation probe job while its health route is a placeholder', () => {
+    expect(FEDERATION_HEALTH_PROBE_URL).toBeUndefined();
+    expect(renderPrometheusConfig(sites)).not.toContain('job_name: blackbox_federation');
+  });
+
+  it('renders the probe job on the health route once a URL is given', () => {
+    const url = 'https://federation.example.invalid/health';
+    const rendered = renderPrometheusConfig(sites, { federationHealthUrl: url });
+    expect(rendered).toContain('  - job_name: blackbox_federation');
+    expect(rendered).toContain(`          - ${url}`);
+  });
+
+  it('alerts on a down federation probe under its own job, and on the three placeholder conditions', () => {
+    const rules = renderAlertRules();
+    expect(rules).toContain('- alert: FederationDown');
+    expect(rules).toContain('expr: probe_success{job="blackbox_federation"} == 0');
+    expect(rules).toContain('- alert: FederationDatabaseAccountDown');
+    expect(rules).toContain('- alert: FederationMigrationFailed');
+    expect(rules).toContain('- alert: FederationHostFillsUp');
+    expect(rules).toContain('< 0.15');
   });
 });
