@@ -82,9 +82,9 @@
       - "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ demo1_build_judge_script) }}"
       - --stdin
       - --base
-      - "{{ demo1_build_wildcard_base }}"
+      - '{{ demo1_build_wildcard_base }}'
       - --token-file
-      - "{{ demo1_build_dns_token_file }}"
+      - '{{ demo1_build_dns_token_file }}'
     stdin: '{{ demo1_build_adapted.stdout }}'
     stdin_add_newline: false
   register: demo1_build_judged
