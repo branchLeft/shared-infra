@@ -228,3 +228,8 @@ backup_worker_timer_enabled: true
 # the console image that carries dist/erasure/waitingMain.js is the one the stack runs. A warning
 # delivered before its number exists goes off at once.
 erasure_late_textfile_enabled: true
+
+# The safety service's two owner inputs (safety_service role, README "Variables"; defaults are empty, so
+# the service stays off). Uncomment a key and set it in the owner's later change to turn the service on:
+# safety_service_arachnid_base_url: ''   # the https origin of the hash source, no path, query or credential
+# safety_service_hosts: []               # hosts to dial, each {id, kind, endpoint, pin, safety} (README, "Variables")
