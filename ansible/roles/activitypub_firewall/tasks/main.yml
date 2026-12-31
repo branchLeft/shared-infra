@@ -28,20 +28,45 @@
     group: root
     mode: "0700"
 
-- name: Render the DOCKER-USER rules
+- name: Render the own-chain rules file
   ansible.builtin.template:
-    src: docker_user.rules.j2
+    src: activitypub.rules.j2
     dest: "{{ activitypub_firewall_rules_file }}"
     owner: root
     group: root
     mode: "0600"
-  register: activitypub_firewall_render
 
-- name: Load the DOCKER-USER rules when they changed
+- name: Render the apply script
+  ansible.builtin.template:
+    src: apply.sh.j2
+    dest: "{{ activitypub_firewall_apply_script }}"
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Render the boot unit
+  ansible.builtin.template:
+    src: activitypub-firewall.service.j2
+    dest: "{{ activitypub_firewall_unit_file }}"
+    owner: root
+    group: root
+    mode: "0644"
+  register: activitypub_firewall_unit
+
+- name: Reload systemd when the boot unit changed
+  ansible.builtin.systemd_service:
+    daemon_reload: true
+  when: activitypub_firewall_unit.changed
+
+# Runs on every apply, not only when a file changed: the script is idempotent, and the
+# kernel's rules must be present even when the files on disk are already right.
+- name: Apply the own-chain rules and their jumps
   ansible.builtin.command:
     argv:
-      - iptables-restore
-      - --noflush
-      - "{{ activitypub_firewall_rules_file }}"
-  when: activitypub_firewall_render.changed
+      - "{{ activitypub_firewall_apply_script }}"
   changed_when: true
+
+- name: Enable the boot unit so the rules are re-applied after a reboot
+  ansible.builtin.systemd_service:
+    name: activitypub-firewall.service
+    enabled: true
