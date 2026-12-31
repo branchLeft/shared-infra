@@ -60,6 +60,8 @@ scrape_configs:
         labels: {host: app-t1, expected_up: 'true'}
       - targets: ['10.20.1.10:19102']
         labels: {host: edge-t, expected_up: 'true'}
+      - targets: ['10.20.1.10:19103']
+        labels: {host: micros1, expected_up: 'false'}
     relabel_configs:
       - source_labels: [__address__]
         regex: '10\.20\.1\.10:19100'
@@ -73,6 +75,10 @@ scrape_configs:
         regex: '10\.20\.1\.10:19102'
         target_label: instance
         replacement: '10.20.1.210:9100'
+      - source_labels: [__address__]
+        regex: '10\.20\.1\.10:19103'
+        target_label: instance
+        replacement: '10.20.1.202:9100'
 
   - job_name: mysqld
     static_configs:

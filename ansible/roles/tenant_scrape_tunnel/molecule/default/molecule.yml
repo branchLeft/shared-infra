@@ -97,6 +97,7 @@ provisioner:
           - { address: 10.20.1.200, local_port: 19100 }
           - { address: 10.20.1.201, local_port: 19101 }
           - { address: 10.20.1.210, local_port: 19102 }
+          - { address: 10.20.1.202, local_port: 19103 }
         # The target endpoint the scraper host is told. The container's own sshd
         # listens on every loopback address, so this stands in for the target host.
         # Nothing else in a log may carry it, so a leak of the target file shows.
