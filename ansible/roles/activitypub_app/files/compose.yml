@@ -16,15 +16,15 @@ services:
     image: ghcr.io/branchleft/activitypub-migrate@sha256:d2a5f9301897fc49464daeddd8a5eec64dd12c6a04d030570716362d1d58d25a
     restart: 'no'
     environment:
-      DATABASE_URL: ${ACTIVITYPUB_MIGRATE_DATABASE_URL:?set ACTIVITYPUB_MIGRATE_DATABASE_URL in the host's activitypub environment file}
+      DATABASE_URL: ${ACTIVITYPUB_MIGRATE_DATABASE_URL:?set ACTIVITYPUB_MIGRATE_DATABASE_URL in the activitypub environment file on the host}
     # Same hardening and caps as the service: read-only root, /tmp only, no capabilities.
     read_only: true
     tmpfs:
       - /tmp
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
-    mem_limit: ${ACTIVITYPUB_MEM_LIMIT:?set ACTIVITYPUB_MEM_LIMIT in the host's activitypub environment file}
-    pids_limit: ${ACTIVITYPUB_PIDS_LIMIT:?set ACTIVITYPUB_PIDS_LIMIT in the host's activitypub environment file}
+    mem_limit: ${ACTIVITYPUB_MEM_LIMIT:?set ACTIVITYPUB_MEM_LIMIT in the activitypub environment file on the host}
+    pids_limit: ${ACTIVITYPUB_PIDS_LIMIT:?set ACTIVITYPUB_PIDS_LIMIT in the activitypub environment file on the host}
 
   activitypub:
     image: ghcr.io/branchleft/activitypub@sha256:3065c4abefab786748eaefb0f69b4fbf05be33a218b55fd395157a185a32a1d1
@@ -34,16 +34,16 @@ services:
         condition: service_completed_successfully
     environment:
       NODE_ENV: production
-      PORT: ${ACTIVITYPUB_PORT:?set ACTIVITYPUB_PORT in the host's activitypub environment file}
-      DATABASE_URL: ${ACTIVITYPUB_SERVICE_DATABASE_URL:?set ACTIVITYPUB_SERVICE_DATABASE_URL in the host's activitypub environment file}
+      PORT: ${ACTIVITYPUB_PORT:?set ACTIVITYPUB_PORT in the activitypub environment file on the host}
+      DATABASE_URL: ${ACTIVITYPUB_SERVICE_DATABASE_URL:?set ACTIVITYPUB_SERVICE_DATABASE_URL in the activitypub environment file on the host}
       # No queue. The key-value store is MySQL, over the same service account's DSN.
       QUEUE_DRIVER: none
       KV_STORE: mysql
-      KV_DATABASE_URL: ${ACTIVITYPUB_SERVICE_DATABASE_URL:?set ACTIVITYPUB_SERVICE_DATABASE_URL in the host's activitypub environment file}
+      KV_DATABASE_URL: ${ACTIVITYPUB_SERVICE_DATABASE_URL:?set ACTIVITYPUB_SERVICE_DATABASE_URL in the activitypub environment file on the host}
       # Local storage on the named volume below, served at the public URL the contract names.
       STORAGE_DRIVER: local
       STORAGE_LOCAL_PATH: /var/lib/activitypub/storage
-      STORAGE_PUBLIC_URL: ${ACTIVITYPUB_STORAGE_PUBLIC_URL:?set ACTIVITYPUB_STORAGE_PUBLIC_URL in the host's activitypub environment file}
+      STORAGE_PUBLIC_URL: ${ACTIVITYPUB_STORAGE_PUBLIC_URL:?set ACTIVITYPUB_STORAGE_PUBLIC_URL in the activitypub environment file on the host}
     networks:
       activitypub-net:
         # Pinned: the firewall role matches this address (activitypub_firewall_service_address).
@@ -61,8 +61,8 @@ services:
     cap_drop: [ALL]
     security_opt: [no-new-privileges:true]
     # Caps from the contract's measurements, supplied by the host, never guessed here.
-    mem_limit: ${ACTIVITYPUB_MEM_LIMIT:?set ACTIVITYPUB_MEM_LIMIT in the host's activitypub environment file}
-    pids_limit: ${ACTIVITYPUB_PIDS_LIMIT:?set ACTIVITYPUB_PIDS_LIMIT in the host's activitypub environment file}
+    mem_limit: ${ACTIVITYPUB_MEM_LIMIT:?set ACTIVITYPUB_MEM_LIMIT in the activitypub environment file on the host}
+    pids_limit: ${ACTIVITYPUB_PIDS_LIMIT:?set ACTIVITYPUB_PIDS_LIMIT in the activitypub environment file on the host}
     # The probe uses the node program every image of this stack carries, not wget.
     healthcheck:
       test:
