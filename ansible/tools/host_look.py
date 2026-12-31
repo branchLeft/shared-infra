@@ -1737,8 +1737,10 @@ SIGNIN_SURFACES: Final[Mapping[str, str]] = {
 }
 SIGNIN_LOG_SINCE: Final = "720h"
 SIGNIN_EVENT: Final = "portal.signin_refused"
-# The reasons the portal writes (`refuseSignIn` in shell/app.ts) and the verifier's refusals
-# (services/identity/src/verifier.ts), each as the closed word printed for it.
+# The reasons the portal writes (`refuseSignIn` in shell/app.ts) and every refusal the identity
+# service's token checks return, each as the closed word printed for it: services/identity/src/
+# verifier.ts, tokens.ts (verifyClaims, including the role a surface requires) and confirmedAddress.ts.
+# The roles are the three the services define (desired.ts: owner, tenant-admin, prospect).
 SIGNIN_REASON_WORDS: Final[Mapping[str, str]] = {
     "login-missing": "login_missing",
     "login-spent": "login_spent",
@@ -1755,6 +1757,21 @@ SIGNIN_REASON_WORDS: Final[Mapping[str, str]] = {
     "token signature is invalid": "bad_signature",
     "organisation is not permitted here": "organisation_refused",
     "token could not be verified": "token_unverified",
+    "issuer is not the sign-in service": "issuer_refused",
+    "audience is missing or malformed": "audience_missing",
+    "token was not issued to this application": "not_this_application",
+    "token was issued to a different application": "other_application",
+    "expiry is missing": "expiry_missing",
+    "token has expired": "token_expired",
+    "token is not yet valid": "not_yet_valid",
+    "subject is missing": "subject_missing",
+    "organisation is missing": "organisation_missing",
+    "roles are missing": "roles_missing",
+    "role owner is missing": "role_owner_missing",
+    "role tenant-admin is missing": "role_tenant_admin_missing",
+    "role prospect is missing": "role_prospect_missing",
+    "role was not granted to the user’s organisation": "role_not_granted",
+    "address is not confirmed": "address_not_confirmed",
 }
 SIGNIN_REASON_ALL: Final[tuple[str, ...]] = (*SIGNIN_REASON_WORDS.values(), "other")
 SIGNIN_LOG_ARGVS: Final[tuple[tuple[str, ...], ...]] = tuple(
