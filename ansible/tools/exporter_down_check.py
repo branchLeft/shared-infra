@@ -31,7 +31,7 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from typing import Callable, List, Optional, Sequence
+from collections.abc import Callable, Sequence
 
 ALERT_NAME = "HostOrServiceDown"
 # Rule for: 5m, with the 30s scrape and 30s evaluation of the estate's Prometheus,
@@ -53,8 +53,13 @@ EXIT_INTERRUPTED = 5
 class Control:
     """Stops, starts and reads the state of one exporter."""
 
-    def __init__(self, stop_argv: List[str], start_argv: List[str], status_argv: List[str],
-                 status_active: Callable[[str], bool]) -> None:
+    def __init__(
+        self,
+        stop_argv: list[str],
+        start_argv: list[str],
+        status_argv: list[str],
+        status_active: Callable[[str], bool],
+    ) -> None:
         self._stop = stop_argv
         self._start = start_argv
         self._status = status_argv
@@ -62,8 +67,9 @@ class Control:
 
     @staticmethod
     def _run(argv: Sequence[str]) -> "subprocess.CompletedProcess[str]":
-        return subprocess.run(list(argv), capture_output=True, text=True,
-                              timeout=COMMAND_TIMEOUT_SECONDS, check=False)
+        return subprocess.run(  # noqa: S603 - fixed argv from constants, no shell
+            list(argv), capture_output=True, text=True, timeout=COMMAND_TIMEOUT_SECONDS, check=False
+        )
 
     def stop(self) -> int:
         return self._run(self._stop).returncode
@@ -98,18 +104,22 @@ def docker_control(container: str) -> Control:
 
 def alert_firing(prometheus_url: str, instance_host: str) -> bool:
     """True when the live Prometheus reports the alert firing for this host."""
-    query = 'ALERTS{alertname="%s",host="%s",alertstate="firing"}' % (ALERT_NAME, instance_host)
+    query = f'ALERTS{{alertname="{ALERT_NAME}",host="{instance_host}",alertstate="firing"}}'
     url = prometheus_url.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode({"query": query})
-    with urllib.request.urlopen(url, timeout=15) as resp:
+    with urllib.request.urlopen(url, timeout=15) as resp:  # noqa: S310 - http(s) checked in main
         body = json.loads(resp.read().decode("utf-8"))
     if body.get("status") != "success":
         return False
     return len(body.get("data", {}).get("result", [])) > 0
 
 
-def watch(fired: Callable[[], bool], window: float, poll: float,
-          clock: Callable[[], float] = time.monotonic,
-          pause: Callable[[float], None] = time.sleep) -> bool:
+def watch(
+    fired: Callable[[], bool],
+    window: float,
+    poll: float,
+    clock: Callable[[], float] = time.monotonic,
+    pause: Callable[[float], None] = time.sleep,
+) -> bool:
     """Poll until the alert fires or the window ends. Query errors count as not yet."""
     deadline = clock() + window
     while True:
@@ -117,7 +127,7 @@ def watch(fired: Callable[[], bool], window: float, poll: float,
             if fired():
                 return True
         except (OSError, ValueError) as err:
-            print("query error, retrying: %s" % type(err).__name__, flush=True)
+            print(f"query error, retrying: {type(err).__name__}", flush=True)
         if clock() >= deadline:
             return False
         pause(poll)
@@ -127,17 +137,22 @@ def restart(control: Control, clock_pause: Callable[[float], None] = time.sleep)
     for attempt in range(1, RESTART_ATTEMPTS + 1):
         rc = control.start()
         if rc == 0 and control.is_active():
-            print("exporter restarted (attempt %d)" % attempt, flush=True)
+            print(f"exporter restarted (attempt {attempt})", flush=True)
             return True
-        print("restart attempt %d failed (exit %d)" % (attempt, rc), flush=True)
+        print(f"restart attempt {attempt} failed (exit {rc})", flush=True)
         if attempt < RESTART_ATTEMPTS:
             clock_pause(RESTART_PAUSE_SECONDS)
     return False
 
 
-def run_check(control: Control, fired: Callable[[], bool], window: float, poll: float,
-              clock: Callable[[], float] = time.monotonic,
-              pause: Callable[[float], None] = time.sleep) -> int:
+def run_check(
+    control: Control,
+    fired: Callable[[], bool],
+    window: float,
+    poll: float,
+    clock: Callable[[], float] = time.monotonic,
+    pause: Callable[[float], None] = time.sleep,
+) -> int:
     if not control.is_active():
         print("exporter is not active before the stop; nothing was stopped", flush=True)
         return EXIT_NOT_ACTIVE
@@ -147,42 +162,48 @@ def run_check(control: Control, fired: Callable[[], bool], window: float, poll: 
         stop_attempted = True
         rc = control.stop()
         if rc != 0 or control.is_active():
-            print("stop failed (exit %d) or exporter still active" % rc, flush=True)
+            print(f"stop failed (exit {rc}) or exporter still active", flush=True)
             code = EXIT_STOP_FAILED
         else:
-            print("exporter stopped; watching for %s (window %ds)" % (ALERT_NAME, window), flush=True)
+            print(f"exporter stopped; watching for {ALERT_NAME} (window {window:.0f}s)", flush=True)
             if watch(fired, window, poll, clock, pause):
-                print("%s fired" % ALERT_NAME, flush=True)
+                print(f"{ALERT_NAME} fired", flush=True)
                 code = EXIT_FIRED
             else:
-                print("%s did not fire within the window" % ALERT_NAME, flush=True)
+                print(f"{ALERT_NAME} did not fire within the window", flush=True)
                 code = EXIT_NOT_FIRED
     except KeyboardInterrupt:
         code = EXIT_INTERRUPTED
     finally:
         if stop_attempted:
             if not restart(control, pause):
-                print("RESTART FAILED: the exporter is still stopped. Start it by hand now.",
-                      flush=True)
+                print(
+                    "RESTART FAILED: the exporter is still stopped. Start it by hand now.",
+                    flush=True,
+                )
                 code = EXIT_RESTART_FAILED
     return code
 
 
-def _on_sigterm(signum: int, frame: Optional[object]) -> None:
+def _on_sigterm(signum: int, frame: object | None) -> None:
     raise KeyboardInterrupt
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--control", choices=("ssh", "docker"), default="ssh")
     parser.add_argument("--host", help="ssh target (control ssh)")
-    parser.add_argument("--unit", default="node_exporter.service", help="systemd unit (control ssh)")
+    parser.add_argument(
+        "--unit", default="node_exporter.service", help="systemd unit (control ssh)"
+    )
     parser.add_argument("--container", help="container name (control docker, rehearsal only)")
     parser.add_argument("--instance-host", required=True, help="the host label on the up series")
     parser.add_argument("--prometheus-url", required=True)
     parser.add_argument("--window", type=float, default=DEFAULT_WINDOW_SECONDS)
     parser.add_argument("--poll", type=float, default=DEFAULT_POLL_SECONDS)
     args = parser.parse_args(argv)
+    if not args.prometheus_url.startswith(("http://", "https://")):
+        parser.error("--prometheus-url must start with http:// or https://")
 
     if args.control == "ssh":
         if not args.host:

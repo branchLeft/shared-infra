@@ -1,22 +1,28 @@
-"""Tests for exporter_down_check.py: every path restarts the exporter once the stop was attempted."""
+"""Tests for exporter_down_check.py: every path restarts the exporter after a stop attempt."""
 
-import io
 import contextlib
+import io
 import unittest
-from typing import Callable, List, Optional, Tuple
+from collections.abc import Callable
 
 import exporter_down_check as edc
 
 
 class FakeControl(edc.Control):
-    def __init__(self, active: bool = True, stop_rc: int = 0, start_rcs: Optional[List[int]] = None,
-                 stop_takes: bool = True, start_takes: bool = True) -> None:
+    def __init__(
+        self,
+        active: bool = True,
+        stop_rc: int = 0,
+        start_rcs: list[int] | None = None,
+        stop_takes: bool = True,
+        start_takes: bool = True,
+    ) -> None:
         self.active = active
         self.stop_rc = stop_rc
         self.start_rcs = list(start_rcs) if start_rcs is not None else [0]
         self.stop_takes = stop_takes
         self.start_takes = start_takes
-        self.calls: List[str] = []
+        self.calls: list[str] = []
 
     def stop(self) -> int:
         self.calls.append("stop")
@@ -39,7 +45,7 @@ def no_sleep(_: float) -> None:
     return None
 
 
-def fake_clock() -> Tuple[Callable[[], float], Callable[[float], None]]:
+def fake_clock() -> tuple[Callable[[], float], Callable[[float], None]]:
     now = [0.0]
 
     def clock() -> float:
@@ -103,7 +109,7 @@ class ExporterDownCheckTests(unittest.TestCase):
 
     def test_watch_query_error_is_retried_until_window(self) -> None:
         clock, pause = fake_clock()
-        attempts: List[int] = []
+        attempts: list[int] = []
 
         def flaky() -> bool:
             attempts.append(1)
