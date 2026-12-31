@@ -514,4 +514,17 @@ describe('the checked-in trypublicpress.co.uk zone', () => {
     ]);
     for (const rrset of spec.rrsets) expect(rrset.ttl).toBe(60);
   });
+
+  it('answers every trial slot host with the demo address, through the wildcard and no record of its own', () => {
+    // The demo slots' names under the zone: demo-0 to demo-5, and a site label as the slot host issues.
+    const slotHosts = [0, 1, 2, 3, 4, 5]
+      .map((slot) => `demo-${slot}`)
+      .concat('k7mvalebrightq2w3e4r5');
+    const wildcard = find('*', 'A');
+    expect(wildcard?.values).toEqual(['2.28.114.186']);
+    for (const host of slotHosts) {
+      // A record at the host's own name, or at a name below it, would stop the wildcard answering.
+      expect(spec.rrsets.some((r) => r.name === host || r.name.endsWith(`.${host}`))).toBe(false);
+    }
+  });
 });
