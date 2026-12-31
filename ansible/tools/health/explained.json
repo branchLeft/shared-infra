@@ -446,7 +446,7 @@
       "host": "demo1",
       "kind": "unit",
       "name": "branchleft-demo-gate.service",
-      "reason": "off on demo1: the demo1_gate role installs and starts the gate only when demo1_gate_image_digest is set, and the repository sets it to empty, so the unit is not delivered; the role's own debug line says 'Demo gate NOT installed' in the plan",
+      "reason": "on demo1 once the apply runs: the demo1_gate role installs and starts the gate only when demo1_gate_image_digest is set, and owner_vars/demo1.yml now pins it (sha256:59f2a29b, attested on ghost-platform main at 8a68a874); until that apply lands, the unit is not delivered and the role's debug line says 'Demo gate NOT installed' in the plan",
       "file": "ansible/roles/demo1_gate/tasks/main.yml"
     },
     {
