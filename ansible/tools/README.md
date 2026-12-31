@@ -1797,3 +1797,17 @@ Run with `python3 -I`, from any folder:
 Exit codes: 0 every secret written; 2 the facts, the committed keys or the logins are refused, nothing checked or
 written; 3 a host failed its check, nothing written; 4 a write failed, and the secrets written
 before it stay as they were set.
+
+## exporter_down_check.py: the owner-run "host down" check
+
+Stops one tenant node exporter, watches the live Prometheus for `HostOrServiceDown`
+(`hetzner/monitoring/render.ts`, `for: 5m`), and starts the exporter again. The start runs
+in every path once the stop was attempted, including a missed alert, a failed stop and an
+interrupt. Exit codes are in the module docstring; exit 4 means the exporter is still stopped.
+
+    python3 ansible/tools/exporter_down_check.py --control ssh --host HOST \
+        --instance-host HOST_LABEL --prometheus-url URL
+
+The default window is 360 s, not 300 s: `for: 5m` plus the 30 s scrape and 30 s evaluation
+means the alert can fire about 6 minutes after the stop. `--control docker` exists only for a
+local rehearsal. Tests: `python3 -m unittest test_exporter_down_check` in this folder.
