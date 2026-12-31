@@ -11,6 +11,10 @@ activitypub_firewall_db_address: ""           # db-t1: refused on every port but
 activitypub_firewall_db_port: 0               # the database's own port on db-t1
 activitypub_firewall_estate_addresses: []     # every other estate host, refused as destinations
 
+# Optional. The address the activitypub compose file pins (its ACTIVITYPUB_IPV4_ADDRESS), set from the
+# same source as that environment file. Empty skips the check; when set, it must equal service_address.
+activitypub_firewall_compose_service_address: ""
+
 # Optional. The Docker bridge gateway, set only when the service must resolve names through
 # this host. Empty means the service gets no DNS from the host and the rule is not written.
 activitypub_firewall_dns_gateway: ""
