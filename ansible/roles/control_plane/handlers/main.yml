@@ -35,6 +35,7 @@
   when:
     - not ansible_check_mode
     - control_plane_start_units | ansible.builtin.bool
+    - control_plane_reaper_timer_enabled | ansible.builtin.bool
     - control_plane_lifecycle_ready | ansible.builtin.bool
 
 - name: Restart the demo stop timer
@@ -44,4 +45,5 @@
   when:
     - not ansible_check_mode
     - control_plane_start_units | ansible.builtin.bool
+    - control_plane_stop_timer_enabled | ansible.builtin.bool
     - control_plane_lifecycle_ready | ansible.builtin.bool

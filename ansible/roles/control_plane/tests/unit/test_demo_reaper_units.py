@@ -125,10 +125,7 @@ class ReaperUnitFilesTest(unittest.TestCase):
 class ReaperUnitTasksTest(unittest.TestCase):
     def test_tasks_install_both_units_and_their_timers(self) -> None:
         tasks = _read(TASKS)
-        names = {
-            "branchleft-demo-reaper": "reaper",
-            "branchleft-demo-stop": "stop",
-        }
+        names = {"branchleft-demo-reaper": "reaper", "branchleft-demo-stop": "stop"}
         for service, timer, _entry, _container, _svc, _tmr in WORKERS:
             label = names[service.stem]
             with self.subTest(unit=service.name):
@@ -137,10 +134,48 @@ class ReaperUnitTasksTest(unittest.TestCase):
                 self.assertIn(f"control_plane_{label}_service_name", tasks)
                 self.assertIn(f"control_plane_{label}_timer_name", tasks)
 
-    def test_timers_are_enabled_only_when_the_lifecycle_gate_holds(self) -> None:
-        tasks = _read(TASKS)
-        self.assertIn("control_plane_lifecycle_ready | ansible.builtin.bool", tasks)
-        self.assertIn("not (control_plane_lifecycle_ready | ansible.builtin.bool)", tasks)
+    def test_each_timer_has_its_own_default_off_switch(self) -> None:
+        defaults = _read(ROLE / "defaults" / "main.yml")
+        self.assertIn("control_plane_reaper_timer_enabled: false", defaults)
+        self.assertIn("control_plane_stop_timer_enabled: false", defaults)
+
+    def test_each_timer_is_enabled_only_when_its_switch_and_the_gate_hold(self) -> None:
+        for label, prefix in TIMER_TASKS.items():
+            with self.subTest(timer=label):
+                enable = _task_block(f"Enable and start the {prefix}")
+                self.assertIn(f"control_plane_{label}_timer_enabled | ansible.builtin.bool", enable)
+                self.assertIn("control_plane_lifecycle_ready | ansible.builtin.bool", enable)
+                self.assertIn("control_plane_start_units | ansible.builtin.bool", enable)
+
+    def test_each_timer_is_held_unless_its_switch_and_the_gate_hold(self) -> None:
+        for label, prefix in TIMER_TASKS.items():
+            with self.subTest(timer=label):
+                hold = _task_block(f"Hold the {prefix}")
+                self.assertIn(
+                    f"not (control_plane_{label}_timer_enabled | ansible.builtin.bool"
+                    " and control_plane_lifecycle_ready | ansible.builtin.bool)",
+                    hold,
+                )
+
+    def test_each_timer_is_touched_only_once_its_unit_file_is_installed(self) -> None:
+        for label, prefix in TIMER_TASKS.items():
+            with self.subTest(timer=label):
+                for block in (_task_block(f"Enable and start the {prefix}"), _task_block(f"Hold the {prefix}")):
+                    self.assertIn(f"control_plane_{label}_timer_stat.stat.exists", block)
+
+
+# The task names of each new timer's enable and hold tasks, after "Enable and start the" / "Hold the".
+TIMER_TASKS = {
+    "reaper": "demo reaper's timer",
+    "stop": "owner's stop worker's timer",
+}
+
+
+def _task_block(prefix: str) -> str:
+    """The text of the one task whose name starts with prefix."""
+    chunks = [c for c in _read(TASKS).split("\n- name: ") if c.startswith(prefix)]
+    assert len(chunks) == 1, f"expected one task starting {prefix!r}, found {len(chunks)}"
+    return chunks[0]
 
 
 class ReaperVarsTest(unittest.TestCase):
@@ -157,11 +192,12 @@ class ReaperVarsTest(unittest.TestCase):
 
 
 class ReaperHandlersTest(unittest.TestCase):
-    def test_handlers_restart_each_timer_when_ready(self) -> None:
+    def test_handlers_restart_each_timer_only_when_its_switch_and_the_gate_hold(self) -> None:
         handlers = _read(HANDLERS)
-        for timer in ("control_plane_reaper_timer_name", "control_plane_stop_timer_name"):
-            with self.subTest(timer=timer):
-                self.assertIn(f"name: '{{{{ {timer} }}}}'", handlers)
+        for label in ("reaper", "stop"):
+            with self.subTest(timer=label):
+                self.assertIn(f"name: '{{{{ control_plane_{label}_timer_name }}}}'", handlers)
+                self.assertIn(f"control_plane_{label}_timer_enabled | ansible.builtin.bool", handlers)
 
 
 if __name__ == "__main__":
