@@ -177,7 +177,7 @@ class TheList(unittest.TestCase):
             {
                 "ghost-tenant": "sha256:8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d",
                 "drain-sidecar": "sha256:d181d72055ab1e0c30c11c65595e1b79206fd5cdf519ab06d17271107eb0b954",
-                "mailgun-shim": "sha256:b66568f4d81ddfc902878dbc8512a402d59dce686ec536541b5c555a50e978ec",
+                "mailgun-shim": "sha256:42220a0003cbe13f5f397ee9948f6bd28b6c72f23edcb81c2c12a2f9b396d689",
             },
         )
 
