@@ -1,7 +1,7 @@
 ---
 # The identity is made on the host, once. The directory is root-only; the identity file is made by
-# age-keygen -pq -o (a post-quantum identity, hybrid ML-KEM-768 and X25519, owner ruling 27 Dec,
-# workspace#5315 comment 8110893592). age-keygen -o refuses to overwrite a file, and the creates:
+# age-keygen -pq -o (a post-quantum identity, hybrid ML-KEM-768 and X25519, owner ruling 27 Dec).
+# age-keygen -o refuses to overwrite a file, and the creates:
 # guard skips the task whenever the file is already there, of any content, so a host that holds a
 # classic identity keeps it until the owner rotates it (see the README, "Rotation"). Nothing here prints a value: the tasks that
 # touch the key are no_log and diff: false (ANS-16).
