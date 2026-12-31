@@ -828,6 +828,7 @@ class InputTests(unittest.TestCase):
             .render(
                 demo_lifecycle_broker_url=BROKER_URL,
                 control_plane_lifecycle_owner_email=OWNER_EMAIL,
+                control_plane_break_glass_enabled=False,
             )
         )
         lines = [line for line in rendered.splitlines() if line and not line.startswith("#")]

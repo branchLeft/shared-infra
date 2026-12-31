@@ -610,6 +610,9 @@ control_plane_lifecycle_env_text: |
   LIFECYCLE_SMTP_USER=collector@trypublicpress.co.uk
   LIFECYCLE_SMTP_PASSWORD_FILE=/run/lifecycle/smtp-password
   LIFECYCLE_SMTP_SENDER=hello@trypublicpress.co.uk
+  {% if control_plane_break_glass_enabled -%}
+  LIFECYCLE_BREAK_GLASS_PUBLIC_KEY_FILE=/run/lifecycle/break-glass.pub
+  {% endif -%}
 
 # The promotion controller's bindings file: which demo holds which slot. Off by default: until the
 # owner sets this switch the worker writes no file, so an apply that lands the program changes nothing.
