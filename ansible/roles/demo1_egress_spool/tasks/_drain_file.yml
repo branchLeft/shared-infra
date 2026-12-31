@@ -45,7 +45,7 @@
 
 - name: Note whether the drain token file holds the SHA-256 line yet
   ansible.builtin.set_fact:
-    demo1_egress_spool_token_line_present: "{{ demo1_egress_spool_token_line.rc == 0 }}"
+    demo1_egress_spool_token_line_present: '{{ demo1_egress_spool_token_line.rc == 0 }}'
 
 # Not an assert: before the owner seeds the hash line the spool is skipped (main.yml) and the apply
 # stays green. Once the line is there the spool is delivered and read back as before.
