@@ -456,6 +456,16 @@ demo1_build_secret_holders:
     owner: '65532'
     mode: '0600'
     reaches_other_host: false
+  # The demo edge's autosave (ansible/roles/demo1_edge): Caddy writes its live JSON config here on every
+  # start, admin off included, as uid 65532. The JSON names the DNS-01 token's path (not the token), and
+  # the scan reads *.json under /var/lib, so an unlisted copy refuses every later plan and apply.
+  - name: Demo edge's autosaved live config (names the DNS-01 token's path)
+    path_regex: '/var/lib/branchleft/demo-edge/config/caddy/autosave\.json'
+    reaches: "the demo edge's live Caddy config: the DNS-01 token's file path, not the token, and the demo zone's site routes"
+    off_host: 'not worthless: the routes and token path show what this host serves; the control is that it is on this host only'
+    owner: '65532'
+    mode: '0600'
+    reaches_other_host: false
   - name: Spool path account's authorised key
     path_regex: '/etc/ssh/branchleft-spool-path/authorized_keys'
     reaches: "the spool path account's login from ops1; the private half is on ops1 only"
