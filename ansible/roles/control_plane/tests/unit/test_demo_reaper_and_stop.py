@@ -9,8 +9,9 @@ shown to fail on a copy with that one mechanism broken.
 import re
 import unittest
 from pathlib import Path
+from typing import Any
 
-import yaml
+import yaml  # type: ignore[import-untyped]
 from sink_support import ROLE, MAIN_TASKS
 
 TASKS = ROLE / "tasks" / "_demo_reaper_and_stop.yml"
@@ -28,16 +29,16 @@ SWITCH = "    - control_plane_reaper_enabled | ansible.builtin.bool\n"
 MODULE = "ansible.builtin.systemd_service"
 
 
-def _tasks(text: str) -> dict[str, dict]:
+def _tasks(text: str) -> dict[str, dict[str, Any]]:  # type: ignore[explicit-any]
     return {task["name"]: task for task in yaml.safe_load(text) if "name" in task}
 
 
-def _when(task: dict) -> list[str]:
+def _when(task: dict[str, Any]) -> list[str]:  # type: ignore[explicit-any]
     value = task.get("when", [])
     return [value] if isinstance(value, str) else list(value)
 
 
-def _reaper_runs_only_when_switched_on(tasks: dict[str, dict]) -> list[str]:
+def _reaper_runs_only_when_switched_on(tasks: dict[str, dict[str, Any]]) -> list[str]:  # type: ignore[explicit-any]
     found = []
     task = tasks.get(REAPER_ENABLE)
     if task is None:
@@ -52,7 +53,7 @@ def _reaper_runs_only_when_switched_on(tasks: dict[str, dict]) -> list[str]:
     return found
 
 
-def _reaper_held_otherwise(tasks: dict[str, dict]) -> list[str]:
+def _reaper_held_otherwise(tasks: dict[str, dict[str, Any]]) -> list[str]:  # type: ignore[explicit-any]
     task = tasks.get(REAPER_HOLD)
     if task is None:
         return ["the reaper's hold task is missing"]
@@ -64,7 +65,7 @@ def _reaper_held_otherwise(tasks: dict[str, dict]) -> list[str]:
     return found
 
 
-def _stop_runs_under_lifecycle_condition(tasks: dict[str, dict]) -> list[str]:
+def _stop_runs_under_lifecycle_condition(tasks: dict[str, dict[str, Any]]) -> list[str]:  # type: ignore[explicit-any]
     task = tasks.get(STOP_ENABLE)
     if task is None:
         return ["the stop worker's start task is missing"]

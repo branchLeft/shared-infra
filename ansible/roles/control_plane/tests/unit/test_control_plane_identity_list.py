@@ -120,6 +120,7 @@ class ResendInvitesSwitch(unittest.TestCase):
             "control_plane_identity_port": 8080,
             "control_plane_identity_image_user": "1000:1000",
             "control_plane_identity_pat_file": "/etc/example/pat",
+            "control_plane_identity_owner_env_file": "/var/example/identity-owner.env",
             "control_plane_identity_work_dir": "/var/example/work",
             "control_plane_identity_accounts": "",
             "control_plane_identity_frontdoor_list_path": "",

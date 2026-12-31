@@ -152,6 +152,10 @@ UNITS: Final[tuple[str, ...]] = (
     # ops1: the demo lifecycle worker (control_plane, off until the owner sets its three inputs).
     "branchleft-demo-lifecycle.service",
     "branchleft-demo-lifecycle.timer",
+    "branchleft-demo-reaper.service",
+    "branchleft-demo-reaper.timer",
+    "branchleft-demo-stop.service",
+    "branchleft-demo-stop.timer",
     "warmup-controller.service",
     "warmup-controller.timer",
     # demo1: the settle timer that names loaded carried images (off until the owner switches it on,
