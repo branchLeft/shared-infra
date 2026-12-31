@@ -94,6 +94,20 @@ argument_specs:
           not exactly 64 hex digits or whose 32 bytes do not have this digest, and
           refuses an empty value. A digest is not a secret.
         default: '25db4947726d6f518594b1cc4e61af694e75400b2278fa60d5a0aa971dde13ba'
+      broker_deploy_image_verify_key_src:
+        type: path
+        description: >-
+          Text file of the 64 hex digits of ops1's listed-image push public key, on the machine
+          that runs the role. The broker accepts that key for the image route only.
+        default: '{{ role_path }}/files/ops1-image-push-key.hex'
+      broker_deploy_image_verify_key_sha256:
+        type: str
+        description: The sha256 of the 32 bytes that file spells. A digest is not a secret.
+        default: '046a03dc150f454922e14252914f911cfebea6351cf4a7a47da4ff8ea803e870'
+      broker_deploy_image_verify_key:
+        type: path
+        description: Path on the host the 32 raw bytes of ops1's image-only key are installed at.
+        default: /etc/branchleft/broker-image-verify-key.bin
       broker_deploy_node_version:
         type: str
         description: The Node version the broker runs, as it appears in the download path.
