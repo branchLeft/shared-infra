@@ -337,6 +337,8 @@ class FakeHost:
         self.seen_in_import: dict[str, bytes] = {}
         # Set by the container test: the real docker binary, run as it is.
         self.real_docker: str | None = None
+        # The exit code of `docker network inspect`: 0 when the site's mail network is on the host.
+        self.network_rc = 0
 
     def runner(
         self, argv: Sequence[str], stdin: bytes | None, timeout: float = entry.STEP_TIMEOUT_SECONDS
@@ -376,6 +378,9 @@ class FakeHost:
         self.case.fail(f"an unexpected program ran: {program}")
 
     def docker(self, args: list[str]) -> entry.Outcome:
+        if args[:2] == ["network", "inspect"]:
+            # Answers with the network's name, as `--format={{.Name}}` does, when it is there.
+            return entry.Outcome(self.network_rc, args[-1] + "\n" if self.network_rc == 0 else "", "")
         if args[:2] == ["image", "inspect"]:
             return entry.Outcome(0 if args[-1] in self.images else 1, "", "")
         if args[0] == "pull":
@@ -4845,6 +4850,24 @@ class MailKeyStackTests(EntryTestCase):
         self.assertEqual((code, out), (entry.EXIT_DONE, "compose.yml already in place\n"), err)
         self.assertEqual(
             len(self.registered()), 1, "the key is registered on the in-place answer too"
+        )
+
+    def test_a_missing_mail_network_is_refused_before_anything_is_called(self) -> None:
+        self.host.network_rc = 1
+        self.assert_refused(self.host.stack(), "mail-network-missing")
+        self.assertEqual(self.registered(), [], "the spool must not be asked")
+        self.assertFalse(self.compose.exists(), "no compose file without the network")
+
+    def test_the_mail_network_is_checked_by_name_and_made_by_nothing(self) -> None:
+        self.assertEqual(self.host.stack()[0], entry.EXIT_DONE)
+        inspected = [
+            c.argv for c in self.host.calls if c.argv[1:3] == ["network", "inspect"]
+        ]
+        self.assertEqual(len(inspected), 1)
+        self.assertEqual(inspected[0][-1], "branchleft-mail-30000")
+        self.assertFalse(
+            [c for c in self.host.calls if c.argv[1:2] == ["network"] and "create" in c.argv],
+            "tenant_entry must not make the spool's network",
         )
 
     def test_mail_off_calls_nothing_on_the_spool(self) -> None:
