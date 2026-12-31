@@ -1,0 +1,319 @@
+"""Registers a tenant site's mail key with the mail spool, and the root program for all sites.
+
+Two callers load this one file, which is installed beside the compose judge and is root's and
+closed. The stack step of branchleft_tenant_entry.py registers the site it is writing. The root
+program `register-all` registers every site that has mail on, after the tenant_mail_spool role has
+the spool up, so a spool that lost its queue gets each key back at the next apply.
+
+The key goes on standard input and nowhere else. Nothing here prints it or puts it in an argument,
+a message or an exception text, and program output that repeats it is withheld. `register-all`
+prints counts of reasons only, never a site's name. It never passes the spool's rotate option.
+"""
+
+import contextlib
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+from collections.abc import Callable, Iterator, Mapping, Sequence
+from dataclasses import dataclass
+from typing import IO, Final, Protocol
+
+SPOOL_CONTAINER: Final = "mail-spool-for-all-tenant-sites-mail-spool-1"
+DOCKER: Final = "/usr/bin/docker"
+SPOOL_PROGRAM: Final = ("node", "dist/cli.js")
+KEY_NAME: Final = "GHOST_BULK_EMAIL_API_KEY"
+# The shape the spool's own check and the controller make: 32 random bytes in URL-safe base64.
+KEY_PATTERN: Final = re.compile(r"\A[A-Za-z0-9_-]{43}\Z")
+# A site's address: https, then exactly one label under the public sites domain.
+SITE_URL_PATTERN: Final = re.compile(
+    r"\Ahttps://([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)\.sites\.publicpress\.co\.uk\Z"
+)
+SITES_SUFFIX: Final = ".sites.publicpress.co.uk"
+# The spool's exit codes for `register --key-stdin`: see services/mailgun-shim/src/cli.ts.
+EXIT_WRITTEN_OR_UNCHANGED: Final = 0
+EXIT_FAILED_TRY_AGAIN: Final = 1
+EXIT_WRONG_CALL: Final = 2
+EXIT_REFUSED: Final = 3
+# The spool's usage line on exit 1 is how an image that does not know --key-stdin answers the probe.
+OLD_IMAGE_USAGE: Final = "Usage: register"
+DETAIL_LIMIT: Final = 1000
+SECRETS_LIMIT: Final = 64 * 1024
+LOCK_NAME: Final = ".lock"
+# Every reason a register can end with. `register-all` prints one count for each, in this order.
+REASONS: Final = (
+    "written",
+    "unchanged",
+    "skipped-no-stack",
+    "skipped-no-mail",
+    "skipped-no-secrets",
+    "refused-settings",
+    "refused-key",
+    "refused-spool",
+    "failed-spool-unreachable",
+    "failed-probe-failed",
+    "failed-image-lacks-key-stdin",
+    "failed-spool-failed",
+)
+WITHHELD: Final = "withheld: the message held a secret value"
+
+
+class Completed(Protocol):
+    """What a program returned: its exit code and its two text streams."""
+
+    @property
+    def returncode(self) -> int: ...
+
+    @property
+    def stdout(self) -> str: ...
+
+    @property
+    def stderr(self) -> str: ...
+
+
+class Runner(Protocol):
+    """Runs one fixed argument list with the given standard input."""
+
+    def __call__(self, argv: Sequence[str], stdin: bytes | None) -> Completed: ...
+
+
+@dataclass(frozen=True)
+class Settled:
+    """How one register ended: a reason from REASONS, and a detail that never holds the key."""
+
+    reason: str
+    detail: str = ""
+
+
+@dataclass(frozen=True)
+class Layout:
+    """The host's directories. The defaults are the host's; `register-all` takes no caller's."""
+
+    entry_dir: str = "/etc/branchleft/tenant-entry"
+    etc_dir: str = "/etc/branchleft"
+    opt_dir: str = "/opt/branchleft"
+
+
+def domain_of(environment: Mapping[str, str]) -> str | None:
+    """The site's mail domain when the address, the login and the sender all name one site.
+
+    Refused (None) when the address is not https under one label of the public sites domain, or
+    when the login or the sender differs from that host name.
+    """
+    url = environment.get("url", "")
+    match = SITE_URL_PATTERN.match(url)
+    if match is None:
+        return None
+    domain = match.group(1) + SITES_SUFFIX
+    if environment.get("mail__options__auth__user") != domain:
+        return None
+    if environment.get("bulkEmail__mailgun__domain") != domain:
+        return None
+    return domain
+
+
+def key_of(secrets_text: str) -> str | None:
+    """The one key line's value, when there is exactly one line and its value has the key shape."""
+    lines = [line for line in secrets_text.split("\n") if line.startswith(KEY_NAME + "=")]
+    if len(lines) != 1:
+        return None
+    value = lines[0][len(KEY_NAME) + 1 :]
+    return value if KEY_PATTERN.match(value) is not None else None
+
+
+def withheld(text: str, key: str) -> str:
+    """The program's own message, cut short, or the withheld sentence if it repeats the key."""
+    if key and key in text:
+        return WITHHELD
+    return text.strip()[:DETAIL_LIMIT]
+
+
+def _call(run: Runner, argv: Sequence[str], stdin: bytes | None) -> Completed | None:
+    """Run one program. A timeout, a missing program or any other error is None, never a message."""
+    try:
+        return run(argv, stdin)
+    except Exception:  # noqa: BLE001  # the caller answers with one fixed word, never the message.
+        return None
+
+
+def _spool_argv(docker: str, *words: str) -> list[str]:
+    return [docker, "exec", "-i", SPOOL_CONTAINER, *SPOOL_PROGRAM, *words]
+
+
+def register_key(run: Runner, domain: str, key: str, docker: str = DOCKER) -> Settled:
+    """Register the site's key with the spool, after a probe that the spool's image knows the form.
+
+    The probe is a call with no name: the form that knows --key-stdin answers exit 2 and changes
+    nothing. An older image answers exit 1 with its usage line, and it is never asked to register,
+    because it would make and print a key of its own. Never --rotate: the call holds no such word.
+    """
+    probed = _call(run, _spool_argv(docker, "register", "--key-stdin"), b"")
+    if probed is None:
+        return Settled("failed-spool-unreachable")
+    if probed.returncode == EXIT_FAILED_TRY_AGAIN and OLD_IMAGE_USAGE in probed.stderr:
+        return Settled("failed-image-lacks-key-stdin")
+    if probed.returncode != EXIT_WRONG_CALL:
+        return Settled("failed-probe-failed")
+    registered = _call(
+        run,
+        _spool_argv(docker, "register", domain, "--sender-domain", domain, "--key-stdin"),
+        (key + "\n").encode("utf-8"),
+    )
+    if registered is None:
+        return Settled("failed-spool-unreachable")
+    if registered.returncode == EXIT_WRITTEN_OR_UNCHANGED:
+        if registered.stdout.startswith("Registered "):
+            return Settled("written")
+        return Settled("unchanged")
+    if registered.returncode == EXIT_REFUSED:
+        return Settled("refused-spool")
+    return Settled("failed-spool-failed", withheld(registered.stderr or registered.stdout, key))
+
+
+def _stack_environment(layout: Layout, slug: str) -> tuple[dict[str, str], bool] | None:
+    """The environment and mail flag of the site's one Ghost service, or None without one."""
+    path = os.path.join(layout.opt_dir, slug, "compose.yml")
+    if not os.path.lexists(path):
+        return None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, "rb") as handle:
+            parsed: object = json.loads(handle.read(SECRETS_LIMIT).decode("utf-8"))
+    except (OSError, ValueError):
+        return None
+    services = parsed.get("services") if isinstance(parsed, dict) else None
+    ghost = services.get("ghost-a") if isinstance(services, dict) else None
+    environment = ghost.get("environment") if isinstance(ghost, dict) else None
+    if not isinstance(ghost, dict) or not isinstance(environment, dict):
+        return None
+    if not all(isinstance(n, str) and isinstance(v, str) for n, v in environment.items()):
+        return None
+    return dict(environment), "networks" in ghost
+
+
+def _secrets_text(layout: Layout, slug: str) -> str | None:
+    """The site's closed secrets file as text, read without following a link, or None."""
+    try:
+        fd = os.open(os.path.join(layout.etc_dir, f"{slug}.env"), os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as handle:
+        raw = handle.read(SECRETS_LIMIT + 1)
+    if len(raw) > SECRETS_LIMIT:
+        return None
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+
+
+def register_site(layout: Layout, slug: str, run: Runner) -> Settled:
+    """Register one claimed site's key when its stack has mail on. Used by `register-all` only.
+
+    A site with no compose file, no mail or no secrets file is skipped. Its name is never returned.
+    """
+    stack = _stack_environment(layout, slug)
+    if stack is None:
+        return Settled("skipped-no-stack")
+    environment, mail_on = stack
+    if not mail_on:
+        return Settled("skipped-no-mail")
+    secrets = _secrets_text(layout, slug)
+    if secrets is None:
+        return Settled("skipped-no-secrets")
+    domain = domain_of(environment)
+    if domain is None:
+        return Settled("refused-settings")
+    key = key_of(secrets)
+    if key is None:
+        return Settled("refused-key")
+    return register_key(run, domain, key)
+
+
+@contextlib.contextmanager
+def site_lock(layout: Layout) -> Iterator[None]:
+    """The register's lock, the one branchleft_tenant_entry.py takes, held for one site alone."""
+    fd = os.open(
+        os.path.join(layout.entry_dir, LOCK_NAME), os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600
+    )
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def claimed_sites(layout: Layout) -> list[str]:
+    """The slugs that hold a marker, which is how a claimed site is known on the host."""
+    names = sorted(os.listdir(layout.entry_dir))
+    return [
+        name.removesuffix(".json")
+        for name in names
+        if not name.startswith(".") and name.endswith(".json")
+    ]
+
+
+def register_all(layout: Layout, run: Runner, out: IO[str]) -> int:
+    """Register every claimed site, each under the lock alone. A refusal or a failure goes on.
+
+    Prints one count for each reason and nothing else. Returns 1 when any site was refused or
+    failed, after every site has been tried.
+    """
+    counts = dict.fromkeys(REASONS, 0)
+    for slug in claimed_sites(layout):
+        with site_lock(layout):
+            counts[register_site(layout, slug, run).reason] += 1
+    out.write(" ".join(f"{reason}={counts[reason]}" for reason in REASONS) + "\n")
+    bad = sum(
+        count for reason, count in counts.items() if reason.startswith(("refused-", "failed-"))
+    )
+    return 1 if bad else 0
+
+
+def run_command(argv: Sequence[str], stdin: bytes | None) -> Completed:
+    """Run one fixed argument list with a clean environment, a timeout and no shell."""
+    done = subprocess.run(  # noqa: S603  # argv holds fixed program paths and checked words.
+        list(argv),
+        input=stdin if stdin is not None else b"",
+        capture_output=True,
+        env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"},
+        timeout=120,
+        check=False,
+    )
+    return _Done(
+        done.returncode,
+        done.stdout.decode("utf-8", "replace"),
+        done.stderr.decode("utf-8", "replace"),
+    )
+
+
+@dataclass(frozen=True)
+class _Done:
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+def main(
+    argv: Sequence[str],
+    *,
+    geteuid: Callable[[], int] = os.geteuid,
+    layout: Layout = Layout(),
+    run: Runner = run_command,
+    out: IO[str] = sys.stdout,
+    err: IO[str] = sys.stderr,
+) -> int:
+    """The root program's one entry: `register-all`, as root, and nothing else."""
+    if list(argv) != ["register-all"]:
+        err.write("usage: branchleft_mail_key.py register-all\n")
+        return 2
+    if geteuid() != 0:
+        err.write("refused: not-root\n")
+        return 3
+    return register_all(layout, run, out)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

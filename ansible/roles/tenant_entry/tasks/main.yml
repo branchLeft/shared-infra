@@ -7,6 +7,9 @@
 - name: Install the tenant compose judge the stack verb runs
   ansible.builtin.import_tasks: _judge.yml
 
+- name: Install the shared mail key module the stack verb and the spool role run
+  ansible.builtin.import_tasks: _mail_key.yml
+
 - name: Fetch the secrets program the entry program calls
   ansible.builtin.import_tasks: _secrets_program.yml
 
