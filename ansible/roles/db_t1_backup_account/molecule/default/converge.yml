@@ -1,0 +1,11 @@
+---
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    # A stand-in in the stored form, not a secret.
+    - name: Apply the role with a check value
+      ansible.builtin.include_role:
+        name: branchleft.db_t1_backup_account
+      vars:
+        db_t1_backup_account_verifier: "$A$005${{ 's' * 20 }}{{ 'd' * 43 }}"

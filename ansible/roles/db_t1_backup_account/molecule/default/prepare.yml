@@ -1,0 +1,33 @@
+---
+# Test setup only, never part of the role: python3, which the role's program runs, and a stand-in
+# for docker in place of the real one. It keeps no database; each exec appends one line, with no
+# statement text, so verify can count them.
+- name: Prepare the instance
+  hosts: all
+  gather_facts: false
+  vars:
+    record_directory: /var/lib/db-t1-backup-account-test
+  tasks:
+    - name: Install python3, which the role's program runs
+      ansible.builtin.apt:
+        name:
+          - python3
+        state: present
+        update_cache: true
+        cache_valid_time: 3600
+
+    - name: Make the directory the stand-in appends its exec log to
+      ansible.builtin.file:
+        path: '{{ record_directory }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Put the stand-in for docker in place
+      ansible.builtin.copy:
+        src: fake_docker.py
+        dest: /usr/bin/docker
+        owner: root
+        group: root
+        mode: '0755'
