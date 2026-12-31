@@ -295,6 +295,11 @@ def worker_findings(unit: str, values: Mapping[str, object]) -> list[str]:
             "/run/lifecycle/arrival-accounts",
             read_only=True,
         ),
+        Mount(
+            str(values["control_plane_lifecycle_break_glass_dir"]),
+            "/run/lifecycle/break-glass",
+            read_only=True,
+        ),
     ]
     given = mounts_of(run)
     for mount in given:
@@ -516,7 +521,7 @@ class TimerHoldTests(unittest.TestCase):
 
 
 class WorkerMountTests(unittest.TestCase):
-    """The worker mounts exactly its seven paths, publishes nothing, joins the stack's network."""
+    """The worker mounts exactly its eight paths, publishes nothing, joins the stack's network."""
 
     def setUp(self) -> None:
         self.text = _text(WORKER)
@@ -525,12 +530,13 @@ class WorkerMountTests(unittest.TestCase):
     def test_the_shipped_unit_passes_every_check_of_the_contract(self) -> None:
         self.assertEqual(worker_findings(self.text, self.values), [])
 
-    def test_the_seven_mounts_and_their_modes(self) -> None:
+    def test_the_eight_mounts_and_their_modes(self) -> None:
         mounts = mounts_of(parse_run(_Unit(self.text).exec_start()))
         self.assertEqual(
             sorted((m.target, m.read_only) for m in mounts),
             [
                 ("/run/lifecycle/arrival-accounts", True),
+                ("/run/lifecycle/break-glass", True),
                 ("/run/lifecycle/broker-signing-key", True),
                 ("/run/lifecycle/database-url", True),
                 ("/run/lifecycle/estate.json", True),
