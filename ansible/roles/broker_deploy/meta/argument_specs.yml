@@ -94,6 +94,14 @@ argument_specs:
           not exactly 64 hex digits or whose 32 bytes do not have this digest, and
           refuses an empty value. A digest is not a secret.
         default: '25db4947726d6f518594b1cc4e61af694e75400b2278fa60d5a0aa971dde13ba'
+      broker_deploy_image_verify_key_src:
+        type: str
+        description: The image-only public key file (ops1's push.pub.hex), 64 lower-case hex digits.
+        default: '{{ role_path }}/files/image-push-verify-key.hex'
+      broker_deploy_image_verify_key_sha256:
+        type: str
+        description: The sha256 of the 32 raw bytes of the image-only key. Refused when not pinned.
+        default: '046a03dc150f454922e14252914f911cfebea6351cf4a7a47da4ff8ea803e870'
       broker_deploy_node_version:
         type: str
         description: The Node version the broker runs, as it appears in the download path.

@@ -1,0 +1,33 @@
+# Internal to the role: included from main.yml after the image key's pin has been checked
+# (_image_verify_key_pin.yml). The host gets the 32 raw bytes of ops1's public push key, root-owned
+# and readable by the broker's group, so the broker can check image pushes and cannot replace the key.
+# The diff is hidden: the content is 32 raw bytes, and the pinned digest says what is delivered.
+- name: Install the public half of the image push key as its 32 raw bytes
+  ansible.builtin.copy:
+    content: '{{ broker_deploy_image_verify_key_bytes }}'
+    dest: '{{ broker_deploy_image_verify_key }}'
+    owner: '{{ broker_deploy_verify_key_owner }}'
+    group: '{{ broker_deploy_user }}'
+    mode: '0640'
+  diff: false
+  register: broker_deploy_image_key_result
+
+- name: Hash the image key the host now holds
+  ansible.builtin.stat:
+    path: '{{ broker_deploy_image_verify_key }}'
+    follow: false
+    checksum_algorithm: sha256
+  register: broker_deploy_image_key_installed
+
+# An apply stops here, at the host's own bytes, if the file is not the pinned image key.
+- name: Refuse a host image key that is not a plain 32-byte file with the pinned sha256
+  ansible.builtin.assert:
+    that:
+      - ansible_check_mode or (broker_deploy_image_key_installed.stat.exists
+        and broker_deploy_image_key_installed.stat.isreg
+        and broker_deploy_image_key_installed.stat.size == 32
+        and broker_deploy_image_key_installed.stat.checksum == broker_deploy_image_verify_key_sha256)
+    quiet: true
+    fail_msg: >-
+      The image verify key on the host is not a plain 32-byte file with the pinned sha256
+      {{ broker_deploy_image_verify_key_sha256 }}.

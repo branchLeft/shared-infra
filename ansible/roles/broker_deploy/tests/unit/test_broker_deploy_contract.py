@@ -466,7 +466,7 @@ class Order(unittest.TestCase):
         )
         registered = {
             str(task["register"])
-            for name in ("main.yml", "_release.yml", "_verify_key.yml")
+            for name in ("main.yml", "_release.yml", "_verify_key.yml", "_image_verify_key.yml")
             for task in tasks(ROLE / "tasks" / name)
             if "register" in task
         }
@@ -475,6 +475,7 @@ class Order(unittest.TestCase):
             "broker_deploy_release_copy_visible",
             "broker_deploy_link_result",
             "broker_deploy_key_result",
+            "broker_deploy_image_key_result",
             "broker_deploy_env_result",
             "broker_deploy_unit_result",
         ):

@@ -22,6 +22,13 @@ broker_deploy_verify_key_bytes: >-
   {%- set b = pair | int(base=16) -%}
   {{ '%c' | format(b + 56320 * (b // 128)) }}{%- endfor -%}
 
+# The same for the image-only key (see defaults/main.yml).
+broker_deploy_image_verify_key_text: "{{ lookup('ansible.builtin.file', broker_deploy_image_verify_key_src, rstrip=false) }}"
+broker_deploy_image_verify_key_bytes: >-
+  {%- for pair in broker_deploy_image_verify_key_text | trim | regex_findall('..') -%}
+  {%- set b = pair | int(base=16) -%}
+  {{ '%c' | format(b + 56320 * (b // 128)) }}{%- endfor -%}
+
 # The broker's unit, and the port the environment file's PORT line names. The role asks the
 # broker for its status on the loopback address only, and the unit allows nothing else.
 broker_deploy_unit_name: branchleft-broker.service

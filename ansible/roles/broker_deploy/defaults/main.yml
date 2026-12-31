@@ -67,6 +67,10 @@ broker_deploy_release_dir: '{{ role_path }}/files/releases'
 # so a later edit of either cannot change the key unnoticed.
 broker_deploy_verify_key_src: '{{ role_path }}/files/broker-verify-key.hex'
 broker_deploy_verify_key_sha256: '25db4947726d6f518594b1cc4e61af694e75400b2278fa60d5a0aa971dde13ba'
+# The image-only public key: ops1's push key (`push.pub.hex`), the broker's BROKER_IMAGE_VERIFY_KEY_FILE.
+# It accepts the image push route only. Held to its own pinned digest, as the key above is.
+broker_deploy_image_verify_key_src: '{{ role_path }}/files/image-push-verify-key.hex'
+broker_deploy_image_verify_key_sha256: '046a03dc150f454922e14252914f911cfebea6351cf4a7a47da4ff8ea803e870'
 broker_deploy_base_dir: /opt/branchleft/broker
 broker_deploy_releases_dir: /opt/branchleft/broker/releases
 broker_deploy_current_link: /opt/branchleft/broker/current
@@ -78,6 +82,7 @@ broker_deploy_slots_file: /var/lib/branchleft/broker-slots/slots.json
 broker_deploy_config_dir: /etc/branchleft
 broker_deploy_env_file: /etc/branchleft/broker.env
 broker_deploy_verify_key: /etc/branchleft/broker-verify-key.bin
+broker_deploy_image_verify_key: /etc/branchleft/broker-image-verify-key.bin
 broker_deploy_unit_path: /etc/systemd/system/branchleft-broker.service
 broker_deploy_user: broker
 broker_deploy_user_home: /var/lib/branchleft-broker
