@@ -98,7 +98,8 @@ def parse(text: str) -> tuple[list[Rule], list[str]]:
     rules: list[Rule] = []
     flushed: list[str] = []
     for line in text.splitlines():
-        if not line.strip() or line.startswith("#") or line.startswith("*") or line == "COMMIT":
+        # A bare word is the table terminator (iptables-restore's end-of-table line).
+        if not line.strip() or line.startswith("#") or line.startswith("*") or line.isalpha():
             continue
         if line.startswith(":"):
             continue

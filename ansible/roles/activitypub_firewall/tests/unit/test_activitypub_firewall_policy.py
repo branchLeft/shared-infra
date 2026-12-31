@@ -137,7 +137,8 @@ def restore(args):
     with open(args[-1], encoding="utf-8") as handle:
         for raw in handle:
             line = raw.strip()
-            if not line or line.startswith(("#", "*", "COMMIT")):
+            # A bare word is the table terminator (iptables-restore's end-of-table line).
+            if not line or line.startswith(("#", "*")) or line.isalpha():
                 continue
             if line.startswith(":"):
                 chains.setdefault(line[1:].split()[0], {"policy": None, "rules": []})

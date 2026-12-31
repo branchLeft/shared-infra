@@ -2,22 +2,22 @@
 # Every address and port below is a required value the caller sets for the host
 # (in the host's inventory or its host_inputs, never in this file). The empty and
 # zero values here make the apply refuse until they are set: see tasks/main.yml.
-activitypub_firewall_service_address: ""      # the ActivityPub container's fixed address: the same value as the host's ACTIVITYPUB_IPV4_ADDRESS
-activitypub_firewall_service_port: 0          # the container port edge-t reaches the service on (the DNAT target port)
-activitypub_firewall_edge_address: ""         # edge-t: the only host admitted to the service
-activitypub_firewall_app_t1_address: ""       # app-t1: the host whose other tenants' ports are refused
-activitypub_firewall_other_tenant_ports: []   # app-t1's published ports that belong to other tenants
-activitypub_firewall_db_address: ""           # db-t1: refused on every port but the database's
-activitypub_firewall_db_port: 0               # the database's own port on db-t1
-activitypub_firewall_estate_addresses: []     # every other estate host, refused as destinations
+activitypub_firewall_service_address: '' # the ActivityPub container's fixed address: the same value as the host's ACTIVITYPUB_IPV4_ADDRESS
+activitypub_firewall_service_port: 0 # the container port edge-t reaches the service on (the DNAT target port)
+activitypub_firewall_edge_address: '' # edge-t: the only host admitted to the service
+activitypub_firewall_app_t1_address: '' # app-t1: the host whose other tenants' ports are refused
+activitypub_firewall_other_tenant_ports: [] # app-t1's published ports that belong to other tenants
+activitypub_firewall_db_address: '' # db-t1: refused on every port but the database's
+activitypub_firewall_db_port: 0 # the database's own port on db-t1
+activitypub_firewall_estate_addresses: [] # every other estate host, refused as destinations
 
 # Optional. The address the activitypub compose file pins (its ACTIVITYPUB_IPV4_ADDRESS), set from the
 # same source as that environment file. Empty skips the check; when set, it must equal service_address.
-activitypub_firewall_compose_service_address: ""
+activitypub_firewall_compose_service_address: ''
 
 # Optional. The Docker bridge gateway, set only when the service must resolve names through
 # this host. Empty means the service gets no DNS from the host and the rule is not written.
-activitypub_firewall_dns_gateway: ""
+activitypub_firewall_dns_gateway: ''
 
 # Standard ranges, not estate values. Refused as destinations from the service, after the db-t1 accept.
 activitypub_firewall_metadata_address: 169.254.169.254

@@ -95,6 +95,8 @@ UNITS: Final[tuple[str, ...]] = (
     "ssh.service",
     "branchleft-broker.service",
     "branchleft-firewall.service",
+    # The own-chain firewall unit of the activitypub_firewall role: re-applies its rules at boot.
+    "activitypub-firewall.service",
     # The name the node_exporter role installs (ansible/roles/node_exporter/vars/main.yml). edge1
     # and demo1 run their exporter another way, so this unit reads inactive there by design.
     "node_exporter.service",
