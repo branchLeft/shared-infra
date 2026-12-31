@@ -95,6 +95,13 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "vendored under ansible/roles/export_bundler and run by that role. Nothing committed here "
         "is a Compose file for it, so nothing here sees whether it declares a health signal."
     ),
+    "adapters": (
+        "The scanning-storage verdict host: its source is branchLeft/ghost-platform's "
+        "adapters/scanning-storage, and the broker's release bundle names its path "
+        "(/opt/branchleft/adapters/scanning-storage/verdict-host/main.js). Nothing "
+        "committed here is a Compose file for it, so nothing here sees whether it "
+        "declares a health signal."
+    ),
     "blog": (
         "One instance per tenant, rendered by branchLeft/ghost-platform's "
         "infra/tenant/compose.ts and never committed as a Compose file at all, "
