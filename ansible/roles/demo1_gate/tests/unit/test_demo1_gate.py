@@ -259,6 +259,58 @@ class KeyTests(unittest.TestCase):
         self.assertNotIn("content", held)
 
 
+class SignInTests(unittest.TestCase):
+    """The gate is told where the portal signs a link, and has a folder for spent links."""
+
+    def test_the_address_is_the_front_doors_own_open_path(self) -> None:
+        owner = load(ROLE.parents[1] / "owner_vars" / "ops1.yml")
+        host = owner["control_plane_db_identity_hostnames"]["frontdoor"]
+        self.assertEqual(f"https://{host}/trial/open", constants()["demo1_gate_sign_in_url"])
+
+    def test_a_drop_in_sets_it_and_the_pin_file_stays_one_line(self) -> None:
+        tasks = task_files()["_install.yml"]
+        drop_in = next(t for t in tasks if t["name"] == "Tell the gate where the portal signs in")
+        copy = drop_in["ansible.builtin.copy"]
+        self.assertEqual("{{ demo1_gate_sign_in_dropin }}", copy["dest"])
+        self.assertEqual(
+            "[Service]\nEnvironment=GATE_PORTAL_SIGN_IN_URL={{ demo1_gate_sign_in_url }}\n",
+            copy["content"],
+        )
+        self.assertEqual("Reload systemd manager", drop_in["notify"])
+        self.assertEqual(
+            f"{constants()['demo1_gate_unit_dest']}.d/sign-in.conf",
+            constants()["demo1_gate_sign_in_dropin"],
+        )
+        names = [t["name"] for t in tasks]
+        self.assertLess(
+            names.index(drop_in["name"]), names.index("Load the unit before it is handled")
+        )
+        pin = next(t for t in tasks if t["name"] == "Write the gate's image pin")
+        self.assertEqual(1, pin["ansible.builtin.copy"]["content"].count("\n"))
+
+    def test_the_spent_link_folder_is_the_gate_users_alone(self) -> None:
+        tasks = task_files()["_install.yml"]
+        made = next(t for t in tasks if t["name"] == "Make the folder of spent sign-in links")
+        self.assertEqual(
+            {
+                "path": "{{ demo1_gate_invite_dir }}",
+                "state": "directory",
+                "owner": "{{ demo1_gate_uid }}",
+                "group": "{{ demo1_gate_gid }}",
+                "mode": "0700",
+            },
+            made["ansible.builtin.file"],
+        )
+        self.assertEqual(
+            "/var/lib/branchleft/demo-gate/invites", constants()["demo1_gate_invite_dir"]
+        )
+
+    def test_a_changed_drop_in_restarts_a_running_gate(self) -> None:
+        tasks = task_files()["_start.yml"]
+        restart = next(t for t in tasks if t["name"].startswith("Restart a gate"))
+        self.assertIn("demo1_gate_sign_in_result is changed", " ".join(restart["when"]))
+
+
 class StartTests(unittest.TestCase):
     """The unit starts only on an image that is on the host, and must stay up."""
 
