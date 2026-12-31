@@ -607,6 +607,7 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP"
           sudo install -m 0755 "$RUNNER_TEMP/age/age" "$RUNNER_TEMP/age/age-keygen" /usr/local/bin/
           age --version
+          age-keygen --help 2>&1 | grep -q -- '-pq' || { echo 'age-keygen has no -pq flag'; exit 1; }
           command -v age-keygen
 
       - name: Run every role's unit tests
