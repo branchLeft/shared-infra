@@ -250,7 +250,7 @@ class KeyWithoutTheGateway(unittest.TestCase):
 
 
 class PinnedBundle(unittest.TestCase):
-    """The pinned controller reads the section, so the flag is on and no task refuses an owner URL for it."""
+    """The pinned controller reads the section: the flag is on and no task refuses its owner URL."""
 
     def test_the_flag_is_on_and_no_task_refuses_an_owner_url_for_it(self) -> None:
         self.assertIs(units.role_vars()[PREFIX + "storage_gateway_supported"], True)
