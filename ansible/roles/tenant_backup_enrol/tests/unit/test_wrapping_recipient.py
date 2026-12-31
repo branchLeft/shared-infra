@@ -57,6 +57,20 @@ class WrappingRecipientShape(unittest.TestCase):
     def test_the_committed_default_is_accepted(self) -> None:
         self.assertIsNotNone(_pattern().match(_committed_recipient()))
 
+    def test_the_molecule_scenario_wraps_to_a_post_quantum_recipient(self) -> None:
+        # A classic test key would let the scenario pass on a host whose age cannot wrap to age1pq1.
+        path = os.path.join(
+            ROLE, "molecule", "default", "vars", "test.yml"
+        )
+        with open(path, encoding="utf-8") as handle:
+            match = re.search(
+                r"^tenant_backup_enrol_wrapping_recipient: (\S+)$", handle.read(), re.M
+            )
+        assert match is not None, "the scenario's wrapping recipient is not in vars/test.yml"
+        recipient = match.group(1)
+        self.assertTrue(recipient.startswith("age1pq1"), recipient[:12])
+        self.assertIsNotNone(_pattern().match(recipient))
+
     def test_the_role_checks_the_value_through_the_pattern_variable(self) -> None:
         with open(os.path.join(ROLE, "tasks", "main.yml"), encoding="utf-8") as handle:
             tasks = handle.read()
