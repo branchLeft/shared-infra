@@ -14,14 +14,16 @@
 # converge that put the golden's image back would undo the bump. The Compose
 # text does not consume the file; the shared unit only needs it to exist. In a
 # plan on a host with no Compose file yet there is no image to write (ANS-10).
-- name: Create the image pin file once
+# Rewritten to the Compose file's image every run. An existing host keeps the old pin until this runs,
+# and the old image cannot read the hashed drain token, so a create-once copy would leave it crashing.
+- name: Write the image pin file from the Compose file
   ansible.builtin.copy:
     content: "IMAGE={{ demo1_egress_spool_compose_doc.services[demo1_egress_spool_service].image }}\n"
     dest: '{{ demo1_egress_spool_image_env_path }}'
     owner: root
     group: root
     mode: '0600'
-    force: false
+    force: true
   register: demo1_egress_spool_image_env
   when: demo1_egress_spool_compose_now.stat.exists
 
