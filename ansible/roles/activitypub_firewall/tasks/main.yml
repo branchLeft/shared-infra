@@ -62,7 +62,6 @@
   register: activitypub_firewall_unit
   notify: Reload systemd for the activitypub firewall
 
-
 # Runs on every apply, not only when a file changed: the script is idempotent, and the
 # kernel's rules must be present even when the files on disk are already right.
 # Skipped in check mode: the rules file and the script are not written there, so the script
