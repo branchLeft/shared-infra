@@ -77,6 +77,8 @@ class ActivityPubComposeTest(unittest.TestCase):
         for var in (
             "ACTIVITYPUB_PORT",
             "ACTIVITYPUB_PRIVATE_ADDRESS",
+            "ACTIVITYPUB_IPV4_ADDRESS",
+            "ACTIVITYPUB_SUBNET",
             "ACTIVITYPUB_SERVICE_DATABASE_URL",
             "ACTIVITYPUB_MIGRATE_DATABASE_URL",
             "ACTIVITYPUB_STORAGE_PUBLIC_URL",
@@ -119,6 +121,19 @@ class ActivityPubComposeTest(unittest.TestCase):
         service: dict[str, Any] = self.services["activitypub"]
         self.assertTrue(service["mem_limit"].startswith("${ACTIVITYPUB_MEM_LIMIT:?"))
         self.assertTrue(service["pids_limit"].startswith("${ACTIVITYPUB_PIDS_LIMIT:?"))
+
+    def test_service_has_a_pinned_address_from_a_required_variable(self) -> None:
+        nets: dict[str, Any] = self.services["activitypub"]["networks"]
+        self.assertEqual(list(nets), ["activitypub-net"])
+        self.assertTrue(
+            nets["activitypub-net"]["ipv4_address"].startswith("${ACTIVITYPUB_IPV4_ADDRESS:?")
+        )
+
+    def test_named_network_has_an_explicit_subnet_from_a_required_variable(self) -> None:
+        network: dict[str, Any] = self.doc["networks"]["activitypub-net"]
+        self.assertEqual(network["driver"], "bridge")
+        subnet: str = network["ipam"]["config"][0]["subnet"]
+        self.assertTrue(subnet.startswith("${ACTIVITYPUB_SUBNET:?"))
 
     def test_no_secret_value_is_committed(self) -> None:
         text: str = COMPOSE.read_text(encoding="utf-8")
