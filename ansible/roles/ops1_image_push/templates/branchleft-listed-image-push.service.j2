@@ -12,5 +12,5 @@ Environment=VERIFY_SCRIPT={{ ops1_image_push_verifier }}
 Environment=LISTED_IMAGES_WORK_DIR={{ ops1_image_push_state_dir }}
 Environment=LISTED_IMAGES_LEDGER={{ ops1_image_push_state_dir }}/sent.json
 Environment=LISTED_IMAGES_HOST={{ ops1_image_push_host }}
-Environment=DOCKER_CONFIG={{ ops1_image_push_docker_config }}
+Environment=DOCKER_CONFIG={{ ops1_image_push_registry_docker_config }}
 ExecStart={{ ops1_image_push_command | join(' ') }}
