@@ -1715,6 +1715,10 @@
 - name: Put the demo lifecycle worker on the host
   ansible.builtin.import_tasks: _demo_lifecycle_worker.yml
 
+# The demo stop worker and the demo reaper, after the lifecycle worker whose inputs and files they share.
+- name: Put the demo stop worker and the demo reaper on the host
+  ansible.builtin.import_tasks: _demo_reaper_and_stop.yml
+
 # The identity reconciler (its own file holds every rule) runs with the stack up, only where enabled.
 - name: Run the identity reconciler
   ansible.builtin.import_tasks: _identity.yml

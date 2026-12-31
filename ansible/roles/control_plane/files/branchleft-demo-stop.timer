@@ -1,0 +1,13 @@
+# The tick of the demo stop worker. Installed by the control_plane role as a static file. The
+# role enables and starts it only when the three public inputs are set and every file the worker
+# reads is on the host; otherwise it is held stopped and disabled.
+[Unit]
+Description=Demo stop worker tick
+
+[Timer]
+OnBootSec=2min
+OnUnitInactiveSec=30s
+Unit=branchleft-demo-stop.service
+
+[Install]
+WantedBy=timers.target
