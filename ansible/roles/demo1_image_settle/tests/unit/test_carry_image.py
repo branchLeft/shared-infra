@@ -184,6 +184,12 @@ class TheList(unittest.TestCase):
                 "mailgun-shim": (
                     "sha256:42220a0003cbe13f5f397ee9948f6bd28b6c72f23edcb81c2c12a2f9b396d689"
                 ),
+                "demo-edge": (
+                    "sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d"
+                ),
+                "demo-gate": (
+                    "sha256:59f2a29b7b4d6b0b8f800eabc713ec833c7a405e7f3402a89ca95d251e311c26"
+                ),
             },
         )
 
