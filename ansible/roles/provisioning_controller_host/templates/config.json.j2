@@ -89,8 +89,9 @@
   }
 {% endif %}{% if provisioning_controller_host_rollout_enabled | bool %},
   "rollout": {
-    "enabled": true,
-    "sites": {{ provisioning_controller_host_rollout_sites | to_json }},
+    "enabled": true{% if provisioning_controller_host_rollout_sites | length > 0 %},
+    "sites": {{ provisioning_controller_host_rollout_sites | to_json }}{% endif %}{% if provisioning_controller_host_rollout_hold_sites | length > 0 %},
+    "holdSites": {{ provisioning_controller_host_rollout_hold_sites | to_json }}{% endif %},
     "controllerUid": {{ provisioning_controller_host_rollout_controller_uid | int }},
     "metricsFile": {{ (provisioning_controller_host_metrics_dir ~ '/rollout.prom') | to_json }}
   }
