@@ -42,6 +42,14 @@ EXIT_PRECHECK_FAILED = 6
 _INTERRUPT_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
 
 
+def _say(text: str) -> None:
+    """Print a status line. A closed or broken output stream must never stop the restart path."""
+    try:
+        print(text, flush=True)
+    except OSError:
+        pass
+
+
 class Control:
     """Stops, starts and reads the state of one exporter."""
 
@@ -100,18 +108,42 @@ def docker_control(container: str) -> Control:
     )
 
 
+def _prometheus_query(prometheus_url: str, query: str) -> list[object]:
+    """The result list of one instant query; an empty list when the query did not succeed."""
+    url = prometheus_url.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode({"query": query})
+    with urllib.request.urlopen(url, timeout=15) as resp:  # noqa: S310 - an operator-set http(s) URL
+        body = json.loads(resp.read().decode("utf-8"))
+    if body.get("status") != "success":
+        return []
+    return list(body.get("data", {}).get("result", []))
+
+
 def alert_firing(prometheus_url: str, instance_host: str) -> bool:
     """True when the live Prometheus reports the alert firing for this host."""
     query = (
         f'ALERTS{{alertname="{ALERT_NAME}",host="{instance_host}",'
         f'job="{NODE_JOB}",alertstate="firing"}}'
     )
-    url = prometheus_url.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode({"query": query})
-    with urllib.request.urlopen(url, timeout=15) as resp:  # noqa: S310 - an operator-set http(s) URL
-        body = json.loads(resp.read().decode("utf-8"))
-    if body.get("status") != "success":
+    return len(_prometheus_query(prometheus_url, query)) > 0
+
+
+def watched_up(prometheus_url: str, instance_host: str) -> bool:
+    """True when the watched exporter's up series exists and every one reads 1.
+
+    An empty answer (a wrong --instance-host, or a host that is not scraped) is not up,
+    so a quiet alert cannot be mistaken for a working watch.
+    """
+    query = f'up{{job="{NODE_JOB}",host="{instance_host}",expected_up="true"}}'
+    series = _prometheus_query(prometheus_url, query)
+    if not series:
         return False
-    return len(body.get("data", {}).get("result", [])) > 0
+    return all(
+        isinstance(s, dict)
+        and isinstance(s.get("value"), list)
+        and len(s["value"]) == 2
+        and s["value"][1] == "1"
+        for s in series
+    )
 
 
 def watch(
@@ -128,7 +160,7 @@ def watch(
             if fired():
                 return True
         except (OSError, ValueError) as err:
-            print(f"query error, retrying: {type(err).__name__}", flush=True)
+            _say(f"query error, retrying: {type(err).__name__}")
         if clock() >= deadline:
             return False
         pause(poll)
@@ -162,9 +194,9 @@ def restart(control: Control, clock_pause: Callable[[float], None] = time.sleep)
         for attempt in range(1, RESTART_ATTEMPTS + 1):
             ok, why = _start_once(control)
             if ok:
-                print(f"exporter restarted (attempt {attempt})", flush=True)
+                _say(f"exporter restarted (attempt {attempt})")
                 return True
-            print(f"restart attempt {attempt} failed ({why})", flush=True)
+            _say(f"restart attempt {attempt} failed ({why})")
             if attempt < RESTART_ATTEMPTS:
                 clock_pause(RESTART_PAUSE_SECONDS)
     return False
@@ -190,26 +222,31 @@ def run_check(
     poll: float,
     clock: Callable[[], float] = time.monotonic,
     pause: Callable[[float], None] = time.sleep,
+    is_up: Callable[[], bool] = lambda: True,
 ) -> int:
     try:
         active = control.is_active()
     except Exception as err:  # noqa: BLE001
-        print(
-            f"cannot read the exporter state ({type(err).__name__}); nothing was stopped",
-            flush=True,
-        )
+        _say(f"cannot read the exporter state ({type(err).__name__}); nothing was stopped")
         return EXIT_PRECHECK_FAILED
     if not active:
-        print("exporter is not active before the stop; nothing was stopped", flush=True)
+        _say("exporter is not active before the stop; nothing was stopped")
         return EXIT_NOT_ACTIVE
     try:
+        up = is_up()
+    except Exception as err:  # noqa: BLE001
+        _say(f"cannot read the watched up series ({type(err).__name__}); nothing was stopped")
+        return EXIT_PRECHECK_FAILED
+    if not up:
+        _say("the watched up series is not 1 for this host; nothing was stopped")
+        return EXIT_PRECHECK_FAILED
+    try:
         if fired():
-            print(f"{ALERT_NAME} is already firing for this host; nothing was stopped", flush=True)
+            _say(f"{ALERT_NAME} is already firing for this host; nothing was stopped")
             return EXIT_PRECHECK_FAILED
     except Exception as err:  # noqa: BLE001
-        print(
-            f"cannot read {ALERT_NAME} before the stop ({type(err).__name__}); nothing was stopped",
-            flush=True,
+        _say(
+            f"cannot read {ALERT_NAME} before the stop ({type(err).__name__}); nothing was stopped"
         )
         return EXIT_PRECHECK_FAILED
     code = EXIT_NOT_FIRED
@@ -218,27 +255,22 @@ def run_check(
         stop_attempted = True
         ok, why = _stop_once(control)
         if not ok:
-            print(f"stop failed ({why})", flush=True)
+            _say(f"stop failed ({why})")
             code = EXIT_STOP_FAILED
         else:
-            print(
-                f"exporter stopped; watching for {ALERT_NAME} (window {int(window)}s)", flush=True
-            )
+            _say(f"exporter stopped; watching for {ALERT_NAME} (window {int(window)}s)")
             if watch(fired, window, poll, clock, pause):
-                print(f"{ALERT_NAME} fired", flush=True)
+                _say(f"{ALERT_NAME} fired")
                 code = EXIT_FIRED
             else:
-                print(f"{ALERT_NAME} did not fire within the window", flush=True)
+                _say(f"{ALERT_NAME} did not fire within the window")
                 code = EXIT_NOT_FIRED
     except KeyboardInterrupt:
         code = EXIT_INTERRUPTED
     finally:
         if stop_attempted:
             if not restart(control, pause):
-                print(
-                    "RESTART FAILED: the exporter is still stopped. Start it by hand now.",
-                    flush=True,
-                )
+                _say("RESTART FAILED: the exporter is still stopped. Start it by hand now.")
                 code = EXIT_RESTART_FAILED
     return code
 
@@ -286,8 +318,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     def fired() -> bool:
         return alert_firing(args.prometheus_url, args.instance_host)
 
+    def is_up() -> bool:
+        return watched_up(args.prometheus_url, args.instance_host)
+
     install_signal_handlers()
-    return run_check(control, fired, args.window, args.poll)
+    return run_check(control, fired, args.window, args.poll, is_up=is_up)
 
 
 if __name__ == "__main__":

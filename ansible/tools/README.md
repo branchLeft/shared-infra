@@ -1816,7 +1816,8 @@ Exit codes:
 - 3: the stop failed or the exporter stayed active; the exporter is running again
 - 4: RESTART FAILED: the exporter is still stopped; start it by hand at once
 - 5: interrupted; the exporter is running again
-- 6: the alert was already firing, or could not be read, before the stop; nothing was stopped
+- 6: the alert was already firing, or could not be read, before the stop; or the watched
+  `up{job="node",host=HOST_LABEL,expected_up="true"}` series is not 1 (absent counts as not up); nothing was stopped
 
 While the exporter is restarted, SIGINT, SIGTERM, SIGHUP and SIGQUIT are ignored, and the ssh
 child runs in its own session, so no later signal cuts the restart short. The docker control is

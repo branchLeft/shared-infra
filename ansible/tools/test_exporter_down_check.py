@@ -91,10 +91,22 @@ def after_precheck(then: Callable[[], bool]) -> Callable[[], bool]:
     return fired
 
 
-def run(control: edc.Control, fired: Callable[[], bool], window: float = 100.0) -> int:
+def run(
+    control: edc.Control,
+    fired: Callable[[], bool],
+    window: float = 100.0,
+    is_up: Callable[[], bool] = lambda: True,
+) -> int:
     clock, pause = fake_clock()
     with contextlib.redirect_stdout(io.StringIO()):
-        return edc.run_check(control, fired, window, 10.0, clock, pause)
+        return edc.run_check(control, fired, window, 10.0, clock, pause, is_up=is_up)
+
+
+class BrokenStream(io.StringIO):
+    """A stdout whose reader has gone: every write raises, as after a hang-up or a closed pipe."""
+
+    def write(self, s: str) -> int:
+        raise BrokenPipeError(32, "Broken pipe")
 
 
 def self_signal(*signums: int) -> Callable[[], None]:
@@ -284,6 +296,58 @@ class ExporterDownCheckTests(SignalHandlersInstalled):
         with mock.patch("urllib.request.urlopen", fake_urlopen):
             self.assertFalse(edc.alert_firing("http://prom:9090", "ops1"))
         self.assertIn("job%3D%22node%22", seen[0])
+
+    # High (review of 009b6abd9): a failing output stream must not stop the restart.
+
+    def test_broken_stdout_still_retries_and_restarts(self) -> None:
+        c = FakeControl(start_script=[OSError("first start fails")])
+        clock, pause = fake_clock()
+        with contextlib.redirect_stdout(BrokenStream()):
+            code = edc.run_check(c, after_precheck(lambda: True), 100.0, 10.0, clock, pause)
+        self.assertEqual(code, edc.EXIT_FIRED)
+        self.assertEqual(c.calls.count("start"), 2)
+        self.assertTrue(c.active)
+
+    # Medium (review of 009b6abd9): the watched up series must read 1 before the stop.
+
+    def test_watched_series_not_up_before_stop_touches_nothing(self) -> None:
+        c = FakeControl()
+        self.assertEqual(run(c, lambda: False, is_up=lambda: False), edc.EXIT_PRECHECK_FAILED)
+        self.assertEqual(c.calls, [])
+
+    def test_watched_series_unreadable_before_stop_touches_nothing(self) -> None:
+        c = FakeControl()
+
+        def unreadable() -> bool:
+            raise OSError
+
+        self.assertEqual(run(c, lambda: False, is_up=unreadable), edc.EXIT_PRECHECK_FAILED)
+        self.assertEqual(c.calls, [])
+
+    def test_watched_up_reads_one_for_this_host_only(self) -> None:
+        class Resp(io.BytesIO):
+            def __enter__(self) -> "Resp":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        def answer(body: bytes) -> Callable[[str, float], Resp]:
+            def fake_urlopen(url: str, timeout: float) -> Resp:
+                self.assertIn("expected_up%3D%22true%22", url)
+                return Resp(body)
+
+            return fake_urlopen
+
+        up = b'{"status": "success", "data": {"result": [{"value": [1, "1"]}]}}'
+        down = b'{"status": "success", "data": {"result": [{"value": [1, "0"]}]}}'
+        empty = b'{"status": "success", "data": {"result": []}}'
+        with mock.patch("urllib.request.urlopen", answer(up)):
+            self.assertTrue(edc.watched_up("http://prom:9090", "app-t1"))
+        with mock.patch("urllib.request.urlopen", answer(down)):
+            self.assertFalse(edc.watched_up("http://prom:9090", "app-t1"))
+        with mock.patch("urllib.request.urlopen", answer(empty)):
+            self.assertFalse(edc.watched_up("http://prom:9090", "appt1"))
 
 
 class SignalHandlerTests(unittest.TestCase):
