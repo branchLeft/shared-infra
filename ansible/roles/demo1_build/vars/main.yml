@@ -520,7 +520,7 @@ demo1_build_secret_holders:
   - name: Demo-1 slot Compose file (holds secret variables' names, not their values)
     path_regex: '/opt/branchleft/demo-1/compose\.yml'
     reaches: 'nothing by itself: it names the variables the slot reads its secrets from, and the values are in the env files those references name'
-    off_host: "holds no secret: variable names and references only"
+    off_host: 'holds no secret: variable names and references only'
     owner: broker
     mode: '0644'
     reaches_other_host: false
