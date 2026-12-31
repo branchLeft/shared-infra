@@ -114,6 +114,13 @@
     request_stdin: '{{ tenant_entry_stack_with_unknown_name }}'
     expect: field-environment
 
+- name: Refuse a mail login that is not the site's own name
+  ansible.builtin.include_tasks: stack_refused.yml
+  vars:
+    request: stack example-tenant
+    request_stdin: '{{ tenant_entry_stack_with_other_login }}'
+    expect: mail-key-refused
+
 - name: Refuse a tenant this entry point never claimed
   ansible.builtin.include_tasks: stack_refused.yml
   vars:
@@ -154,6 +161,21 @@
       - tenant_entry_request.stderr == ''
     quiet: true
 
+- name: Read what the stand-in mail queue was asked
+  ansible.builtin.slurp:
+    src: '{{ scenario_spool_log }}'
+  register: tenant_entry_lifecycle_spool_log
+
+# One line: the refused requests above asked it for nothing.
+- name: Assert the site's own name was registered once, with the key on standard input and in no argument
+  vars:
+    tenant_entry_lifecycle_spool_asked: '{{ tenant_entry_lifecycle_spool_log.content | b64decode | trim | from_json }}'
+  ansible.builtin.assert:
+    that:
+      - tenant_entry_lifecycle_spool_asked.argv == ['register', tenant_entry_stack_domain, '--sender-domain', tenant_entry_stack_domain, '--key-stdin']
+      - tenant_entry_lifecycle_spool_asked.key_on_stdin
+    quiet: true
+
 - name: Read the directory and the file the verb wrote
   ansible.builtin.stat:
     path: '{{ item }}'
@@ -190,7 +212,7 @@
       - tenant_entry_lifecycle_document.services['ghost-a'].user == '30000:30000'
       - tenant_entry_lifecycle_document.services['ghost-a'].image == '${IMAGE}'
       - tenant_entry_lifecycle_document.services['ghost-a'].ports == [scenario_bind_address ~ ':40000:2368']
-      - tenant_entry_lifecycle_document.services['ghost-a'].environment.url == 'https://blog.example.invalid'
+      - tenant_entry_lifecycle_document.services['ghost-a'].environment.url == 'https://' ~ tenant_entry_stack_domain
       - >-
         tenant_entry_lifecycle_document.services['ghost-a'].environment.database__connection__password
         == '${GHOST_DB_PASSWORD:?set GHOST_DB_PASSWORD in the env file}'

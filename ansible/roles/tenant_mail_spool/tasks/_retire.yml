@@ -91,3 +91,10 @@
   when:
     - tenant_mail_spool_retire_dropin.stat.exists
     - not ansible_check_mode
+
+# With no spool there is no key to register, and nothing would ever rewrite the last count.
+- name: Remove the gauge of sites without a key, so that a spool that is off raises no alarm
+  ansible.builtin.file:
+    path: '{{ tenant_mail_spool_key_metrics_file }}'
+    state: absent
+  when: tenant_mail_spool_retire_dropin.stat.exists
