@@ -6,11 +6,14 @@ gives it the listed name and then checks the pinned digest, as the spool and gat
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import re
 import shutil
 import tempfile
 import unittest
+from unittest import mock
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -231,6 +234,55 @@ def entry(**changes: str) -> dict[str, str]:
     }
     values.update(changes)
     return values
+
+
+class ShippedListToSettleStep(unittest.TestCase):
+    """The whole link: the shipped list's entries, read as the timer reads them, are named by settle-all."""
+
+    def test_settle_all_names_every_shipped_entry_with_a_digest(self) -> None:
+        host = Loaded()
+        results = dict(tool.settle_all(tool.listed(tool.load_images(LIST)), host))
+        self.assertEqual(results["ghost-tenant"], "named")
+        self.assertEqual(results["drain-sidecar"], "named")
+        self.assertEqual(results["mailgun-shim"], "named")
+        self.assertEqual(tool.exit_code(list(results.items())), 0)
+
+    def test_the_settle_command_the_timer_runs_names_the_site_image(self) -> None:
+        host = Loaded()
+        out = io.StringIO()
+        with mock.patch.object(tool, "run", host), contextlib.redirect_stdout(out):
+            code = tool.main(["settle-all"])
+        self.assertEqual(code, 0)
+        self.assertIn("ghost-tenant: named", out.getvalue())
+        self.assertIn("branchleft/ghost-tenant:sha256-8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d", host.tags)
+
+
+@dataclass
+class Loaded:
+    """A docker host where every listed digest is loaded unnamed; a tag names its repository at the digest."""
+
+    tags: list[str] = field(default_factory=list)
+    pinned: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        self.loaded = {image.digest for image in tool.listed(tool.load_images(LIST))}
+
+    def __call__(self, argv: Sequence[str]) -> Reply:
+        if tuple(argv[:3]) == ("docker", "image", "inspect"):
+            ref = argv[3]
+            if ref in self.pinned:
+                return Reply(stdout=json.dumps([{"Id": "sha256:" + "c" * 64, "RepoDigests": [ref]}]))
+            if ref in self.loaded:
+                return Reply(stdout=json.dumps([{"Id": ref, "RepoDigests": []}]))
+            return Reply(returncode=1)
+        if tuple(argv[:2]) == ("docker", "tag"):
+            digest, name = argv[2], argv[3]
+            self.tags.append(name)
+            self.pinned.add(f"{name.split(':')[0]}@{digest}")
+            return Reply()
+        if tuple(argv[:2]) == ("docker", "create"):
+            return Reply(stdout="probe-id")
+        return Reply()
 
 
 if __name__ == "__main__":
