@@ -129,7 +129,14 @@ class Scratch:
         document = {"slug": slug, "kind": "tenant", "appHostIp": alias, "expiresAt": None}
         (self.descriptors / f"{slug}.json").write_text(json.dumps(document), encoding="utf-8")
 
-    def run(self, hosts: list[dict[str, object]], block: str = BLOCK) -> Result:
+    def run(
+        self,
+        hosts: list[dict[str, object]],
+        block: str = BLOCK,
+        *,
+        collector: list[dict[str, object]] | None = None,
+        check: bool = False,
+    ) -> Result:
         """Run the play once with the table and block, and return what it did."""
         variables = {
             "spool_paths_hosts": hosts,
@@ -141,6 +148,8 @@ class Scratch:
             "spool_paths_netdev_file": str(self.networkd / "05-branchleft-spool-paths.netdev"),
             "spool_paths_network_file": str(self.networkd / "05-branchleft-spool-paths.network"),
         }
+        if collector is not None:
+            variables["mail_collector_hosts"] = collector
         writer = YAML()
         writer.default_flow_style = False
         play = [
@@ -176,6 +185,7 @@ class Scratch:
                 "-e",
                 f"@{self.home / 'vars.json'}",
                 str(self.home / "play.yml"),
+                *(["--check"] if check else []),
             ],
             capture_output=True,
             text=True,
@@ -329,6 +339,36 @@ class Teardown(unittest.TestCase):
             (scratch.units / "branchleft-spool-path@tenant1.service.d" / "jump.conf").exists()
         )
         self.assertNotIn("ProxyJump", (scratch.dir / "tenant1.conf").read_text(encoding="utf-8"))
+
+
+class PlanBeforeTheCollectorWrites(unittest.TestCase):
+    """A plan judges the addresses the collector role will write, not the ones left on disk."""
+
+    LISTED = [{"slug": "demo1", "kind": "demo", "app_host_ip": "10.250.0.11"}]
+
+    # Control: a change of address in the collector's list must not refuse the plan, or the apply
+    # that writes it can never be approved. Red when the plan reads the disk alone.
+    def test_a_plan_takes_the_listed_address_over_the_stale_descriptor(self) -> None:
+        scratch = Scratch(self)
+        scratch.descriptor("demo1", "10.233.0.1")
+        done = scratch.run([DEMO], collector=self.LISTED, check=True)
+        self.assertFalse(done.failed, done.output)
+        self.assertIn("(item=demo1)", done.output)
+
+    def test_an_apply_still_reads_the_descriptor_alone(self) -> None:
+        scratch = Scratch(self)
+        scratch.descriptor("demo1", "10.233.0.1")
+        done = scratch.run([DEMO], collector=self.LISTED)
+        self.assertTrue(done.failed)
+        self.assertIn("outside alias_block", done.output)
+
+    def test_a_plan_refuses_a_listed_address_outside_the_block(self) -> None:
+        scratch = Scratch(self)
+        scratch.descriptor("demo1", "10.250.0.11")
+        listed = [{**self.LISTED[0], "app_host_ip": "10.233.0.1"}]
+        done = scratch.run([DEMO], collector=listed, check=True)
+        self.assertTrue(done.failed)
+        self.assertIn("outside alias_block", done.output)
 
 
 class Refusals(unittest.TestCase):
