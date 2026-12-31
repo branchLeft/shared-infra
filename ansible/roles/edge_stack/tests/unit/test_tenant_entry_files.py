@@ -344,6 +344,30 @@ class TasksHaveTheRightShape(unittest.TestCase):
         self.assertIn("ansible_check_mode", plan["when"])
         self.assertIn("edge_stack_media_block is changed", plan["when"])
 
+    def test_a_failed_caddy_reload_is_retried_on_the_next_apply(self) -> None:
+        # A changed block leaves a pending marker before the reload; the reload also runs while the
+        # marker is there, and the marker is cleared only after the reload. So a reload that failed
+        # is not skipped by the next apply, which finds the block unchanged.
+        marker = "{{ edge_stack_stamp_dir }}/caddy-media-reload-pending"
+        names = [str(task.get("name")) for task in TASKS]
+        look = names.index("Look for a media reload left pending by an earlier run")
+        self.assertEqual(params(TASKS[look])["path"], marker)
+        self.assertEqual(TASKS[look]["register"], "edge_stack_media_reload_pending")
+        self.assertIs(TASKS[look]["check_mode"], False)
+        mark = names.index("Mark the media reload as pending until Caddy has reloaded")
+        self.assertEqual(params(TASKS[mark])["path"], marker)
+        self.assertEqual(params(TASKS[mark])["state"], "touch")
+        self.assertIn("edge_stack_media_block is changed", TASKS[mark]["when"])
+        reload = names.index("Reload Caddy so the media site block is served")
+        clear = names.index("Clear the pending media reload once Caddy has reloaded")
+        self.assertEqual(params(TASKS[clear])["path"], marker)
+        self.assertEqual(params(TASKS[clear])["state"], "absent")
+        self.assertLess(look, reload)
+        self.assertLess(mark, reload)
+        self.assertLess(reload, clear)
+        self.assertIn("edge_stack_media_reload_pending.stat.exists", TASKS[reload]["when"])
+        self.assertIn("edge_stack_media_block is changed", TASKS[reload]["when"])
+
     def test_no_value_is_an_input(self) -> None:
         defaults = mapping(ROLE / "defaults" / "main.yml")
         self.assertEqual([name for name in defaults if name.startswith("edge_stack_entry_")], [])

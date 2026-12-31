@@ -96,10 +96,30 @@
   changed_when: false
   when: edge_stack_entry_media_origin | default('') | length > 0
 
+# A reload that fails leaves the block changed on disk but Caddy still serving the old config, and the next
+# apply would find the block unchanged. So a changed block also leaves a pending marker in the stamp
+# directory before the reload runs, and the reload runs while the marker is there. The marker is removed
+# only after the reload succeeds, so a failed reload is retried on the next apply.
+- name: Look for a media reload left pending by an earlier run
+  ansible.builtin.stat:
+    path: '{{ edge_stack_stamp_dir }}/caddy-media-reload-pending'
+  register: edge_stack_media_reload_pending
+  check_mode: false
+  when: edge_stack_entry_media_origin | default('') | length > 0
+
 - name: Say that Caddy would be reloaded for the media block, in a plan
   ansible.builtin.debug:
     msg: 'Would reload Caddy so the media site block {{ edge_stack_media_host }} is served.'
-  when: edge_stack_media_block is defined and edge_stack_media_block is changed and ansible_check_mode
+  when: edge_stack_entry_media_origin | default('') | length > 0 and ansible_check_mode and ((edge_stack_media_block is defined and edge_stack_media_block is changed) or (edge_stack_media_reload_pending is defined and edge_stack_media_reload_pending.stat.exists))
+
+- name: Mark the media reload as pending until Caddy has reloaded
+  ansible.builtin.file:
+    path: '{{ edge_stack_stamp_dir }}/caddy-media-reload-pending'
+    state: touch
+    owner: root
+    group: root
+    mode: '0644'
+  when: edge_stack_media_block is defined and edge_stack_media_block is changed and not ansible_check_mode
 
 - name: Reload Caddy so the media site block is served
   ansible.builtin.command:
@@ -113,8 +133,14 @@
       - /etc/caddy/Caddyfile
       - --adapter
       - caddyfile
-  when: edge_stack_media_block is defined and edge_stack_media_block is changed and not ansible_check_mode
+  when: edge_stack_entry_media_origin | default('') | length > 0 and not ansible_check_mode and ((edge_stack_media_block is defined and edge_stack_media_block is changed) or (edge_stack_media_reload_pending is defined and edge_stack_media_reload_pending.stat.exists))
   changed_when: true
+
+- name: Clear the pending media reload once Caddy has reloaded
+  ansible.builtin.file:
+    path: '{{ edge_stack_stamp_dir }}/caddy-media-reload-pending'
+    state: absent
+  when: edge_stack_entry_media_origin | default('') | length > 0 and not ansible_check_mode
 
 # The bucket-to-shard list the program reads when a descriptor names media. Root's and 0644, rendered from
 # media.ts (hetzner/edge-t/media-shards.json). The program refuses (exit 3) while it is absent or writable
