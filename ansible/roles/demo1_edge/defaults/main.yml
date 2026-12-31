@@ -16,7 +16,7 @@ demo1_edge_image: 'branchleft/demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40
 # still refuses while any test stand-in is loaded; that refusal is not bypassed here.
 demo1_edge_open: false
 
-# The private switch. True (set by this change, workspace#6238) runs the pinned go-live with
+# The private switch. True runs the pinned go-live with
 # --own-trial-only and exactly the slots of demo1_build_edge_slots (an empty list means none): only
 # the named slots are routed, and no picture check stands behind them. Never true together with
 # demo1_edge_open. The slot list is judged by the role before any write.

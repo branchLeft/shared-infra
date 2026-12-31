@@ -155,7 +155,8 @@ class EdgeSlots(unittest.TestCase):
     """The slot list: default empty, the only input that picks the front door's slots."""
 
     def test_default_is_every_slot(self) -> None:
-        self.assertEqual(load_role("defaults")["demo1_build_edge_slots"], ["0", "1", "2", "3", "4", "5", "6"])
+        expected = ["0", "1", "2", "3", "4", "5", "6"]
+        self.assertEqual(load_role("defaults")["demo1_build_edge_slots"], expected)
 
     def test_the_candidate_is_rendered_from_the_list_and_nothing_else(self) -> None:
         text = (TASKS / "_front_door.yml").read_text(encoding="utf-8")
