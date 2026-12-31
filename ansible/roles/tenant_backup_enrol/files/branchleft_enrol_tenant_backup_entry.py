@@ -48,8 +48,7 @@ ENROL_SCRIPT: Final = (
     "/opt/branchleft/backup-worker/current/infra/provisioning/scripts/enrol_tenant_backup.py"
 )
 PYTHON: Final = "/usr/bin/python3"
-# /usr/local/bin first: host_age_identity puts the post-quantum-capable age there (1.3.2).
-CHILD_ENVIRONMENT: Final = {"PATH": "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
+CHILD_ENVIRONMENT: Final = {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"}
 
 SLUG_PATTERN: Final = re.compile(r"\A[a-z]([a-z0-9-]*[a-z0-9])?\Z")
 REQUEST_NAME: Final = re.compile(r"\A([a-z][a-z0-9-]{0,25})\.json\Z")

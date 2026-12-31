@@ -37,7 +37,7 @@ At most enrol an extra slug whose `ghost_<slug>` database exists on the database
 | Setting                                                   | Where                                                                                                                                                                                           | Status                                                                          |
 | --------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | bucket `branchleft-backup-spare`, endpoint, region `hel1` | `defaults/main.yml`                                                                                                                                                                             | committed; the bucket is declared in `hetzner/releaseRecordsBucketResources.ts` |
-| wrapping key public line                                  | `defaults/main.yml` (`tenant_backup_enrol_wrapping_recipient`)                                                                                                                                  | given (post-quantum `age1pq1...` line, pasted by the owner 30 Dec); the role refuses while empty |
+| wrapping key public line                                  | `defaults/main.yml` (`tenant_backup_enrol_wrapping_recipient`)                                                                                                                                  | empty until the owner gives it; the role refuses while empty                    |
 | sha256 of the public line                                 | computed by the template                                                                                                                                                                        | not typed                                                                       |
 | access key ID and secret                                  | two `host_age_identity_sealed` entries, written by host_age_identity to `/etc/branchleft/sealed/tenant-backup-spare-access-key-id` and `.../tenant-backup-spare-secret-access-key` (root, 0600) | not sealed yet (owner step); the role refuses by name while either is absent    |
 
@@ -45,7 +45,7 @@ Each value is one line; the role checks its shape before it writes the environme
 
 ## Owner steps, in order
 
-1. Done 30 Dec: the wrapping key's public line is committed in `tenant_backup_enrol_wrapping_recipient` (post-quantum `age1pq1...`). The private half stays with the owner in Proton Pass.
+1. Give the wrapping key's public `age1...` line (`tenant_backup_enrol_wrapping_recipient`). The private half stays with the owner in Proton Pass.
 2. Create the storage key limited to `branchleft-backup-spare`, and seal its access key ID and its secret to ops1's key in one run with `python3 -I ansible/tools/seal_host_value.py ops1 tenant-backup-spare-access-key-id:root tenant-backup-spare-secret-access-key:root`. Type each value and press Enter, then copy the printed text into the card. An agent places the two files and adds their entries to `ansible/owner_vars/ops1.yml`.
 3. Create a read-only key (get and list) on the dump bucket for the restore drill and give it to `backup_restore` (`backup_restore_drill_access_key_id` and its secret, with `backup_restore_drill_env_enabled: true`). The enrolment reads each customer's first dump with it, to check that the dump opens with the customer's own key and no other. The role refuses by name while `/etc/branchleft/restore-drill.env` is absent.
 4. After the ghost-platform change is merged and a controller bundle that knows `backupEnrolDir` is released, bump `backup_worker_source_sha` and its pins to that commit, then set `tenant_backup_enrol_enabled: true` in `ansible/owner_vars/ops1.yml`. That one switch turns on both sides.
@@ -55,7 +55,7 @@ Nothing is typed on ops1. host_age_identity opens each sealed value with the hos
 ## What is missing on ops1 today
 
 - `host_age_identity` runs on ops1, which has made its key. No value is sealed to it yet.
-- The root program asks the enrolment for `--from-database-server` and copies no record. The backup worker's release it runs must carry that flag, or the enrolment refuses on usage (fails closed). The backup worker pin (`backup_worker_source_sha`) names a ghost-platform commit with the flag and the post-quantum recipient check (61895b9d); this change moves it there, with every release checksum.
+- The root program asks the enrolment for `--from-database-server` and copies no record. The backup worker's release it runs must carry that flag, or the enrolment refuses on usage (fails closed). The backup worker pin (`backup_worker_source_sha`, bf9cbc33) already names a ghost-platform commit with the flag, so this role's change does not move it.
 
 ## Tests
 

@@ -17,9 +17,9 @@ backup_worker_s3_access_key_id: EXAMPLEONLYkeyid
 backup_worker_s3_secret_access_key: EXAMPLEONLYsecretkey0000000000
 backup_worker_tenants:
   - slug: tenant-one
-    recipient: age1ae7uth0wc0ng758r0hfy3jrv3gegx5lac344rm0yekk67q4yytvqk3vdlf
+    recipient: age1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqq
   - slug: tenant-two
-    recipient: age1lkprvlzrtu4v69qa6axt027nc0gfaks8t33dryj3wtn85p7hthgqsax2cu
+    recipient: age1pppppppppppppppppppppppppppppppppppppppppppppppppppppppppp
 
 # The test-only copy of the programs, written by prepare.yml, and the sha256 of
 # each placeholder file in it. The real pins are the role's defaults; the

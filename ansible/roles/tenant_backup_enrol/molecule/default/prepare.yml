@@ -22,9 +22,10 @@
       RestrictSUIDSGID=no
       LockPersonality=no
   tasks:
-    - name: Install the tools the programs call (age is the pinned release below, not the image's)
+    - name: Install age and the tools the programs call
       ansible.builtin.apt:
         name:
+          - age
           - ca-certificates
           - openssl
         update_cache: true
@@ -63,7 +64,8 @@
         group: root
         mode: '0755'
 
-    # The real client is at /usr/bin/mysql, which every PATH the entry's children use reaches.
+    # The entry runs the enrolment with PATH /usr/sbin:/usr/bin:/sbin:/bin (files/branchleft_enrol_tenant_backup_entry.py,
+    # CHILD_ENVIRONMENT), so the client is found there and not under /usr/local/bin. The real client is at /usr/bin/mysql.
     - name: Install the stand-in for the mysql client (it answers the database lookup)
       ansible.builtin.copy:
         src: mysql
@@ -88,62 +90,6 @@
         - { path: /etc/branchleft, mode: '0755' }
         - { path: /etc/branchleft/sealed, mode: '0711' }
         - { path: /etc/branchleft/host-age, mode: '0700' }
-
-    # The pinned age the role itself uses (host_age_identity: v1.3.2, the release that can wrap to a
-    # post-quantum recipient; the image's Debian age 1.2.1 cannot). Fetched by the same sha256 pin.
-    # It is put in /usr/local/bin as the role does, and also in /usr/bin, so that a PATH without
-    # /usr/local/bin (the one the Check task below sets) finds the pinned age too. The entry's own
-    # children take /usr/local/bin first (files/branchleft_enrol_tenant_backup_entry.py, CHILD_ENVIRONMENT).
-    - name: Fetch the pinned age release, and refuse one whose checksum is not its pin
-      ansible.builtin.get_url:
-        url: https://github.com/FiloSottile/age/releases/download/v1.3.2/age-v1.3.2-linux-amd64.tar.gz
-        dest: /opt/scenario/age-v1.3.2-linux-amd64.tar.gz
-        checksum: 'sha256:cbe24006683f8eb669266162894b9a522a1af52f2665fbc63a4bb032ed26ac10'
-        owner: root
-        group: root
-        mode: '0600'
-
-    - name: Make the folder the pinned age release unpacks into
-      ansible.builtin.file:
-        path: /usr/local/lib/age-v1.3.2
-        state: directory
-        owner: root
-        group: root
-        mode: '0755'
-
-    - name: Unpack the pinned age release into its own folder
-      ansible.builtin.unarchive:
-        src: /opt/scenario/age-v1.3.2-linux-amd64.tar.gz
-        dest: /usr/local/lib/age-v1.3.2
-        remote_src: true
-        creates: /usr/local/lib/age-v1.3.2/age/age
-        extra_opts:
-          - --no-same-owner
-
-    - name: Put the pinned age and age-keygen on the PATH the role uses and on the entry's PATH
-      ansible.builtin.copy:
-        src: '/usr/local/lib/age-v1.3.2/age/{{ item.name }}'
-        dest: '{{ item.dest }}'
-        remote_src: true
-        owner: root
-        group: root
-        mode: '0755'
-      loop:
-        - { name: age, dest: /usr/local/bin/age }
-        - { name: age-keygen, dest: /usr/local/bin/age-keygen }
-        - { name: age, dest: /usr/bin/age }
-        - { name: age-keygen, dest: /usr/bin/age-keygen }
-
-    - name: Check the age on the entry's PATH is the pinned release
-      ansible.builtin.command:
-        argv:
-          - age
-          - --version
-      environment:
-        PATH: /usr/sbin:/usr/bin:/sbin:/bin
-      register: tenant_backup_enrol_prepare_age_version
-      changed_when: false
-      failed_when: "'v1.3.2' not in tenant_backup_enrol_prepare_age_version.stdout"
 
     - name: Copy the object-store and controller stand-ins
       ansible.builtin.copy:

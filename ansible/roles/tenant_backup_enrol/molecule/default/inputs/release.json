@@ -10,7 +10,7 @@
     },
     {
       "path": "infra/provisioning/scripts/backup_recipients.py",
-      "sha256": "2bbc1a37547d2d1768706675e3bd05843f336606f8dec5aa790ce1bffa3b4005"
+      "sha256": "358feeead752e74c5bcaa12b5acdbdd63cee611d74c1354d2d50f715f8f6e207"
     },
     {
       "path": "infra/provisioning/scripts/backup_manifest.py",
@@ -38,7 +38,7 @@
     },
     {
       "path": "infra/provisioning/scripts/erase_tenant_backup_identity.py",
-      "sha256": "7b7a0fe25ed40e7ff4d946da2a09505aa723dfa72ba8c9e66ec76d7e45888849"
+      "sha256": "3b24450a5537136aad6cdb10d7148b6ce17e22687b0eb42bde9da54309c728c6"
     },
     {
       "path": "db/provision/bounded_snapshot.py",
@@ -66,7 +66,7 @@
     },
     {
       "path": "control/provision/install_backup_worker.py",
-      "sha256": "4106ca89c443853ac843b0db8d83a4038ba116481b181642aac38d4055535467"
+      "sha256": "e16a2d023add173f8191574c5bb651939aa32afade3b914943640451f19bc2c6"
     },
     {
       "path": "control/provision/branchleft-backup-worker.service",
@@ -82,7 +82,7 @@
     },
     {
       "path": "infra/provisioning/scripts/restore_drill.py",
-      "sha256": "143ec40d15909c1ac957c740b18b6a85ab4198cbaa7c15d6617d399b20220378"
+      "sha256": "4d8a31e09313ccd57b72507c9dbdd1d5abd30338021daf8374287fe28e99b9a0"
     },
     {
       "path": "infra/provisioning/scripts/state_copy.py",
