@@ -95,6 +95,12 @@ class Demo1DrainTokenIsHashed(unittest.TestCase):
         self.assertTrue(spool)
         self.assertIn("token_line_present", str(spool[0].get("when", "")))
 
+    def test_the_image_pin_file_is_rewritten_so_an_old_pin_cannot_survive(self) -> None:
+        tasks = yaml.safe_load((self.ROLE / "tasks" / "_spool.yml").read_text(encoding="utf-8"))
+        pin = [t for t in tasks if "IMAGE=" in str(t.get("ansible.builtin.copy", {}).get("content", ""))]
+        self.assertEqual(len(pin), 1)
+        self.assertIs(pin[0]["ansible.builtin.copy"].get("force"), True)
+
     def test_the_token_file_line_is_a_hash_line(self) -> None:
         loaded = yaml.safe_load((self.ROLE / "vars" / "main.yml").read_text(encoding="utf-8"))
         pattern = re.compile(loaded["demo1_egress_spool_token_line_pattern"])
