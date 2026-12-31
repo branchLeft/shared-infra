@@ -195,8 +195,8 @@ export const BLACKBOX_MODULE_TLS_CONNECT = 'tls_connect';
 export const OBJECT_STORAGE_ENDPOINT_HOST = 'hel1.your-objectstorage.com';
 export const BLACKBOX_MODULE_OBJECT_STORAGE = 'http_object_storage';
 
-// The federation service (branchLeft/workspace#4366). The health route is a PLACEHOLDER until
-// branchLeft/workspace#4361 is closed: the host, port and health route come from its contract.
+// The federation service. The health route is a PLACEHOLDER until its contract is closed:
+// the host, port and health route come from that contract.
 // Until then no federation probe target is rendered, so no probe_success{job="blackbox_federation"}
 // series exists and FederationDown stays silent. Its only rule is FederationDown: the database
 // account and migration-status metrics and the host's disk rule have no collector yet, so no rule
@@ -1742,7 +1742,7 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            service is stopped after it was set up; or it runs without writing its gauge. On ops1, read',
     '            journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.',
     '',
-    // The federation service (branchLeft/workspace#4366). Its probe job is rendered only once
+    // The federation service. Its probe job is rendered only once
     // FEDERATION_HEALTH_PROBE_URL is set, so this rule is silent (no series) until then.
     '  - name: federation',
     '    rules:',

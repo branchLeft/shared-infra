@@ -5291,7 +5291,7 @@ tests:
         eval_time: 25m
         exp_samples: []
 
-  # The federation group (branchLeft/workspace#4366). Only FederationDown is rendered: its probe job
+  # The federation group. Only FederationDown is rendered: its probe job
   # is not rendered while FEDERATION_HEALTH_PROBE_URL is a placeholder, so these series are
   # hand-written. The firing case and the control are both here.
 
