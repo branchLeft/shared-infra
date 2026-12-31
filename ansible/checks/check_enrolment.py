@@ -109,6 +109,12 @@ CONTROL_PLANE_BACKUP_TIMER_KEY = "control_plane_backup_timer_enabled"
 # The owner's switch for the backup worker's nightly timer on ops1: a bool the backup_worker role
 # reads. Absent keeps the role's default (false, the timer off). Optional, ops1 alone.
 BACKUP_WORKER_TIMER_KEY = "backup_worker_timer_enabled"
+# The owner's switch for tenant backup enrolment on ops1. Its value is a template that is true only when both
+# spare storage keys are sealed to ops1 and the restore drill's environment is enabled (owner_vars/ops1.yml). The
+# checker reads only that it names both sealed values; the test beside it renders the template.
+TENANT_BACKUP_ENROL_KEY = "tenant_backup_enrol_enabled"
+TENANT_BACKUP_SEALED_KEY_ID_DEST = "/etc/branchleft/sealed/tenant-backup-spare-access-key-id"
+TENANT_BACKUP_SEALED_SECRET_DEST = "/etc/branchleft/sealed/tenant-backup-spare-secret-access-key"
 # The owner's switch for the front door on ops1: a bool the control_plane role reads and turns into
 # the front door's scale. Absent or false keeps it held (scale 0). The role holds its default, so
 # only the type is read here. Optional, ops1 alone.
@@ -244,6 +250,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             BROKER_TUNNEL_CONTAINER_BIND_KEY,
             CONTROL_PLANE_BACKUP_TIMER_KEY,
             BACKUP_WORKER_TIMER_KEY,
+            TENANT_BACKUP_ENROL_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             FRONTDOOR_SWITCH_KEY,
@@ -333,6 +340,7 @@ _BASE_OWNER_KEYS = {
             CONTROL_PLANE_PROVISIONING_KEY,
             CONTROL_PLANE_BACKUP_TIMER_KEY,
             BACKUP_WORKER_TIMER_KEY,
+            TENANT_BACKUP_ENROL_KEY,
             FRONTDOOR_SWITCH_KEY,
             ERASURE_LATE_TEXTFILE_KEY,
         )
@@ -1328,6 +1336,20 @@ def _age_identity_problems(doc: dict[str, object]) -> list[str]:
     return problems
 
 
+def _is_gated_tenant_backup_switch(value: object) -> bool:
+    """True for a bool, or for the template that the tenant backup switch is: one {{ }} expression
+    naming both sealed storage keys. Any other text is refused."""
+    if isinstance(value, bool):
+        return True
+    return (
+        isinstance(value, str)
+        and value.startswith("{{")
+        and value.endswith("}}")
+        and TENANT_BACKUP_SEALED_KEY_ID_DEST in value
+        and TENANT_BACKUP_SEALED_SECRET_DEST in value
+    )
+
+
 def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     """What is wrong with the values of an owner_vars file, by key. A missing key is reported
     by the caller, which compares the key set."""
@@ -1367,6 +1389,10 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{FRONTDOOR_SWITCH_KEY} must be a bool")
     if BACKUP_WORKER_TIMER_KEY in doc and not isinstance(doc[BACKUP_WORKER_TIMER_KEY], bool):
         problems.append(f"{BACKUP_WORKER_TIMER_KEY} must be a bool")
+    if TENANT_BACKUP_ENROL_KEY in doc and not _is_gated_tenant_backup_switch(doc[TENANT_BACKUP_ENROL_KEY]):
+        problems.append(
+            f"{TENANT_BACKUP_ENROL_KEY} must be a bool, or the template that names both sealed storage keys"
+        )
     problems.extend(
         f"{key} must be text"
         for key in sorted(
