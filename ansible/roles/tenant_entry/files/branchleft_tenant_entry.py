@@ -1074,6 +1074,10 @@ class MailKeyLike(Protocol):
 
     def key_of(self, secrets_text: str) -> str | None: ...
 
+    def Layout(self, entry_dir: str, etc_dir: str, opt_dir: str) -> object: ...  # noqa: N802
+
+    def taken_by_another(self, layout: object, slug: str, domain: str) -> bool: ...
+
     def register_key(
         self,
         run: Callable[[Sequence[str], bytes | None], object],
@@ -1130,15 +1134,19 @@ def register_stack_key(
     """Register the site's key with the mail spool. A refusal and a failure are different words.
 
     Nothing is called when the address, the login or the sender is not the one site's name, or when
-    the secrets file's key line is missing, doubled or not in the key's shape: those are refusals.
-    The spool's own answer decides the rest: a refusal by the store is `mail-key-refused`, and a
-    spool that is down or cannot be told apart from an old image is a failure to try again.
+    the secrets file's key line is missing, doubled or not in the key's shape, or when another
+    site's stack has the address: those are refusals. The spool's own answer decides the rest: a
+    refusal by the store is `mail-key-refused`, and a spool that is down or cannot be told apart
+    from an old image is a failure to try again.
     """
     mail_key = load_mail_key(host)
     domain = mail_key.domain_of(environment)
     key = mail_key.key_of(secrets_text)
     if domain is None or key is None:
         refuse("mail-key-refused")
+    layout = mail_key.Layout(host.paths.entry_dir, host.paths.etc_dir, host.paths.opt_dir)
+    if mail_key.taken_by_another(layout, slug, domain):
+        refuse("mail-key-refused", "address-taken")
     settled = mail_key.register_key(host.runner, domain, key, host.paths.docker)
     if settled.reason.startswith("refused-"):
         refuse("mail-key-refused")

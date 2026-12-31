@@ -1508,6 +1508,19 @@ groups:
             Only the owner can raise the cap or accept the loss, so this pages now. Check the cap
             reset date and the waiting count (mail_collector_sweego_newsletters_waiting) first, then
             decide on the Desk.
+
+      - alert: SiteMailKeysNotRegistered
+        expr: branchleft_site_mail_keys_not_registered > 0
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value }} site(s) on {{ $labels.host }} cannot send mail: the mail queue did not take their key."
+          description: >-
+            Sign-in mails and newsletters of these sites are refused by the queue on their own
+            server. That server's log names each site and the reason: lines of
+            branchleft-tenant-entry with verb=register-all. Correct the site and deliver again;
+            the count is written at each delivery only. Warning, never page.
   - name: alerting-pipeline
     rules:
       - alert: AlertEmailDeliveryFailing
