@@ -96,8 +96,8 @@ environment `promotion-ledger-plan` lists one branch policy, `main`.
 ## Part 3. The apply (the gated apply; the owner reads and approves)
 
 On the first merge after Part 2, the plan job makes the stack (empty), previews, and writes the plan to its summary. The
-owner reads it before approving the apply in `production`. It must show one bucket, one ACL, one versioning, one
-lifecycle and one policy resource, and no delete or replace. The delete guard (`scripts/assert-no-hetzner-deletes.py`)
+owner reads it before approving the apply in `production`. It must show one bucket (its lifecycle rule is on the bucket), one ACL, one versioning
+and one policy resource, and no delete or replace. The delete guard (`scripts/assert-no-hetzner-deletes.py`)
 refuses a delete or replace of the bucket or its versioning, and `forceDestroy` is false, so a bucket that holds a
 ledger is never removed by an apply.
 
