@@ -48,12 +48,12 @@ argument_specs:
       ops1_image_push_program_src:
         type: str
         required: false
-        default: ''
+        default: '{{ role_path }}/../broker_deploy/files/releases/0.2.6/listedImagePush.mjs'
         description: Control-node path of listedImagePush.mjs from a CI-built broker release. Empty keeps the program off.
       ops1_image_push_program_sha256:
         type: str
         required: false
-        default: ''
+        default: 'f128dc9854abf96bfba71e57f1c2439284b933aa75fde472a3ee3bb9d5218297'
         description: Lower-case sha256 the installed program must hold; the run stops on any other byte.
       ops1_image_push_program_dest:
         type: str

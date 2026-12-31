@@ -5,15 +5,14 @@ argument_specs:
     description: >-
       Installs the settle tool, the carried image list and a service and timer
       that run carry_image.py settle-all. The timer is enabled and started only
-      when demo1_image_settle_enabled is true; otherwise the role only copies
-      files. A load not yet done is a wait, not a failure.
+      when demo1_image_settle_enabled is true; otherwise the role does nothing. A load not yet done is a wait, not a failure.
     author: branchLeft
     options:
       demo1_image_settle_enabled:
         type: bool
         required: false
-        default: false
-        description: Switches the settle timer on. Off until the owner sets it.
+        default: true
+        description: Switches the settle tool, list, unit and timer on.
       demo1_image_settle_dir:
         type: str
         required: false
