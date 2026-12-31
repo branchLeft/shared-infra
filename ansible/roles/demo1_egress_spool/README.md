@@ -385,7 +385,7 @@ must not be refused).
 
 ### What `revert` proves
 
-The real firewall and the real systemd of the test container, with a 20-second window where the apply must stop short and 60 seconds where it must finish (the egress restart restarts the spool, and an apply slower than its window is reverted). The case
+The real firewall and the real systemd of the test container, with a 60-second window in every case. The case that must stop short reads the timer after the apply reaches the drain token, so the window must outlast that path; a 20-second window did not, once the textfile metric was installed before the spool. The egress restart restarts the spool, and an apply slower than its window is reverted. The case
 first gives the known-good table one rule (TCP port 9) that the pinned table does not have, so that
 a revert can be told from the apply that preceded it.
 
