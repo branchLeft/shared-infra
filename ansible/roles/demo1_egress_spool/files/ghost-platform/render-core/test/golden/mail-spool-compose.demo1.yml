@@ -5,7 +5,7 @@
 # the host: the networks and the one published port below are what keep
 # queued mail on this host, and a file that drops one still starts.
 #
-# `${SHIM_DRAIN_TOKEN}` comes from /etc/branchleft/mail-spool.env,
+# `${SHIM_DRAIN_TOKEN_SHA256}` is the SHA-256 of the drain token (not the token), comes from /etc/branchleft/mail-spool.env,
 # root-owned 0600 and written by an operator alone.
 name: 'mail-spool'
 services:
@@ -36,7 +36,7 @@ services:
       SHIM_DRAIN_HOST: '10.231.200.2'
       SMTP_LISTEN_PORT: 2525
       SHIM_DB_PATH: '/data/spool.sqlite'
-      SHIM_DRAIN_TOKEN: '${SHIM_DRAIN_TOKEN:?set SHIM_DRAIN_TOKEN in /etc/branchleft/mail-spool.env}'
+      SHIM_DRAIN_TOKEN_SHA256: '${SHIM_DRAIN_TOKEN_SHA256:?set SHIM_DRAIN_TOKEN_SHA256 in /etc/branchleft/mail-spool.env}'
     ports:
       - '127.0.0.1:8095:8081'
     networks:
