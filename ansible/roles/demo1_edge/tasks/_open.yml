@@ -66,6 +66,34 @@
   failed_when: false
   check_mode: false
 
+# An image that is simply not here yet is a wait, not a refusal: the role that names a loaded image
+# runs after this one, so failing the plan here would stop the apply that brings it. Any other answer
+# from docker falls through to the refusal below. So does a host that already has a live Caddyfile: its
+# edge may be serving, and a run that could not apply a changed switch must not read as a success.
+- name: Look for a live Caddyfile, which an edge that already runs would be serving
+  ansible.builtin.stat:
+    path: '{{ demo1_edge_live_caddyfile }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_edge_wait_live_stat
+  check_mode: false
+- name: Say that the edge WAITS while the pinned image is not loaded on this host
+  ansible.builtin.debug:
+    msg: >-
+      Demo edge WAITING: {{ demo1_edge_image }} is not loaded on this host. The edge's unit, live
+      Caddyfile and go-live are left as they are. This is a stated skip, not a pass.
+  when:
+    - demo1_edge_image_inspect.rc != 0 and 'No such image' in (demo1_edge_image_inspect.stderr | default(''))
+    - not (demo1_edge_wait_live_stat.stat.exists | default(false))
+
+- name: End the role while the pinned image is not loaded
+  ansible.builtin.meta: end_role
+  when:
+    - demo1_edge_image_inspect.rc != 0 and 'No such image' in (demo1_edge_image_inspect.stderr | default(''))
+    - not (demo1_edge_wait_live_stat.stat.exists | default(false))
+
 - name: Refuse an image that is not loaded on this host under the pinned digest
   ansible.builtin.assert:
     that:
