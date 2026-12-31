@@ -2409,10 +2409,12 @@ AWAITING_THE_WORKFLOW = frozenset(
         "edge-nat-counter",
         "ghost-services",
         "grafana-health",
+        "journal-demo-lifecycle",
         "journal-egress-revert",
         "mail-collector-last-drain",
         "mail-spool-running",
         "portal-accounts",
+        "portal-trial-requests",
         "prometheus-series",
         "warmup-ledger",
     }
@@ -9739,6 +9741,62 @@ class TrialAndCertTests(unittest.TestCase):
                 out = look.Out(look.SCHEMAS["portal-trial-states"])
                 look.fmt_portal_trial_states(out, [raw])
                 self.assertEqual(out.text(), "portal_trials_status: unreadable\n")
+
+    def test_the_request_read_is_a_fixed_read_only_argv_on_the_portal_database(self) -> None:
+        self.assertIn(look.PORTAL_TRIAL_REQUESTS_ARGV, look.PORTAL_DB_ARGVS)
+        look.assert_read_only(look.Run(look.PORTAL_TRIAL_REQUESTS_ARGV))
+        writes = re.compile(r"\b(insert|update|delete|create|alter|drop|grant|truncate)\b", re.I)
+        self.assertIsNone(writes.search(look.PORTAL_TRIAL_REQUESTS_QUERY))
+
+    def test_the_request_query_counts_all_open_and_open_with_no_state_event(self) -> None:
+        query = look.PORTAL_TRIAL_REQUESTS_QUERY
+        self.assertIn("FROM portal.demo_request)", query)
+        self.assertIn("FROM portal.demo_request WHERE claim_open)", query)
+        self.assertIn("r.claim_open", query)
+        self.assertIn("NOT EXISTS (SELECT 1 FROM portal.demo_state_event AS e", query)
+        self.assertIn("e.demo_id = r.demo_id", query)
+        self.assertEqual(
+            look.PORTAL_TRIAL_REQUESTS_FIELDS,
+            ("portal_requests_all", "portal_requests_open", "portal_requests_open_no_state_event"),
+        )
+
+    def test_a_good_request_answer_prints_three_counts_and_no_address(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-trial-requests"])
+        look.fmt_portal_trial_requests(out, [look.Raw(0, ("5|2|1",))])
+        self.assertEqual(
+            out.text(),
+            "portal_requests_status: read\n"
+            "portal_requests_all: 5\n"
+            "portal_requests_open: 2\n"
+            "portal_requests_open_no_state_event: 1\n",
+        )
+
+    def test_an_unreadable_request_read_prints_unreadable_and_no_count(self) -> None:
+        bad_answers = (
+            look.Raw(1),
+            look.Raw(1, ("ERROR:  relation does not exist",)),
+            look.Raw(0, ("ERROR:  relation does not exist",)),
+            look.Raw(0, ("1|2",)),
+            look.Raw(0, ("1|2|3|4",)),
+            look.Raw(0, ("1|x|3",)),
+        )
+        for raw in bad_answers:
+            with self.subTest(raw=raw):
+                out = look.Out(look.SCHEMAS["portal-trial-requests"])
+                look.fmt_portal_trial_requests(out, [raw])
+                self.assertEqual(out.text(), "portal_requests_status: unreadable\n")
+
+    def test_the_demo_lifecycle_journal_reads_the_worker_unit_not_the_broker(self) -> None:
+        argv = look.CHECKS["journal-demo-lifecycle"][0].argv  # type: ignore[union-attr]
+        self.assertEqual(
+            look.CHECKS["journal-demo-lifecycle"],
+            (look._journal_unit("branchleft-demo-lifecycle.service", 200),),
+        )
+        self.assertIn("branchleft-demo-lifecycle.service", argv)
+        self.assertNotIn("branchleft-broker.service", argv)
+        self.assertIn("branchleft-broker.service", look.CHECKS["journal-broker"][0].argv)  # type: ignore[union-attr]
+        self.assertIn("journal-demo-lifecycle", look.FORMATTERS)
+        self.assertIn("journal-demo-lifecycle", look.SCHEMAS)
 
     def test_the_served_name_is_a_tenant_ours_name_and_nothing_else(self) -> None:
         ours = {"kind": "tenant", "hostname": {"kind": "ours", "sub": "acme"}}

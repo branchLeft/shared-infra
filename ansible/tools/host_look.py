@@ -1670,7 +1670,9 @@ PORTAL_PLACEMENT_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
 # The trial read (`portal-trial-states`): how many trials are in each state. A trial is a demo,
 # and its state is the `to_state` of its newest `demo_state_event` row (the highest sequence). The
 # states are the portal's DEMO_STATES (portal/data/src/demoStates.ts), in that order, then one
-# count of any state outside that list. Counts only: no demo id, label or address is read out.
+# count of any state outside that list. It counts state events only: a request that no state event
+# records is not in it (see `portal-trial-requests` for the requests). Counts only: no demo id,
+# label or address is read out.
 DEMO_STATES: Final[tuple[str, ...]] = (
     "VERIFIED",
     "WAITING",
@@ -1699,6 +1701,27 @@ PORTAL_TRIAL_STATES_QUERY: Final = (
 )
 PORTAL_TRIAL_STATES_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
     PORTAL_TRIAL_STATES_QUERY, PORTAL_STATEMENT_MS
+)
+
+# The trial requests (`portal-trial-requests`): how many requests the front door has saved in
+# `portal.demo_request`, how many are still open (claim_open), and how many open ones have no row
+# in `portal.demo_state_event`, so that nothing has begun them. Counts only: no address, name or
+# demo id is read out. The request table is the record of a submit; the state table is what the
+# lifecycle worker acts on.
+PORTAL_TRIAL_REQUESTS_FIELDS: Final[tuple[str, ...]] = (
+    "portal_requests_all",
+    "portal_requests_open",
+    "portal_requests_open_no_state_event",
+)
+PORTAL_TRIAL_REQUESTS_QUERY: Final = (
+    "SELECT (SELECT count(*) FROM portal.demo_request)"  # noqa: S608 (constant)
+    " || '|' || (SELECT count(*) FROM portal.demo_request WHERE claim_open)"
+    " || '|' || (SELECT count(*) FROM portal.demo_request AS r WHERE r.claim_open"
+    " AND NOT EXISTS (SELECT 1 FROM portal.demo_state_event AS e"
+    " WHERE e.demo_id = r.demo_id))"
+)
+PORTAL_TRIAL_REQUESTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
+    PORTAL_TRIAL_REQUESTS_QUERY, PORTAL_STATEMENT_MS
 )
 
 # The certificate check on the tenant edge (odask, the on-demand TLS ask). Its ask endpoint sits
@@ -1764,6 +1787,7 @@ PORTAL_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
         PORTAL_PLACEMENT_ARGV,
         PORTAL_ACCOUNTS_ARGV,
         PORTAL_TRIAL_STATES_ARGV,
+        PORTAL_TRIAL_REQUESTS_ARGV,
     }
 )
 _PORTAL_SETTINGS_LINE: Final = re.compile(
@@ -2046,6 +2070,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "ssh-effective": (Run(SSHD_EFFECTIVE_ARGV), Run(SSHD_VERSION_ARGV)),
     "journal-ssh": (_journal_unit("ssh.service", 200),),
     "journal-broker": (_journal_unit("branchleft-broker.service", 200),),
+    # The demo lifecycle worker's own journal (the trial worker, on ops1). Not the broker's.
+    "journal-demo-lifecycle": (_journal_unit("branchleft-demo-lifecycle.service", 200),),
     "journal-health": (_journal_unit("branchleft-health-collect.service", 200),),
     "journal-ring": (_journal_unit("ring-controller.service", 200),),
     # demo1: the dead-man revert's own journal, which shows whether the egress table was put back.
@@ -2112,6 +2138,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "portal-placement": (Run(PORTAL_PLACEMENT_ARGV),),
     # The trials' count in each demo state, counts only (`fmt_portal_trial_states`).
     "portal-trial-states": (Run(PORTAL_TRIAL_STATES_ARGV),),
+    # The trial requests saved by the front door, and how many open ones no state event begins
+    # (`fmt_portal_trial_requests`). Counts only.
+    "portal-trial-requests": (Run(PORTAL_TRIAL_REQUESTS_ARGV),),
     "resources": (Fact("resources"),),
     # The sign-in service's counts and dates (`fmt_identity_counts`): organisations and people it
     # holds, when made, and how many through its sign-up forms. Two fixed reads of the one container
@@ -3130,6 +3159,10 @@ _PORTAL_TRIAL_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"portal_trials_{state.lower()}": _INT for state in DEMO_STATES},
     "portal_trials_other_state": _INT,
 }
+_PORTAL_TRIAL_REQUESTS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_requests_status": _enum("read", "unreadable"),
+    **{name: _INT for name in PORTAL_TRIAL_REQUESTS_FIELDS},
+}
 _EDGE_CERT_WORDS: Final = ("200", "400", "403", "429", "other", "unreachable")
 _EDGE_CERT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "edget_cert_check_served": _enum(
@@ -3706,6 +3739,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "journal-ssh": _schema(_journal_schema("journal_ssh", ssh=True)),
     "journal-broker": _schema(_journal_schema("journal_broker")),
+    "journal-demo-lifecycle": _schema(_journal_schema("journal_demo_lifecycle")),
     "journal-egress-revert": _schema(_journal_schema("journal_egress_revert")),
     "portal-accounts": _schema(
         {"portal_accounts_status": _enum("read", "unreadable")},
@@ -3868,6 +3902,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "portal-controller-grants": _schema(_PORTAL_CONTROLLER_GRANTS_SCHEMA),
     "portal-placement": _schema(_PORTAL_PLACEMENT_SCHEMA),
     "portal-trial-states": _schema(_PORTAL_TRIAL_SCHEMA),
+    "portal-trial-requests": _schema(_PORTAL_TRIAL_REQUESTS_SCHEMA),
     "edget-cert-check": _schema(_EDGE_CERT_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
     "identity-counts": _schema(_IDENTITY_COUNTS_SCHEMA),
@@ -8759,6 +8794,22 @@ def fmt_portal_trial_states(out: Out, results: Sequence[Raw]) -> None:
     out.put("portal_trials_other_state", counts[-1])
 
 
+def fmt_portal_trial_requests(out: Out, results: Sequence[Raw]) -> None:
+    """How many requests are saved, how many are open, and how many open ones no state event
+    begins. Three counts, `|`-separated. A failed or odd answer prints
+    `portal_requests_status: unreadable` and no count, so it never reads as a zero."""
+    answer = _single_answer(results[0])
+    counts = answer.split("|") if answer is not None else []
+    if len(counts) != len(PORTAL_TRIAL_REQUESTS_FIELDS) or not all(
+        re.fullmatch(r"[0-9]{1,9}", count) for count in counts
+    ):
+        out.put("portal_requests_status", "unreadable")
+        return
+    out.put("portal_requests_status", "read")
+    for name, count in zip(PORTAL_TRIAL_REQUESTS_FIELDS, counts, strict=True):
+        out.put(name, count)
+
+
 def fmt_edge_cert_check(out: Out, results: Sequence[Raw]) -> None:
     """The ask endpoint's status word for the served name and for the unserved name. A check that
     could not be made, or an odd answer, prints `unreadable` for that line; a served name that could
@@ -8829,6 +8880,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "ssh-effective": fmt_ssh_effective,
     "journal-ssh": _journal_formatter("journal_ssh", ssh=True),
     "journal-broker": _journal_formatter("journal_broker"),
+    "journal-demo-lifecycle": _journal_formatter("journal_demo_lifecycle"),
     "journal-egress-revert": _journal_formatter("journal_egress_revert"),
     "portal-accounts": fmt_portal_accounts,
     "ghost-services": fmt_ghost_services,
@@ -8853,6 +8905,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "portal-controller-grants": fmt_portal_controller_grants,
     "portal-placement": fmt_portal_placement,
     "portal-trial-states": fmt_portal_trial_states,
+    "portal-trial-requests": fmt_portal_trial_requests,
     "edget-cert-check": fmt_edge_cert_check,
     "resources": fmt_resources,
     "identity-counts": fmt_identity_counts,
