@@ -1,8 +1,0 @@
----
-# Constants, not inputs. The directory and the program in it are root's.
-db_t1_backup_account_program_directory: /usr/local/libexec/branchleft-db-t1-backup-account
-db_t1_backup_account_program: '{{ db_t1_backup_account_program_directory }}/db_t1_backup_account.py'
-
-# The stored form a MySQL server keeps for caching_sha2_password: the prefix, a 20-character salt
-# and a 43-character digest, all from the crypt alphabet.
-db_t1_backup_account_verifier_pattern: '\A\$A\$005\$[./0-9A-Za-z]{63}\Z'
