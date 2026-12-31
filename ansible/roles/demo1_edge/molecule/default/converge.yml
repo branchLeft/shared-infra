@@ -92,4 +92,6 @@
         name: branchleft.demo1_edge
       vars:
         demo1_edge_enabled: true
+        demo1_edge_open: false
+        demo1_edge_private: false
         demo1_edge_image: '{{ pin }}'
