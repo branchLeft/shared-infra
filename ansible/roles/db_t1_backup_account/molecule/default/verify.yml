@@ -8,10 +8,12 @@
         src: /var/lib/db-t1-backup-account-test/exec.log
       register: db_t1_backup_account_verify_log
 
-    - name: The program ran its three statements
+    # Converge and idempotence each apply the role with the check value, and the plan runs on
+    # every apply: three statements, each one exec, twice.
+    - name: The program ran its three statements in each of the two applies
       ansible.builtin.assert:
         that:
-          - (db_t1_backup_account_verify_log.content | b64decode).splitlines() | length == 3
+          - (db_t1_backup_account_verify_log.content | b64decode).splitlines() | length == 6
 
     - name: Apply the role with no check value
       ansible.builtin.include_role:
