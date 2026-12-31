@@ -136,6 +136,7 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "website_app1_smtp_user",
         "website_app1_smtp_password",
         "deploy_slot_keys_slots",
+        "wedding_website_app1_mail_from",
         "wedding_website_app1_contact_email",
         "wedding_website_app1_smtp_password",
         "wedding_website_app1_s3_access_key_id",
@@ -174,6 +175,7 @@ SET_ONLY: Final = frozenset(
         "binlog_pull_db_ca_pem",
         "control_plane_identity_owner_login",
         "control_plane_portal_alpha_owner_subject",
+        "wedding_website_app1_mail_from",
         "wedding_website_app1_contact_email",
         "wedding_website_app1_smtp_password",
         "wedding_website_app1_s3_access_key_id",
@@ -272,6 +274,7 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     STACKS_KEY: (Source(STACKS, VOLUME_PROGRAM),),
     "deploy_slot_keys_slots": (Source(SLOTS, ""),),
     # The wedding site's own values: none has a live file, and each is typed once with --set.
+    "wedding_website_app1_mail_from": (Source(TYPED, ""),),
     "wedding_website_app1_contact_email": (Source(TYPED, ""),),
     "wedding_website_app1_smtp_password": (Source(TYPED, ""),),
     "wedding_website_app1_s3_access_key_id": (Source(TYPED, ""),),

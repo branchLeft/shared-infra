@@ -238,10 +238,7 @@ def _check_rows(
                     f"of any role on {host}'s list"
                 )
             for role in listed:
-                if (
-                    role != LOADER
-                    and _declared_with_default(ansible, role, name)
-                ):
+                if role != LOADER and _declared_with_default(ansible, role, name):
                     findings.append(f"{label}: role {role} gives {name} a default (ANS-16)")
         playbook = _mapping_list(_read(ansible / "playbooks" / f"{host}.yml"))
         applied = [Path(str(entry.get("role", entry))).name for entry in playbook]
@@ -386,6 +383,7 @@ class RealTree(unittest.TestCase):
                     "website_app1_smtp_user",
                     "website_app1_smtp_password",
                     "deploy_slot_keys_slots",
+                    "wedding_website_app1_mail_from",
                     "wedding_website_app1_contact_email",
                     "wedding_website_app1_smtp_password",
                     "wedding_website_app1_s3_access_key_id",
@@ -415,6 +413,7 @@ class RealTree(unittest.TestCase):
             optional_of(ROOT / "ansible"),
             {
                 "app1": [
+                    "wedding_website_app1_mail_from",
                     "wedding_website_app1_contact_email",
                     "wedding_website_app1_smtp_password",
                     "wedding_website_app1_s3_access_key_id",

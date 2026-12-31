@@ -93,6 +93,7 @@ host_inputs_required_by_host:
     - website_app1_smtp_user
     - website_app1_smtp_password
     - deploy_slot_keys_slots
+    - wedding_website_app1_mail_from
     - wedding_website_app1_contact_email
     - wedding_website_app1_smtp_password
     - wedding_website_app1_s3_access_key_id
@@ -177,6 +178,7 @@ host_inputs_escrow_by_host:
     website_app1_smtp_user: all
     website_app1_smtp_password: all
     deploy_slot_keys_slots: all
+    wedding_website_app1_mail_from: all
     wedding_website_app1_contact_email: all
     wedding_website_app1_smtp_password: all
     wedding_website_app1_s3_access_key_id: all
@@ -263,6 +265,7 @@ host_inputs_class_by_host:
     website_app1_smtp_user: supplied
     website_app1_smtp_password: supplied
     deploy_slot_keys_slots: supplied
+    wedding_website_app1_mail_from: supplied
     wedding_website_app1_contact_email: supplied
     wedding_website_app1_smtp_password: supplied
     wedding_website_app1_s3_access_key_id: supplied
@@ -293,6 +296,7 @@ host_inputs_class_by_host:
 # any other, and a name outside the row is refused as ever.
 host_inputs_optional_by_host:
   app1:
+    - wedding_website_app1_mail_from
     - wedding_website_app1_contact_email
     - wedding_website_app1_smtp_password
     - wedding_website_app1_s3_access_key_id

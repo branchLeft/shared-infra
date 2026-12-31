@@ -32,6 +32,7 @@ IMAGE = "ghcr.io/branchleft/wedding-website"
 INPUTS = [
     f"wedding_website_app1_{name}"
     for name in (
+        "mail_from",
         "contact_email",
         "smtp_password",
         "s3_access_key_id",

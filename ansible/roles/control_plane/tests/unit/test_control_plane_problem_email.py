@@ -110,7 +110,7 @@ class ProblemEmailTest(unittest.TestCase):
         self.assertEqual(environment["FRONTDOOR_PROBLEM_EMAIL"], "${FRONTDOOR_PROBLEM_EMAIL:-}")
 
     def test_the_role_has_no_default_for_the_address(self) -> None:
-        # The owner seeds the address on the host; the repository carries no address to fall back to.
+        # The owner seeds the address on the host; the repository has no address to fall back to.
         specs = _load(ROLE / "meta" / "argument_specs.yml")
         if not isinstance(specs, Mapping):
             self.fail("meta/argument_specs.yml is not a mapping")

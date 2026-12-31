@@ -12,7 +12,7 @@ photos and the list are in the bucket, never in the image and never in this repo
 order is:
 
 1. This role merges and is applied. Nothing changes on `app1` except that the seeding tool
-   learns the six input names.
+   learns the seven input names.
 2. The owner seeds the inputs (see "Inputs") and grants the deploy slot (see "The deploy slot").
 3. A pull request sets `wedding_website_app1_enabled: true` in `playbooks/app1.yml`.
 4. The first deploy runs from the wedding site's own repository.
@@ -43,12 +43,13 @@ another stack, edge site or monitoring target takes it.
 
 ## Inputs
 
-See [`meta/argument_specs.yml`](meta/argument_specs.yml). The `host_inputs` loader sets six from
+See [`meta/argument_specs.yml`](meta/argument_specs.yml). The `host_inputs` loader sets seven from
 the host's inputs file. All are optional there, so a host without them still runs its other roles,
 and the owner adds each with `seed_host_inputs.py --host app1 --set NAME`:
 
 | Input                                       | What it is                                                                    |
 | ------------------------------------------- | ----------------------------------------------------------------------------- |
+| `wedding_website_app1_mail_from`            | The address the site sends as, and its SMTP login                             |
 | `wedding_website_app1_contact_email`        | Who receives a request to remove a photo                                      |
 | `wedding_website_app1_smtp_password`        | The site's own send-only mail credential (`mail_reconcilers`, `wedding`)      |
 | `wedding_website_app1_s3_access_key_id`     | The bucket's read-only key                                                    |

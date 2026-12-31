@@ -39,7 +39,7 @@ argument_specs:
         default: https://robertandadele2026.co.uk
       wedding_website_app1_mail_from:
         type: str
-        description: The address the site sends as, which is also its SMTP login. Seeded on the host only.
+        description: The address the site sends as, which is also its SMTP login. Set by the host_inputs loader.
       wedding_website_app1_s3_endpoint:
         type: str
         description: The object storage endpoint that holds the pages and photos.

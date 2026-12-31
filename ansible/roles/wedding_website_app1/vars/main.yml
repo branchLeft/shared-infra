@@ -25,6 +25,7 @@ wedding_website_app1_smtp_port: '{{ website_app1_smtp_port }}'
 # signing secret, with which the one-click links it emailed still work. Without it they lead to the
 # sign-in form. The last one expires on 9 February 2027.
 wedding_website_app1_input_names:
+  - wedding_website_app1_mail_from
   - wedding_website_app1_contact_email
   - wedding_website_app1_smtp_password
   - wedding_website_app1_s3_access_key_id
