@@ -718,7 +718,8 @@ class FillTests(unittest.TestCase):
         self.assertNotIn(ALPHA_SUBJECT_KEY, before)
         rig.answers = [value_for(ALPHA_SUBJECT_KEY)]
         self.assertEqual(0, rig.run("--host", "ops1", "--set", ALPHA_SUBJECT_KEY))
-        self.assertEqual({**before, ALPHA_SUBJECT_KEY: value_for(ALPHA_SUBJECT_KEY)}, rig.document())
+        after = {**before, ALPHA_SUBJECT_KEY: value_for(ALPHA_SUBJECT_KEY)}
+        self.assertEqual(after, rig.document())
         self.assertEqual(f"{ALPHA_SUBJECT_KEY}: ", rig.prompts[-1])
         self.assertNotIn(value_for(ALPHA_SUBJECT_KEY), rig.everything)
 
