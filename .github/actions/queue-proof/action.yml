@@ -1,0 +1,35 @@
+name: queue-proof
+description: >-
+  On a push to main, says whether the merge queue already ran this workflow green on the pushed
+  commit. Output `tested` is `true` only then (scripts/queue_proof.py); on every other event, and on
+  any error, it is empty or `false`, and a step guarded by `!= 'true'` runs. Only for a job that
+  never skips its own steps on a queue entry (ci_skip.ALWAYS_RUN): the proof is of the run, not of
+  each step.
+
+inputs:
+  workflow:
+    description: The calling workflow's path, e.g. .github/workflows/ci.yml.
+    required: true
+
+outputs:
+  tested:
+    description: "'true' when the merge queue already passed this commit."
+    value: ${{ steps.judge.outputs.tested }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read the merge queue runs of this workflow for the pushed commit
+      id: judge
+      if: github.event_name == 'push'
+      shell: bash
+      working-directory: ${{ github.workspace }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        SHA: ${{ github.sha }}
+        WORKFLOW: ${{ inputs.workflow }}
+      # Every failure widens: an unreadable list or a crashed judge leaves the job's steps to run.
+      run: |
+        gh api "repos/$REPO/actions/workflows/${WORKFLOW##*/}/runs?head_sha=$SHA&per_page=100" > "$RUNNER_TEMP/queue-runs.json" || echo '{}' > "$RUNNER_TEMP/queue-runs.json"
+        python3 scripts/queue_proof.py --runs "$RUNNER_TEMP/queue-runs.json" --sha "$SHA" --workflow "$WORKFLOW" | tee -a "$GITHUB_OUTPUT" || echo "tested=false" >> "$GITHUB_OUTPUT"
