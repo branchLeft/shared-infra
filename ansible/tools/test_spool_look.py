@@ -215,7 +215,8 @@ class DrainTokenTests(unittest.TestCase):
 
 class DrainTokenSlugTests(unittest.TestCase):
     def test_demo1_drain_token_is_read_and_its_hash_printed(self) -> None:
-        # demo1 seeds its hash from this print (the README's owner step), so its token must be named.
+        # demo1 seeds its hash from this print (the README's owner step), so its token must be
+        # named.
         self.assertIn("demo1", look.DRAIN_TOKEN_FILES)
         self.assertEqual(
             look.DRAIN_TOKEN_FILES["demo1"],

@@ -2121,7 +2121,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
     "controller-release": (ControllerRelease(),),
     # ops1: the SHA-256 of each drain token (appt1, demo1), the value that
-    # `tenant_mail_spool_drain_token_sha256` takes (`fmt_drain_token_hash`). One state word, then the hash only when the file is exactly
+    # `tenant_mail_spool_drain_token_sha256` takes (`fmt_drain_token_hash`). One state word, then
+    # the hash only when the file is exactly
     # the expected shape.
     "drain-token-hash": tuple(DrainTokenHash(slug) for slug in DRAIN_TOKEN_FILES),
     # ops1: each candidate private block's name and whether a non-default route overlaps it

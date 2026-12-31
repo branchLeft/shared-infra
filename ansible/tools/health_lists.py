@@ -63,9 +63,12 @@ START_STATE: Final = re.compile(r"""^\s*state:\s*['"]?(?:started|restarted)['"]?
 ENABLED_TRUE: Final = re.compile(r"^\s*enabled:\s*(?:true|yes)\s*$")
 WHEN_KEY: Final = re.compile(r"^\s*when:")
 INSTANCE_PREFIX: Final = re.compile(r"([A-Za-z0-9_.-]+)@\{\{")
-# A prefix held in the role's vars: ``{{ var }}{{ item }}`` where ``var`` is a literal ending in ``@``.
+# A prefix held in the role's vars: ``{{ var }}{{ item }}`` where ``var`` is a literal ending
+# in ``@``.
 VAR_PREFIX_USE: Final = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}\{\{")
-VAR_PREFIX_LITERAL: Final = re.compile(r"""^([A-Za-z_][A-Za-z0-9_]*):\s*['"]?([A-Za-z0-9_.-]+@)['"]?\s*$""")
+VAR_PREFIX_LITERAL: Final = re.compile(
+    r"""^([A-Za-z_][A-Za-z0-9_]*):\s*['"]?([A-Za-z0-9_.-]+@)['"]?\s*$"""
+)
 OFF_REASON_PREFIX: Final = "off on {host}:"
 MAX_REASON_CHARS: Final = 400
 HEADING: Final = "### Health list of {host}, judged apart from the round trip\n\n"
