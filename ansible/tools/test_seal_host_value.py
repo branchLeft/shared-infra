@@ -116,6 +116,11 @@ class RecipientFileTests(unittest.TestCase):
         self.path.write_bytes((FIXTURE_KEY + "\n").encode())
         self.assertEqual(seal.read_recipient(self.path), FIXTURE_KEY)
 
+    def test_a_good_post_quantum_file_gives_its_key(self) -> None:
+        pq_key = "age1pq1" + "q" * 1952
+        self.path.write_bytes((pq_key + "\n").encode())
+        self.assertEqual(seal.read_recipient(self.path), pq_key)
+
 
 class AgeVersionTests(unittest.TestCase):
     def test_a_missing_age_is_refused_with_the_install_line(self) -> None:

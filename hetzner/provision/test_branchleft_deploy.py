@@ -1021,6 +1021,9 @@ class AttestationTests(unittest.TestCase):
                 ),
                 "ghcr.io/branchleft/percona-server": PERCONA_SIGNER,
                 "ghcr.io/branchleft/website": WEBSITE_SIGNER,
+                "ghcr.io/branchleft/wedding-website": (
+                    "branchLeft/wedding-website/.github/workflows/gate.yml"
+                ),
                 "ghcr.io/branchleft/mysqld-exporter": MYSQLD_EXPORTER_SIGNER,
                 "ghcr.io/branchleft/odask": ODASK_SIGNER,
                 "ghcr.io/branchleft/activitypub": ACTIVITYPUB_SIGNER,
@@ -2863,6 +2866,7 @@ COMMITTED_STACKS = {
     "control-plane": "hetzner/control-plane/stack/compose.yml",
     "website": "ansible/roles/website_app1/files/compose.yml",
     "publicpress-website": "ansible/roles/publicpress_website_app1/files/compose.yml",
+    "wedding-website": "ansible/roles/wedding_website_app1/files/compose.yml",
     "db": "ansible/roles/db1_stack/templates/compose.yml.j2",
 }
 

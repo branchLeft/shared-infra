@@ -338,6 +338,13 @@
       "file": "ansible/roles/node_exporter/files/node-exporter.service"
     },
     {
+      "host": "app1",
+      "kind": "compose",
+      "name": "wedding-website",
+      "reason": "off on app1: wedding_website_app1_enabled is false by the role default, and app1's playbook does not set it; the role ends before it writes the stack",
+      "file": "ansible/roles/wedding_website_app1/defaults/main.yml"
+    },
+    {
       "host": "demo1",
       "kind": "unit",
       "name": "prometheus-node-exporter.service",

@@ -1,0 +1,5 @@
+---
+# Off by default, and then nothing on the host is read, written or enabled.
+- name: Deliver the stack
+  ansible.builtin.include_tasks: _deliver.yml
+  when: wedding_website_app1_enabled | ansible.builtin.bool

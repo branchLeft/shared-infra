@@ -3281,8 +3281,11 @@ _IDENTITY_CHECK_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
 }
 
 _MIB_OR_ABSENT: Final = re.compile(r"\d{1,9}|absent")
-# An age X25519 public key: `age1` and 58 characters of bech32.
-_AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
+# An age public key, classic (`age1` and 58 bech32 characters) or post-quantum hybrid (`age1pq1`
+# and 1952 bech32 characters, a 1959-character line in all).
+_AGE_PUBLIC_KEY: Final = re.compile(
+    r"age1(?:pq1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{1952}|[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58})"
+)
 # An OpenSSH ed25519 public key line: the type and the 68-character base64 blob, nothing after it.
 _SSH_ED25519_PUBLIC_KEY: Final = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
 # The demo lifecycle worker's request-signing public half: 64 lower-case hex digits.

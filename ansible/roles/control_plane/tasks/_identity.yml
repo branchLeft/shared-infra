@@ -67,6 +67,9 @@
     control_plane_identity_state_dir: /var/lib/branchleft/control-plane
     control_plane_identity_pat_dir: '{{ control_plane_identity_state_dir }}/zitadel-state'
     control_plane_identity_pat_file: '{{ control_plane_identity_pat_dir }}/reconciler.pat'
+    # The owner's login, as one environment line, root-only. Both docker runs read it with --env-file, so the
+    # login is on no command line and in no log.
+    control_plane_identity_owner_env_file: '{{ control_plane_identity_state_dir }}/identity-owner.env'
     control_plane_identity_work_dir: '{{ control_plane_identity_state_dir }}/identity-work'
     control_plane_identity_outputs_file: /etc/branchleft/control-plane/identity-outputs.json
     control_plane_identity_port: 8300
@@ -245,6 +248,31 @@
     # directory is not made. The image user and the token mount are those of the apply. The check's reason
     # for check_mode false: it must run in a plan, and it is read-only (--check writes no identifiers file,
     # no password file and changes nothing in the instance).
+    # The login is refused when it spans lines (it would inject a variable), without showing it. Then one
+    # no_log task writes it; it runs in check mode too, because the check reads it from the same file.
+    - name: Check the owner login is one line, without showing it
+      ansible.builtin.assert:
+        that:
+          - (control_plane_identity_owner_login | default('')) is not search('[\r\n]')
+        quiet: true
+        fail_msg: 'control_plane[identity-owner-login]: the owner login has a line break. Nothing was run.'
+      no_log: true
+
+    # Written only where a run reads it: an apply, or a plan whose check runs. A plan on a host without the
+    # check writes nothing, so it cannot fail on a host whose state directory does not exist yet.
+    - name: Write the owner login for the reconciler's runs, root-only
+      ansible.builtin.copy:
+        content: "ZITADEL_OWNER_LOGIN={{ control_plane_identity_owner_login | default('') }}\n"
+        dest: '{{ control_plane_identity_owner_env_file }}'
+        owner: root
+        group: root
+        mode: '0600'
+      when: not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool
+      no_log: true
+      diff: false
+      check_mode: false
+      changed_when: false
+
     - name: Check the identity configuration against the sign-in service, read-only, on a supported image
       when: >-
         control_plane_identity_check_supported | ansible.builtin.bool
@@ -277,7 +305,7 @@
               ansible.builtin.command:
                 argv: >-
                   {{ ['docker', 'run', '--rm', '-i', '--pull', 'never', '--label', 'branchleft.task=identity-reconciler-check',
-                      '--network', 'host',
+                      '--network', 'host', '--env-file', control_plane_identity_owner_env_file,
                       '--user', control_plane_identity_image_user, '--memory', '256m',
                       '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                       '-w', '/app/services/identity',
@@ -453,7 +481,7 @@
           ansible.builtin.command:
             argv: >-
               {{ ['docker', 'run', '--rm', '--pull', 'never', '--label', 'branchleft.task=identity-reconciler',
-                  '--network', 'host',
+                  '--network', 'host', '--env-file', control_plane_identity_owner_env_file,
                   '--user', control_plane_identity_image_user, '--memory', '256m',
                   '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                   '-w', '/app/services/identity',
@@ -760,3 +788,14 @@
       when: control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode
       changed_when: false
       failed_when: false
+
+  # Removed on every run, the check and the rescue included, so the login file never outlives the step.
+  always:
+    - name: Remove the owner login file once the runs are over
+      ansible.builtin.file:
+        path: '{{ control_plane_identity_owner_env_file }}'
+        state: absent
+      check_mode: false
+      changed_when: false
+      diff: false
+      no_log: true

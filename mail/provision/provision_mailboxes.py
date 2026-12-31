@@ -51,7 +51,7 @@ FORWARD_TARGET = f"rob@{MAIL_DOMAIN}"
 
 # `--domain D --only L` creates exactly L@D only; D is a closed set.
 # See provision_mailboxes.comments.md, block 3.
-ALLOWED_DOMAINS = ("branchleft.co.uk", "blog.branchleft.co.uk")
+ALLOWED_DOMAINS = ("branchleft.co.uk", "blog.branchleft.co.uk", "robertandadele2026.co.uk")
 # \Z, not $: `$` also matches before a trailing newline.
 ONLY_LOCALPART_PATTERN = re.compile(r"[a-z][a-z0-9]{0,31}\Z")
 SIEVE_SCRIPT_NAME = "forward-copy-to-rob"

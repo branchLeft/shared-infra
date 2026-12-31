@@ -879,7 +879,10 @@ class ProvisioningApiTests(unittest.TestCase):
         self.assertEqual(
             _vars()["control_plane_project_env_file"], "{{ control_plane_project_dir }}/.env"
         )
-        self.assertNotIn("no_log", task)
+        # The task carries the alpha owner's sign-in subject in its content,
+        # so it is no_log and diff-free.
+        self.assertIs(task.get("no_log"), True)
+        self.assertIs(task.get("diff"), False)
         self.assertIn("control_plane_provisioning_enabled", str(copy["content"]))
         self.assertLess(
             self.names.index(WRITE_ENV),
@@ -1885,8 +1888,10 @@ class FrontDoorInputTests(unittest.TestCase):
     def test_the_interpolation_file_carries_no_front_door_line(self) -> None:
         copy = _section(self.by_name[WRITE_INTERPOLATION], "ansible.builtin.copy")
         content = str(copy["content"])
-        self.assertNotIn("FRONTDOOR", content)
-        self.assertNotIn("frontdoor_", content)
+        # The owner's switch-on ruling keeps the scale line out. The problem-report address line is
+        # the one front door value the file carries (control_plane_frontdoor_problem_email).
+        self.assertNotIn("FRONTDOOR_SCALE", content)
+        self.assertNotIn("control_plane_frontdoor_held", content)
         disabled = str(self.variables["control_plane_project_env_disabled"])
         rendered = (
             _frontdoor_environment()
