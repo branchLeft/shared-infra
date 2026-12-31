@@ -446,6 +446,16 @@ demo1_build_secret_holders:
     owner: broker
     mode: '0600'
     reaches_other_host: false
+  # The demo edge's own certificate store (ansible/roles/demo1_edge): Caddy keeps the wildcard's private
+  # keys and its ACME account key here, written by the edge container as uid 65532. Every file in it is
+  # a key; the row names the directory, as the broker admin-keys row does.
+  - name: Demo edge's certificate store (private keys and ACME account key)
+    path_regex: '/var/lib/branchleft/demo-edge/data/.+'
+    reaches: "the demo wildcard's TLS private key and the ACME account key: the demo edge's own certificates"
+    off_host: 'not worthless: a TLS private key works from any host that holds it; the control is that it is on this host only'
+    owner: '65532'
+    mode: '0600'
+    reaches_other_host: false
   - name: Spool path account's authorised key
     path_regex: '/etc/ssh/branchleft-spool-path/authorized_keys'
     reaches: "the spool path account's login from ops1; the private half is on ops1 only"
