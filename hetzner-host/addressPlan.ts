@@ -44,21 +44,17 @@ export const APP_HOST_IPS = {
 export const TENANTS_HOST_IPS = {
   dbT1: '10.20.1.200',
   appT1: '10.20.1.201',
+  micros1: '10.20.1.202',
   edgeT: '10.20.1.210',
 } as const;
 
 /**
- * Tenants-project addresses held for a host that is declared but not yet enrolled: micros1
- * is switched on in the stack, so its server is created at this address, but it is not in
- * `TENANTS_HOST_IPS`. That is the list of hosts that are enrolled: the scrape tunnel, the
- * jump lock and the monitoring checks read it, and a host with no enrolment must not be a
- * scrape target or an SSH destination. The enrolment change moves the entry across, with
- * the scrape and the jump entries it then needs. The address is in the address register
- * either way, so no other host can be given it.
+ * Tenants-project addresses held for a host that is declared but not yet enrolled. Empty: micros1
+ * was enrolled into `TENANTS_HOST_IPS` (its scrape and jump entries came with it), so no host is
+ * held back now. The block stays so a future declared-but-unenrolled host has one home, and the
+ * address register below still reads it.
  */
-export const TENANTS_RESERVED_HOST_IPS = {
-  micros1: '10.20.1.202',
-} as const;
+export const TENANTS_RESERVED_HOST_IPS = {} as const;
 
 export type AddressProject = 'org' | 'tenants';
 
