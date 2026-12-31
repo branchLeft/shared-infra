@@ -284,7 +284,9 @@
 # One site without a key is in the host's own log and in a gauge that raises an alarm, and the apply goes
 # on: the roles after this one serve every site. The program fails only when the spool itself does not
 # work, as the read-back above would.
-# It changes something only when it wrote a key that was not there: "written=0" is no change.
+# It changes something when it wrote a key that was not there: "written=0" is no change. A site without
+# a key is reported as a change too, on every run: a delivery's second run must change nothing, so this
+# server's delivery ends red and names this task, after every role has run, even where no alarm is read.
 - name: Register every mail-on site's key with the spool again
   ansible.builtin.command:
     argv:
@@ -293,7 +295,7 @@
       - '{{ tenant_mail_spool_key_program }}'
       - register-all
   register: tenant_mail_spool_keys
-  changed_when: tenant_mail_spool_keys.stdout is search('(^| )written=[1-9]')
+  changed_when: tenant_mail_spool_keys.stdout is search('(^| )(written|(refused|failed)-[a-z-]+)=[1-9]')
   when: not ansible_check_mode
 
 - name: Say the spool is not verified in a plan
