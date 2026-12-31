@@ -106,6 +106,32 @@
   register: demo1_gate_unit_result
   notify: Reload systemd manager
 
+- name: Make the folder of spent sign-in links
+  ansible.builtin.file:
+    path: '{{ demo1_gate_invite_dir }}'
+    state: directory
+    owner: '{{ demo1_gate_uid }}'
+    group: '{{ demo1_gate_gid }}'
+    mode: '0700'
+
+- name: Make the unit's drop-in directory
+  ansible.builtin.file:
+    path: '{{ demo1_gate_sign_in_dropin_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+
+- name: Tell the gate where the portal signs in
+  ansible.builtin.copy:
+    content: "[Service]\nEnvironment=GATE_PORTAL_SIGN_IN_URL={{ demo1_gate_sign_in_url }}\n"
+    dest: '{{ demo1_gate_sign_in_dropin }}'
+    owner: root
+    group: root
+    mode: '0644'
+  register: demo1_gate_sign_in_result
+  notify: Reload systemd manager
+
 - name: Load the unit before it is handled
   ansible.builtin.meta: flush_handlers
 

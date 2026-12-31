@@ -32,6 +32,14 @@ demo1_gate_pin_file: /etc/branchleft/demo-gate.image.env
 demo1_gate_image_name: branchleft/demo-gate
 demo1_gate_container_name: branchleft-demo-gate
 
+# Signing in from the portal. The front door's open path, the folder of spent links, and the drop-in
+# that sets the address. It is a drop-in because the slot wrapper takes the pin file only as one line.
+# A launcher that does not know the variable ignores it.
+demo1_gate_sign_in_url: https://start.publicpress.co.uk/trial/open
+demo1_gate_invite_dir: /var/lib/branchleft/demo-gate/invites
+demo1_gate_sign_in_dropin_dir: /etc/systemd/system/branchleft-demo-gate.service.d
+demo1_gate_sign_in_dropin: /etc/systemd/system/branchleft-demo-gate.service.d/sign-in.conf
+
 # The directories the tmpfiles entry makes, declared here too so that a plan shows them.
 demo1_gate_key_dir: /etc/branchleft/demo-gate
 demo1_gate_state_dir: /var/lib/branchleft/demo-gate

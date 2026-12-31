@@ -55,7 +55,8 @@ control_plane_approval_signing_public_file: /etc/branchleft/approval-signing.pub
 # Break-glass key for trial sign-in links, a key of its own (not the approval key). Off unless the owner sets
 # it for ops1. On, the role makes one Ed25519 key once in its own folder and publishes the public half as base64
 # SPKI DER at the fixed path. Each new demo's description carries that public half; demos made before a new key
-# keep the old one until they end. The private half is never copied off the host.
+# keep the old one until they end. The private half never leaves the host: the front door reads a copy there
+# that only root and its image user's group can read.
 control_plane_break_glass_enabled: false
 control_plane_break_glass_key_dir: /etc/branchleft/control-plane/break-glass
 control_plane_break_glass_public_file: /etc/branchleft/break-glass.pub
