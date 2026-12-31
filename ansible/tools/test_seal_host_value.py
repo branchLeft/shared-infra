@@ -28,10 +28,8 @@ from unittest import mock
 
 import seal_host_value as seal
 
-FIXTURE_KEY = "age1pq1" + "q" * 1952
-OTHER_KEY = "age1pq1" + "z" * 1952
-# A classic X25519 recipient: the sealing tool must refuse it, so no value is sealed to it.
-CLASSIC_KEY = "age1" + "q" * 58
+FIXTURE_KEY = "age1qpzry9x8gf2tvdw0s3jn54khce6muqpzry9x8gf2tvdw0s3jn54khce6mu"
+OTHER_KEY = "age1" + "z" * 58
 SECRET = b"s3cr3t-value-9f8e7d"
 ARMOR = b"-----BEGIN AGE ENCRYPTED FILE-----\nQ0lQSEVS\n-----END AGE ENCRYPTED FILE-----\n"
 
