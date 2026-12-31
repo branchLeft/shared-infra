@@ -25,11 +25,32 @@ services:
       activitypub-migrate:
         condition: service_completed_successfully
     environment:
+      NODE_ENV: production
       PORT: ${ACTIVITYPUB_PORT:?set ACTIVITYPUB_PORT in the host's activitypub environment file}
       DATABASE_URL: ${ACTIVITYPUB_SERVICE_DATABASE_URL:?set ACTIVITYPUB_SERVICE_DATABASE_URL in the host's activitypub environment file}
+      # No queue. The key-value store is MySQL, over the same service account's DSN.
+      QUEUE_DRIVER: none
+      KV_STORE: mysql
+      KV_DATABASE_URL: ${ACTIVITYPUB_SERVICE_DATABASE_URL:?set ACTIVITYPUB_SERVICE_DATABASE_URL in the host's activitypub environment file}
+      # Local storage on the named volume below, served at the public URL the contract names.
+      STORAGE_DRIVER: local
+      STORAGE_LOCAL_PATH: /var/lib/activitypub/storage
+      STORAGE_PUBLIC_URL: ${ACTIVITYPUB_STORAGE_PUBLIC_URL:?set ACTIVITYPUB_STORAGE_PUBLIC_URL in the host's activitypub environment file}
     ports:
       # Private address only. No other port is published on the host.
       - '${ACTIVITYPUB_PRIVATE_ADDRESS:?set ACTIVITYPUB_PRIVATE_ADDRESS in the activitypub environment file}:${ACTIVITYPUB_PORT}:${ACTIVITYPUB_PORT}'
+    volumes:
+      # Named volume for local storage. Nothing else is mounted: no container-runtime socket.
+      - activitypub-storage:/var/lib/activitypub
+    # Read-only root filesystem; the only writable paths are the named volume and /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # Caps from the contract's measurements, supplied by the host, never guessed here.
+    mem_limit: ${ACTIVITYPUB_MEM_LIMIT:?set ACTIVITYPUB_MEM_LIMIT in the host's activitypub environment file}
+    pids_limit: ${ACTIVITYPUB_PIDS_LIMIT:?set ACTIVITYPUB_PIDS_LIMIT in the host's activitypub environment file}
     # The probe uses the node program every image of this stack carries, not wget.
     healthcheck:
       test:
@@ -43,3 +64,6 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+
+volumes:
+  activitypub-storage: {}
