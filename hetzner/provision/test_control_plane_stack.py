@@ -494,7 +494,8 @@ class ControlPlaneStackTests(unittest.TestCase):
                 self.assertNotIn("frontdoor-accounts", "\n".join(blocks[name]))
         services = yaml.safe_load(compose_text())["services"]
         self.assertEqual(
-            services["frontdoor"]["secrets"], ["identity-outputs", "prospect-database-url", "frontdoor-accounts"]
+            services["frontdoor"]["secrets"],
+            ["identity-outputs", "prospect-database-url", "frontdoor-accounts", "frontdoor-trial-sign-in-key"],
         )
         self.assertNotIn("volumes", services["frontdoor"])
         environment = services["frontdoor"]["environment"]
