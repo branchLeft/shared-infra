@@ -1130,40 +1130,6 @@ groups:
             The probe asks the federation service's health route every scrape interval.
             Either the service is down or the route is not answering 200.
 
-      - alert: FederationDatabaseAccountDown
-        expr: federation_db_account_up == 0
-        for: 10m
-        labels:
-          severity: critical
-        annotations:
-          summary: "The federation service's database account cannot connect for 10 minutes."
-          description: >-
-            The federation service cannot reach its database with its own account. Check the
-            database and the account before the service itself.
-
-      - alert: FederationMigrationFailed
-        expr: branchleft_federation_migration_last_run_failed{job="node", expected_up="true", host="federation-placeholder"} == 1
-        labels:
-          severity: critical
-        annotations:
-          summary: "The last federation database migration run failed."
-          description: >-
-            The migration run writes its outcome as a textfile metric. It stays firing until a
-            later run succeeds. Read the migration run's log before re-running it.
-
-      - alert: FederationHostFillsUp
-        expr: >-
-          (node_filesystem_avail_bytes{job="node", expected_up="true", host="federation-placeholder", fstype!~"tmpfs|overlay"}
-          / node_filesystem_size_bytes{job="node", expected_up="true", host="federation-placeholder", fstype!~"tmpfs|overlay"}) < 0.15
-        for: 15m
-        labels:
-          severity: critical
-        annotations:
-          summary: "A filesystem on the federation host is under 15% free."
-          description: >-
-            Covers the stored-files volume and the database if either sits on a filesystem of
-            this host. Free the space or grow the volume before the writes start to fail.
-
   - name: storage-gateway
     rules:
       - alert: StorageGatewayDown

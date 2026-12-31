@@ -1590,13 +1590,12 @@ describe('the federation service (branchLeft/workspace#4366)', () => {
     expect(rendered).toContain(`          - ${url}`);
   });
 
-  it('alerts on a down federation probe under its own job, and on the three placeholder conditions', () => {
+  it('alerts on a down federation probe under its own job, and on no metric without a collector', () => {
     const rules = renderAlertRules();
     expect(rules).toContain('- alert: FederationDown');
     expect(rules).toContain('expr: probe_success{job="blackbox_federation"} == 0');
-    expect(rules).toContain('- alert: FederationDatabaseAccountDown');
-    expect(rules).toContain('- alert: FederationMigrationFailed');
-    expect(rules).toContain('- alert: FederationHostFillsUp');
-    expect(rules).toContain('< 0.15');
+    expect(rules).not.toContain('FederationDatabaseAccountDown');
+    expect(rules).not.toContain('FederationMigrationFailed');
+    expect(rules).not.toContain('FederationHostFillsUp');
   });
 });

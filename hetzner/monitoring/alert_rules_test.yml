@@ -5291,9 +5291,9 @@ tests:
         eval_time: 25m
         exp_samples: []
 
-  # The federation group (branchLeft/workspace#4366). Its probe job is not rendered while
-  # FEDERATION_HEALTH_PROBE_URL is a placeholder, and two of its inputs have no exporter yet, so
-  # these series are hand-written. Each rule has a firing case and a control where nothing fires.
+  # The federation group (branchLeft/workspace#4366). Only FederationDown is rendered: its probe job
+  # is not rendered while FEDERATION_HEALTH_PROBE_URL is a placeholder, so these series are
+  # hand-written. The firing case and the control are both here.
 
   # FederationDown: the health route answers 0 for 10 minutes fires, and a route answering 1 does not.
   - interval: 1m
@@ -5318,97 +5318,4 @@ tests:
     alert_rule_test:
       - eval_time: 10m
         alertname: FederationDown
-        exp_alerts: []
-
-  # FederationDatabaseAccountDown: the account unable to connect for 10 minutes fires; connected does not.
-  # PLACEHOLDER metric, no exporter yet.
-  - interval: 1m
-    input_series:
-      - series: 'federation_db_account_up{job="federation", instance="federation-db:3306"}'
-        values: '0+0x14'
-    alert_rule_test:
-      - eval_time: 9m
-        alertname: FederationDatabaseAccountDown
-        exp_alerts: []
-      - eval_time: 11m
-        alertname: FederationDatabaseAccountDown
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              job: federation
-              instance: federation-db:3306
-            exp_annotations:
-              summary: "The federation service's database account cannot connect for 10 minutes."
-              description: "The federation service cannot reach its database with its own account. Check the database and the account before the service itself."
-  - interval: 1m
-    input_series:
-      - series: 'federation_db_account_up{job="federation", instance="federation-db:3306"}'
-        values: '1+0x14'
-    alert_rule_test:
-      - eval_time: 11m
-        alertname: FederationDatabaseAccountDown
-        exp_alerts: []
-
-  # FederationMigrationFailed: the textfile metric reads 1 at once, so it fires at the first evaluation;
-  # a last run that succeeded (0) does not. Unbacked: no textfile is written yet.
-  - interval: 1m
-    input_series:
-      - series: 'branchleft_federation_migration_last_run_failed{job="node", expected_up="true", host="federation-placeholder", instance="10.20.1.99:9100"}'
-        values: '1+0x5'
-    alert_rule_test:
-      - eval_time: 1m
-        alertname: FederationMigrationFailed
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              expected_up: 'true'
-              host: federation-placeholder
-              instance: 10.20.1.99:9100
-              job: node
-            exp_annotations:
-              summary: 'The last federation database migration run failed.'
-              description: "The migration run writes its outcome as a textfile metric. It stays firing until a later run succeeds. Read the migration run's log before re-running it."
-  - interval: 1m
-    input_series:
-      - series: 'branchleft_federation_migration_last_run_failed{job="node", expected_up="true", host="federation-placeholder", instance="10.20.1.99:9100"}'
-        values: '0+0x5'
-    alert_rule_test:
-      - eval_time: 4m
-        alertname: FederationMigrationFailed
-        exp_alerts: []
-
-  # FederationHostFillsUp: under 15% free for 15 minutes fires (10% free here); 50% free does not.
-  - interval: 1m
-    input_series:
-      - series: 'node_filesystem_avail_bytes{job="node", expected_up="true", host="federation-placeholder", instance="10.20.1.99:9100", fstype="ext4", mountpoint="/srv/federation"}'
-        values: '10+0x22'
-      - series: 'node_filesystem_size_bytes{job="node", expected_up="true", host="federation-placeholder", instance="10.20.1.99:9100", fstype="ext4", mountpoint="/srv/federation"}'
-        values: '100+0x22'
-    alert_rule_test:
-      - eval_time: 14m
-        alertname: FederationHostFillsUp
-        exp_alerts: []
-      - eval_time: 20m
-        alertname: FederationHostFillsUp
-        exp_alerts:
-          - exp_labels:
-              severity: critical
-              expected_up: 'true'
-              host: federation-placeholder
-              instance: 10.20.1.99:9100
-              job: node
-              fstype: ext4
-              mountpoint: /srv/federation
-            exp_annotations:
-              summary: 'A filesystem on the federation host is under 15% free.'
-              description: "Covers the stored-files volume and the database if either sits on a filesystem of this host. Free the space or grow the volume before the writes start to fail."
-  - interval: 1m
-    input_series:
-      - series: 'node_filesystem_avail_bytes{job="node", expected_up="true", host="federation-placeholder", instance="10.20.1.99:9100", fstype="ext4", mountpoint="/srv/federation"}'
-        values: '50+0x22'
-      - series: 'node_filesystem_size_bytes{job="node", expected_up="true", host="federation-placeholder", instance="10.20.1.99:9100", fstype="ext4", mountpoint="/srv/federation"}'
-        values: '100+0x22'
-    alert_rule_test:
-      - eval_time: 20m
-        alertname: FederationHostFillsUp
         exp_alerts: []

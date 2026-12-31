@@ -195,20 +195,20 @@ export const BLACKBOX_MODULE_TLS_CONNECT = 'tls_connect';
 export const OBJECT_STORAGE_ENDPOINT_HOST = 'hel1.your-objectstorage.com';
 export const BLACKBOX_MODULE_OBJECT_STORAGE = 'http_object_storage';
 
-// The federation service (branchLeft/workspace#4366). Everything below is a PLACEHOLDER until
+// The federation service (branchLeft/workspace#4366). The health route is a PLACEHOLDER until
 // branchLeft/workspace#4361 is closed: the host, port and health route come from its contract.
 // Until then no federation probe target is rendered, so no probe_success{job="blackbox_federation"}
-// series exists and the federation rules stay silent. Set the URL when the contract lands.
-/** The federation service's health route, as the contract names it. PLACEHOLDER: undefined until #4361 closes. */
+// series exists and FederationDown stays silent. Its only rule is FederationDown: the database
+// account and migration-status metrics and the host's disk rule have no collector yet, so no rule
+// for them is rendered (open item).
+/**
+ * The federation service's health route, as the contract names it. PLACEHOLDER: undefined until #4361 closes.
+ * Before this URL is set, the probe source (the monitoring host) must be admitted by the firewall role
+ * to the federation service. That route is an open item: no route admits it yet, so a probe would be
+ * refused and FederationDown would page forever.
+ */
 export const FEDERATION_HEALTH_PROBE_URL: string | undefined = undefined;
 export const FEDERATION_PROBE_JOB = 'blackbox_federation';
-/** PLACEHOLDER, no exporter exists: 1 while the federation database account can connect. Unbacked. */
-export const FEDERATION_DB_ACCOUNT_METRIC = 'federation_db_account_up';
-/** PLACEHOLDER, unbacked: a node_exporter textfile, 1 when the last migration run failed. */
-export const FEDERATION_MIGRATION_FAILED_METRIC = 'branchleft_federation_migration_last_run_failed';
-/** PLACEHOLDER host label of the federation host's node target. It matches no target until set, so the rules are silent. */
-export const FEDERATION_HOST = 'federation-placeholder';
-const FEDERATION_NODE_SELECTOR = `job="node", expected_up="true", host="${FEDERATION_HOST}"`;
 
 /** See render.comments.md, block 19. */
 const MX1_HOSTNAME = 'mx1.branchleft.co.uk';
@@ -1743,8 +1743,7 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.',
     '',
     // The federation service (branchLeft/workspace#4366). Its probe job is rendered only once
-    // FEDERATION_HEALTH_PROBE_URL is set; the database and migration metrics have no exporter yet
-    // (see the constants above), so those two rules are silent until one is built.
+    // FEDERATION_HEALTH_PROBE_URL is set, so this rule is silent (no series) until then.
     '  - name: federation',
     '    rules:',
     '      - alert: FederationDown',
@@ -1757,40 +1756,6 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '          description: >-',
     '            The probe asks the federation service\'s health route every scrape interval.',
     '            Either the service is down or the route is not answering 200.',
-    '',
-    '      - alert: FederationDatabaseAccountDown',
-    `        expr: ${FEDERATION_DB_ACCOUNT_METRIC} == 0`,
-    '        for: 10m',
-    '        labels:',
-    '          severity: critical',
-    '        annotations:',
-    '          summary: "The federation service\'s database account cannot connect for 10 minutes."',
-    '          description: >-',
-    '            The federation service cannot reach its database with its own account. Check the',
-    '            database and the account before the service itself.',
-    '',
-    '      - alert: FederationMigrationFailed',
-    `        expr: ${FEDERATION_MIGRATION_FAILED_METRIC}{${FEDERATION_NODE_SELECTOR}} == 1`,
-    '        labels:',
-    '          severity: critical',
-    '        annotations:',
-    '          summary: "The last federation database migration run failed."',
-    '          description: >-',
-    '            The migration run writes its outcome as a textfile metric. It stays firing until a',
-    '            later run succeeds. Read the migration run\'s log before re-running it.',
-    '',
-    '      - alert: FederationHostFillsUp',
-    '        expr: >-',
-    `          (node_filesystem_avail_bytes{${FEDERATION_NODE_SELECTOR}, fstype!~"tmpfs|overlay"}`,
-    `          / node_filesystem_size_bytes{${FEDERATION_NODE_SELECTOR}, fstype!~"tmpfs|overlay"}) < 0.15`,
-    '        for: 15m',
-    '        labels:',
-    '          severity: critical',
-    '        annotations:',
-    '          summary: "A filesystem on the federation host is under 15% free."',
-    '          description: >-',
-    '            Covers the stored-files volume and the database if either sits on a filesystem of',
-    '            this host. Free the space or grow the volume before the writes start to fail.',
     '',
     // The storage gateway host's own probe, written as a node_exporter textfile
     // (ansible/roles/storage_gateway). Every rule is scoped to expected_up="true" on the
