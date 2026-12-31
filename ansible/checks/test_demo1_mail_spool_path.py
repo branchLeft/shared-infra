@@ -99,7 +99,8 @@ class Demo1DrainTokenIsHashed(unittest.TestCase):
         tasks = yaml.safe_load((self.ROLE / "tasks" / "_spool.yml").read_text(encoding="utf-8"))
         pin = [t for t in tasks if "IMAGE=" in str(t.get("ansible.builtin.copy", {}).get("content", ""))]
         self.assertEqual(len(pin), 1)
-        self.assertIs(pin[0]["ansible.builtin.copy"].get("force"), True)
+        # Only an absent or pre-hash pin is overwritten: force is the old-pin test, never a constant true.
+        self.assertEqual(pin[0]["ansible.builtin.copy"].get("force"), "{{ demo1_egress_spool_pin_is_old }}")
 
     def test_the_token_file_line_is_a_hash_line(self) -> None:
         loaded = yaml.safe_load((self.ROLE / "vars" / "main.yml").read_text(encoding="utf-8"))
