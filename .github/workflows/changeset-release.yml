@@ -43,7 +43,7 @@ jobs:
 
     env:
       RELEASE_BRANCH: changeset-release/main
-      CHANGESETS_CLI: "@changesets/cli@3.0.3"
+      CHANGESETS_CLI: '@changesets/cli@3.0.3'
 
     steps:
       - name: Checkout

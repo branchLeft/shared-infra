@@ -37,6 +37,7 @@ EXPECTED_ALWAYS_RUN = {
     "hetzner-host-typecheck",
     "hetzner-provision-checks",
     "edge-widget-pins",
+    "changeset-gate",
 }
 RULED_ALWAYS_RUN = {"scripts-tests", "pulumi-inventory-audit"}
 

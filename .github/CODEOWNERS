@@ -31,6 +31,7 @@
 /.github/workflows/ansible-drift-check.yml                   @branchLeft/branchleft-admin
 /.github/workflows/ansible-step.yml                          @branchLeft/branchleft-admin
 /.github/workflows/broker-carry.yml                          @branchLeft/branchleft-admin
+/.github/workflows/changeset-release.yml                     @branchLeft/branchleft-admin
 /.github/workflows/ci.yml                                    @branchLeft/branchleft-admin
 /.github/workflows/copy-secrets-to-environments.yml          @branchLeft/branchleft-admin
 /.github/workflows/crowdsec-hub-pin-check.yml                @branchLeft/branchleft-admin
