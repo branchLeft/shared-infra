@@ -52,11 +52,7 @@ class Demo1MailSpoolPath(unittest.TestCase):
         hosts = self.values.get("mail_collector_hosts", [])
         if not isinstance(hosts, list):
             self.fail("mail_collector_hosts must be a list")
-        demo1 = [
-            row
-            for row in hosts
-            if isinstance(row, dict) and row.get("slug") == "demo1"
-        ]
+        demo1 = [row for row in hosts if isinstance(row, dict) and row.get("slug") == "demo1"]
         self.assertEqual(len(demo1), 1)
         self.assertIn(ipaddress.ip_address(str(demo1[0]["app_host_ip"])), block)
 
@@ -72,7 +68,12 @@ class Demo1DrainTokenIsHashed(unittest.TestCase):
 
     def test_the_compose_file_takes_the_hash_not_the_token(self) -> None:
         golden = (
-            self.ROLE / "files" / "ghost-platform" / "render-core" / "test" / "golden"
+            self.ROLE
+            / "files"
+            / "ghost-platform"
+            / "render-core"
+            / "test"
+            / "golden"
             / "mail-spool-compose.demo1.yml"
         ).read_text(encoding="utf-8")
         self.assertIn("SHIM_DRAIN_TOKEN_SHA256: '${SHIM_DRAIN_TOKEN_SHA256:?", golden)
@@ -88,7 +89,12 @@ class Demo1DrainTokenIsHashed(unittest.TestCase):
 
     def test_the_spool_image_is_the_hash_capable_build(self) -> None:
         golden = (
-            self.ROLE / "files" / "ghost-platform" / "render-core" / "test" / "golden"
+            self.ROLE
+            / "files"
+            / "ghost-platform"
+            / "render-core"
+            / "test"
+            / "golden"
             / "mail-spool-compose.demo1.yml"
         ).read_text(encoding="utf-8")
         self.assertIn(
