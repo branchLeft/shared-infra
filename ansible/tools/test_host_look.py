@@ -2418,6 +2418,7 @@ AWAITING_THE_WORKFLOW = frozenset(
         "portal-accounts",
         "portal-trial-requests",
         "prometheus-series",
+        "signin-refusals",
         "warmup-ledger",
     }
 )
@@ -7414,6 +7415,185 @@ class DemoSecretFileTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(any(re.fullmatch(rx, path) for rx in regexes), path)
                 look.assert_read_only(look.SecretStat(path))
+
+
+class SigninRefusalsTests(unittest.TestCase):
+    """The `signin-refusals` look: counts and times by closed reason, for three containers."""
+
+    PORTAL_LINE = (
+        '2026-12-29T10:00:00.123456789Z {"event":"portal.signin_refused","reason":"login-missing"}'
+    )
+
+    def _raw(self, *lines: str, code: int = 0) -> look.Raw:
+        return look.Raw(code, tuple(lines))
+
+    def _run(self, *raws: look.Raw) -> str:
+        out = look.Out(look.SCHEMAS["signin-refusals"])
+        look.fmt_signin_refusals(out, list(raws))
+        return out.text()
+
+    def test_the_check_reads_the_three_surface_containers_and_nothing_else(self) -> None:
+        argvs = [step.argv for step in look.CHECKS["signin-refusals"]]  # type: ignore[union-attr]
+        self.assertEqual(
+            argvs,
+            [
+                (look.DOCKER, "logs", "--since", "720h", "--timestamps", name)
+                for name in (
+                    "control-plane-portal-1",
+                    "control-plane-console-1",
+                    "control-plane-frontdoor-1",
+                )
+            ],
+        )
+        for argv in argvs:
+            look.assert_read_only(look.Run(argv))
+        self.assertEqual(set(look.SIGNIN_SURFACES), {"portal", "console", "frontdoor"})
+
+    def test_a_docker_logs_read_that_follows_or_names_another_container_is_refused(self) -> None:
+        base = list(look.SIGNIN_LOG_ARGVS[0])
+        for argv in (
+            [*base, "--follow"],
+            base[:-1] + ["control-plane-zitadel-1"],
+            base[:-1] + ["ops-db"],
+            [look.DOCKER, "logs", "--tail", "5", base[-1]],
+        ):
+            with self.subTest(argv=argv), self.assertRaises(look.NotReadOnly):
+                look.assert_read_only(look.Run(tuple(argv)))
+
+    def test_counts_and_newest_times_by_reason_for_each_surface(self) -> None:
+        portal = self._raw(
+            self.PORTAL_LINE,
+            "2026-12-30T08:00:00.000000001Z "
+            '{"event":"portal.signin_refused","reason":"login-missing"}',
+            '2026-12-29T09:00:00Z {"event":"portal.signin_refused","reason":"token is malformed"}',
+        )
+        console = self._raw()
+        frontdoor = self._raw(code=1)
+        self.assertEqual(
+            self._run(portal, console, frontdoor),
+            "signin_refusals_portal_status: read\n"
+            "signin_refused_portal_login_missing_count: 2\n"
+            "signin_refused_portal_login_missing_last_at: 2026-12-30T08:00:00Z\n"
+            "signin_refused_portal_token_malformed_count: 1\n"
+            "signin_refused_portal_token_malformed_last_at: 2026-12-29T09:00:00Z\n"
+            "signin_refusals_console_status: read\n"
+            "signin_refusals_frontdoor_status: unreadable\n",
+        )
+
+    def test_an_unknown_reason_is_other_and_its_text_is_never_printed(self) -> None:
+        leak = self._raw(
+            '2026-12-30T01:02:03Z {"event":"portal.signin_refused",'
+            '"reason":"someone@example.org may not sign in"}',
+            '2026-12-30T01:02:04Z {"event":"portal.signin_refused","reason":42}',
+        )
+        text = self._run(leak, self._raw(), self._raw())
+        self.assertIn("signin_refused_portal_other_count: 2\n", text)
+        self.assertIn("signin_refused_portal_other_last_at: 2026-12-30T01:02:04Z\n", text)
+        self.assertNotIn("@", text)
+        self.assertNotIn("someone", text)
+        self.assertNotIn("example", text)
+
+    def test_other_events_and_broken_lines_are_not_counted(self) -> None:
+        raw = self._raw(
+            '2026-12-30T01:00:00Z {"event":"portal.error","step":"pool","error":"Error"}',
+            "2026-12-30T01:00:01Z not json {",
+            '2026-12-30T01:00:02Z {"event":"portal.signin_refused","reason":"login-spent"',
+            'no timestamp {"event":"portal.signin_refused","reason":"login-spent"}',
+            '2026-12-30T01:00:03Z ["portal.signin_refused"]',
+        )
+        self.assertEqual(
+            self._run(raw, self._raw(), self._raw()),
+            "signin_refusals_portal_status: read\n"
+            "signin_refusals_console_status: read\n"
+            "signin_refusals_frontdoor_status: read\n",
+        )
+
+    def test_an_unreadable_surface_prints_unreadable_and_no_count(self) -> None:
+        for bad in (look.Raw(1), look.Raw(1, (self.PORTAL_LINE,)), look.Raw(125)):
+            with self.subTest(raw=bad):
+                text = self._run(bad, self._raw(), self._raw())
+                self.assertIn("signin_refusals_portal_status: unreadable\n", text)
+                self.assertNotIn("signin_refused_portal_", text)
+
+    def test_every_printed_line_passes_the_schema_filter(self) -> None:
+        text = self._run(
+            self._raw(self.PORTAL_LINE, self.PORTAL_LINE.replace("login-missing", "bind-refused")),
+            self._raw(self.PORTAL_LINE),
+            self._raw(code=2),
+        )
+        kept, dropped = look.filter_output("signin-refusals", text)
+        self.assertEqual((kept, dropped), (text, 0))
+
+    def test_the_formatter_and_schema_are_registered(self) -> None:
+        self.assertIn("signin-refusals", look.FORMATTERS)
+        self.assertIn("signin-refusals", look.SCHEMAS)
+        self.assertIn("signin-refusals", look.CHECKS)
+        self.assertIn("signin_refused_portal_login_missing_count", look.SCHEMAS["signin-refusals"])
+        self.assertTrue(
+            look.field_ok(
+                look.SCHEMAS["signin-refusals"], "signin_refused_console_bad_signature_count", "3"
+            )
+        )
+        self.assertFalse(
+            look.field_ok(
+                look.SCHEMAS["signin-refusals"],
+                "signin_refused_console_bad_signature_last_at",
+                "someone",
+            )
+        )
+
+
+class SigninReasonMapTests(unittest.TestCase):
+    """Every refusal reason the services and the portal write maps to its own closed word."""
+
+    SOURCE_REASONS = (
+        # shell/app.ts: the portal's own refusals
+        "login-missing", "login-spent", "login-spent-late", "token-not-exchanged",
+        "token-not-verified", "bind-refused",
+        # services/identity/src/verifier.ts
+        "token is malformed", "signing algorithm is not accepted",
+        "token carries unsupported critical headers", "token names no signing key",
+        "signing key is not published", "signing key is not usable",
+        "token signature is invalid", "organisation is not permitted here",
+        "token could not be verified",
+        # services/identity/src/tokens.ts (verifyClaims)
+        "issuer is not the sign-in service", "audience is missing or malformed",
+        "token was not issued to this application", "token was issued to a different application",
+        "expiry is missing", "token has expired", "token is not yet valid", "subject is missing",
+        "organisation is missing", "roles are missing", "role owner is missing",
+        "role tenant-admin is missing", "role prospect is missing",
+        "role was not granted to the user\u2019s organisation",
+        # services/identity/src/confirmedAddress.ts
+        "address is not confirmed",
+    )  # fmt: skip
+
+    def test_every_source_reason_has_its_own_word_and_none_is_other(self) -> None:
+        for reason in self.SOURCE_REASONS:
+            with self.subTest(reason=reason):
+                self.assertIn(reason, look.SIGNIN_REASON_WORDS)
+                self.assertNotEqual(look.SIGNIN_REASON_WORDS[reason], "other")
+        self.assertEqual(len(set(look.SIGNIN_REASON_WORDS.values())), len(look.SIGNIN_REASON_WORDS))
+
+    def test_a_curly_apostrophe_reason_is_mapped_and_a_straight_one_is_not(self) -> None:
+        curly = "role was not granted to the user\u2019s organisation"
+        self.assertEqual(look.SIGNIN_REASON_WORDS[curly], "role_not_granted")
+        self.assertNotIn(curly.replace("\u2019", "'"), look.SIGNIN_REASON_WORDS)
+
+    def test_an_address_refusal_prints_its_own_count(self) -> None:
+        raw = look.Raw(
+            0,
+            (
+                '2026-12-30T09:00:00Z {"event":"portal.signin_refused",'
+                '"reason":"address is not confirmed"}',
+            ),
+        )
+        out = look.Out(look.SCHEMAS["signin-refusals"])
+        look.fmt_signin_refusals(out, [look.Raw(0), raw, look.Raw(0)])
+        self.assertIn("signin_refused_console_address_not_confirmed_count: 1\n", out.text())
+        self.assertIn(
+            "signin_refused_console_address_not_confirmed_last_at: 2026-12-30T09:00:00Z\n",
+            out.text(),
+        )
 
 
 if __name__ == "__main__":
