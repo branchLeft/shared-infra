@@ -155,7 +155,7 @@
     # not a secret: it goes into a throwaway container.
     - name: Place the drain token file the way the owner does
       ansible.builtin.copy:
-        content: "SHIM_DRAIN_TOKEN=test-sentinel-drain-token-0001\n"
+        content: "SHIM_DRAIN_TOKEN_SHA256=53366052d98f1af7ae32f8cf8d588d341ac258e85afa6b27b4936e9fea8ef214\n"
         dest: /etc/branchleft/mail-spool.env
         owner: root
         group: root

@@ -252,6 +252,19 @@ class HealthListsTests(unittest.TestCase):
         self.fixture.list_host(_listing(units=("keep.service", "slot@0.service")))
         self.assert_clean(self.fixture.run())
 
+    def test_template_prefix_held_in_vars_covers_listed_instance(self) -> None:
+        _write(self.fixture.root / VARS_FILE, "---\npfx: slot@\n")
+        self.fixture.task("- name: '{{ pfx }}{{ item }}.service'\n  ansible.builtin.systemd:\n")
+        self.fixture.list_host(_listing(units=("keep.service", "slot@0.service")))
+        self.assert_clean(self.fixture.run())
+
+    def test_listed_instance_with_no_template_prefix_is_red(self) -> None:
+        _write(self.fixture.root / VARS_FILE, "---\npfx: other@\n")
+        self.fixture.task("- name: '{{ pfx }}{{ item }}.service'\n  ansible.builtin.systemd:\n")
+        self.fixture.list_host(_listing(units=("keep.service", "slot@0.service")))
+        problems = self.fixture.run()
+        self.assertTrue(any("name=slot@0.service" in line for line in problems))
+
     def test_compose_instance_named_in_task_is_checked(self) -> None:
         self.fixture.task("unit: branchleft-compose@web.service\n")
         problems = self.fixture.run()

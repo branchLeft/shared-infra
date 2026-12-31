@@ -188,30 +188,33 @@ broker_tunnel_client_demo1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYv
 # (mail_collector_smtp_host), which is not set here.
 mail_collector_image: 'ghcr.io/branchleft/mail-collector@sha256:20b6174fae6303d2b1c704362cb7da2e072a8e089d344022e3173fe73b149a0b'
 #
-# The mail collector's sending server: mx1's authenticated submission host (587, STARTTLS). Empty keeps the
-# collector off. Leave it empty until the appt1 row is in mail_collector_hosts with its alias address
-# (shared-infra#2076): set now, the collector would run, fail every drain of demo1's stand-in and withhold
-# its heartbeat. The owner sets 'mx1.branchleft.co.uk' in that later change.
+# The mail collector's sending server (mx1's authenticated submission host, 587, STARTTLS) stays empty:
+# shared-infra#2076 owns it. Set 'mx1.branchleft.co.uk' only with the appt1 row and this demo1 path live.
 mail_collector_smtp_host: ''
 #
 # The IPv4 block every spool path's alias address sits in (the spool_paths role; outside 10.20.0.0/16).
-# Empty until the owner sets it from ops1's host look spool-alias-block (shared-infra#2076); empty stops the
-# spool_paths role before anything changes.
-spool_paths_alias_block: ''
+# Chosen from ops1's host look spool-alias-block: 10.21.0.0/24 read clear of the main-table routes.
+spool_paths_alias_block: '10.21.0.0/24'
 #
-# The far hosts whose mail spool ops1 collects from by a path. Empty until the appt1 row can carry its real
-# alias address (shared-infra#2076); the appt1 row is added with that value, not as a placeholder.
-spool_paths_hosts: []
-#
-# The hosts the mail collector drains. demo1 is the demo host: it has no spool path yet, so its drain
-# goes to a stand-in address nothing answers (its mail stays unacked at its own spool). The appt1 row is
-# added with its alias address once that value is known (shared-infra#2076).
+# The demo host, in the mail collector's drain list. It is also what the demo lifecycle worker reads for
+# the address in a demo's descriptor, and the worker starts no demo without it. The address is the
+# spool path's alias on this host (spool_paths_alias_block above): the spool_paths role binds it on ops1
+# and forwards it to demo1's drain port, so the collector reaches demo1's mail spool through it.
 mail_collector_hosts:
   - slug: demo1
     kind: demo
-    app_host_ip: '10.233.0.1'
+    app_host_ip: '10.21.0.10'
 mail_collector_demo_mail_domain: 'trypublicpress.co.uk'
-#
+# The owner's table of far hosts whose mail spool ops1 drains (the spool_paths role, README "The
+# derived list"). demo1 has a row: ops1 dials demo1's public address and pins its sshd host key, and
+# the forward lands on demo1's drain port (demo1_egress_spool_drain_port, 8095) on its loopback. The
+# address and key are the same public values as the broker tunnel's above; the host key is the delivery
+# look demo1-ssh-host-key. The alias is the descriptor's appHostIp of mail_collector_hosts.
+spool_paths_hosts:
+  - slug: demo1
+    ssh_host: '2.28.114.186'
+    spool_port: 8095
+    host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYvp0Y4zUS8B8npr/KbVmhiC0DGziZt3NK0CsKyhx'
 # The container forward's bind address: the trial broker network's gateway, one private address. Set, the
 # broker_tunnel_client role makes that network (internal, its own bridge) and the rule that holds it to the
 # demo lifecycle worker. It must equal the role's gateway; the role asserts it.

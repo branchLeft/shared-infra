@@ -186,13 +186,6 @@
     {
       "host": "ops1",
       "kind": "unit",
-      "name": "branchleft-spool-path@.service",
-      "reason": "a template unit: its instances come from the owner's spool_paths_hosts input, which the repository leaves empty, so no instance is named and none is listed; each instance is started under its own name",
-      "file": "ansible/roles/spool_paths/files/branchleft-spool-path@.service"
-    },
-    {
-      "host": "ops1",
-      "kind": "unit",
       "name": "branchleft-state-copy.service",
       "reason": "off on ops1: backup_restore_state_copy_timer_enabled defaults to false and owner_vars/ops1.yml does not set it; the copy service runs only from its timer",
       "file": "ansible/roles/backup_restore/defaults/main.yml"

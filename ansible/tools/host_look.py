@@ -686,6 +686,7 @@ PUBLIC_KEY_FILES: Final[frozenset[str]] = frozenset({IMAGE_PUSH_PUBLIC_FILE})
 # `tenant_mail_spool_drain_token_sha256` takes. The text is never printed nor given to a formatter.
 DRAIN_TOKEN_FILES: Final[Mapping[str, str]] = {
     "appt1": "/etc/branchleft/mail-collector/drain-tokens/appt1",
+    "demo1": "/etc/branchleft/mail-collector/drain-tokens/demo1",
 }
 # Larger than the 64 digits, so a token with a line end reads as `malformed` and not `too-large`.
 DRAIN_TOKEN_LIMIT: Final = 128
@@ -2150,8 +2151,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
     "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
     "controller-release": (ControllerRelease(),),
-    # ops1: the SHA-256 of appt1's drain token, the value `tenant_mail_spool_drain_token_sha256`
-    # takes (`fmt_drain_token_hash`). One state word, then the hash only when the file is exactly
+    # ops1: the SHA-256 of each drain token (appt1, demo1), the value that
+    # `tenant_mail_spool_drain_token_sha256` takes (`fmt_drain_token_hash`). One state word, then
+    # the hash only when the file is exactly
     # the expected shape.
     "drain-token-hash": tuple(DrainTokenHash(slug) for slug in DRAIN_TOKEN_FILES),
     # ops1: each candidate private block's name and whether a non-default route overlaps it
