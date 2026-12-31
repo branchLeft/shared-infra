@@ -83,7 +83,6 @@ GIVABLE = {
     "PORTAL_DOCUMENTS_READER_PASSWORD_FILE": "portal_documents_reader_login",
     "PORTAL_ACCOUNT_MAKER_PASSWORD_FILE": "portal_account_maker_login",
     "PORTAL_PROVISIONING_API_PASSWORD_FILE": "portal_provisioning_api_login",
-    "PORTAL_CONTROLLER_PASSWORD_FILE": "portal_controller_login",
 }
 PRINCIPALS_NONE = ["no principal is absent", "portal principals complete"]
 PROVISION_LINES = [

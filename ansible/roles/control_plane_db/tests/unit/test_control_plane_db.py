@@ -1670,8 +1670,8 @@ if __name__ == "__main__":
 class ControllerSwitchTests(unittest.TestCase):
     """The controller's login is kept only while its one switch is on, and the switch is off."""
 
-    def test_the_switch_is_a_constant_and_on(self) -> None:
-        self.assertIs(True, _vars()["control_plane_db_controller_enabled"])
+    def test_the_switch_is_a_constant_and_off(self) -> None:
+        self.assertIs(False, _vars()["control_plane_db_controller_enabled"])
         defaults = (ROLE / "defaults" / "main.yml").read_text(encoding="utf-8")
         self.assertNotIn("control_plane_db_controller_enabled", defaults)
 
