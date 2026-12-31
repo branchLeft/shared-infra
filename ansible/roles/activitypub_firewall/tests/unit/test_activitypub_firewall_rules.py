@@ -257,9 +257,10 @@ class ActivityPubFirewallRulesTest(unittest.TestCase):
         self.assertNotRegex(self.script, r"-F\s+(DOCKER-USER|INPUT)\b")
         self.assertNotIn("-F DOCKER-USER", render(RULES_TEMPLATE, TEST_VALUES))
 
-    def test_script_jumps_are_check_then_insert(self) -> None:
-        check = 'iptables -C "$parent" -j "$chain" 2>/dev/null || iptables -I "$parent" 1 -j "$chain"'
-        self.assertIn(check, self.script)
+    def test_script_jumps_go_below_the_last_drop_never_to_position_one(self) -> None:
+        self.assertIn('iptables -I "$parent" "$(( last + 1 ))" -j "$chain"', self.script)
+        self.assertNotRegex(self.script, r'iptables -I "\$parent" 1\b')
+        self.assertIn('listing="$(iptables -S "$parent")"', self.script)
         self.assertIn(f"ensure_jump DOCKER-USER {FORWARD_CHAIN}", self.script)
         self.assertIn(f"ensure_jump INPUT {INPUT_CHAIN}", self.script)
 
@@ -278,7 +279,8 @@ class ActivityPubFirewallRulesTest(unittest.TestCase):
         tasks: list[dict[str, Any]] = yaml.safe_load(TASKS.read_text(encoding="utf-8"))
         apply = [t for t in tasks if "ansible.builtin.command" in t and "Apply" in t.get("name", "")]
         self.assertEqual(len(apply), 1)
-        self.assertNotIn("when", apply[0])
+        # Gated only on check mode (the script is not written there), never on a change.
+        self.assertEqual(apply[0].get("when", "not ansible_check_mode"), "not ansible_check_mode")
 
     def test_defaults_hold_no_estate_value(self) -> None:
         defaults: dict[str, Any] = yaml.safe_load(DEFAULTS.read_text(encoding="utf-8"))
