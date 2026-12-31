@@ -1754,7 +1754,7 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '        annotations:',
     '          summary: "The federation service has not answered its health route for 5 minutes."',
     '          description: >-',
-    '            The probe asks the federation service\'s health route every scrape interval.',
+    "            The probe asks the federation service's health route every scrape interval.",
     '            Either the service is down or the route is not answering 200.',
     '',
     // The storage gateway host's own probe, written as a node_exporter textfile
