@@ -5,7 +5,7 @@
 
 # The ghost-platform commit the pinned copies under files/ghost-platform were taken from, and
 # the sha256 of each. A copy that does not match stops the role before it writes.
-demo1_gate_source_sha: 789dd451b507d147296ced2152a5ed9ab45b20c1
+demo1_gate_source_sha: 8a68a874bf82ec2e04b380e17b3a9857af688462
 demo1_gate_vendored_root: '{{ role_path }}/files/ghost-platform'
 demo1_gate_files:
   - path: demo-host/provision/demo_gate.py
