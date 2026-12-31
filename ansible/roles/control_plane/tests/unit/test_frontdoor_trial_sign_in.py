@@ -1,8 +1,8 @@
 """Unit tests for the front door's trial sign-in settings.
 
-With control_plane_break_glass_enabled on, the front door is given the trial zone and a copy of the
-break-glass private key it signs trial sign-in links with. The copy is root's, readable by the image
-user's group, mounted as a compose secret, and written before the stack's secret-file check. Off, the
+With control_plane_break_glass_enabled on, the front door is given the trial zone and a copy of
+the break-glass private key it signs trial sign-in links with. The copy is root's, readable by the
+image user's group, mounted as a compose secret, and written before the secret-file check. Off, the
 copy is empty and neither setting is in the interpolation file, so the front door offers no sign-in.
 """
 
@@ -21,8 +21,8 @@ WRITE_ENV = "Write the stack's interpolation file from whether the provisioning 
 MAKE_KEY = "Make the break-glass key and publish its public half, when the switch is on"
 COPY_KEY = "Copy the break-glass key to where the front door reads it"
 EMPTY_KEY = "Leave the front door's sign-in key empty while the switch is off"
-SECRET_CHECK = "Look at each file the stack's compose file names as a secret"
-SECRET = "frontdoor-trial-sign-in-key"
+FILE_CHECK = "Look at each file the stack's compose file names as a secret"
+MOUNT = "frontdoor-trial-sign-in-key"
 HOST_FILE = "/etc/branchleft/control-plane/frontdoor-trial-sign-in-key"
 ZONE = "trypublicpress.co.uk"
 
@@ -73,22 +73,22 @@ class FrontDoorTrialSignInTests(unittest.TestCase):
             environment["FRONTDOOR_TRIAL_SIGN_IN_KEY_FILE"],
             "${FRONTDOOR_TRIAL_SIGN_IN_KEY_FILE:-}",
         )
-        self.assertIn(SECRET, cast("list[str]", front["secrets"]))
-        self.assertEqual(compose["secrets"][SECRET]["file"], HOST_FILE)
+        self.assertIn(MOUNT, cast("list[str]", front["secrets"]))
+        self.assertEqual(compose["secrets"][MOUNT]["file"], HOST_FILE)
 
     def test_no_other_service_mounts_the_sign_in_key(self) -> None:
         compose = cast("dict[str, dict[str, Task]]", _load(STACK / "compose.yml"))
         holders = [
             name
             for name, service in compose["services"].items()
-            if SECRET in cast("list[str]", service.get("secrets", []))
+            if MOUNT in cast("list[str]", service.get("secrets", []))
         ]
         self.assertEqual(holders, ["frontdoor"])
 
     def test_on_the_env_file_names_the_zone_and_the_mounted_key(self) -> None:
         lines = _render(enabled=True).splitlines()
         self.assertIn(f"FRONTDOOR_TRIAL_ZONE={ZONE}", lines)
-        self.assertIn(f"FRONTDOOR_TRIAL_SIGN_IN_KEY_FILE=/run/secrets/{SECRET}", lines)
+        self.assertIn(f"FRONTDOOR_TRIAL_SIGN_IN_KEY_FILE=/run/secrets/{MOUNT}", lines)
         self.assertIn("FRONTDOOR_PROBLEM_EMAIL=owner@example.invalid", lines)
 
     def test_off_or_with_no_zone_neither_setting_is_written(self) -> None:
@@ -118,7 +118,7 @@ class FrontDoorTrialSignInTests(unittest.TestCase):
 
     def test_the_key_is_made_and_copied_before_the_secret_file_check(self) -> None:
         names = [t.get("name") for t in _tasks()]
-        check = names.index(SECRET_CHECK)
+        check = names.index(FILE_CHECK)
         self.assertLess(names.index(MAKE_KEY), names.index(COPY_KEY))
         self.assertLess(names.index(COPY_KEY), check)
         self.assertLess(names.index(EMPTY_KEY), check)
