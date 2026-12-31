@@ -1996,7 +1996,12 @@ class FrontDoorInputTests(unittest.TestCase):
         frontdoor = compose["services"]["frontdoor"]
         self.assertEqual(
             frontdoor["secrets"],
-            ["identity-outputs", "prospect-database-url", "frontdoor-accounts"],
+            [
+                "identity-outputs",
+                "prospect-database-url",
+                "frontdoor-accounts",
+                "frontdoor-trial-sign-in-key",
+            ],
         )
 
     def test_the_outputs_pattern_reads_the_keys_the_front_door_reads(self) -> None:
