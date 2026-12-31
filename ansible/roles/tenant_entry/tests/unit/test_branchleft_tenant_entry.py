@@ -4779,7 +4779,7 @@ class RestackJudgesMergedTests(EntryTestCase):
 
 
 class MailKeyStackTests(EntryTestCase):
-    """The stack step registers the site's key with the spool, on standard input, before the file."""
+    """The stack step registers the site's key with the spool, on standard input, first."""
 
     def setUp(self) -> None:
         super().setUp()
@@ -4867,15 +4867,10 @@ class MailKeyStackTests(EntryTestCase):
 class MailSlotTests(unittest.TestCase):
     def test_the_claim_limit_is_the_spool_slot_networks_range(self) -> None:
         vars_text = (ROLES / "tenant_mail_spool" / "vars" / "main.yml").read_text(encoding="utf-8")
-        match = re.search(r"range\((\d+), (\d+)\) \| map\('string'\)", vars_text)
-        self.assertIsNotNone(match)
-        assert match is not None
-        self.assertEqual(
-            (int(match.group(1)), int(match.group(2)) - 1), (entry.UID_MIN, entry.MAIL_SLOT_MAX)
-        )
+        ((first, after_last),) = re.findall(r"range\((\d+), (\d+)\) \| map\('string'\)", vars_text)
+        self.assertEqual((int(first), int(after_last) - 1), (entry.UID_MIN, entry.MAIL_SLOT_MAX))
 
     def test_the_container_name_is_the_spool_role_container(self) -> None:
         vars_text = (ROLES / "tenant_mail_spool" / "vars" / "main.yml").read_text(encoding="utf-8")
-        match = re.search(r"^tenant_mail_spool_container: (\S+)$", vars_text, re.MULTILINE)
-        assert match is not None
-        self.assertEqual(match.group(1), SPOOL_CONTAINER)
+        (name,) = re.findall(r"^tenant_mail_spool_container: (\S+)$", vars_text, re.MULTILINE)
+        self.assertEqual(name, SPOOL_CONTAINER)
