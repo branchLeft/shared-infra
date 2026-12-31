@@ -3377,7 +3377,13 @@ class NewFieldTests(unittest.TestCase):
             return hostile_runner(argv, timeout)
 
         _look("image-digests", runner=runner)
-        inspects = [call for call in recorder.calls if call[1:3] == ("image", "inspect")]
+        # The demo edge check asks Docker about its pinned reference with its own format; that call
+        # is pinned by test_demo_edge_image_* below, so it is not one of the listing's inspections.
+        inspects = [
+            call
+            for call in recorder.calls
+            if call[1:3] == ("image", "inspect") and "{{json .RepoDigests}}" not in call
+        ]
         self.assertEqual(
             inspects,
             [(look.DOCKER, "image", "inspect", "--format", look.IMAGE_REVISION_FORMAT, IMAGE_ID)],
