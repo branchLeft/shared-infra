@@ -169,6 +169,11 @@
           # --key-stdin does. With one, it writes down the words it was given and only whether the
           # key came on stdin, never the key.
           SPOOL = ["exec", "-i", "mail-spool-for-all-tenant-sites-mail-spool-1", "node", "dist/cli.js"]
+          # The mail site's network, made by the spool's stack: the name is answered when it is asked for
+          # by name, as the one-line name the inspect format prints. The uid is the marker's.
+          if args[:2] == ["network", "inspect"] and args[-1] == "branchleft-mail-30000":
+              print(args[-1])
+              sys.exit(0)
           if args[:5] == SPOOL and args[5:] == ["register", "--key-stdin"]:
               sys.exit(2)
           if args[:6] == [*SPOOL, "register"] and "--sender-domain" in args:
