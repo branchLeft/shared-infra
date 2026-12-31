@@ -281,6 +281,9 @@
   when: not ansible_check_mode
 
 # The program prints counts for each reason and never a site's name, so the output is not hidden.
+# One site without a key is in the host's own log and in a gauge that raises an alarm, and the apply goes
+# on: the roles after this one serve every site. The program fails only when the spool itself does not
+# work, as the read-back above would.
 # It changes something only when it wrote a key that was not there: "written=0" is no change.
 - name: Register every mail-on site's key with the spool again
   ansible.builtin.command:
