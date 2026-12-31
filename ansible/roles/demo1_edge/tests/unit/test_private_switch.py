@@ -180,7 +180,7 @@ class ImageNotLoadedTests(unittest.TestCase):
         ends = [i for i, t in enumerate(tasks) if t.get("ansible.builtin.meta") == "end_role"]
         self.assertEqual(len(ends), 1, "_open.yml does not end the role for an image that is not loaded")
         end = ends[0]
-        self.assertEqual(tasks[end]["when"], self.WHEN)
+        self.assertEqual(tasks[end]["when"], [self.WHEN, "not (demo1_edge_wait_live_stat.stat.exists | default(false))"])
         refusal = next(i for i, t in enumerate(tasks) if t["name"].startswith("Refuse an image that is not loaded"))
         write = next(i for i, t in enumerate(tasks) if "ansible.builtin.file" in t)
         self.assertLess(end, refusal)
