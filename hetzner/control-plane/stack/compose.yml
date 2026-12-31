@@ -356,8 +356,6 @@ services:
       FRONTDOOR_DATABASE_URL_FILE: /run/secrets/prospect-database-url
       # Empty when the owner has set no address: the application reads empty as no address.
       FRONTDOOR_PROBLEM_EMAIL: ${FRONTDOOR_PROBLEM_EMAIL:-}
-      # The estate's demo zone, the value BROKER_DEMO_ZONE holds. The front door refuses to start without it.
-      FRONTDOOR_DEMO_ZONE: ${FRONTDOOR_DEMO_ZONE:-}
       FRONTDOOR_TRUSTED_PROXIES: *edge_private_address
       FRONTDOOR_ACCOUNTS: listed
       FRONTDOOR_ACCOUNT_LIST_FILE: /run/secrets/frontdoor-accounts
