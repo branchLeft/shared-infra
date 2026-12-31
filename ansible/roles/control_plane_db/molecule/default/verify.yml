@@ -2272,7 +2272,10 @@
           ansible.builtin.import_tasks: tasks/ask.yml
           vars:
             ask_name: delivery of an image without the principals mode
-            ask_extra: '{{ verify_deliver_extra }}'
+            # The provisioning API's login switch is off here: an image without the principals mode never
+            # makes that login, so with the switch on the login check refuses by design (b58ac5267). This
+            # case tests the principals skip and the migrate, which the switch does not touch.
+            ask_extra: '{{ verify_deliver_extra | combine({"control_plane_db_api_enabled": false}) }}'
 
         - name: Read the calls
           ansible.builtin.import_tasks: tasks/calls.yml
