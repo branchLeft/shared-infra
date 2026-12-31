@@ -35,7 +35,7 @@ Every refusal comes before any write.
 2. Refuses a host with no `/usr/bin/docker`.
 3. Refuses a DNS token that is not placed at `/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard` as a plain, root-owned, non-empty file with group root or 65532 and mode 0640 at most. The token is never read. It arrives by the gated apply's push delivery (`demo1-dns-token`), placed by `demo1_build`.
 4. Refuses a missing candidate Caddyfile at `/var/lib/branchleft/demo-candidates/front-door.Caddyfile`, which `demo1_build` stages and judges.
-5. Refuses an image not loaded on the host under the pinned digest, and a pin file (`/etc/branchleft/demo-edge.image.env`) that does not hold `DEMO_EDGE_IMAGE=` with the same image. The unit starts that image from the pin file. The role never pulls.
+5. Ends with a stated wait, writing nothing, while the pinned image is not on the host (`No such image`). Otherwise refuses an image not loaded under the pinned digest, and a pin file (`/etc/branchleft/demo-edge.image.env`) that does not hold `DEMO_EDGE_IMAGE=` with the same image. The unit starts that image from the pin file. The role never pulls.
 6. Checks the candidate: a copy in a root-only scratch directory, run through `caddy validate` in the pinned image with `--network none`. A refusal removes the copy and changes nothing live. Caddy's message is withheld.
 7. With `demo1_edge_open` or `demo1_edge_private` true, runs the pinned go-live program (see "The switches"). A refusal by go-live stops the apply with its own sentence and leaves the live file as it was.
 8. Writes `/etc/systemd/system/branchleft-demo-edge.service`: `docker run --pull never --network host --user 65532:65532 --cap-drop ALL --cap-add NET_BIND_SERVICE`, with read-only mounts of the live Caddyfile and the token and writable `/data` and `/config`.
@@ -59,7 +59,7 @@ Every refusal comes before any write.
 
 - Validation does not mount the token. `caddy validate` does not read it, so a missing token file is judged by the refusal in step 3 instead.
 - `demo1_build`'s judge (`judge_caddy_config.py`) is not run here; it runs at staging, in the same apply.
-- The image is not fetched here: the release carries the pinned image to demo1. A pin that is not loaded is refused by name.
+- The image is not fetched here: the release carries the pinned image to demo1. While docker answers `No such image` for the pin, the role says it waits and ends, changing nothing; any other docker failure is refused by name.
 
 ## Tests
 

@@ -170,6 +170,21 @@ class CheckModeCandidateTests(unittest.TestCase):
         self.assertEqual(refusals[0].get("when"), "not ansible_check_mode")
 
 
+class ImageNotLoadedTests(unittest.TestCase):
+    """An image that is not on the host yet is a wait: the role ends before any write. Another docker error refuses."""
+
+    WHEN = "demo1_edge_image_inspect.rc != 0 and 'No such image' in (demo1_edge_image_inspect.stderr | default(''))"
+
+    def test_the_role_ends_only_for_no_such_image_and_before_the_refusal_and_any_write(self) -> None:
+        tasks = tasks_of("_open.yml")
+        end = next(i for i, t in enumerate(tasks) if t.get("ansible.builtin.meta") == "end_role")
+        self.assertEqual(tasks[end]["when"], self.WHEN)
+        refusal = next(i for i, t in enumerate(tasks) if t["name"].startswith("Refuse an image that is not loaded"))
+        write = next(i for i, t in enumerate(tasks) if "ansible.builtin.file" in t)
+        self.assertLess(end, refusal)
+        self.assertLess(refusal, write)
+
+
 class SwitchOffTests(unittest.TestCase):
     """A switch that is off must leave no running edge: a run with it off, or a revert of the enabling change,
     stops and disables the unit, so a later reboot starts nothing."""
