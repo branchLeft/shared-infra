@@ -209,7 +209,7 @@ mail_collector_demo_mail_domain: 'trypublicpress.co.uk'
 # derived list"). Narrowed to empty (agent/3806-ops1-narrow-2131): the demo1 row made ops1's spool plan
 # refuse the demo1 descriptor's address (the descriptor on ops1 still holds 10.233.0.1, outside the alias
 # block), so ops1 stopped applying from 13:30Z. Re-land the demo1 row only with the descriptor refreshed
-# to the alias first (workspace#3806 comment). The alias block above stays; it is inert with no row.
+# to the alias first. The alias block above stays; it is inert with no row.
 spool_paths_hosts: []
 # The container forward's bind address: the trial broker network's gateway, one private address. Set, the
 # broker_tunnel_client role makes that network (internal, its own bridge) and the rule that holds it to the
