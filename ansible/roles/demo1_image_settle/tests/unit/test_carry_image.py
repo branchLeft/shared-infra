@@ -175,6 +175,9 @@ class TheList(unittest.TestCase):
         self.assertEqual(
             listed,
             {
+                "demo-edge": (
+                    "sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d"
+                ),
                 "ghost-tenant": (
                     "sha256:8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d"
                 ),

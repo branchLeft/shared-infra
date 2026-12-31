@@ -3,7 +3,7 @@
     {
       "name": "demo-edge",
       "repository": "ghcr.io/branchleft/demo-edge",
-      "digest": "",
+      "digest": "sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d",
       "repo": "branchLeft/ghost-platform",
       "signer": "branchLeft/ghost-platform/.github/workflows/demo-edge-image.yml"
     },

@@ -25,12 +25,22 @@ The pull uses the registry read key the owner places at `/etc/branchleft/registr
 
 - The key, its directories and the push program are not gated: they are made on every run, so the owner can
   pin the public half with the command still empty. The list, the verify wrapper and the timer stay behind
-  `ops1_image_push_command`. Its name is on `checks/host_roles/ops1.yml`, which is owner-owned and merges first.
-- It does not set `ops1_image_push_command`. That is the owner's choice of image for the command.
+  `ops1_image_push_command`. 
+- The command and base URL are set in `defaults/main.yml`; the owner sets the key pin and registry key above.
 - Its Molecule scenario is under `molecule/default`. The Python tools are tested under `files/` with unittest.
+
+## Switched on
+
+The command is `/usr/local/bin/node` running the push program the role installs from the pinned broker
+release (`broker_deploy` 0.2.6, `listedImagePush.mjs`, sha256 held in `defaults/main.yml`). The base URL is
+the 127.0.0.1:18090 forward to demo1's broker. The hourly timer sends `carried_images.json`; a release
+delivers the images with no hand copy.
 
 ## The owner's steps
 
-1. Pin ops1's public key (`push.pub.hex`) on the demo host: the image-only key, in a reviewed change to
-   the demo host's broker deploy, with a broker release that reads `BROKER_IMAGE_VERIFY_KEY_FILE`.
-2. Set `ops1_image_push_command` and `ops1_image_push_base_url` (a follow-up PR; the role is already wired).
+1. Pin ops1's public key (`push.pub.hex`) on demo1's broker as `BROKER_IMAGE_VERIFY_KEY_FILE` (the
+   image-only key, through the demo host's broker deploy). Until then every push is refused and the
+   timer's runs exit 1.
+2. Place the registry read key at `/etc/branchleft/registry/docker` on ops1. Until then the pull fails.
+3. Set `demo1_gate_image_digest` (the attested demo-gate digest, through `ansible/tools/carry_demo_gate.py`).
+   The demo-gate entry in the list is still empty, so it is not pushed.
