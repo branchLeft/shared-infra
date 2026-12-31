@@ -903,16 +903,18 @@ FACT_READ_LIMITS: Final[Mapping[str, int]] = {
 FOLLOWED_FACTS: Final[frozenset[str]] = frozenset({"resolver"})
 
 # The one `docker ps` of the compose labels, for `ghost-services`: the project (a tenant's stack,
-# counted and never printed) and the service name, of running containers only.
+# counted and never printed), the service name and the status text (for its health word), of
+# running containers only.
 GHOST_SERVICES_ARGV: Final[tuple[str, ...]] = (
     "/usr/bin/docker",
     "ps",
     "--filter",
     "status=running",  # plain `ps` also lists a container that is restarting
     "--format",
-    '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}',
+    '{{.Label "com.docker.compose.project"}}\t{{.Label "com.docker.compose.service"}}\t{{.Status}}',
 )
 GHOST_SERVICE_NAMES: Final[tuple[str, str]] = ("ghost-a", "ghost-b")
+VERDICT_HOST_SERVICE: Final[str] = "verdict-host"
 
 # The one `docker ps` of the mail spool's compose project, for `mail-spool-running`: every container
 # of the project, stopped ones included, as its service name and state. Nothing else is read.
@@ -3758,6 +3760,9 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "ghost_stacks": _INT,
             "ghost_stacks_both_up": _INT,
             "ghost_stacks_one_up": _INT,
+            "verdict_host_stacks": _INT,
+            "verdict_host_healthy": _INT,
+            "verdict_host_unhealthy": _INT,
         }
     ),
     "warmup-ledger": _schema(
@@ -7869,20 +7874,40 @@ def fmt_portal_accounts(out: Out, results: Sequence[Raw]) -> None:
 
 def fmt_ghost_services(out: Out, results: Sequence[Raw]) -> None:
     """The compose stacks that run a Ghost service, those running both colours and those running
-    one. A stack with neither up is not listed by docker, so it is not counted here."""
+    one, and the stacks whose verdict host runs, by its health word. A stack with neither up is
+    not listed by docker, so it is not counted here."""
     if results[0].code != 0:
         out.put("ghost_services_status", "unreadable")
         return
     stacks: dict[str, set[str]] = {}
+    verdict: dict[str, str] = {}
     for line in results[0].lines:
-        project, separator, service = line.partition("\t")
-        if separator and project and service in GHOST_SERVICE_NAMES:
+        project, _, rest = line.partition("\t")
+        service, _, status = rest.partition("\t")
+        if not project or not service:
+            continue
+        if service in GHOST_SERVICE_NAMES:
             stacks.setdefault(project, set()).add(service)
+        elif service == VERDICT_HOST_SERVICE:
+            verdict[project] = _verdict_health_word(status)
     both = sum(len(up) == len(GHOST_SERVICE_NAMES) for up in stacks.values())
     out.put("ghost_services_status", "read")
     out.put("ghost_stacks", len(stacks))
     out.put("ghost_stacks_both_up", both)
     out.put("ghost_stacks_one_up", len(stacks) - both)
+    out.put("verdict_host_stacks", len(verdict))
+    out.put("verdict_host_healthy", sum(word == "healthy" for word in verdict.values()))
+    out.put("verdict_host_unhealthy", sum(word == "unhealthy" for word in verdict.values()))
+
+
+def _verdict_health_word(status: str) -> str:
+    """The health word docker puts in a container's status text: `healthy`, `unhealthy`, or
+    `other` for a starting or unchecked container."""
+    if "(unhealthy)" in status:
+        return "unhealthy"
+    if "(healthy)" in status:
+        return "healthy"
+    return "other"
 
 
 def fmt_mail_collector_last_drain(out: Out, results: Sequence[Raw]) -> None:

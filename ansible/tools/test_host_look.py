@@ -10757,6 +10757,23 @@ class NewLookChecksTests(unittest.TestCase):
         self.assertIn("ghost_stacks_one_up: 1\n", text)
         self.assertNotIn(TENANT, text)
 
+    def test_ghost_services_count_verdict_host_stacks_by_health_word(self) -> None:
+        answer = (
+            f"{TENANT}\tghost-a\tUp 2 hours (healthy)\n"
+            f"{TENANT}\tverdict-host\tUp 2 hours (healthy)\n"
+            "second-tenant\tverdict-host\tUp 1 minute (health: starting)\n"
+            "third-tenant\tverdict-host\tUp 3 hours (unhealthy)\n"
+            "fourth-tenant\tghost-b\tUp 1 day\n"
+        )
+        runner = _answering(look.GHOST_SERVICES_ARGV, 0, answer)
+        text = look.run_check("ghost-services", runner, HostileFiles())
+        self.assertIn("verdict_host_stacks: 3\n", text)
+        self.assertIn("verdict_host_healthy: 1\n", text)
+        self.assertIn("verdict_host_unhealthy: 1\n", text)
+        self.assertIn("ghost_stacks: 2\n", text)
+        for name in (TENANT, "second-tenant", "third-tenant", "fourth-tenant"):
+            self.assertNotIn(name, text)
+
     def test_the_ledger_prints_counts_and_no_reason_receiver_or_gate(self) -> None:
         lines = "\n".join(
             (
