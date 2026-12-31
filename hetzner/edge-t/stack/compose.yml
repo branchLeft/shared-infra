@@ -33,11 +33,6 @@ services:
     environment:
       CROWDSEC_BOUNCER_KEY: ${CROWDSEC_BOUNCER_KEY:?set CROWDSEC_BOUNCER_KEY in /etc/branchleft/edge.env}
       ACME_EMAIL: ${ACME_EMAIL:?set ACME_EMAIL in /etc/branchleft/edge.env}
-      # The tenants' egress source as this edge sees it, recorded for the host. Caddy does not read
-      # it: the rendered Caddyfile carries the address, and empty means the ActivityPub registration
-      # route is refused to every source (render.md, "ActivityPub paths"). Empty until the edge_stack
-      # tenant profile supplies it.
-      TENANT_EGRESS_ADDRESS: ${TENANT_EGRESS_ADDRESS:-}
     volumes:
       # The directory, not the file (see the estate's compose.yml).
       - ./caddy:/etc/caddy:ro

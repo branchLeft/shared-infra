@@ -271,24 +271,3 @@ refused before the bucket is asked; a 503 from the bucket reaches the reader as 
 `Retry-After` and the next fetch, once the bucket recovers, is a miss that succeeds; a
 cached object is still served while the bucket answers 503; a range request is answered
 206 from the cache with no `Range` reaching the bucket.
-
-## ActivityPub paths
-
-For a name the host's data flags, the edge sends the ActivityPub service's public paths to the
-service: `/.ghost/activitypub/*` (which includes the stored-files route under
-`local-storage/`), `/.well-known/webfinger` and `/.well-known/nodeinfo`. The name-to-address map
-is one file per directory under `/etc/caddy-tenants/activitypub/` (`*.map`, `<hostname>
-<address>:<port>`), which the entry program is to write from the register flag (#1802 is not on
-this branch, so nothing writes it yet). A name the map does not hold gets the empty default and
-its paths go to the tenant site as before. The proxy sets `Host` to the request's own host and
-overwrites `X-Forwarded-For` with the client's address.
-
-The registration route `/.ghost/activitypub/v1/site*` is answered 404 to every source. The egress
-address is an argument to the renderer, never a literal in this repository: with none, the route is
-a 404 for every source (fail closed, and the committed Caddyfile is this case); with one, every
-source but that address is answered 404 (`not remote_ip <address>`). A value that is not an IP
-literal is refused at render time. `TENANT_EGRESS_ADDRESS` in `stack/compose.yml` defaults to empty
-and is not read by Caddy; it is recorded for the host. Until the `edge_stack` tenant profile supplies
-the address, registration is denied. The proxy strips `Set-Cookie` from the service's responses
-(`header_down -Set-Cookie`), so the service cannot set cookies on the tenant's origin. The refusal
-sits before the proxy. Tests check the rendered text only; no Caddy binary runs in them.

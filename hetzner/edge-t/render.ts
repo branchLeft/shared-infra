@@ -71,8 +71,7 @@ function tenantBanner(text: string): string {
 /** See render.comments.md, block 3. */
 export function renderTenantCaddyfile(
   posture: EdgePosture = TENANT_POSTURE,
-  shards: readonly MediaShard[] = MEDIA_SHARDS,
-  egressAddress: string = ''
+  shards: readonly MediaShard[] = MEDIA_SHARDS
 ): string {
   const catchAll: Block = {
     addresses: [':80'],
@@ -95,7 +94,7 @@ export function renderTenantCaddyfile(
     ),
     probeBlock(posture, `:${PROBE_PORT}`, 'probe_per_ip', PROBE_MARKER_BARE),
     metricsBlock(),
-    renderTenantHttpsBlock(posture, egressAddress),
+    renderTenantHttpsBlock(posture),
   ];
   const options = globalOptions();
   const lines = [
@@ -161,11 +160,10 @@ export function renderTenantSimulation(): string {
 
 /** See render.comments.md, block 5. */
 export function renderTenantStack(
-  posture: EdgePosture = TENANT_POSTURE,
-  egressAddress: string = ''
+  posture: EdgePosture = TENANT_POSTURE
 ): ReadonlyMap<string, string> {
   return new Map<string, string>([
-    ['caddy/Caddyfile', renderTenantCaddyfile(posture, MEDIA_SHARDS, egressAddress)],
+    ['caddy/Caddyfile', renderTenantCaddyfile(posture)],
     ['crowdsec/acquis.d/appsec.yaml', renderTenantAppsecAcquisition(posture)],
     ['crowdsec/acquis.d/caddy.yaml', renderTenantCaddyLogAcquisition()],
     ['crowdsec/appsec-configs/ghost-admin-previews.yaml', renderTenantGhostAdminAppsecConfig()],

@@ -50,10 +50,9 @@ describe('the tenant site is one block that names no host', () => {
   });
 
   it('proxies only to the backend its lookup found, and only when it found one', () => {
-    // The ActivityPub route has its own reverse_proxy in this block; only the tenant one is counted here.
-    expect(count(block, 'reverse_proxy {tenant_upstream}')).toBe(1);
+    expect(count(block, 'reverse_proxy')).toBe(1);
     expect(block).toContain('reverse_proxy {tenant_upstream}');
-    const proxy = block.indexOf('reverse_proxy {tenant_upstream}');
+    const proxy = block.indexOf('reverse_proxy');
     const handle = block.lastIndexOf('handle @tenant_routed {', proxy);
     expect(handle).toBeGreaterThan(block.indexOf('map {http.request.host}'));
     expect(block.slice(handle, proxy)).not.toContain('}');

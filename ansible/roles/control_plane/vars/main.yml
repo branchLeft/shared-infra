@@ -627,13 +627,6 @@ control_plane_lifecycle_bindings_env_text: |
 control_plane_lifecycle_service_name: branchleft-demo-lifecycle.service
 control_plane_lifecycle_timer_name: branchleft-demo-lifecycle.timer
 
-# The reaper (frees a slot when a term has passed or the prospect has ended it) and the owner's stop
-# worker: one pass each, copied from the lifecycle worker's pair and gated on the same condition.
-control_plane_reaper_service_name: branchleft-demo-reaper.service
-control_plane_reaper_timer_name: branchleft-demo-reaper.timer
-control_plane_stop_service_name: branchleft-demo-stop.service
-control_plane_stop_timer_name: branchleft-demo-stop.timer
-
 # ----- The trial mail switch (listed for release 7b) -----
 # Whose trial mail may go to a real prospect address. Constants, not inputs: a change is a reviewed
 # commit. Allowed: '' (nobody) or 'listed' (the addresses on the list below). 'everyone' is refused
