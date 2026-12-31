@@ -14,7 +14,7 @@ The images come through the broker's existing `POST /image` route; the list is
 - With `ops1_image_push_program_src` and `ops1_image_push_program_sha256` set, copies the push program
   (`listedImagePush.mjs` from a CI-built broker release) to `ops1_image_push_program_dest` and stops the run
   unless the installed bytes hash to the pinned sha256.
-- Installs a service and an hourly timer. The timer is enabled only when `ops1_image_push_command` is
+- Installs a service and a ten-minute timer. The timer is enabled only when `ops1_image_push_command` is
   set. With the image list empty the command prints `{"listed":0}` and does nothing else.
 
 The pull uses the registry read key the owner places at `/etc/branchleft/registry/docker`, through
