@@ -34,7 +34,14 @@ class DemoOpenExportTests(unittest.TestCase):
         if problem is not None or not isinstance(defaults, dict):
             self.fail(str(problem))
         self.assertIs(defaults["demo1_edge_open"], False)
-        self.assertEqual(defaults["demo1_edge_image"], "")
+        build, build_problem = load_yaml(
+            ROOT / "ansible" / "roles" / "demo1_build" / "defaults" / "main.yml"
+        )
+        if build_problem is not None or not isinstance(build, dict):
+            self.fail(str(build_problem))
+        # The edge pin must equal the front door's pin (demo1_build_caddy_image), or the unit and
+        # the role disagree.
+        self.assertEqual(defaults["demo1_edge_image"], build["demo1_build_caddy_image"])
 
 
 if __name__ == "__main__":

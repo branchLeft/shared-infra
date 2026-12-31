@@ -16,7 +16,10 @@
     quiet: true
     fail_msg: >-
       {{ tenant_mail_spool_compose_unit }} is not active, is not enabled for boot, or is not ordered after the
-      DOCKER-USER policy unit. The start said: {{ tenant_mail_spool_start.msg | default('nothing') }}.
+      DOCKER-USER policy unit. The unit says: ActiveState {{ tenant_mail_spool_unit_state.status.ActiveState | default('unknown') }},
+      Result {{ tenant_mail_spool_unit_state.status.Result | default('unknown') }},
+      ExecMainStatus {{ tenant_mail_spool_unit_state.status.ExecMainStatus | default('unknown') }}.
+      A non-zero ExecMainStatus is a start that failed in ExecStart: read the container's health log on the host.
       A failed image pull is not fatal to the start; the image may not be on the host.
 
 - name: Read the container

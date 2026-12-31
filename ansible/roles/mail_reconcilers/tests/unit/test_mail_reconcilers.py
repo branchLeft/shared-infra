@@ -35,6 +35,7 @@ ROWS = {
     "nextcloud": "66-provision-nextcloud-submission-credential.sh",
     "zitadel": "68-provision-zitadel-submission-credential.sh",
     "portal": "69-provision-portal-submission-credential.py",
+    "wedding": "71-provision-wedding-submission-credential.py",
 }
 INSTALLED = (
     "configure_stalwart.py",
@@ -542,10 +543,10 @@ class InstallListTests(unittest.TestCase):
     def _installed(self) -> list[dict[str, str]]:
         return cast(list[dict[str, str]], _vars()["mail_reconcilers_installed"])
 
-    def test_the_install_list_is_exactly_the_twenty_programs_each_0755(self) -> None:
+    def test_the_install_list_is_exactly_the_twenty_one_programs_each_0755(self) -> None:
         self.assertEqual(sorted(e["program"] for e in self._installed()), sorted(INSTALLED))
         self.assertEqual({e["mode"] for e in self._installed()}, {"0755"})
-        self.assertEqual(len(set(INSTALLED)), 20)
+        self.assertEqual(len(set(INSTALLED)), 21)
 
     def test_the_install_list_holds_no_file_the_host_stack_role_owns(self) -> None:
         names = {e["program"] for e in self._installed()}

@@ -1,7 +1,8 @@
 ---
 # The identity is made on the host, once. The directory is root-only; the identity file is made by
-# age-keygen with -o, which refuses to overwrite a file, and the creates: guard skips the task
-# whenever the file is already there, of any content. Nothing here prints a value: the tasks that
+# age-keygen -pq -o (a post-quantum identity, hybrid ML-KEM-768 and X25519, owner ruling 27 Dec). age-keygen -o refuses to overwrite a file, and the creates:
+# guard skips the task whenever the file is already there, of any content, so a host that holds a
+# classic identity keeps it until the owner rotates it (see the README, "Rotation"). Nothing here prints a value: the tasks that
 # touch the key are no_log and diff: false (ANS-16).
 # age comes from its upstream release, not the distro: the distro's 1.1.1 cannot make or open
 # post-quantum keys (age1pq1, from 1.3.0). The archive is held to its sha256 before it is unpacked.
@@ -92,6 +93,7 @@
   ansible.builtin.command:
     argv:
       - age-keygen
+      - -pq
       - -o
       - '{{ host_age_identity_file }}'
     creates: '{{ host_age_identity_file }}'

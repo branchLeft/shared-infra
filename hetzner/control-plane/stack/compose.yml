@@ -193,6 +193,7 @@ services:
       - '10.20.1.50:8301:8301'
     environment:
       PORT: '8301'
+      PORTAL_ALPHA_OWNER_SUBJECT: ${PORTAL_ALPHA_OWNER_SUBJECT:-}
       PORTAL_ISSUER_URL: https://id.publicpress.co.uk
       PORTAL_PUBLIC_ORIGIN: https://portal.publicpress.co.uk
       PORTAL_OUTPUTS_FILE: /run/secrets/identity-outputs
@@ -348,10 +349,15 @@ services:
       - '10.20.1.50:8304:8304'
     environment:
       PORT: '8304'
+      PORTAL_ALPHA_OWNER_SUBJECT: ${PORTAL_ALPHA_OWNER_SUBJECT:-}
       FRONTDOOR_ISSUER_URL: https://id.publicpress.co.uk
       FRONTDOOR_PUBLIC_ORIGIN: https://start.publicpress.co.uk
       FRONTDOOR_OUTPUTS_FILE: /run/secrets/identity-outputs
       FRONTDOOR_DATABASE_URL_FILE: /run/secrets/prospect-database-url
+      # Empty when the owner has set no address: the application reads empty as no address.
+      FRONTDOOR_PROBLEM_EMAIL: ${FRONTDOOR_PROBLEM_EMAIL:-}
+      # The estate's demo zone, the value BROKER_DEMO_ZONE holds. The front door refuses to start without it.
+      FRONTDOOR_DEMO_ZONE: ${FRONTDOOR_DEMO_ZONE:-}
       FRONTDOOR_TRUSTED_PROXIES: *edge_private_address
       FRONTDOOR_ACCOUNTS: listed
       FRONTDOOR_ACCOUNT_LIST_FILE: /run/secrets/frontdoor-accounts
@@ -392,10 +398,10 @@ services:
   # The provisioning API (services/provisioning-controller in ghost-platform), the contract the
   # portal's Ask and the console's Approve call. It publishes nothing: the portal and the
   # console reach it as http://provisioning:8095 on this project's own network, and the edge
-  # routes nothing to it. It holds the owner login by file, never in its environment: the
-  # documents gate reads the portal database through the existing console-database-url secret
-  # (the owner role's login, as the console has it). Its other inputs are three read-only
-  # directories of files the apply makes or delivers, and its state is one
+  # routes nothing to it. It holds the documents reader login by file, never in its environment:
+  # the documents gate reads the portal database through the documents-reader-database-url secret,
+  # a login in the portal_documents_reader role alone, not the owner login. Its other inputs are
+  # three read-only directories of files the apply makes or delivers, and its state is one
   # host directory it alone writes. Its scale is 0 until the control_plane role writes
   # PROVISIONING_SCALE=1 into .env, so a host that has not enabled it runs the stack as before
   # and an image that does not carry the service is never asked to start it.
@@ -416,10 +422,10 @@ services:
       PROVISIONING_DEMOS_FILE: /run/provisioning/demos/demos.json
       PROVISIONING_STATE_DIR: /var/lib/provisioning
       # The documents gate (ghost-platform portal/apps, src/provisioning/documentsGate.ts, built to
-      # dist/provisioning) and the connection file it reads for the owner login. The file is the
-      # console's own secret, mounted below; its value is never in this environment or in a log.
+      # dist/provisioning) and the connection file it reads for the documents reader login. The file
+      # is the reader's own secret, mounted below; its value is never in this environment or in a log.
       PROVISIONING_DOCUMENTS_GATE_MODULE: /app/portal/apps/dist/provisioning/documentsGate.js
-      PROVISIONING_DATABASE_URL_FILE: /run/secrets/console-database-url
+      PROVISIONING_DATABASE_URL_FILE: /run/secrets/documents-reader-database-url
       NODE_OPTIONS: --max-old-space-size=96
     volumes:
       - /etc/branchleft/control-plane/provisioning/tenant:/run/provisioning/tenant:ro
@@ -427,7 +433,7 @@ services:
       - /etc/branchleft/control-plane/provisioning/demos:/run/provisioning/demos:ro
       - /var/lib/branchleft/control-plane/provisioning:/var/lib/provisioning
     secrets:
-      - console-database-url
+      - documents-reader-database-url
     healthcheck:
       test:
         [
@@ -472,6 +478,8 @@ secrets:
     file: /etc/branchleft/control-plane/prospect-database-url
   frontdoor-accounts:
     file: /etc/branchleft/control-plane/frontdoor-accounts
+  documents-reader-database-url:
+    file: /etc/branchleft/control-plane/documents-reader-database-url
 
 volumes:
   db-data:

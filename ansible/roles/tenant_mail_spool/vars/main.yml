@@ -5,9 +5,9 @@
 # sha256 below before anything is written, and ansible/checks/check_vendored_ghost_platform.py
 # compares it with that commit. Before the switch is turned on, this pin moves to the commit on
 # ghost-platform's main that holds this file.
-tenant_mail_spool_source_sha: fa5a99b009b20fdf4b55d5134eceee832c15bf71
+tenant_mail_spool_source_sha: a22210a632067e601554c278bf1df62efdf9c36f
 tenant_mail_spool_compose_src: render-core/test/golden/mail-spool-compose.appt1.yml
-tenant_mail_spool_compose_sha256: 638bc96e8bf7398ac5d749179f6c4a1d1dd2b04456c0552d881d821993b6253c
+tenant_mail_spool_compose_sha256: c3fabe98fd3b6e830d63b44b4912c54a0d2df6dd5b251ce772d55f8d6251e39d
 tenant_mail_spool_vendored_root: '{{ role_path }}/files/ghost-platform'
 
 # The stack is named mail-spool-for-all-tenant-sites: 31 characters. A site's name is at most 26 (a MySQL limit that

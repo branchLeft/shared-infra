@@ -76,6 +76,15 @@ class GoldenIsHeldToItsPin(unittest.TestCase):
         self.assertIn("SHIM_DRAIN_TOKEN_SHA256: '${SHIM_DRAIN_TOKEN_SHA256:?", text)
         self.assertIsNone(re.search(r"SHIM_DRAIN_TOKEN:", text))
 
+    def test_golden_image_is_the_shim_that_reads_the_drain_token_hash(self) -> None:
+        # Commit 02f1abd (ghost-platform a22210a6) is the first shim whose config accepts
+        # SHIM_DRAIN_TOKEN_SHA256. Older images (a2c3a9b) require SHIM_DRAIN_TOKEN and exit at
+        # config load with "Missing required environment variable SHIM_DRAIN_TOKEN".
+        self.assertIn(
+            "ghcr.io/branchleft/mailgun-shim:02f1abd42cee2064d16ceaeb76a45fc719e57775@sha256:",
+            GOLDEN.read_text(),
+        )
+
     def test_golden_restarts_unless_stopped(self) -> None:
         self.assertIn("restart: 'unless-stopped'", GOLDEN.read_text())
 
@@ -387,3 +396,23 @@ class TaskKeywordsStayOutOfModuleArguments(unittest.TestCase):
             keyword_problems(document, "b.yml"),
             ["b.yml: ansible.builtin.debug takes when inside its arguments"],
         )
+
+
+class UnitStateRefusalSaysWhy(unittest.TestCase):
+    """A failed start is refused by name with the unit's own result, not 'nothing'.
+
+    The apply that failed on app-t1 said only "The start said: nothing": the start task runs with
+    failed_when: false, so its message is empty on a failed unit, and the unit's Result and
+    ExecMainStatus (which say why it stopped) were read but never printed.
+    """
+
+    def test_the_unit_state_refusal_names_the_units_result_and_exit_status(self) -> None:
+        tasks = yaml.safe_load(READBACK.read_text())
+        refusal = next(
+            t
+            for t in tasks
+            if str(t.get("name", "")).startswith("Refuse a spool unit that is not active")
+        )
+        message = str(refusal["ansible.builtin.assert"]["fail_msg"])
+        self.assertIn("tenant_mail_spool_unit_state.status.Result", message)
+        self.assertIn("tenant_mail_spool_unit_state.status.ExecMainStatus", message)

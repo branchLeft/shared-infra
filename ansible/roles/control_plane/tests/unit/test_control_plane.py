@@ -879,7 +879,10 @@ class ProvisioningApiTests(unittest.TestCase):
         self.assertEqual(
             _vars()["control_plane_project_env_file"], "{{ control_plane_project_dir }}/.env"
         )
-        self.assertNotIn("no_log", task)
+        # The task carries the alpha owner's sign-in subject in its content,
+        # so it is no_log and diff-free.
+        self.assertIs(task.get("no_log"), True)
+        self.assertIs(task.get("diff"), False)
         self.assertIn("control_plane_provisioning_enabled", str(copy["content"]))
         self.assertLess(
             self.names.index(WRITE_ENV),
@@ -906,12 +909,13 @@ class ProvisioningApiTests(unittest.TestCase):
         }
         self.assertEqual(enabled, provisioning)
 
-    def test_the_documents_gate_is_the_built_module_and_reads_the_console_owner_login_by_file(
+    def test_the_documents_gate_is_the_built_module_and_reads_the_documents_reader_login_by_file(
         self,
     ) -> None:
         # The promotion's documents gate. The module is the portal image's build of
-        # src/provisioning/documentsGate.ts; the connection file is the console's own secret, the
-        # one control_plane_db's provision step writes, so no new secret is placed on the host.
+        # src/provisioning/documentsGate.ts. The connection file is the documents reader's own
+        # secret, the one control_plane_db's provision step writes: a login in the read-only
+        # portal_documents_reader role, never the owner login the console holds.
         provisioning = self.services["provisioning"]
         environment = provisioning["environment"]
         self.assertEqual(
@@ -919,22 +923,24 @@ class ProvisioningApiTests(unittest.TestCase):
             "/app/portal/apps/dist/provisioning/documentsGate.js",
         )
         self.assertEqual(
-            environment["PROVISIONING_DATABASE_URL_FILE"], "/run/secrets/console-database-url"
-        )
-        self.assertIn("console-database-url", provisioning["secrets"])
-        self.assertEqual(
-            self.services["console"]["environment"]["CONSOLE_DATABASE_URL_FILE"],
             environment["PROVISIONING_DATABASE_URL_FILE"],
+            "/run/secrets/documents-reader-database-url",
         )
-        secrets = self.compose_secrets
+        self.assertEqual(provisioning["secrets"], ["documents-reader-database-url"])
+        self.assertNotIn("console-database-url", provisioning["secrets"])
+        self.assertNotEqual(
+            environment["PROVISIONING_DATABASE_URL_FILE"],
+            self.services["console"]["environment"]["CONSOLE_DATABASE_URL_FILE"],
+        )
         self.assertEqual(
-            secrets["console-database-url"]["file"],
-            "/etc/branchleft/control-plane/console-database-url",
+            self.compose_secrets["documents-reader-database-url"]["file"],
+            "/etc/branchleft/control-plane/documents-reader-database-url",
         )
         db_vars = (ROLE.parent / "control_plane_db" / "vars" / "main.yml").read_text(
             encoding="utf-8"
         )
-        self.assertIn("console-database-url", db_vars)
+        self.assertIn("documents-reader-database-url", db_vars)
+        self.assertIn("control_plane_db_documents_reader_login", db_vars)
         # The value is never in the environment: only a path to the file that holds it.
         for key, value in environment.items():
             if "DATABASE" in key:
@@ -1885,8 +1891,10 @@ class FrontDoorInputTests(unittest.TestCase):
     def test_the_interpolation_file_carries_no_front_door_line(self) -> None:
         copy = _section(self.by_name[WRITE_INTERPOLATION], "ansible.builtin.copy")
         content = str(copy["content"])
-        self.assertNotIn("FRONTDOOR", content)
-        self.assertNotIn("frontdoor_", content)
+        # The owner's switch-on ruling keeps the scale line out. The problem-report address line is
+        # the one front door value the file carries (control_plane_frontdoor_problem_email).
+        self.assertNotIn("FRONTDOOR_SCALE", content)
+        self.assertNotIn("control_plane_frontdoor_held", content)
         disabled = str(self.variables["control_plane_project_env_disabled"])
         rendered = (
             _frontdoor_environment()
@@ -1897,6 +1905,9 @@ class FrontDoorInputTests(unittest.TestCase):
                     self.variables["control_plane_project_env_enabled"]
                 ),
                 control_plane_project_env_disabled=disabled,
+                # An empty demo zone writes no FRONTDOOR_DEMO_ZONE line
+                # (see test_frontdoor_demo_zone.py).
+                control_plane_lifecycle_estate={"zones": {"demoZone": ""}},
             )
         )
         self.assertEqual(rendered, disabled)

@@ -236,9 +236,9 @@ export function promotionLedgerLifecycleRules() {
   return [
     {
       id: LIFECYCLE_RULE_ID,
-      status: 'Enabled' as const,
-      filter: { prefix: '' },
-      abortIncompleteMultipartUpload: { daysAfterInitiation: INCOMPLETE_UPLOAD_DAYS },
+      enabled: true,
+      prefix: '',
+      abortIncompleteMultipartUploadDays: INCOMPLETE_UPLOAD_DAYS,
     },
   ];
 }

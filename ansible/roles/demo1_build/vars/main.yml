@@ -512,6 +512,19 @@ demo1_build_secret_holders:
     mode: '0644'
     reaches_other_host: false
 
+  # The demo-1 slot's Compose file, written into the slot directory by the broker from render-core's
+  # compose (broker_deploy's release plugin renderCorePlugin.mjs; demo1_build's branchleft_slot.py
+  # SLOT_DIR). Each secret in it is a required reference, ${NAME:?...}, that names the variable and
+  # never its value; the value is in the env file that reference names. Only this one file is named:
+  # the other slots' compose files stay refused until each has its own row.
+  - name: Demo-1 slot Compose file (holds secret variables' names, not their values)
+    path_regex: '/opt/branchleft/demo-1/compose\.yml'
+    reaches: 'nothing by itself: it names the variables the slot reads its secrets from, and the values are in the env files those references name'
+    off_host: 'holds no secret: variable names and references only'
+    owner: broker
+    mode: '0644'
+    reaches_other_host: false
+
   # The CI keys of demo1's ansible-ci account (enrol runbook Part 3; ansible-ci-jump-through-edge1
   # runbook step 8.8, owner ruling demo1-ci-login-r2). Each key runs one forced command only.
   - name: CI keys in the ansible-ci account's authorised keys

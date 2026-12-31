@@ -27,6 +27,7 @@
           vars:
             demo1_edge_enabled: true
             demo1_edge_open: true
+            demo1_edge_private: false
             demo1_edge_image: '{{ pin }}'
       rescue:
         - name: Note that the run with no token was refused
@@ -36,6 +37,10 @@
     - name: Apply the role with its switch off
       ansible.builtin.include_role:
         name: branchleft.demo1_edge
+      vars:
+        demo1_edge_enabled: false
+        demo1_edge_open: false
+        demo1_edge_private: false
 
     - name: Place the DNS token again, as the private run needs it
       ansible.builtin.copy:
@@ -51,6 +56,7 @@
         name: branchleft.demo1_edge
       vars:
         demo1_edge_enabled: true
+        demo1_edge_open: false
         demo1_edge_private: true
         demo1_edge_image: '{{ pin }}'
 
@@ -59,6 +65,8 @@
         name: branchleft.demo1_edge
       vars:
         demo1_edge_enabled: true
+        demo1_edge_open: false
+        demo1_edge_private: false
         demo1_edge_image: '{{ pin }}'
 
     - name: Read the scenario's log so far

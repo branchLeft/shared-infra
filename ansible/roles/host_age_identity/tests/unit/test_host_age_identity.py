@@ -5,7 +5,7 @@ The role makes /etc/branchleft/host-age/identity.txt once and publishes only the
 
 - the switch defaults to false and the role includes nothing while it is false
   (test_the_switch_defaults_off, test_the_include_is_gated);
-- the identity is made only when it is absent, by age-keygen -o with creates: on the same path
+- the identity is made only when it is absent, by age-keygen -pq -o with creates: on the same path
   (test_the_identity_is_made_once);
 - no task writes the identity's content, so an identity already there stays byte-identical
   (test_no_task_writes_the_identity_content);
@@ -86,7 +86,7 @@ class IdentityTests(unittest.TestCase):
         task = named("Make the identity once")
         command = cast(Node, task[COMMAND])
         argv = cast(list[str], command["argv"])
-        self.assertEqual(argv[:2], ["age-keygen", "-o"])
+        self.assertEqual(argv[:3], ["age-keygen", "-pq", "-o"])
         self.assertEqual(command["creates"], "{{ host_age_identity_file }}")
         self.assertIn("not host_age_identity_before.stat.exists", cast(list[str], task["when"]))
 
@@ -164,8 +164,8 @@ class PublishedNewlineTests(unittest.TestCase):
 
     def test_verify_requires_the_key_and_one_newline_in_63_bytes(self) -> None:
         verify = (ROLE / "molecule" / "default" / "verify.yml").read_text(encoding="utf-8")
-        self.assertIn("== 63", verify)
-        self.assertIn("{58}\\n\\Z", verify)
+        self.assertIn("length in [63, 1960]", verify)
+        self.assertIn("age1pq1[a-z0-9]{1952})\\n\\Z", verify)
 
 
 class OrphanRefusalTests(unittest.TestCase):

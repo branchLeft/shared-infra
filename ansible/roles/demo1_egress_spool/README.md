@@ -41,7 +41,7 @@ In this order, and it stops at the first refusal:
    "The host's outbound to GitHub", below).
 5. **The spool.** Checks the drain token file, copies the Compose file and places the override
    that takes the image from the pin file and sets `pull_policy: never`, checks their posture,
-   creates the image pin file once, **checks that the image the pin file names is already on the
+   creates the image pin file while it is absent or still names a pre-hash image, **checks that the image the pin file names is already on the
    host and that docker lists the pinned digest for it** (`_image.yml`; an image that arrived
    unnamed, as the signed image push leaves it, is first given the pin's name as a local tag by
    `_image_carry.yml`, only if its own id is the pinned digest), creates the queue volume and gives it to the spool's account, orders the
@@ -64,8 +64,8 @@ What it does **not** do, each on purpose:
 
 - It does not write the drain token. `/etc/branchleft/mail-spool.env` is a root-only file
   (mode 0600) the owner places once. The role asserts that it exists, is a regular file owned by
-  `root:root`, is not empty and holds a `SHIM_DRAIN_TOKEN=` line with a value, using `grep -q`
-  with `no_log`. The token is never an input, never read into a variable and never written.
+  `root:root` and is not empty. It looks for a `SHIM_DRAIN_TOKEN_SHA256=` line holding a SHA-256 hash, using `grep -q`
+  with `no_log`; without that line the spool is skipped, and the apply stays green with no mail delivered. The token is never an input, never read into a variable and never written.
 - It does not write the shared Compose template unit (`branchleft-compose@.service`). That unit
   is installed on the host by hand and has no owner in this repository; a second writer is
   refused by `test_deploy_tooling_single_owner.py`. The role asserts it and names it when it is
@@ -223,7 +223,7 @@ the networks, the patterns). A caller cannot override them.
 ### The pin
 
 The files are copies of the ones in `branchLeft/ghost-platform` at commit
-`7237c6609f2e567076075959d0f82cc05f28db65`, carried under `files/ghost-platform` at the paths they
+`a22210a632067e601554c278bf1df62efdf9c36f`, carried under `files/ghost-platform` at the paths they
 have there. The Compose file is the committed golden of the renderer in that repository, so the
 image digest, the networks and the one published port are written there and nowhere else here.
 Each file is held to its sha256 on the machine that runs the role before anything is written, so a
@@ -287,8 +287,8 @@ text it reads for the same reason.
 - `/opt/branchleft/mail-spool/` (`root:root` `0755`), the Compose file in it (`0644`) and beside
   it `compose.override.yml` (`0644`), which sets the image from the pin file and sets
   `pull_policy: never`.
-- `/etc/branchleft/mail-spool.image.env` (`root:root` `0600`), created once with one line,
-  `IMAGE=<the image in the Compose file>`. See below for why it is never rewritten.
+- `/etc/branchleft/mail-spool.image.env` (`root:root` `0600`), written with one line,
+  `IMAGE=<the image in the Compose file>`, only while it is absent or still names a pre-hash image. See below.
 - `/etc/systemd/system/branchleft-compose@mail-spool.service.d/10-egress-first.conf` (`0644`), a
   drop-in that makes the spool's unit `Requires=` and start `After=` the egress unit.
 - The Docker volume `branchleft-mail-spool-data`, created only if absent, and its data directory
@@ -305,8 +305,8 @@ bump. The pinned Compose file carries its image as a literal, so left alone it w
 source: a bump written to the pin file would change nothing that runs. The role therefore places
 `compose.override.yml` beside the Compose file, with `image: ${IMAGE:?...}`, which Compose merges
 over the literal. The literal is then only the first value: the role writes it into the pin file
-once, with `force: false`, so a later converge never puts the golden's image back over a bump the
-wrapper made. The read-back holds three things together: the pin file is exactly one line,
+only while the file is absent or still names a pre-hash image, with `force: false`, so a later converge never puts
+the golden's image back over a bump the wrapper made. The read-back holds three things together: the pin file is exactly one line,
 `IMAGE=<name>[:<tag>]@sha256:<64 hex digits>`; the override is exactly the text the role writes (lists such
 as `ports` and `networks` add up when Compose merges, so an override that said more could publish a
 port); and the running container's image (`docker inspect`, `Config.Image`) equals the one in the
@@ -385,7 +385,7 @@ must not be refused).
 
 ### What `revert` proves
 
-The real firewall and the real systemd of the test container, with a 20-second window where the apply must stop short and 60 seconds where it must finish (the egress restart restarts the spool, and an apply slower than its window is reverted). The case
+The real firewall and the real systemd of the test container, with a 60-second window in every case. The case that must stop short reads the timer after the apply reaches the drain token, so the window must outlast that path; a 20-second window did not, once the textfile metric was installed before the spool. The egress restart restarts the spool, and an apply slower than its window is reverted. The case
 first gives the known-good table one rule (TCP port 9) that the pinned table does not have, so that
 a revert can be told from the apply that preceded it.
 
@@ -458,7 +458,7 @@ Also covered, each with its control on the good value:
 - **There is a boot window.** The egress unit runs after Docker starts, so for a few seconds at
   boot the policy is not yet loaded. That is a property of the pinned unit, not of this role.
 - **The role cannot see a token it has not read.** It asserts the file's owner, mode and a
-  non-empty `SHIM_DRAIN_TOKEN=` line. Whether the value is the right one is the owner's.
+  `SHIM_DRAIN_TOKEN_SHA256=` line holding a hash. Whether the value is the right one is the owner's.
 - **The nftables backend.** The program needs the `DOCKER-USER` chain from Docker's iptables
   backend. A host whose Docker uses the nftables backend has no such chain and the role refuses it
   by name.
@@ -577,8 +577,8 @@ applies all four of its roles as root, because the roles carry no tags, so the b
 the broker_deploy precondition and for the spool image to be on the host (the files travel in the
 signed commit and the allowlist stays at the package mirrors; the image's route is the section
 above). What the owner provides before a run, once:
-the token file `/etc/branchleft/mail-spool.env` (root, mode 0600, one `SHIM_DRAIN_TOKEN=` line),
-if the host holds none. The role asserts it and never writes it.
+the token file `/etc/branchleft/mail-spool.env` (root, mode 0600, with a `SHIM_DRAIN_TOKEN_SHA256=` line
+holding the SHA-256 of the drain token), if the host holds none. Without that line the spool is skipped. The role asserts it and never writes it.
 
 ## How to change it safely
 

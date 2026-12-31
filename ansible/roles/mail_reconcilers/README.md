@@ -8,11 +8,11 @@ standard sets for a role README (ANS-14).
 
 ## What the role does, and what it does not
 
-On a **plain apply** it makes `/root/mail-provision` (root, 0755) and places twenty programs
+On a **plain apply** it makes `/root/mail-provision` (root, 0755) and places twenty-one programs
 from `mail/provision/` in it, each root-owned with mode 0755. It runs none of them, and a
 second plain apply reports no change. On a **step request** it runs one program by its wrapper:
 `configure` runs `40`, `mailboxes` runs `50`, `mint` runs one of `60`, `61`, `62`, `64`, `66`,
-`68` and `69`, and `collector` runs `67 --dry-run` and then `67`. The `mailboxes` step also creates `outcomes@` on
+`68`, `69` and `71`, and `collector` runs `67 --dry-run` and then `67`. The `mailboxes` step also creates `outcomes@` on
 `trypublicpress.co.uk` when that domain exists; when it is absent (a from-scratch host, before
 `provision_sending_domain.py`) it logs one line, creates nothing there, and the step goes on. Run it
 again once the domain exists.
@@ -62,7 +62,7 @@ and both are set on a request's command line, never in an inventory.
 - `mail_reconcilers_sites_key_enabled` and `mail_reconcilers_collector_enabled`: the switches
   above, for a plain apply only.
 - `mail_reconcilers_credential`: for `mint` only, `website`, `blog`, `shim`, `alerting`,
-  `nextcloud`, `zitadel` or `portal`.
+  `nextcloud`, `zitadel`, `portal` or `wedding`.
 
 The closed lists, paths, modes and patterns are in `vars/main.yml`, so an inventory cannot
 loosen them.
@@ -75,7 +75,7 @@ loosen them.
 
 ## What it changes on a host
 
-- `/root/mail-provision` and the twenty programs, on every plain apply.
+- `/root/mail-provision` and the twenty-one programs, on every plain apply.
 - `/etc/branchleft/mail-sending/sites-dkim.pub`, the public half of the sites key, when the sites
   switch is on (see The switches). Nothing else in the role writes it.
 - A step changes what its program changes through Stalwart's API; the programs write

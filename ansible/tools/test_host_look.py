@@ -46,6 +46,8 @@ COMPOSE = ROOT / "hetzner" / "monitoring" / "stack" / "compose.yml"
 ROLE_DEFAULTS = ROOT / "ansible" / "roles" / "host_age_identity" / "defaults" / "main.yml"
 # A well-formed age public key shape (58 bech32 characters after age1), public by design.
 AGE_PUBLIC_KEY = "age1" + "q" * 58
+# A post-quantum hybrid public key shape (`age1pq1` and 1952 characters), public by design.
+AGE_PQ_PUBLIC_KEY = "age1pq1" + "q" * 1952
 SSH_PUBLIC_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAI" + "A" * 43
 # A public stand-in of the request-signing half: 64 lower-case hex digits, never a real key.
 BROKER_REQUEST_PUBLIC = "ab" * 32
@@ -2409,10 +2411,12 @@ AWAITING_THE_WORKFLOW = frozenset(
         "edge-nat-counter",
         "ghost-services",
         "grafana-health",
+        "journal-demo-lifecycle",
         "journal-egress-revert",
         "mail-collector-last-drain",
         "mail-spool-running",
         "portal-accounts",
+        "portal-trial-requests",
         "prometheus-series",
         "warmup-ledger",
     }
@@ -3377,7 +3381,13 @@ class NewFieldTests(unittest.TestCase):
             return hostile_runner(argv, timeout)
 
         _look("image-digests", runner=runner)
-        inspects = [call for call in recorder.calls if call[1:3] == ("image", "inspect")]
+        # The demo edge check asks Docker about its pinned reference with its own format; that call
+        # is pinned by test_demo_edge_image_* below, so it is not one of the listing's inspections.
+        inspects = [
+            call
+            for call in recorder.calls
+            if call[1:3] == ("image", "inspect") and "{{json .RepoDigests}}" not in call
+        ]
         self.assertEqual(
             inspects,
             [(look.DOCKER, "image", "inspect", "--format", look.IMAGE_REVISION_FORMAT, IMAGE_ID)],
@@ -7548,8 +7558,8 @@ class PortalNewReadsTests(unittest.TestCase):
         self.assertIn("portal_controller_grants_within_expected: true\n", text)
 
     def test_the_expected_grants_are_the_ones_the_pinned_image_grants(self) -> None:
-        # The list is the one ghost-platform e05c620b grants (migrations 0031-0032, manifest.ts;
-        # 0033-0050 add no grant here).
+        # The list is the one ghost-platform e65b825f grants (migrations 0031-0032, manifest.ts;
+        # 0033-0053 add no grant here).
         # The digest beside it must be the one the ops1 portal image is pinned to, so a pin that
         # moves without this list (or this list without its pin) fails here, not silently.
         ops1 = yaml.safe_load((ROOT / "ansible/owner_vars/ops1.yml").read_text())
@@ -7743,6 +7753,11 @@ class HostAgeKeyTests(unittest.TestCase):
             "sealed_status": "absent",
         }
         self.assertEqual(expected, got)
+
+    def test_a_well_formed_post_quantum_key_is_printed(self) -> None:
+        got = self.run_with("ok", AGE_PQ_PUBLIC_KEY + "\n")
+        self.assertEqual("ok", got["host_age_public_status"])
+        self.assertEqual(AGE_PQ_PUBLIC_KEY, got["host_age_public_key"])
 
     def test_a_missing_file_prints_a_word_and_no_key(self) -> None:
         got = self.run_with("absent", "")
@@ -9739,6 +9754,62 @@ class TrialAndCertTests(unittest.TestCase):
                 out = look.Out(look.SCHEMAS["portal-trial-states"])
                 look.fmt_portal_trial_states(out, [raw])
                 self.assertEqual(out.text(), "portal_trials_status: unreadable\n")
+
+    def test_the_request_read_is_a_fixed_read_only_argv_on_the_portal_database(self) -> None:
+        self.assertIn(look.PORTAL_TRIAL_REQUESTS_ARGV, look.PORTAL_DB_ARGVS)
+        look.assert_read_only(look.Run(look.PORTAL_TRIAL_REQUESTS_ARGV))
+        writes = re.compile(r"\b(insert|update|delete|create|alter|drop|grant|truncate)\b", re.I)
+        self.assertIsNone(writes.search(look.PORTAL_TRIAL_REQUESTS_QUERY))
+
+    def test_the_request_query_counts_all_open_and_open_with_no_state_event(self) -> None:
+        query = look.PORTAL_TRIAL_REQUESTS_QUERY
+        self.assertIn("FROM portal.demo_request)", query)
+        self.assertIn("FROM portal.demo_request WHERE claim_open)", query)
+        self.assertIn("r.claim_open", query)
+        self.assertIn("NOT EXISTS (SELECT 1 FROM portal.demo_state_event AS e", query)
+        self.assertIn("e.demo_id = r.demo_id", query)
+        self.assertEqual(
+            look.PORTAL_TRIAL_REQUESTS_FIELDS,
+            ("portal_requests_all", "portal_requests_open", "portal_requests_open_no_state_event"),
+        )
+
+    def test_a_good_request_answer_prints_three_counts_and_no_address(self) -> None:
+        out = look.Out(look.SCHEMAS["portal-trial-requests"])
+        look.fmt_portal_trial_requests(out, [look.Raw(0, ("5|2|1",))])
+        self.assertEqual(
+            out.text(),
+            "portal_requests_status: read\n"
+            "portal_requests_all: 5\n"
+            "portal_requests_open: 2\n"
+            "portal_requests_open_no_state_event: 1\n",
+        )
+
+    def test_an_unreadable_request_read_prints_unreadable_and_no_count(self) -> None:
+        bad_answers = (
+            look.Raw(1),
+            look.Raw(1, ("ERROR:  relation does not exist",)),
+            look.Raw(0, ("ERROR:  relation does not exist",)),
+            look.Raw(0, ("1|2",)),
+            look.Raw(0, ("1|2|3|4",)),
+            look.Raw(0, ("1|x|3",)),
+        )
+        for raw in bad_answers:
+            with self.subTest(raw=raw):
+                out = look.Out(look.SCHEMAS["portal-trial-requests"])
+                look.fmt_portal_trial_requests(out, [raw])
+                self.assertEqual(out.text(), "portal_requests_status: unreadable\n")
+
+    def test_the_demo_lifecycle_journal_reads_the_worker_unit_not_the_broker(self) -> None:
+        argv = look.CHECKS["journal-demo-lifecycle"][0].argv  # type: ignore[union-attr]
+        self.assertEqual(
+            look.CHECKS["journal-demo-lifecycle"],
+            (look._journal_unit("branchleft-demo-lifecycle.service", 200),),
+        )
+        self.assertIn("branchleft-demo-lifecycle.service", argv)
+        self.assertNotIn("branchleft-broker.service", argv)
+        self.assertIn("branchleft-broker.service", look.CHECKS["journal-broker"][0].argv)  # type: ignore[union-attr]
+        self.assertIn("journal-demo-lifecycle", look.FORMATTERS)
+        self.assertIn("journal-demo-lifecycle", look.SCHEMAS)
 
     def test_the_served_name_is_a_tenant_ours_name_and_nothing_else(self) -> None:
         ours = {"kind": "tenant", "hostname": {"kind": "ours", "sub": "acme"}}

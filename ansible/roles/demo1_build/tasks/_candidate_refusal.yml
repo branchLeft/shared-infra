@@ -67,16 +67,26 @@
     demo1_build_adapted_ok: '{{ demo1_build_adapted.rc == 0 and (demo1_build_adapted.stdout | length) > 0 }}'
   no_log: true
 
-# The judge runs as a script because the command module cannot hand it the JSON on a
-# file the role would have to write; it is given the JSON in its environment. It is run
-# in a check run too: it reads nothing and writes nothing.
+# The judge is given the JSON on its standard input, not in its environment: an environment
+# value is one argument string, and the adapted config is near the 128 KiB limit on one, so
+# a run through a container connection fails with "Argument list too long" before the judge
+# starts. The judge's source is passed as the argument to -c, which is far below the limit,
+# and the JSON is written to stdin, which has none. It is run in a check run too: it reads
+# nothing and writes nothing.
 - name: Judge the config Caddy would run
-  ansible.builtin.script:
-    cmd: >-
-      {{ demo1_build_judge_script }} --env {{ demo1_build_judge_env }}
-      --base {{ demo1_build_wildcard_base }} --token-file {{ demo1_build_dns_token_file }}
-    executable: /usr/bin/python3 -I
-  environment: '{{ {demo1_build_judge_env: demo1_build_adapted.stdout} }}'
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - "{{ lookup('ansible.builtin.file', role_path ~ '/files/' ~ demo1_build_judge_script) }}"
+      - --stdin
+      - --base
+      - '{{ demo1_build_wildcard_base }}'
+      - --token-file
+      - '{{ demo1_build_dns_token_file }}'
+    stdin: '{{ demo1_build_adapted.stdout }}'
+    stdin_add_newline: false
   register: demo1_build_judged
   changed_when: false
   check_mode: false

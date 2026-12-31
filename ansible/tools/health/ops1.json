@@ -6,7 +6,8 @@
     "branchleft-host-egress.service",
     "branchleft-docker-user-policy.service",
     "branchleft-trial-broker-rule.service",
-    "branchleft-sink-reader.service"
+    "branchleft-sink-reader.service",
+    "branchleft-spool-path@demo1.service"
   ],
   "timers": [
     {

@@ -95,6 +95,13 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "vendored under ansible/roles/export_bundler and run by that role. Nothing committed here "
         "is a Compose file for it, so nothing here sees whether it declares a health signal."
     ),
+    "adapters": (
+        "The scanning-storage verdict host: its source is branchLeft/ghost-platform's "
+        "adapters/scanning-storage, and the broker's release bundle names its path "
+        "(/opt/branchleft/adapters/scanning-storage/verdict-host/main.js). Nothing "
+        "committed here is a Compose file for it, so nothing here sees whether it "
+        "declares a health signal."
+    ),
     "blog": (
         "One instance per tenant, rendered by branchLeft/ghost-platform's "
         "infra/tenant/compose.ts and never committed as a Compose file at all, "
@@ -122,6 +129,12 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "systemd service and timer on ops1 under their own account. It is not a "
         "Compose stack, no Compose file for it is committed, and so there is no "
         "health signal for this contract to read."
+    ),
+    "demo-1": (
+        "One named instance of the demo family, slot 1 (demo-1). The demo1_build role's holder list "
+        "names its slot Compose file, and the broker writes that file at run time from render-core, so "
+        "no Compose file for it is committed in this repository. Provisioned by "
+        "branchLeft/ghost-platform's demo-host/provision like every other demo slot."
     ),
     "demo-0-a": (
         "One named instance of the same demo family, slot 0 colour a, which the "
@@ -161,6 +174,13 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "ansible/roles/broker_deploy role. It is registered because the scan reads "
         "the path as a stack name. The program is built from branchLeft/ghost-platform "
         "services/broker, and no Compose file exists for it anywhere."
+    ),
+    "adapters": (
+        "Not an instance of the template: `/opt/branchleft/adapters` is a directory inside the "
+        "site's container image, named in render-core's rendered output "
+        "(`/opt/branchleft/adapters/scanning-storage/verdict-host/main.js`), carried in the broker "
+        "release bundle at branchLeft/shared-infra's ansible/roles/broker_deploy. It is registered because the scan reads "
+        "the path as a stack name. No Compose file exists for it anywhere."
     ),
     "enrol-tenant-backup": (
         "Not an instance of the template: the name of the backup enrolment's program, its "
@@ -328,6 +348,13 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
     "publicpress-website": (
         "An instance of the template on app1, started through branchleft-deploy. Its Compose "
         "file is committed in the ansible/roles/publicpress_website_app1 role of "
+        "branchLeft/shared-infra, not under a `*/stack/compose.yml` path, so the scan cannot "
+        "read it. That role's unit tests load branchleft_deploy.py and require "
+        "health_signal_gaps to find no gap in it."
+    ),
+    "wedding-website": (
+        "An instance of the template on app1, started through branchleft-deploy. Its Compose "
+        "file is committed in the ansible/roles/wedding_website_app1 role of "
         "branchLeft/shared-infra, not under a `*/stack/compose.yml` path, so the scan cannot "
         "read it. That role's unit tests load branchleft_deploy.py and require "
         "health_signal_gaps to find no gap in it."

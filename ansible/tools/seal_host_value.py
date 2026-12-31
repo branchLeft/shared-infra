@@ -34,7 +34,11 @@ SEALED_ROOT: Final = REPO_ROOT / "ansible" / "roles" / "host_age_identity" / "fi
 HOSTS: Final = ("ops1", "db1", "edge1", "app1", "micros1")
 ENVELOPE_PREFIX: Final = "branchleft-sealed-v1 access="
 NAME_PATTERN: Final = re.compile(r"[a-z][a-z0-9-]{0,62}")
-KEY_PATTERN: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
+# An age recipient: a classic X25519 key (`age1` and 58 characters) or a post-quantum hybrid key
+# (`age1pq1` and 1952 characters). Both are accepted until the owner rotates the two hosts.
+KEY_PATTERN: Final = re.compile(
+    r"age1(?:pq1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{1952}|[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58})"
+)
 RECIPIENT_FILE: Final = "recipient.pub"
 BLOCK_WORD: Final = "SEALED"
 ARMOR_BEGIN: Final = "-----BEGIN AGE ENCRYPTED FILE-----"
@@ -175,7 +179,10 @@ def read_recipient(path: Path) -> str:
         raise RefusalError(message)
     key = raw[:-1].decode("ascii", errors="replace")
     if KEY_PATTERN.fullmatch(key) is None:
-        message = f"{path} is malformed: its line is not an age public key"
+        message = (
+            f"{path} is malformed: its line is not a post-quantum age public key (age1pq1...); "
+            "nothing was sealed"
+        )
         raise RefusalError(message)
     return key
 

@@ -73,6 +73,8 @@ host_inputs_required_by_host:
     - backup_restore_state_copy_tenant_access_key_id
     - control_plane_portal_support_smtp_password
     - control_plane_trial_invitees
+    - control_plane_identity_owner_login
+    - control_plane_portal_alpha_owner_subject
     - provisioning_controller_host_edge1_jump_user
     - provisioning_controller_host_edget_jump_user
     - provisioning_controller_host_demo_tenant_owner_email
@@ -80,6 +82,7 @@ host_inputs_required_by_host:
     - binlog_pull_db_host
     - binlog_pull_db_user
     - binlog_pull_db_ca_pem
+    - control_plane_frontdoor_problem_email
   db1:
     - db1_stack_exporter_password
     - db1_grants_tenants
@@ -90,6 +93,13 @@ host_inputs_required_by_host:
     - website_app1_smtp_user
     - website_app1_smtp_password
     - deploy_slot_keys_slots
+    - wedding_website_app1_mail_from
+    - wedding_website_app1_contact_email
+    - wedding_website_app1_smtp_password
+    - wedding_website_app1_s3_access_key_id
+    - wedding_website_app1_s3_secret_access_key
+    - wedding_website_app1_gate_secret
+    - wedding_website_app1_legacy_auth_secret
   appt1:
     - tenant_entry_key
     - tenant_entry_from
@@ -148,6 +158,8 @@ host_inputs_escrow_by_host:
     backup_restore_state_copy_tenant_access_key_id: all
     control_plane_portal_support_smtp_password: all
     control_plane_trial_invitees: all
+    control_plane_identity_owner_login: all
+    control_plane_portal_alpha_owner_subject: all
     provisioning_controller_host_edge1_jump_user: all
     provisioning_controller_host_edget_jump_user: all
     provisioning_controller_host_demo_tenant_owner_email: all
@@ -155,6 +167,7 @@ host_inputs_escrow_by_host:
     binlog_pull_db_host: all
     binlog_pull_db_user: all
     binlog_pull_db_ca_pem: all
+    control_plane_frontdoor_problem_email: all
   db1:
     db1_stack_exporter_password: all
     db1_grants_tenants: all
@@ -165,6 +178,13 @@ host_inputs_escrow_by_host:
     website_app1_smtp_user: all
     website_app1_smtp_password: all
     deploy_slot_keys_slots: all
+    wedding_website_app1_mail_from: all
+    wedding_website_app1_contact_email: all
+    wedding_website_app1_smtp_password: all
+    wedding_website_app1_s3_access_key_id: all
+    wedding_website_app1_s3_secret_access_key: all
+    wedding_website_app1_gate_secret: all
+    wedding_website_app1_legacy_auth_secret: all
   appt1:
     tenant_entry_key: all
     tenant_entry_from: all
@@ -225,6 +245,8 @@ host_inputs_class_by_host:
     backup_restore_state_copy_tenant_access_key_id: supplied
     control_plane_portal_support_smtp_password: supplied
     control_plane_trial_invitees: supplied
+    control_plane_identity_owner_login: supplied
+    control_plane_portal_alpha_owner_subject: supplied
     provisioning_controller_host_edge1_jump_user: shared
     provisioning_controller_host_edget_jump_user: shared
     provisioning_controller_host_demo_tenant_owner_email: supplied
@@ -232,6 +254,7 @@ host_inputs_class_by_host:
     binlog_pull_db_host: supplied
     binlog_pull_db_user: supplied
     binlog_pull_db_ca_pem: supplied
+    control_plane_frontdoor_problem_email: supplied
   db1:
     db1_stack_exporter_password: supplied
     db1_grants_tenants: supplied
@@ -242,6 +265,13 @@ host_inputs_class_by_host:
     website_app1_smtp_user: supplied
     website_app1_smtp_password: supplied
     deploy_slot_keys_slots: supplied
+    wedding_website_app1_mail_from: supplied
+    wedding_website_app1_contact_email: supplied
+    wedding_website_app1_smtp_password: supplied
+    wedding_website_app1_s3_access_key_id: supplied
+    wedding_website_app1_s3_secret_access_key: supplied
+    wedding_website_app1_gate_secret: supplied
+    wedding_website_app1_legacy_auth_secret: supplied
   appt1:
     tenant_entry_key: shared
     tenant_entry_from: supplied
@@ -265,9 +295,19 @@ host_inputs_class_by_host:
 # Left out of the file the input is simply not set; present, it must hold a usable value like
 # any other, and a name outside the row is refused as ever.
 host_inputs_optional_by_host:
+  app1:
+    - wedding_website_app1_mail_from
+    - wedding_website_app1_contact_email
+    - wedding_website_app1_smtp_password
+    - wedding_website_app1_s3_access_key_id
+    - wedding_website_app1_s3_secret_access_key
+    - wedding_website_app1_gate_secret
+    - wedding_website_app1_legacy_auth_secret
   ops1:
     - control_plane_portal_support_smtp_password
     - control_plane_trial_invitees
+    - control_plane_identity_owner_login
+    - control_plane_portal_alpha_owner_subject
     - provisioning_controller_host_edge1_jump_user
     - provisioning_controller_host_edget_jump_user
     - provisioning_controller_host_demo_tenant_owner_email
@@ -275,6 +315,7 @@ host_inputs_optional_by_host:
     - binlog_pull_db_host
     - binlog_pull_db_user
     - binlog_pull_db_ca_pem
+    - control_plane_frontdoor_problem_email
   demo1:
     - broker_deploy_owner_due_diligence_email
     - export_bundler_controller_key

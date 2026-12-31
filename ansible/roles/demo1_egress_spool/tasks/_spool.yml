@@ -6,9 +6,6 @@
 # pulls), the queue's volume is made and given to the spool's account, and
 # the unit is enabled and started. The start is best effort: its outcome is read
 # from the running container by _readback_spool.yml, which is what decides.
-- name: Check the drain token the owner placed
-  ansible.builtin.include_tasks: _drain_file.yml
-
 - name: Place the pinned Compose file and hold it to its posture
   ansible.builtin.include_tasks: _compose.yml
 
@@ -17,14 +14,36 @@
 # converge that put the golden's image back would undo the bump. The Compose
 # text does not consume the file; the shared unit only needs it to exist. In a
 # plan on a host with no Compose file yet there is no image to write (ANS-10).
-- name: Create the image pin file once
+# The pin file is written from the Compose file only while it is absent or still names a pre-hash
+# image (the old mailgun-shim digests cannot read the hashed drain token). Any later bump the deploy
+# wrapper has written is left alone: force is false for it, so the copy never overwrites it.
+- name: Look at the image pin file before it is written
+  ansible.builtin.stat:
+    path: '{{ demo1_egress_spool_image_env_path }}'
+    follow: false
+  register: demo1_egress_spool_pin_before
+
+- name: Read the image pin file before it is written
+  ansible.builtin.slurp:
+    src: '{{ demo1_egress_spool_image_env_path }}'
+  register: demo1_egress_spool_pin_before_text
+  when: demo1_egress_spool_pin_before.stat.exists
+
+- name: Work out whether the pin file is absent or still an old pre-hash image
+  ansible.builtin.set_fact:
+    demo1_egress_spool_pin_is_old: >-
+      {{ not demo1_egress_spool_pin_before.stat.exists
+      or (demo1_egress_spool_pin_before_text.content | b64decode
+          is search('b66568f4d81ddfc902878dbc8512a402d59dce686ec536541b5c555a50e978ec|a2c3a9b391fddd535c63487c38d1df8b4dde1879')) }}
+
+- name: Write the image pin file from the Compose file when it is absent or old
   ansible.builtin.copy:
     content: "IMAGE={{ demo1_egress_spool_compose_doc.services[demo1_egress_spool_service].image }}\n"
     dest: '{{ demo1_egress_spool_image_env_path }}'
     owner: root
     group: root
     mode: '0600'
-    force: false
+    force: '{{ demo1_egress_spool_pin_is_old }}'
   register: demo1_egress_spool_image_env
   when: demo1_egress_spool_compose_now.stat.exists
 

@@ -25,19 +25,22 @@ export function createPromotionLedgerBucket(
   keys: PromotionLedgerKeys
 ): aws.s3.Bucket {
   const name = PROMOTION_LEDGER_BUCKET;
-  const bucket = new aws.s3.Bucket(name, { bucket: name, forceDestroy: false }, { provider });
+  // The rule rides on the bucket, not a separate aws.s3.BucketLifecycleConfiguration: that
+  // resource waits for the store to echo x-amz-transition-default-minimum-object-size, which
+  // Hetzner does not return, so it never completes and the apply times out (run 52888077747).
+  // The bucket's own lifecycle_rule path sends the same rule with no such wait, as the media,
+  // release-records and backup-spare buckets already do.
+  const bucket = new aws.s3.Bucket(
+    name,
+    { bucket: name, forceDestroy: false, lifecycleRules: promotionLedgerLifecycleRules() },
+    { provider }
+  );
   new aws.s3.BucketAcl(`${name}-acl`, { bucket: bucket.id, acl: 'private' }, { provider });
 
   const versioning = new aws.s3.BucketVersioning(
     `${name}-versioning`,
     { bucket: bucket.id, versioningConfiguration: { status: 'Enabled' } },
     { provider }
-  );
-
-  new aws.s3.BucketLifecycleConfiguration(
-    `${name}-lifecycle`,
-    { bucket: bucket.id, rules: promotionLedgerLifecycleRules() },
-    { provider, dependsOn: [versioning] }
   );
 
   new aws.s3.BucketPolicy(

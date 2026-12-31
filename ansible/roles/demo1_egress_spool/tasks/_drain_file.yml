@@ -26,9 +26,8 @@
       is not mode 0600, or is empty. The owner places this file once; the role never writes or generates the token.
 
 # grep -q prints nothing and the task has no_log, so the token cannot reach the
-# log. A line with a name and no value is refused: the spool would refuse to
-# start on it, and the drain endpoint would have no token to check.
-- name: Check the drain token file holds a SHIM_DRAIN_TOKEN line with a value
+# log. A file without a SHA-256 line is not refused here: main.yml skips the spool.
+- name: Check the drain token file holds a SHIM_DRAIN_TOKEN_SHA256 line with a hash
   ansible.builtin.command:
     argv:
       [
@@ -44,11 +43,13 @@
   check_mode: false
   no_log: true
 
-- name: Refuse a drain token file with no SHIM_DRAIN_TOKEN line
-  ansible.builtin.assert:
-    that:
-      - demo1_egress_spool_token_line.rc == 0
-    quiet: true
-    fail_msg: >-
-      {{ demo1_egress_spool_token_path }} holds no line that sets SHIM_DRAIN_TOKEN to a value.
-      The owner places the token there once; the role never writes it.
+- name: Note whether the drain token file holds the SHA-256 line yet
+  ansible.builtin.set_fact:
+    demo1_egress_spool_token_line_present: '{{ demo1_egress_spool_token_line.rc == 0 }}'
+
+# Not an assert: before the owner seeds the hash line the spool is skipped (main.yml) and the apply
+# stays green. Once the line is there the spool is delivered and read back as before.
+- name: Say the spool is skipped until the owner seeds the hash line
+  ansible.builtin.debug:
+    msg: 'The mail spool is not delivered: the drain token file has no SHIM_DRAIN_TOKEN_SHA256 line yet. The owner seeds it once.'
+  when: not demo1_egress_spool_token_line_present

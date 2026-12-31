@@ -686,6 +686,7 @@ PUBLIC_KEY_FILES: Final[frozenset[str]] = frozenset({IMAGE_PUSH_PUBLIC_FILE})
 # `tenant_mail_spool_drain_token_sha256` takes. The text is never printed nor given to a formatter.
 DRAIN_TOKEN_FILES: Final[Mapping[str, str]] = {
     "appt1": "/etc/branchleft/mail-collector/drain-tokens/appt1",
+    "demo1": "/etc/branchleft/mail-collector/drain-tokens/demo1",
 }
 # Larger than the 64 digits, so a token with a line end reads as `malformed` and not `too-large`.
 DRAIN_TOKEN_LIMIT: Final = 128
@@ -1576,10 +1577,10 @@ PORTAL_ACCOUNTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
 )
 
 # The controller role's grants on the approval tables (`portal-controller-grants`). The expected set
-# is what ghost-platform commit e05c620b grants, the commit the ops1 portal image is built from
-# (`control_plane_app_image` in owner_vars/ops1.yml, digest 5458cd8e). Migrations 0033 to 0050 grant
+# is what ghost-platform commit e65b825f grants, the commit the ops1 portal image is built from
+# (`control_plane_app_image` in owner_vars/ops1.yml, digest 0f2e0b9f). Migrations 0033 to 0053 grant
 # nothing further on these three tables (0049 adds a read policy on hostname_register, not a grant
-# here). Its migrations 0031 and 0032
+# here; 0051 to 0053 grant only on other tables). Its migrations 0031 and 0032
 # and its manifest (`portal/data/provision/manifest.ts`, the `controllerRole` grants) agree on:
 # SELECT on `approval` (table), INSERT and SELECT on `controller_fact` (columns), and SELECT on ten
 # named columns of `move_approval` (0032 replaces 0031's eight). The query lists each (table,
@@ -1587,7 +1588,7 @@ PORTAL_ACCOUNTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
 # columns and of those outside the ten. Every word printed is a fixed identifier from these tuples.
 # `PORTAL_IMAGE_DIGEST` is the digest the test holds beside this list (`test_host_look.py`).
 CONTROLLER_ROLE_NAME: Final = "portal_controller"
-PORTAL_IMAGE_DIGEST: Final = "5458cd8eeeb97900de1596204fc0bb847491b84561b12878a8b3456f0f522472"
+PORTAL_IMAGE_DIGEST: Final = "0f2e0b9f9292b2f78df6e8b93a0665de4ec8cc7f06df5e85b9bce83b807d4cca"
 GRANT_TABLES: Final[tuple[str, ...]] = ("approval", "controller_fact", "move_approval")
 GRANT_PRIVILEGES: Final[tuple[str, ...]] = (
     "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER",
@@ -1670,7 +1671,9 @@ PORTAL_PLACEMENT_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
 # The trial read (`portal-trial-states`): how many trials are in each state. A trial is a demo,
 # and its state is the `to_state` of its newest `demo_state_event` row (the highest sequence). The
 # states are the portal's DEMO_STATES (portal/data/src/demoStates.ts), in that order, then one
-# count of any state outside that list. Counts only: no demo id, label or address is read out.
+# count of any state outside that list. It counts state events only: a request that no state event
+# records is not in it (see `portal-trial-requests` for the requests). Counts only: no demo id,
+# label or address is read out.
 DEMO_STATES: Final[tuple[str, ...]] = (
     "VERIFIED",
     "WAITING",
@@ -1699,6 +1702,27 @@ PORTAL_TRIAL_STATES_QUERY: Final = (
 )
 PORTAL_TRIAL_STATES_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
     PORTAL_TRIAL_STATES_QUERY, PORTAL_STATEMENT_MS
+)
+
+# The trial requests (`portal-trial-requests`): how many requests the front door has saved in
+# `portal.demo_request`, how many are still open (claim_open), and how many open ones have no row
+# in `portal.demo_state_event`, so that nothing has begun them. Counts only: no address, name or
+# demo id is read out. The request table is the record of a submit; the state table is what the
+# lifecycle worker acts on.
+PORTAL_TRIAL_REQUESTS_FIELDS: Final[tuple[str, ...]] = (
+    "portal_requests_all",
+    "portal_requests_open",
+    "portal_requests_open_no_state_event",
+)
+PORTAL_TRIAL_REQUESTS_QUERY: Final = (
+    "SELECT (SELECT count(*) FROM portal.demo_request)"  # noqa: S608 (constant)
+    " || '|' || (SELECT count(*) FROM portal.demo_request WHERE claim_open)"
+    " || '|' || (SELECT count(*) FROM portal.demo_request AS r WHERE r.claim_open"
+    " AND NOT EXISTS (SELECT 1 FROM portal.demo_state_event AS e"
+    " WHERE e.demo_id = r.demo_id))"
+)
+PORTAL_TRIAL_REQUESTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
+    PORTAL_TRIAL_REQUESTS_QUERY, PORTAL_STATEMENT_MS
 )
 
 # The certificate check on the tenant edge (odask, the on-demand TLS ask). Its ask endpoint sits
@@ -1764,6 +1788,7 @@ PORTAL_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
         PORTAL_PLACEMENT_ARGV,
         PORTAL_ACCOUNTS_ARGV,
         PORTAL_TRIAL_STATES_ARGV,
+        PORTAL_TRIAL_REQUESTS_ARGV,
     }
 )
 _PORTAL_SETTINGS_LINE: Final = re.compile(
@@ -1911,8 +1936,10 @@ DOCKER_VERSION_ARGV: Final = (DOCKER, "version", "--format", VERSION_FORMAT)
 # constant, and a test holds it equal to the role's pin. Empty while the role's pin is empty: then
 # nothing is asked of Docker and the word is `unknown`. Only `present`, `absent` or `unknown` is
 # printed; the reference itself is never printed.
-DEMO_EDGE_IMAGE: Final = ""
-DEMO_EDGE_PIN: Final = re.compile(r"[a-z][a-z0-9-]*@sha256:[0-9a-f]{64}")
+DEMO_EDGE_IMAGE: Final = (
+    "branchleft/demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d"
+)
+DEMO_EDGE_PIN: Final = re.compile(r"[a-z][a-z0-9./-]*@sha256:[0-9a-f]{64}")
 
 
 JOURNAL_MAX_LINES: Final = 500
@@ -2046,6 +2073,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "ssh-effective": (Run(SSHD_EFFECTIVE_ARGV), Run(SSHD_VERSION_ARGV)),
     "journal-ssh": (_journal_unit("ssh.service", 200),),
     "journal-broker": (_journal_unit("branchleft-broker.service", 200),),
+    # The demo lifecycle worker's own journal (the trial worker, on ops1). Not the broker's.
+    "journal-demo-lifecycle": (_journal_unit("branchleft-demo-lifecycle.service", 200),),
     "journal-health": (_journal_unit("branchleft-health-collect.service", 200),),
     "journal-ring": (_journal_unit("ring-controller.service", 200),),
     # demo1: the dead-man revert's own journal, which shows whether the egress table was put back.
@@ -2112,6 +2141,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "portal-placement": (Run(PORTAL_PLACEMENT_ARGV),),
     # The trials' count in each demo state, counts only (`fmt_portal_trial_states`).
     "portal-trial-states": (Run(PORTAL_TRIAL_STATES_ARGV),),
+    # The trial requests saved by the front door, and how many open ones no state event begins
+    # (`fmt_portal_trial_requests`). Counts only.
+    "portal-trial-requests": (Run(PORTAL_TRIAL_REQUESTS_ARGV),),
     "resources": (Fact("resources"),),
     # The sign-in service's counts and dates (`fmt_identity_counts`): organisations and people it
     # holds, when made, and how many through its sign-up forms. Two fixed reads of the one container
@@ -2119,8 +2151,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
     "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
     "controller-release": (ControllerRelease(),),
-    # ops1: the SHA-256 of appt1's drain token, the value `tenant_mail_spool_drain_token_sha256`
-    # takes (`fmt_drain_token_hash`). One state word, then the hash only when the file is exactly
+    # ops1: the SHA-256 of each drain token (appt1, demo1), the value that
+    # `tenant_mail_spool_drain_token_sha256` takes (`fmt_drain_token_hash`). One state word, then
+    # the hash only when the file is exactly
     # the expected shape.
     "drain-token-hash": tuple(DrainTokenHash(slug) for slug in DRAIN_TOKEN_FILES),
     # ops1: each candidate private block's name and whether a non-default route overlaps it
@@ -3130,6 +3163,10 @@ _PORTAL_TRIAL_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"portal_trials_{state.lower()}": _INT for state in DEMO_STATES},
     "portal_trials_other_state": _INT,
 }
+_PORTAL_TRIAL_REQUESTS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_requests_status": _enum("read", "unreadable"),
+    **{name: _INT for name in PORTAL_TRIAL_REQUESTS_FIELDS},
+}
 _EDGE_CERT_WORDS: Final = ("200", "400", "403", "429", "other", "unreachable")
 _EDGE_CERT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "edget_cert_check_served": _enum(
@@ -3246,8 +3283,11 @@ _IDENTITY_CHECK_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
 }
 
 _MIB_OR_ABSENT: Final = re.compile(r"\d{1,9}|absent")
-# An age X25519 public key: `age1` and 58 characters of bech32.
-_AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
+# An age public key, classic (`age1` and 58 bech32 characters) or post-quantum hybrid (`age1pq1`
+# and 1952 bech32 characters, a 1959-character line in all).
+_AGE_PUBLIC_KEY: Final = re.compile(
+    r"age1(?:pq1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{1952}|[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58})"
+)
 # An OpenSSH ed25519 public key line: the type and the 68-character base64 blob, nothing after it.
 _SSH_ED25519_PUBLIC_KEY: Final = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
 # The demo lifecycle worker's request-signing public half: 64 lower-case hex digits.
@@ -3706,6 +3746,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "journal-ssh": _schema(_journal_schema("journal_ssh", ssh=True)),
     "journal-broker": _schema(_journal_schema("journal_broker")),
+    "journal-demo-lifecycle": _schema(_journal_schema("journal_demo_lifecycle")),
     "journal-egress-revert": _schema(_journal_schema("journal_egress_revert")),
     "portal-accounts": _schema(
         {"portal_accounts_status": _enum("read", "unreadable")},
@@ -3868,6 +3909,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "portal-controller-grants": _schema(_PORTAL_CONTROLLER_GRANTS_SCHEMA),
     "portal-placement": _schema(_PORTAL_PLACEMENT_SCHEMA),
     "portal-trial-states": _schema(_PORTAL_TRIAL_SCHEMA),
+    "portal-trial-requests": _schema(_PORTAL_TRIAL_REQUESTS_SCHEMA),
     "edget-cert-check": _schema(_EDGE_CERT_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
     "identity-counts": _schema(_IDENTITY_COUNTS_SCHEMA),
@@ -8759,6 +8801,22 @@ def fmt_portal_trial_states(out: Out, results: Sequence[Raw]) -> None:
     out.put("portal_trials_other_state", counts[-1])
 
 
+def fmt_portal_trial_requests(out: Out, results: Sequence[Raw]) -> None:
+    """How many requests are saved, how many are open, and how many open ones no state event
+    begins. Three counts, `|`-separated. A failed or odd answer prints
+    `portal_requests_status: unreadable` and no count, so it never reads as a zero."""
+    answer = _single_answer(results[0])
+    counts = answer.split("|") if answer is not None else []
+    if len(counts) != len(PORTAL_TRIAL_REQUESTS_FIELDS) or not all(
+        re.fullmatch(r"[0-9]{1,9}", count) for count in counts
+    ):
+        out.put("portal_requests_status", "unreadable")
+        return
+    out.put("portal_requests_status", "read")
+    for name, count in zip(PORTAL_TRIAL_REQUESTS_FIELDS, counts, strict=True):
+        out.put(name, count)
+
+
 def fmt_edge_cert_check(out: Out, results: Sequence[Raw]) -> None:
     """The ask endpoint's status word for the served name and for the unserved name. A check that
     could not be made, or an odd answer, prints `unreadable` for that line; a served name that could
@@ -8829,6 +8887,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "ssh-effective": fmt_ssh_effective,
     "journal-ssh": _journal_formatter("journal_ssh", ssh=True),
     "journal-broker": _journal_formatter("journal_broker"),
+    "journal-demo-lifecycle": _journal_formatter("journal_demo_lifecycle"),
     "journal-egress-revert": _journal_formatter("journal_egress_revert"),
     "portal-accounts": fmt_portal_accounts,
     "ghost-services": fmt_ghost_services,
@@ -8853,6 +8912,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "portal-controller-grants": fmt_portal_controller_grants,
     "portal-placement": fmt_portal_placement,
     "portal-trial-states": fmt_portal_trial_states,
+    "portal-trial-requests": fmt_portal_trial_requests,
     "edget-cert-check": fmt_edge_cert_check,
     "resources": fmt_resources,
     "identity-counts": fmt_identity_counts,

@@ -63,6 +63,12 @@ START_STATE: Final = re.compile(r"""^\s*state:\s*['"]?(?:started|restarted)['"]?
 ENABLED_TRUE: Final = re.compile(r"^\s*enabled:\s*(?:true|yes)\s*$")
 WHEN_KEY: Final = re.compile(r"^\s*when:")
 INSTANCE_PREFIX: Final = re.compile(r"([A-Za-z0-9_.-]+)@\{\{")
+# A prefix held in the role's vars: ``{{ var }}{{ item }}`` where ``var`` is a literal ending
+# in ``@``.
+VAR_PREFIX_USE: Final = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}\{\{")
+VAR_PREFIX_LITERAL: Final = re.compile(
+    r"""^([A-Za-z_][A-Za-z0-9_]*):\s*['"]?([A-Za-z0-9_.-]+@)['"]?\s*$"""
+)
 OFF_REASON_PREFIX: Final = "off on {host}:"
 MAX_REASON_CHARS: Final = 400
 HEADING: Final = "### Health list of {host}, judged apart from the round trip\n\n"
@@ -104,7 +110,7 @@ def template_key(name: str) -> str:
     return f"{head}@.{rest.split('.', 1)[1]}"
 
 
-def _task_lines(role_dir: Path) -> Iterator[str]:
+def _task_lines(role_dir: Path, *, holes: bool = True) -> Iterator[str]:
     """Each line of a role's task, variable and handler files, comments and holes resolved."""
     for folder in TASK_FOLDERS:
         for path in sorted((role_dir / folder).rglob("*.y*ml")):
@@ -113,7 +119,7 @@ def _task_lines(role_dir: Path) -> Iterator[str]:
             for line in path.read_text(encoding="utf-8").splitlines():
                 if line.lstrip().startswith("#"):
                     continue
-                yield TEMPLATE_HOLE.sub("", line)
+                yield TEMPLATE_HOLE.sub("", line) if holes else line
 
 
 def _task_blocks(role_dir: Path) -> Iterator[list[str]]:
@@ -150,11 +156,28 @@ def instances_made(role_dir: Path) -> tuple[frozenset[str], frozenset[str]]:
     """The unit names a role's tasks spell out, and the templates named with a hole."""
     literal: set[str] = set()
     prefixes: set[str] = set()
+    held = _literal_prefix_vars(role_dir)
     for block in _task_blocks(role_dir):
         for line in block:
             literal.update(UNIT_TOKEN.findall(line))
             prefixes.update(f"{match.group(1)}@" for match in INSTANCE_PREFIX.finditer(line))
+            for use in VAR_PREFIX_USE.finditer(line):
+                if use.group(1) in held:
+                    prefixes.add(held[use.group(1)])
     return frozenset(literal), frozenset(prefixes)
+
+
+def _literal_prefix_vars(role_dir: Path) -> dict[str, str]:
+    """The role's vars that hold a unit-name prefix ending in ``@``, by name (``vars/main.yml``)."""
+    path = role_dir / "vars" / "main.yml"
+    if not path.is_file():
+        return {}
+    found: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        match = VAR_PREFIX_LITERAL.match(line)
+        if match:
+            found[match.group(1)] = match.group(2)
+    return found
 
 
 def _shipped_text(role_dir: Path, name: str) -> str | None:
@@ -183,6 +206,11 @@ def role_names(role_dir: Path) -> tuple[frozenset[str], frozenset[str]]:
     """The unit names and the compose instances one role delivers, as the role itself names them."""
     units: set[str] = set(_shipped_files(role_dir))
     compose: set[str] = set()
+    held = _literal_prefix_vars(role_dir)
+    for raw in _task_lines(role_dir, holes=False):
+        for match in VAR_PREFIX_USE.finditer(raw):
+            if match.group(1) in held:
+                units.add(f"{held[match.group(1)]}.service")
     for line in _task_lines(role_dir):
         for match in COMPOSE_TOKEN.finditer(line):
             compose.add(match.group(1))

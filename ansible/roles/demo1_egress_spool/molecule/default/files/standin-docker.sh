@@ -130,10 +130,10 @@ case $1 in
         exit 1
         ;;
       up)
-        # The Compose file interpolates this with ${SHIM_DRAIN_TOKEN:?...}, which
+        # The Compose file interpolates this with ${SHIM_DRAIN_TOKEN_SHA256:?...}, which
         # fails the run when the owner's environment file is missing or empty.
-        [ -n "${SHIM_DRAIN_TOKEN:-}" ] || {
-          echo "required variable SHIM_DRAIN_TOKEN is missing a value" >&2
+        [ -n "${SHIM_DRAIN_TOKEN_SHA256:-}" ] || {
+          echo "required variable SHIM_DRAIN_TOKEN_SHA256 is missing a value" >&2
           exit 1
         }
         # With the override beside the Compose file, Compose runs the image from the

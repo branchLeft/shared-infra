@@ -328,6 +328,8 @@ const PUBLICPRESS_CARRIED: RrsetSpec[] = [
   { name: 'sites', type: 'A', ttl: 3600, values: ['46.225.95.167'] },
   // Declared for Hetzner only (`hetzner_only` in the zone file): IONOS never held them.
   { name: 'start', type: 'A', ttl: 3600, values: ['46.225.95.167'] },
+  // Declared for Hetzner only too: the media name, on edge-t (the tenant edge, 94.130.108.53).
+  { name: 'media', type: 'A', ttl: 3600, values: ['94.130.108.53'] },
   { name: '*.sites', type: 'A', ttl: 3600, values: ['94.130.108.53'] },
   { name: '*.sites', type: 'TXT', ttl: 3600, values: ['"v=DMARC1; p=none; adkim=r; aspf=s"'] },
   { name: 'sites', type: 'MX', ttl: 3600, values: ['10 mx1.branchleft.co.uk.'] },

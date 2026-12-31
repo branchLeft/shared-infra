@@ -68,12 +68,12 @@
   ansible.builtin.assert:
     that:
       - >-
-        demo1_egress_spool_compose_doc.services[demo1_egress_spool_service].environment.SHIM_DRAIN_TOKEN | default('')
+        demo1_egress_spool_compose_doc.services[demo1_egress_spool_service].environment.SHIM_DRAIN_TOKEN_SHA256 | default('')
         is match(demo1_egress_spool_token_interpolation_pattern)
     quiet: true
     fail_msg: >-
       The Compose file must carry the drain token only as an interpolation of the host's environment
-      file, ${SHIM_DRAIN_TOKEN:?...}, never as a value.
+      file, ${SHIM_DRAIN_TOKEN_SHA256:?...}, never as a value.
 
 - name: Refuse a Compose file whose networks are not the drain network and the slot networks
   ansible.builtin.assert:

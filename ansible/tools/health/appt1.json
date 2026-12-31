@@ -28,7 +28,12 @@
       "service": "branchleft-tenant-mail-reader.service"
     }
   ],
-  "compose": [],
+  "compose": [
+    {
+      "instance": "mail-spool-for-all-tenant-sites",
+      "services": ["mail-spool"]
+    }
+  ],
   "ports": [],
   "tenants": false,
   "removed": {
