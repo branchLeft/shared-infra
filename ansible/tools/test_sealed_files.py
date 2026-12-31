@@ -22,8 +22,8 @@ import sealed_files as sf
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "seal_look"
 RUNVIEW = (FIXTURES / "ops1-host-age-key.runview.txt").read_text(encoding="utf-8")
 API = (FIXTURES / "ops1-host-age-key.api.txt").read_text(encoding="utf-8")
-FIXTURE_KEY = "age1qpzry9x8gf2tvdw0s3jn54khce6muqpzry9x8gf2tvdw0s3jn54khce6mu"
-OTHER_KEY = "age1" + "z" * 58
+FIXTURE_KEY = "age1pq1" + "q" * 1952
+OTHER_KEY = "age1pq1" + "z" * 1952
 ARMOR = "-----BEGIN AGE ENCRYPTED FILE-----\nQ0lQSEVS\n-----END AGE ENCRYPTED FILE-----\n"
 T1 = "2026-12-20T03:00:00Z"
 T2 = "2026-12-20T02:00:00Z"
