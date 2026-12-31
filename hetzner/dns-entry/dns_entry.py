@@ -51,8 +51,10 @@ KEY = re.compile(r"\A[A-Za-z0-9._:-]{1,128}\Z")
 # Pinned by test to the zone of every hetzner/dns/*.json.
 PULUMI_OWNED_ZONES = frozenset({"branchleft.co.uk", "publicpress.co.uk", "trypublicpress.co.uk"})
 # The only zones this program writes into: an allow-list of tenant zones, so a zone that is ours, or one not
-# yet named here, is refused. Empty until the owner names the tenant zones; with it empty every request is refused.
-TENANT_ZONES: frozenset = frozenset()
+# yet named here, is refused. Tenant sites live at *.sites.publicpress.co.uk (sites.md, D10), so that is the zone.
+# It is also Pulumi-owned (PULUMI_OWNED_ZONES), and owning_zone checks that first: every request into it is refused
+# until the owner decides whether Pulumi's zone may take the tenant records.
+TENANT_ZONES: frozenset = frozenset({"publicpress.co.uk"})
 # A name may hold one SPF and one DMARC record; a different one is refused, never added beside.
 SINGLE_TXT_TAGS = {"v=spf1": "SPF", "v=DMARC1": "DMARC"}
 
