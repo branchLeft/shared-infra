@@ -1,4 +1,5 @@
-"""Tests for exporter_down_check.py: every path restarts the exporter once the stop was attempted."""
+"""Tests for exporter_down_check.py: every path restarts the exporter once the stop was
+attempted."""
 
 import contextlib
 import io
@@ -6,7 +7,7 @@ import os
 import signal
 import subprocess
 import unittest
-from typing import Callable, Dict, List, Optional, Tuple
+from collections.abc import Callable
 from unittest import mock
 
 import exporter_down_check as edc
@@ -21,20 +22,26 @@ def _play(step: object) -> None:
 
 
 class FakeControl(edc.Control):
-    def __init__(self, active: bool = True, stop_rc: int = 0, start_rcs: Optional[List[int]] = None,
-                 stop_takes: bool = True, start_takes: bool = True,
-                 stop_exc: Optional[BaseException] = None,
-                 start_script: Optional[List[object]] = None,
-                 is_active_script: Optional[List[object]] = None) -> None:
+    def __init__(
+        self,
+        active: bool = True,
+        stop_rc: int = 0,
+        start_rcs: list[int] | None = None,
+        stop_takes: bool = True,
+        start_takes: bool = True,
+        stop_exc: BaseException | None = None,
+        start_script: list[object] | None = None,
+        is_active_script: list[object] | None = None,
+    ) -> None:
         self.active = active
         self.stop_rc = stop_rc
         self.start_rcs = list(start_rcs) if start_rcs is not None else [0]
         self.stop_takes = stop_takes
         self.start_takes = start_takes
         self.stop_exc = stop_exc
-        self.start_script: List[object] = list(start_script or [])
-        self.is_active_script: List[object] = list(is_active_script or [])
-        self.calls: List[str] = []
+        self.start_script: list[object] = list(start_script or [])
+        self.is_active_script: list[object] = list(is_active_script or [])
+        self.calls: list[str] = []
 
     def stop(self) -> int:
         self.calls.append("stop")
@@ -59,7 +66,7 @@ class FakeControl(edc.Control):
         return self.active
 
 
-def fake_clock() -> Tuple[Callable[[], float], Callable[[float], None]]:
+def fake_clock() -> tuple[Callable[[], float], Callable[[float], None]]:
     now = [0.0]
 
     def clock() -> float:
@@ -73,7 +80,7 @@ def fake_clock() -> Tuple[Callable[[], float], Callable[[float], None]]:
 
 def after_precheck(then: Callable[[], bool]) -> Callable[[], bool]:
     """The alert is read once before the stop (not firing); later reads run `then`."""
-    calls: List[int] = []
+    calls: list[int] = []
 
     def fired() -> bool:
         calls.append(1)
@@ -94,6 +101,7 @@ def self_signal(*signums: int) -> Callable[[], None]:
     def send() -> None:
         for signum in signums:
             os.kill(os.getpid(), signum)
+
     return send
 
 
@@ -153,7 +161,7 @@ class ExporterDownCheckTests(SignalHandlersInstalled):
 
     def test_watch_query_error_is_retried_until_window(self) -> None:
         clock, pause = fake_clock()
-        attempts: List[int] = []
+        attempts: list[int] = []
 
         def flaky() -> bool:
             attempts.append(1)
@@ -254,13 +262,13 @@ class ExporterDownCheckTests(SignalHandlersInstalled):
         c = FakeControl()
 
         def unreadable() -> bool:
-            raise OSError("prometheus down")
+            raise OSError
 
         self.assertEqual(run(c, unreadable), edc.EXIT_PRECHECK_FAILED)
         self.assertEqual(c.calls, [])
 
     def test_alert_query_matches_node_job_only(self) -> None:
-        seen: List[str] = []
+        seen: list[str] = []
 
         class Resp(io.BytesIO):
             def __enter__(self) -> "Resp":
@@ -280,7 +288,9 @@ class ExporterDownCheckTests(SignalHandlersInstalled):
 
 class SignalHandlerTests(unittest.TestCase):
     def test_install_and_restore_round_trip(self) -> None:
-        before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)}
+        before = {
+            sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+        }
         previous = edc.install_signal_handlers()
         try:
             self.assertIs(signal.getsignal(signal.SIGHUP), edc._on_signal)
