@@ -1,0 +1,19 @@
+# Rendered by the role. Edit the role, never the file on the host.
+# Loaded with iptables-restore --noflush: the DOCKER-USER chain is emptied and
+# refilled here, and no other chain is touched. Docker's forward rules follow it.
+*filter
+-F DOCKER-USER
+-A DOCKER-USER -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A DOCKER-USER -d {{ activitypub_firewall_service_address }} -s {{ activitypub_firewall_edge_address }} -p tcp --dport {{ activitypub_firewall_service_port }} -j ACCEPT
+-A DOCKER-USER -d {{ activitypub_firewall_service_address }} -j DROP
+{% for port in activitypub_firewall_other_tenant_ports %}
+-A DOCKER-USER -s {{ activitypub_firewall_service_address }} -d {{ activitypub_firewall_app_t1_address }} -p tcp --dport {{ port }} -j REJECT
+{% endfor %}
+-A DOCKER-USER -s {{ activitypub_firewall_service_address }} -d {{ activitypub_firewall_db_address }} -p tcp --dport {{ activitypub_firewall_db_port }} -j ACCEPT
+-A DOCKER-USER -s {{ activitypub_firewall_service_address }} -d {{ activitypub_firewall_db_address }} -j REJECT
+{% for host in activitypub_firewall_estate_addresses %}
+-A DOCKER-USER -s {{ activitypub_firewall_service_address }} -d {{ host }} -j REJECT
+{% endfor %}
+-A DOCKER-USER -s {{ activitypub_firewall_service_address }} -d {{ activitypub_firewall_metadata_network }} -j REJECT
+-A DOCKER-USER -j RETURN
+COMMIT

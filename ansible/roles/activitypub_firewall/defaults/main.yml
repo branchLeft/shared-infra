@@ -1,0 +1,17 @@
+---
+# Every address and port below is a required value the caller sets for the host
+# (in the host's inventory or its host_inputs, never in this file). The empty and
+# zero values here make the apply refuse until they are set: see tasks/main.yml.
+activitypub_firewall_service_address: ""      # the ActivityPub container's address on its Docker network
+activitypub_firewall_service_port: 0          # the port edge-t reaches the service on
+activitypub_firewall_edge_address: ""         # edge-t: the only host admitted to the service
+activitypub_firewall_app_t1_address: ""       # app-t1: the host whose other tenants' ports are refused
+activitypub_firewall_other_tenant_ports: []   # app-t1's published ports that belong to other tenants
+activitypub_firewall_db_address: ""           # db-t1: refused on every port but the database's
+activitypub_firewall_db_port: 0               # the database's own port on db-t1
+activitypub_firewall_estate_addresses: []     # every other estate host, refused as destinations
+
+# The link-local range, which holds the cloud metadata address. A standard range, not an estate value.
+activitypub_firewall_metadata_network: 169.254.0.0/16
+
+activitypub_firewall_rules_file: /etc/activitypub-firewall/docker-user.rules
