@@ -387,3 +387,23 @@ class TaskKeywordsStayOutOfModuleArguments(unittest.TestCase):
             keyword_problems(document, "b.yml"),
             ["b.yml: ansible.builtin.debug takes when inside its arguments"],
         )
+
+
+class UnitStateRefusalSaysWhy(unittest.TestCase):
+    """A failed start is refused by name with the unit's own result, not 'nothing'.
+
+    The apply that failed on app-t1 said only "The start said: nothing": the start task runs with
+    failed_when: false, so its message is empty on a failed unit, and the unit's Result and
+    ExecMainStatus (which say why it stopped) were read but never printed.
+    """
+
+    def test_the_unit_state_refusal_names_the_units_result_and_exit_status(self) -> None:
+        tasks = yaml.safe_load(READBACK.read_text())
+        refusal = next(
+            t
+            for t in tasks
+            if str(t.get("name", "")).startswith("Refuse a spool unit that is not active")
+        )
+        message = str(refusal["ansible.builtin.assert"]["fail_msg"])
+        self.assertIn("tenant_mail_spool_unit_state.status.Result", message)
+        self.assertIn("tenant_mail_spool_unit_state.status.ExecMainStatus", message)
