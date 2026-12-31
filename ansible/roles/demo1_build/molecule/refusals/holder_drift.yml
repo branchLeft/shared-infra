@@ -25,6 +25,10 @@
       - { path: /etc/branchleft/demo-0-a.env, content: '{{ converge_line }}' }
       - path: /var/lib/branchleft/broker-slots/admin-keys/stand-in
         content: '{{ converge_line }}'
+      - path: /var/lib/branchleft/demo-edge/data/caddy/stand-in.key
+        content: '{{ converge_key }}'
+      - path: /var/lib/branchleft/demo-edge/config/caddy/autosave.json
+        content: '{"apps":{"tls":{}},"api_token":"STAND-IN-NOT-A-CREDENTIAL"}'
       - { path: /etc/ssh/branchleft-spool-path/authorized_keys, content: '{{ converge_public }}' }
       - { path: /etc/ssh/ssh_host_ed25519_key, content: '{{ converge_key }}' }
       - path: /etc/ssh/branchleft-broker-tunnel/authorized_keys

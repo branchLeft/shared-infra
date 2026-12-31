@@ -159,6 +159,17 @@ class OpeningTests(unittest.TestCase):
         self.assertIn("demo1_edge_go_live.rc != 0", refusal[0]["when"])
 
 
+class CheckModeCandidateTests(unittest.TestCase):
+    """The candidate Caddyfile is written only by apply, so the refusal on its absence must not run in check mode."""
+
+    def test_refusing_a_missing_candidate_is_skipped_in_check_mode(self) -> None:
+        # Sabotage check: without the when clause this test is red.
+        tasks = tasks_of("_open.yml")
+        refusals = [t for t in tasks if "ansible.builtin.assert" in t and "demo1_edge_candidate_stat" in str(t["ansible.builtin.assert"].get("that"))]
+        self.assertEqual(len(refusals), 1)
+        self.assertEqual(refusals[0].get("when"), "not ansible_check_mode")
+
+
 class SwitchOffTests(unittest.TestCase):
     """A switch that is off must leave no running edge: a run with it off, or a revert of the enabling change,
     stops and disables the unit, so a later reboot starts nothing."""
