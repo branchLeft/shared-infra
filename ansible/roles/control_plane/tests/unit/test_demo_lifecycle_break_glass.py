@@ -1,4 +1,4 @@
-"""Unit tests for the break-glass public key the demo lifecycle worker reads (workspace#5855).
+"""Unit tests for the break-glass public key the demo lifecycle worker reads.
 
 Sign-in links from the trial mail are opened with a break-glass key. The worker checks them with
 the PUBLIC half only, which the program reads from the file named by
@@ -94,7 +94,7 @@ class BreakGlassPublishTests(unittest.TestCase):
     ) -> None:
         # The key file is written by tasks that check mode skips, so the copy cannot find its
         # source there: a plan with the switch on would fail on every first check
-        # (review of workspace#5855).
+        # (review of the break-glass change).
         self.assertIn("not ansible_check_mode", str(self.task.get("when", "")))
 
     def test_the_copy_reads_the_public_file_and_writes_the_worker_copy_owned_by_its_account(

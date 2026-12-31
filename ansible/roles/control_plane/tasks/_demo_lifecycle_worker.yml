@@ -228,6 +228,7 @@
     owner: '{{ control_plane_lifecycle_account.name }}'
     group: '{{ control_plane_lifecycle_secret_copy_group }}'
     mode: '0500'
+    follow: false
   when: control_plane_lifecycle_account_present | ansible.builtin.bool
 
 - name: Copy the break-glass public key for the worker, only while the switch is on
