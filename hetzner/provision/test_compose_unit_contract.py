@@ -162,6 +162,13 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "the path as a stack name. The program is built from branchLeft/ghost-platform "
         "services/broker, and no Compose file exists for it anywhere."
     ),
+    "adapters": (
+        "Not an instance of the template: `/opt/branchleft/adapters` is a directory inside the "
+        "site's container image, named in render-core's rendered output "
+        "(`/opt/branchleft/adapters/scanning-storage/verdict-host/main.js`), carried in the broker "
+        "release bundle at branchLeft/shared-infra's ansible/roles/broker_deploy. It is registered because the scan reads "
+        "the path as a stack name. No Compose file exists for it anywhere."
+    ),
     "enrol-tenant-backup": (
         "Not an instance of the template: the name of the backup enrolment's program, its "
         "units and its environment file, which branchLeft/shared-infra's ansible/roles/tenant_backup_enrol role "
