@@ -41,6 +41,10 @@
     {
       "timer": "branchleft-erasure-late-textfile.timer",
       "service": "branchleft-erasure-late-textfile.service"
+    },
+    {
+      "timer": "branchleft-listed-image-push.timer",
+      "service": "branchleft-listed-image-push.service"
     }
   ],
   "compose": [

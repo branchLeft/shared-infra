@@ -13,6 +13,9 @@
 - name: Hold the verify key to its pinned sha256
   ansible.builtin.include_tasks: _verify_key_pin.yml
 
+- name: Hold ops1's image push key to its pinned sha256
+  ansible.builtin.include_tasks: _image_verify_key_pin.yml
+
 - name: Refuse a Node digest that is not a pinned sha256
   ansible.builtin.assert:
     that:
@@ -209,6 +212,9 @@
 - name: Install the public half of the request-signing key
   ansible.builtin.include_tasks: _verify_key.yml
 
+- name: Install ops1's image-only public key
+  ansible.builtin.include_tasks: _image_verify_key.yml
+
 # The template is the shipped example with one line set from the variable
 # (the runbook's B-5 step). The file holds no secret: the verify key is a file.
 - name: Install the environment file
@@ -269,7 +275,8 @@
   ansible.builtin.set_fact:
     broker_deploy_inputs_changed: >-
       {{ [broker_deploy_release_copy, broker_deploy_release_copy_visible, broker_deploy_link_result,
-      broker_deploy_key_result, broker_deploy_env_result, broker_deploy_unit_result]
+      broker_deploy_key_result, broker_deploy_image_key_result, broker_deploy_env_result,
+      broker_deploy_unit_result]
       | map(attribute='changed') | select | list | length > 0 }}
   # Names the environment file's result, which is hidden for the owner's address (ANS-16).
   no_log: true

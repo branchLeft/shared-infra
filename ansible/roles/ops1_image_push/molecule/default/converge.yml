@@ -10,3 +10,7 @@
       ansible.builtin.include_role:
         # Molecule links the role under its namespace and name, from meta/main.yml.
         name: branchleft.ops1_image_push
+      vars:
+        # The role is linked alone here, so its sibling's release file is not beside it.
+        ops1_image_push_program_src: ''
+        ops1_image_push_command: []

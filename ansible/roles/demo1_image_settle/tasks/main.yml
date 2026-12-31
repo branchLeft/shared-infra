@@ -43,9 +43,22 @@
         - branchleft-image-settle.timer
       notify: Reload systemd
 
-    - name: Enable the timer only once the owner has switched it on
+    # Queued handlers run here, so the enable below starts the timer with the unit file as it
+    # now is on disk.
+    - name: Load queued unit changes before the timer is enabled
+      ansible.builtin.meta: flush_handlers
+
+    # Check mode writes no unit file, so on a fresh host there is nothing for systemd to enable.
+    # The stat runs in check mode as it does in a real run.
+    - name: Read back the image settle timer unit file
+      ansible.builtin.stat:
+        path: /etc/systemd/system/branchleft-image-settle.timer
+      register: demo1_image_settle_timer_unit
+
+    - name: Enable the timer only once the owner has switched it on and its unit is on disk
       ansible.builtin.systemd:
         name: branchleft-image-settle.timer
         enabled: '{{ demo1_image_settle_enabled | bool }}'
         state: "{{ 'started' if demo1_image_settle_enabled | bool else 'stopped' }}"
         daemon_reload: true
+      when: demo1_image_settle_timer_unit.stat.exists

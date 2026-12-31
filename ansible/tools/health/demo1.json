@@ -20,6 +20,10 @@
     {
       "timer": "branchleft-demo-egress-metric.timer",
       "service": "branchleft-demo-egress-metric.service"
+    },
+    {
+      "timer": "branchleft-image-settle.timer",
+      "service": "branchleft-image-settle.service"
     }
   ],
   "compose": [

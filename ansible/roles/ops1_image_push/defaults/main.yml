@@ -1,10 +1,8 @@
-# ops1's listed-image push. Off until a command is set: with no command the timer is not enabled,
-# and the list (ansible/images/carried_images.json) is copied only. The command is the control
-# plane's listed-image CLI (ghost-platform services/broker, listedImagePushCli.js), argv words
-# without spaces, run from the control plane's applications image by the owner's choice.
-ops1_image_push_command: []
+# ops1's listed-image push: the installed push program, run by the host's Node (node_runtime). An
+# empty command turns it off: the timer is not enabled and the list is not copied.
+ops1_image_push_command: [/usr/local/bin/node, /usr/local/libexec/branchleft/listed-image-push.mjs]
 # The demo host's broker, through the tunnel ops1 already dials (controlPlaneDemoBroker.md).
-ops1_image_push_base_url: ''
+ops1_image_push_base_url: 'http://127.0.0.1:18090'
 ops1_image_push_host: demo1
 ops1_image_push_dir: /etc/branchleft/image-push
 ops1_image_push_state_dir: /var/lib/branchleft/image-push
@@ -14,6 +12,6 @@ ops1_image_push_docker_config: /etc/branchleft/registry/docker
 ops1_image_push_verifier: /usr/local/sbin/branchleft-listed-image-verify
 # The push program: the listedImagePush.mjs file of a CI-built broker release, copied from the control
 # node and held to its sha256 on the host. Empty keeps the program off; the key is still made.
-ops1_image_push_program_src: ''
-ops1_image_push_program_sha256: ''
+ops1_image_push_program_src: '{{ role_path }}/../broker_deploy/files/releases/0.2.6/listedImagePush.mjs'
+ops1_image_push_program_sha256: 'f128dc9854abf96bfba71e57f1c2439284b933aa75fde472a3ee3bb9d5218297'
 ops1_image_push_program_dest: /usr/local/libexec/branchleft/listed-image-push.mjs
