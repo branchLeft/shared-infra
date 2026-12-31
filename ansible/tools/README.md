@@ -1797,3 +1797,32 @@ Run with `python3 -I`, from any folder:
 Exit codes: 0 every secret written; 2 the facts, the committed keys or the logins are refused, nothing checked or
 written; 3 a host failed its check, nothing written; 4 a write failed, and the secrets written
 before it stay as they were set.
+
+## exporter_down_check.py: the owner-run "host down" check
+
+Before the stop it requires the watched `up{job="node",host=HOST_LABEL,expected_up="true"}` series to exist and read 1, so a wrong label cannot pass as a working check. It then stops one tenant node exporter, watches the live Prometheus for `HostOrServiceDown`
+(`hetzner/monitoring/render.ts`, `for: 5m`), and starts the exporter again. The start runs
+in every path once the stop was attempted, including a missed alert, a failed stop and an
+interrupt.
+
+Exit codes:
+
+- 0: the alert fired and the exporter is running again
+- 1: the alert did not fire within the window; the exporter is running again
+- 2: the exporter was not active before the stop; nothing was stopped
+- 3: the stop failed or the exporter stayed active; the exporter is running again. Also when a
+  refused stop and a failed restart leave the exporter running: the message says it is still running
+- 4: RESTART FAILED: the exporter is still stopped; start it by hand at once
+- 5: interrupted; the exporter is running again
+- 6: before the stop, the watched `up` series was not 1 for this host (a wrong
+  `--instance-host` reads as not up), the alert was already firing, or a read failed; nothing was stopped
+
+While the exporter is restarted, SIGINT, SIGTERM, SIGHUP and SIGQUIT are ignored, and the ssh
+child runs in its own session, so no later signal cuts the restart short.
+
+    python3 ansible/tools/exporter_down_check.py --control ssh --host HOST \
+        --instance-host HOST_LABEL --prometheus-url URL
+
+The default window is 360 s, not 300 s: `for: 5m` plus the 30 s scrape and 30 s evaluation
+means the alert can fire about 6 minutes after the stop. `--control docker` exists only for a
+local rehearsal. Tests: `python3 -m unittest test_exporter_down_check` in this folder.
