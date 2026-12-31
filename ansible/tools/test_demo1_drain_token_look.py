@@ -11,12 +11,12 @@ import unittest
 
 import host_look as look
 
-DEMO1_TOKEN_FILE = "/etc/branchleft/mail-collector/drain-tokens/demo1"
+DEMO1_PATH = "/etc/branchleft/mail-collector/drain-tokens/demo1"
 
 
 class Demo1DrainTokenLookTest(unittest.TestCase):
     def test_demo1_token_file_is_in_the_drain_token_look(self) -> None:
-        self.assertEqual(look.DRAIN_TOKEN_FILES["demo1"], DEMO1_TOKEN_FILE)
+        self.assertEqual(look.DRAIN_TOKEN_FILES["demo1"], DEMO1_PATH)
 
 
 if __name__ == "__main__":
