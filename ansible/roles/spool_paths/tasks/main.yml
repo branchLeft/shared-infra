@@ -62,6 +62,8 @@
     hosts: '{{ spool_paths_hosts }}'
     alias_block: '{{ spool_paths_alias_block }}'
     reserved_blocks: '{{ spool_paths_reserved_blocks }}'
+    # Read in check mode only: the collector role has not written its descriptors during a plan.
+    planned_hosts: '{{ mail_collector_hosts | default([]) }}'
   register: spool_paths_plan_result
 
 # Slugs are public names. A host named by a descriptor with no table row is left to its own address
