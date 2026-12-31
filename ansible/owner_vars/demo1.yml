@@ -17,3 +17,9 @@ demo1_build_tunnel_ops1_public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHTbRSi
 # role refuses one set without the other.
 spool_path_account_public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIP00I/peS3z2FVAgz20haweY7bRxD/nkhnS2cncxOKWq'
 spool_path_account_from_address: '46.225.95.167'
+#
+# The demo gate image the demo1_gate role runs, pinned by digest. Built, scanned and attested by
+# demo-gate-image.yml in ghost-platform, run 52545038941 on main (source 8a68a874). The attest job's
+# verify-image-attestation.sh step verified this digest through the GitHub API and from the registry
+# bundle, against demo-gate-image.yml on refs/heads/main. Empty leaves the gate off.
+demo1_gate_image_digest: 'sha256:59f2a29b7b4d6b0b8f800eabc713ec833c7a405e7f3402a89ca95d251e311c26'
