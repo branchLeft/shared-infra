@@ -293,7 +293,7 @@ class DeadStdoutTests(SignalHandlersInstalled):
 
     def run_dead(self, control: edc.Control) -> int:
         clock, pause = fake_clock()
-        with contextlib.redirect_stdout(DeadStdout()):  # type: ignore[arg-type]
+        with contextlib.redirect_stdout(DeadStdout()):
             return edc.run_check(control, after_precheck(lambda: True), 100.0, 10.0, clock, pause)
 
     def test_first_start_fails_with_dead_stdout_still_retried(self) -> None:
