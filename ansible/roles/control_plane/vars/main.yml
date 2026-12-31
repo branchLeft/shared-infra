@@ -661,6 +661,18 @@ control_plane_lifecycle_arrival_env_text: |
   LIFECYCLE_TRIAL_PAGE_URL={{ control_plane_lifecycle_trial_page_url }}
   {% endif -%}
 
+# The break-glass public key the worker checks sign-in links with (public half only, never the private
+# key). The role copies it, while control_plane_break_glass_enabled is on, into a directory of the
+# worker's own that the unit mounts read only. The directory always exists, empty while the switch is
+# off, so the mount never fails. The environment file names the key only while the switch is on.
+control_plane_lifecycle_break_glass_dir: '{{ control_plane_lifecycle_config_dir }}/break-glass'
+control_plane_lifecycle_break_glass_file: '{{ control_plane_lifecycle_break_glass_dir }}/break-glass.pub'
+control_plane_lifecycle_break_glass_path: /run/lifecycle/break-glass
+control_plane_lifecycle_break_glass_env_text: |
+  {% if control_plane_break_glass_enabled -%}
+  LIFECYCLE_BREAK_GLASS_PUBLIC_KEY_FILE={{ control_plane_lifecycle_break_glass_path }}/break-glass.pub
+  {% endif -%}
+
 # ----- The mail sink reader (this host's side) -----
 # Constants, not inputs: a caller cannot move an id, a path or a port by an inventory or play variable.
 # The unit file in files/ restates each of them (a unit is a static file, never templated), and
