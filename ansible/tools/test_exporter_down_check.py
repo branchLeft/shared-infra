@@ -278,6 +278,56 @@ class ExporterDownCheckTests(SignalHandlersInstalled):
         self.assertIn("job%3D%22node%22", seen[0])
 
 
+class DeadStdout:
+    """A stdout whose pipe is gone: every write and flush raises, as a closed ssh or pipe does."""
+
+    def write(self, text: str) -> int:
+        raise BrokenPipeError(32, "Broken pipe")
+
+    def flush(self) -> None:
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+class DeadStdoutTests(SignalHandlersInstalled):
+    """Output on the restart path must never raise: the first start failing still gets its retry."""
+
+    def run_dead(self, control: edc.Control) -> int:
+        clock, pause = fake_clock()
+        with contextlib.redirect_stdout(DeadStdout()):  # type: ignore[arg-type]
+            return edc.run_check(control, after_precheck(lambda: True), 100.0, 10.0, clock, pause)
+
+    def test_first_start_fails_with_dead_stdout_still_retried(self) -> None:
+        c = FakeControl(start_rcs=[1, 0])
+        self.assertEqual(self.run_dead(c), edc.EXIT_FIRED)
+        self.assertEqual(c.calls, ["stop", "start", "start"])
+        self.assertTrue(c.active)
+
+    def test_restart_failure_with_dead_stdout_is_exit_four(self) -> None:
+        c = FakeControl(start_rcs=[1, 1, 1])
+        self.assertEqual(self.run_dead(c), edc.EXIT_RESTART_FAILED)
+        self.assertEqual(c.calls.count("start"), edc.RESTART_ATTEMPTS)
+
+    def test_restart_from_a_non_main_thread_still_starts(self) -> None:
+        # signal.signal raises ValueError outside the main thread; the start must still run.
+        import threading
+        c = FakeControl(start_rcs=[0])
+        clock, pause = fake_clock()
+        errors: List[BaseException] = []
+
+        def go() -> None:
+            try:
+                with contextlib.redirect_stdout(io.StringIO()):
+                    edc.restart(c, pause)
+            except BaseException as err:  # noqa: BLE001 - reported below
+                errors.append(err)
+
+        t = threading.Thread(target=go)
+        t.start()
+        t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(c.calls, ["start"])
+
+
 class SignalHandlerTests(unittest.TestCase):
     def test_install_and_restore_round_trip(self) -> None:
         before = {sig: signal.getsignal(sig) for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)}

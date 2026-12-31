@@ -134,19 +134,38 @@ def watch(fired: Callable[[], bool], window: float, poll: float,
             if fired():
                 return True
         except (OSError, ValueError) as err:
-            print("query error, retrying: %s" % type(err).__name__, flush=True)
+            _say("query error, retrying: %s" % type(err).__name__)
         if clock() >= deadline:
             return False
         pause(poll)
 
 
+def _say(message: str) -> None:
+    """Print one line on the restart path. Dead or closed stdout must never stop a restart."""
+    try:
+        print(message, flush=True)
+    except Exception:  # noqa: BLE001 - output is best effort; the restart is not
+        pass
+
+
 @contextlib.contextmanager
 def _signals_ignored() -> Iterator[None]:
-    previous: Dict[int, Handler] = {sig: signal.signal(sig, signal.SIG_IGN) for sig in _INTERRUPT_SIGNALS}
+    previous = _ignore_interrupts()
     try:
         yield
     finally:
         restore_signal_handlers(previous)
+
+
+def _ignore_interrupts() -> Dict[int, Handler]:
+    """Ignore the interrupt signals. A signal that cannot be set (not the main thread) is skipped, never fatal."""
+    previous: Dict[int, Handler] = {}
+    for sig in _INTERRUPT_SIGNALS:
+        try:
+            previous[sig] = signal.signal(sig, signal.SIG_IGN)
+        except (ValueError, OSError):
+            pass
+    return previous
 
 
 def _start_once(control: Control) -> Tuple[bool, str]:
@@ -165,9 +184,9 @@ def restart(control: Control, clock_pause: Callable[[float], None] = time.sleep)
         for attempt in range(1, RESTART_ATTEMPTS + 1):
             ok, why = _start_once(control)
             if ok:
-                print("exporter restarted (attempt %d)" % attempt, flush=True)
+                _say("exporter restarted (attempt %d)" % attempt)
                 return True
-            print("restart attempt %d failed (%s)" % (attempt, why), flush=True)
+            _say("restart attempt %d failed (%s)" % (attempt, why))
             if attempt < RESTART_ATTEMPTS:
                 clock_pause(RESTART_PAUSE_SECONDS)
     return False
@@ -191,18 +210,17 @@ def run_check(control: Control, fired: Callable[[], bool], window: float, poll: 
     try:
         active = control.is_active()
     except Exception as err:  # noqa: BLE001
-        print("cannot read the exporter state (%s); nothing was stopped" % type(err).__name__, flush=True)
+        _say("cannot read the exporter state (%s); nothing was stopped" % type(err).__name__)
         return EXIT_PRECHECK_FAILED
     if not active:
-        print("exporter is not active before the stop; nothing was stopped", flush=True)
+        _say("exporter is not active before the stop; nothing was stopped")
         return EXIT_NOT_ACTIVE
     try:
         if fired():
-            print("%s is already firing for this host; nothing was stopped" % ALERT_NAME, flush=True)
+            _say("%s is already firing for this host; nothing was stopped" % ALERT_NAME)
             return EXIT_PRECHECK_FAILED
     except Exception as err:  # noqa: BLE001
-        print("cannot read %s before the stop (%s); nothing was stopped" % (ALERT_NAME, type(err).__name__),
-              flush=True)
+        _say("cannot read %s before the stop (%s); nothing was stopped" % (ALERT_NAME, type(err).__name__))
         return EXIT_PRECHECK_FAILED
     code = EXIT_NOT_FIRED
     stop_attempted = False
@@ -210,23 +228,22 @@ def run_check(control: Control, fired: Callable[[], bool], window: float, poll: 
         stop_attempted = True
         ok, why = _stop_once(control)
         if not ok:
-            print("stop failed (%s)" % why, flush=True)
+            _say("stop failed (%s)" % why)
             code = EXIT_STOP_FAILED
         else:
-            print("exporter stopped; watching for %s (window %ds)" % (ALERT_NAME, window), flush=True)
+            _say("exporter stopped; watching for %s (window %ds)" % (ALERT_NAME, window))
             if watch(fired, window, poll, clock, pause):
-                print("%s fired" % ALERT_NAME, flush=True)
+                _say("%s fired" % ALERT_NAME)
                 code = EXIT_FIRED
             else:
-                print("%s did not fire within the window" % ALERT_NAME, flush=True)
+                _say("%s did not fire within the window" % ALERT_NAME)
                 code = EXIT_NOT_FIRED
     except KeyboardInterrupt:
         code = EXIT_INTERRUPTED
     finally:
         if stop_attempted:
             if not restart(control, pause):
-                print("RESTART FAILED: the exporter is still stopped. Start it by hand now.",
-                      flush=True)
+                _say("RESTART FAILED: the exporter is still stopped. Start it by hand now.")
                 code = EXIT_RESTART_FAILED
     return code
 
@@ -245,7 +262,10 @@ def install_signal_handlers() -> Dict[int, Handler]:
 
 def restore_signal_handlers(previous: Dict[int, Handler]) -> None:
     for sig, handler in previous.items():
-        signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
+        try:
+            signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
+        except (ValueError, OSError):
+            pass
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
