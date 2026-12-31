@@ -173,10 +173,11 @@ export const sites: EdgeSite[] = [
 
   {
     // The PublicPress website: a React Router server-rendered app on app1. The
-    // apex alone -- no `www`, no wildcard; each further name is its own
-    // deliberate entry (and its own DNS record, which this registry never makes).
+    // apex serves the site; `www` is listed so it gets a certificate, and is
+    // redirected to the apex in hostRedirects. No wildcard; each further name is
+    // its own deliberate entry (and its own DNS record, which this registry never makes).
     name: 'publicpress-website',
-    hostnames: ['publicpress.co.uk'],
+    hostnames: ['publicpress.co.uk', 'www.publicpress.co.uk'],
     // Port matches the `publicpress_website_app1` role's compose file in this
     // repository, which publishes it on app1's private address; the two must
     // move together, and each states so. 8080 is the branchLeft website's.
@@ -236,6 +237,7 @@ export const sites: EdgeSite[] = [
 /** Canonical-domain redirects. See sites.comments.md, block 8. */
 export const hostRedirects: HostRedirect[] = [
   { from: 'www.branchleft.co.uk', to: 'branchleft.co.uk' },
+  { from: 'www.publicpress.co.uk', to: 'publicpress.co.uk' },
   // Temporary, for the book -> cloud cutover: anyone holding an old link
   // gets redirected rather than a hard break. Remove once book's DNS record
   // is retired (see the nextcloud1 entry above).
