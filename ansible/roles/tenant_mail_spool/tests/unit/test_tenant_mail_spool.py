@@ -76,6 +76,15 @@ class GoldenIsHeldToItsPin(unittest.TestCase):
         self.assertIn("SHIM_DRAIN_TOKEN_SHA256: '${SHIM_DRAIN_TOKEN_SHA256:?", text)
         self.assertIsNone(re.search(r"SHIM_DRAIN_TOKEN:", text))
 
+    def test_golden_image_is_the_shim_that_reads_the_drain_token_hash(self) -> None:
+        # Commit 02f1abd (ghost-platform a22210a6) is the first shim whose config accepts
+        # SHIM_DRAIN_TOKEN_SHA256. Older images (a2c3a9b) require SHIM_DRAIN_TOKEN and exit at
+        # config load with "Missing required environment variable SHIM_DRAIN_TOKEN".
+        self.assertIn(
+            "ghcr.io/branchleft/mailgun-shim:02f1abd42cee2064d16ceaeb76a45fc719e57775@sha256:",
+            GOLDEN.read_text(),
+        )
+
     def test_golden_restarts_unless_stopped(self) -> None:
         self.assertIn("restart: 'unless-stopped'", GOLDEN.read_text())
 
