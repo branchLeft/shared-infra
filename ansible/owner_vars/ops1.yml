@@ -221,6 +221,9 @@ broker_tunnel_client_container_bind_address: '172.31.250.1'
 # on, so the nightly pull-encrypt-store run starts on the host. A production apply: the owner's merge of this line starts nightly production database dumps.
 backup_worker_timer_enabled: true
 
+# The tenant backup enrolment (README step 4): on, so a blog's move can enrol its backup. A production switch: the owner's merge of this line turns the enrolment on for ops1.
+tenant_backup_enrol_enabled: true
+
 # The erasure waiting-count reader (erasure_late_textfile role, README "Switch"). Switch on only after
 # the console image that carries dist/erasure/waitingMain.js is the one the stack runs. A warning
 # delivered before its number exists goes off at once.
