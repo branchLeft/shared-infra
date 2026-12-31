@@ -237,6 +237,9 @@ DEMO_LIFECYCLE_BROKER_URL_KEY = "demo_lifecycle_broker_url"
 # the value is read here.
 CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY = "control_plane_identity_accounts"
 CONTROL_PLANE_IDENTITY_ACCOUNTS_VALUE = "listed"
+# The owner's switch to send the invitations again (FRONTDOOR_RESEND_INVITES=1). A bool the role
+# reads; absent is off, the role's default. ops1 only and optional.
+CONTROL_PLANE_IDENTITY_RESEND_KEY = "control_plane_identity_resend_invites"
 _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     "ops1": frozenset(
         (
@@ -248,6 +251,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             CONTROL_PLANE_PROVISIONING_KEY,
             FRONTDOOR_SWITCH_KEY,
             CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
+            CONTROL_PLANE_IDENTITY_RESEND_KEY,
             ERASURE_LATE_TEXTFILE_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
             IDENTITY_SWITCH_KEY,
@@ -349,6 +353,7 @@ _BASE_OWNER_KEYS = {
             HEALTH_COLLECTOR_HOSTS_KEY,
             DEMO_LIFECYCLE_BROKER_URL_KEY,
             CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
+            CONTROL_PLANE_IDENTITY_RESEND_KEY,
             DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
             IDENTITY_HOSTNAMES_KEY,
             IDENTITY_SWITCH_KEY,
@@ -1415,6 +1420,10 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     problems.extend(_age_identity_problems(doc))
     if IDENTITY_SWITCH_KEY in doc and not isinstance(doc[IDENTITY_SWITCH_KEY], bool):
         problems.append(f"{IDENTITY_SWITCH_KEY} must be a bool")
+    if CONTROL_PLANE_IDENTITY_RESEND_KEY in doc and not isinstance(
+        doc[CONTROL_PLANE_IDENTITY_RESEND_KEY], bool
+    ):
+        problems.append(f"{CONTROL_PLANE_IDENTITY_RESEND_KEY} must be a bool")
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
     if TENANTS_PATHS_ENABLED_KEY in doc:

@@ -11,6 +11,7 @@ import unittest
 from collections.abc import Mapping
 from pathlib import Path
 
+from ansible_values import ansible_value
 from test_control_plane_identity import (
     IDENTITY,
     _by_name,
@@ -96,3 +97,38 @@ class FrontdoorListFromSealedAddress(unittest.TestCase):
         if not isinstance(loaded, Mapping):
             self.fail("owner_vars/ops1.yml is not a mapping")
         self.assertEqual(loaded.get("control_plane_identity_accounts"), "listed")
+
+
+RUN_TASK = "Run the identity reconciler against the sign-in service on this host"
+RESEND_FLAG = "FRONTDOOR_RESEND_INVITES=1"
+
+
+class ResendInvitesSwitch(unittest.TestCase):
+    def test_the_resend_switch_is_off_by_default(self) -> None:
+        # Off means nobody is sent anything again: the reconciler only creates new logins.
+        loaded = _load(ROLE / "defaults" / "main.yml")
+        if not isinstance(loaded, Mapping):
+            self.fail("defaults/main.yml is not a mapping")
+        self.assertIs(loaded.get("control_plane_identity_resend_invites"), False)
+
+    def test_the_run_passes_the_resend_flag_only_when_the_switch_is_on(self) -> None:
+        argv = _section(_by_name()[RUN_TASK], "ansible.builtin.command")["argv"]
+        if not isinstance(argv, str):
+            self.fail("the run's argv is not one template string")
+        base = {
+            "control_plane_identity_hostnames": {"identity": "identity.example.invalid"},
+            "control_plane_identity_port": 8080,
+            "control_plane_identity_image_user": "1000:1000",
+            "control_plane_identity_pat_file": "/etc/example/pat",
+            "control_plane_identity_work_dir": "/var/example/work",
+            "control_plane_identity_accounts": "",
+            "control_plane_identity_frontdoor_list_path": "",
+            "control_plane_effective_image": "example.invalid/image@sha256:0",
+        }
+        for switch, expected in ((False, False), (True, True)):
+            with self.subTest(switch=switch):
+                values = {**base, "control_plane_identity_resend_invites": switch}
+                rendered = ansible_value(argv, values)
+                if not isinstance(rendered, list):
+                    self.fail("the run's argv did not template to a list")
+                self.assertIs(RESEND_FLAG in [str(item) for item in rendered], expected)
