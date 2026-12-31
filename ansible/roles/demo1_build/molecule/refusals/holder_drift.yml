@@ -34,6 +34,8 @@
       - path: /etc/ssh/branchleft-broker-tunnel/authorized_keys
         content: '{{ converge_public }}'
       - { path: /etc/branchleft/broker-verify-key.bin, content: '{{ converge_public }}' }
+      - { path: /etc/branchleft/broker-image-verify-key.bin, content: '{{ converge_public }}' }
+      - { path: /etc/branchleft/demo-gate/signing.key, content: '{{ converge_key }}' }
       - { path: /etc/branchleft/node-exporter-tls/server.key, content: '{{ converge_key }}' }
       - path: /opt/branchleft/mail-spool/compose.yml
         content: "services:\n  s:\n    environment:\n      SHIM_DRAIN_TOKEN: '${SHIM_DRAIN_TOKEN}'\n"
