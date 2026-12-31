@@ -31,7 +31,7 @@
     {
       "name": "mailgun-shim",
       "repository": "ghcr.io/branchleft/mailgun-shim",
-      "digest": "",
+      "digest": "sha256:b66568f4d81ddfc902878dbc8512a402d59dce686ec536541b5c555a50e978ec",
       "repo": "branchLeft/ghost-platform",
       "signer": "branchLeft/ghost-platform/.github/workflows/mailgun-shim-image.yml"
     }

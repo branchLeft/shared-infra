@@ -177,6 +177,7 @@ class TheList(unittest.TestCase):
             {
                 "ghost-tenant": "sha256:8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d",
                 "drain-sidecar": "sha256:d181d72055ab1e0c30c11c65595e1b79206fd5cdf519ab06d17271107eb0b954",
+                "mailgun-shim": "sha256:b66568f4d81ddfc902878dbc8512a402d59dce686ec536541b5c555a50e978ec",
             },
         )
 
@@ -191,10 +192,13 @@ class TheList(unittest.TestCase):
         self.assertEqual(by_name["ghost-tenant"], site.group(1))
         self.assertEqual(by_name["drain-sidecar"], sidecar.group(1))
 
-    def test_the_spool_image_is_listed_by_name_and_waits_for_its_digest(self) -> None:
+    def test_the_spool_image_is_listed_with_its_attested_digest(self) -> None:
         by_name = {image.name: image for image in tool.load_images(LIST)}
-        self.assertEqual(by_name["mailgun-shim"].digest, "")
         self.assertEqual(by_name["mailgun-shim"].repository, "ghcr.io/branchleft/mailgun-shim")
+        self.assertEqual(
+            by_name["mailgun-shim"].signer,
+            "branchLeft/ghost-platform/.github/workflows/mailgun-shim-image.yml",
+        )
 
     def test_a_malformed_digest_is_refused(self) -> None:
         with self.assertRaisesRegex(tool.RefusedError, "image_digest"):
