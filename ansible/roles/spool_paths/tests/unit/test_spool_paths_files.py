@@ -344,7 +344,9 @@ class Teardown(unittest.TestCase):
 class PlanBeforeTheCollectorWrites(unittest.TestCase):
     """A plan judges the addresses the collector role will write, not the ones left on disk."""
 
-    LISTED = [{"slug": "demo1", "kind": "demo", "app_host_ip": "10.250.0.11"}]
+    LISTED: list[dict[str, object]] = [
+        {"slug": "demo1", "kind": "demo", "app_host_ip": "10.250.0.11"}
+    ]
 
     # Control: a change of address in the collector's list must not refuse the plan, or the apply
     # that writes it can never be approved. Red when the plan reads the disk alone.
