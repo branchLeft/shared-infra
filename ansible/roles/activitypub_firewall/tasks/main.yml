@@ -1,0 +1,47 @@
+---
+- name: Refuse the apply unless every address and port the rules need is set
+  ansible.builtin.assert:
+    that:
+      - activitypub_firewall_service_address | length > 0
+      - activitypub_firewall_service_port | int > 0
+      - activitypub_firewall_edge_address | length > 0
+      - activitypub_firewall_app_t1_address | length > 0
+      - activitypub_firewall_db_address | length > 0
+      - activitypub_firewall_db_port | int > 0
+      - activitypub_firewall_estate_addresses | length > 0
+    fail_msg: "A required address or port is empty: set it for this host; no value is defaulted."
+    quiet: true
+
+- name: Refuse the apply when a bypass flag is set on the service
+  ansible.builtin.assert:
+    that:
+      - "'ALLOW_PRIVATE_ADDRESS' not in activitypub_firewall_service_environment"
+      - "'SKIP_SIGNATURE_VERIFICATION' not in activitypub_firewall_service_environment"
+    fail_msg: "ALLOW_PRIVATE_ADDRESS or SKIP_SIGNATURE_VERIFICATION is set on the service. Remove it; the apply does not load rules for it."
+    quiet: true
+
+- name: Create the directory that holds the rules file
+  ansible.builtin.file:
+    path: "{{ activitypub_firewall_rules_file | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Render the DOCKER-USER rules
+  ansible.builtin.template:
+    src: docker_user.rules.j2
+    dest: "{{ activitypub_firewall_rules_file }}"
+    owner: root
+    group: root
+    mode: "0600"
+  register: activitypub_firewall_render
+
+- name: Load the DOCKER-USER rules when they changed
+  ansible.builtin.command:
+    argv:
+      - iptables-restore
+      - --noflush
+      - "{{ activitypub_firewall_rules_file }}"
+  when: activitypub_firewall_render.changed
+  changed_when: true
