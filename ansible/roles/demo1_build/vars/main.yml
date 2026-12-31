@@ -456,6 +456,16 @@ demo1_build_secret_holders:
     owner: '65532'
     mode: '0600'
     reaches_other_host: false
+  # Caddy autosaves its running config beside the certificate store (the edge unit mounts the config
+  # directory at /config, and neither Caddyfile sets persist_config off). The autosave holds an
+  # api_token reference, so it is named here by its exact path.
+  - name: Demo edge's autosaved Caddy config (api_token reference)
+    path_regex: '/var/lib/branchleft/demo-edge/config/caddy/autosave\.json'
+    reaches: "the demo edge's admin API token reference: the demo edge's own running config"
+    off_host: 'not worthless alone: the token reference resolves only on this host, where the edge runs; the control is that it is on this host only'
+    owner: '65532'
+    mode: '0600'
+    reaches_other_host: false
   - name: Spool path account's authorised key
     path_regex: '/etc/ssh/branchleft-spool-path/authorized_keys'
     reaches: "the spool path account's login from ops1; the private half is on ops1 only"
