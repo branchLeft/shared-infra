@@ -50,6 +50,7 @@
     fail_msg: >-
       No candidate Caddyfile at {{ demo1_edge_candidate }}. demo1_build stages it once the token, the
       image and an owner edge input are present. Nothing was written to this host.
+  when: not ansible_check_mode
 
 - name: Read whether the pinned image is loaded, by its repository digest
   ansible.builtin.command:
