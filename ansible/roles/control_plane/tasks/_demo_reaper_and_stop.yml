@@ -1,0 +1,104 @@
+# The demo stop worker and the demo reaper: one pass each, run by its own timer, the same way the demo
+# lifecycle worker is (_demo_lifecycle_worker.yml). Both read the inputs and files that worker reads, so
+# the stop timer is held to the lifecycle worker's condition. The reaper has a switch of its own,
+# control_plane_reaper_enabled, off by default: it ends trials whose term has passed, and nothing in the
+# timer stops it ending an open paid request that holds no trial. Until that is settled its timer is held
+# off, and the lifecycle worker's own timer is unchanged.
+
+# ----- The four units, static files -----
+- name: Install the demo stop worker's unit
+  ansible.builtin.copy:
+    src: branchleft-demo-stop.service
+    dest: '{{ control_plane_sink_unit_dir }}/{{ control_plane_stop_service_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+- name: Install the demo stop worker's timer
+  ansible.builtin.copy:
+    src: branchleft-demo-stop.timer
+    dest: '{{ control_plane_sink_unit_dir }}/{{ control_plane_stop_timer_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+- name: Install the demo reaper's unit
+  ansible.builtin.copy:
+    src: branchleft-demo-reaper.service
+    dest: '{{ control_plane_sink_unit_dir }}/{{ control_plane_reaper_service_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+- name: Install the demo reaper's timer
+  ansible.builtin.copy:
+    src: branchleft-demo-reaper.timer
+    dest: '{{ control_plane_sink_unit_dir }}/{{ control_plane_reaper_timer_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+- name: Load the stop worker's and the reaper's units before they are handled
+  ansible.builtin.meta: flush_handlers
+
+- name: Look at the installed stop worker's timer
+  ansible.builtin.stat:
+    path: '{{ control_plane_sink_unit_dir }}/{{ control_plane_stop_timer_name }}'
+    get_checksum: false
+  register: control_plane_stop_timer_stat
+
+- name: Look at the installed reaper's timer
+  ansible.builtin.stat:
+    path: '{{ control_plane_sink_unit_dir }}/{{ control_plane_reaper_timer_name }}'
+    get_checksum: false
+  register: control_plane_reaper_timer_stat
+
+# ----- What runs -----
+# The stop timer is held to the lifecycle worker's condition: the three inputs are set and every file the
+# pass reads exists.
+- name: Enable and start the demo stop timer when the lifecycle worker's inputs and files are all there
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_stop_timer_name }}'
+    enabled: true
+    state: started
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_stop_timer_stat.stat.exists
+    - control_plane_lifecycle_ready | ansible.builtin.bool
+
+- name: Hold the demo stop timer stopped and disabled until its inputs and files are all there
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_stop_timer_name }}'
+    enabled: false
+    state: stopped
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_stop_timer_stat.stat.exists
+    - not (control_plane_lifecycle_ready | ansible.builtin.bool)
+
+# The reaper's timer runs only when its switch is on as well as the lifecycle worker's condition. With the
+# switch off, the timer is held stopped and disabled whatever the inputs are.
+- name: Enable and start the demo reaper's timer when its switch is on and its inputs and files are there
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_reaper_timer_name }}'
+    enabled: true
+    state: started
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_reaper_timer_stat.stat.exists
+    - control_plane_reaper_enabled | ansible.builtin.bool
+    - control_plane_lifecycle_ready | ansible.builtin.bool
+
+- name: Hold the demo reaper's timer stopped and disabled unless its switch is on and its inputs are there
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_reaper_timer_name }}'
+    enabled: false
+    state: stopped
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_reaper_timer_stat.stat.exists
+    - not ((control_plane_reaper_enabled | ansible.builtin.bool) and (control_plane_lifecycle_ready | ansible.builtin.bool))
