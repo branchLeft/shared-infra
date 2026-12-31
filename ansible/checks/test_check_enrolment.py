@@ -17,6 +17,7 @@ from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
     BACKUP_WORKER_TIMER_KEY,
+    TENANT_BACKUP_ENROL_KEY,
     BROKER_TUNNEL_CONTAINER_BIND_KEY,
     CONTROL_PLANE_BACKUP_TIMER_KEY,
     CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
@@ -1770,6 +1771,7 @@ class Sabotage(unittest.TestCase):
                     "tenants_paths_enabled",
                     "tenants_paths_micros1_host_key",
                     BACKUP_WORKER_TIMER_KEY,
+                    TENANT_BACKUP_ENROL_KEY,
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
                     ERASURE_LATE_TEXTFILE_KEY,
                     CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
@@ -2045,6 +2047,7 @@ class Sabotage(unittest.TestCase):
                     (
                         "control_plane_app_image",
                         BACKUP_WORKER_TIMER_KEY,
+                        TENANT_BACKUP_ENROL_KEY,
                         CONTROL_PLANE_BACKUP_TIMER_KEY,
                         ERASURE_LATE_TEXTFILE_KEY,
                         CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
