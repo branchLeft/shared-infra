@@ -268,6 +268,8 @@ services:
       PORT: '8302'
       CONSOLE_ISSUER_URL: https://id.publicpress.co.uk
       CONSOLE_PUBLIC_ORIGIN: https://console.branchleft.co.uk
+      # The customer portal's public address, which the console links to. The console refuses to start without it.
+      CONSOLE_CUSTOMER_PORTAL_ORIGIN: https://portal.publicpress.co.uk
       CONSOLE_OUTPUTS_FILE: /run/secrets/identity-outputs
       CONSOLE_DATABASE_URL_FILE: /run/secrets/console-database-url
       CONSOLE_TRUSTED_PROXIES: *edge_private_address

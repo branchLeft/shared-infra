@@ -584,6 +584,7 @@ class ControlPlaneStackTests(unittest.TestCase):
         self.assertIn("ZITADEL_EXTERNALDOMAIN: id.publicpress.co.uk", text)
         self.assertIn("PORTAL_PUBLIC_ORIGIN: https://portal.publicpress.co.uk", text)
         self.assertIn("CONSOLE_PUBLIC_ORIGIN: https://console.branchleft.co.uk", text)
+        self.assertIn("CONSOLE_CUSTOMER_PORTAL_ORIGIN: https://portal.publicpress.co.uk", text)
         self.assertIn("FRONTDOOR_PUBLIC_ORIGIN: https://start.publicpress.co.uk", text)
         self.assertIn("FRONTDOOR_ISSUER_URL: https://id.publicpress.co.uk", text)
 
