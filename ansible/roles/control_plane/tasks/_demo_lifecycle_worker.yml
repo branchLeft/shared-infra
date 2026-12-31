@@ -285,3 +285,73 @@
     - control_plane_start_units | ansible.builtin.bool
     - control_plane_lifecycle_timer_stat.stat.exists
     - not (control_plane_lifecycle_ready | ansible.builtin.bool)
+
+# ----- The reaper's and the stop worker's units, static files, on the same gate -----
+# Copied from the lifecycle pair: the same account, mounts and environment file, and the same three
+# inputs and files as the one condition. Each timer is enabled only when that condition holds.
+- name: Install the demo reaper's unit
+  ansible.builtin.copy:
+    src: branchleft-demo-reaper.service
+    dest: '{{ control_plane_sink_unit_dir }}/{{ control_plane_reaper_service_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+- name: Install the demo reaper's timer
+  ansible.builtin.copy:
+    src: branchleft-demo-reaper.timer
+    dest: '{{ control_plane_sink_unit_dir }}/{{ control_plane_reaper_timer_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd manager
+    - Restart the demo reaper timer
+
+- name: Install the owner's stop worker's unit
+  ansible.builtin.copy:
+    src: branchleft-demo-stop.service
+    dest: '{{ control_plane_sink_unit_dir }}/{{ control_plane_stop_service_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+- name: Install the owner's stop worker's timer
+  ansible.builtin.copy:
+    src: branchleft-demo-stop.timer
+    dest: '{{ control_plane_sink_unit_dir }}/{{ control_plane_stop_timer_name }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify:
+    - Reload systemd manager
+    - Restart the demo stop timer
+
+- name: Load the reaper's and stop worker's units before they are handled
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable and start the demo reaper's and stop worker's timers when the lifecycle gate holds
+  ansible.builtin.systemd_service:
+    name: '{{ item }}'
+    enabled: true
+    state: started
+  loop:
+    - '{{ control_plane_reaper_timer_name }}'
+    - '{{ control_plane_stop_timer_name }}'
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_lifecycle_ready | ansible.builtin.bool
+
+- name: Hold the demo reaper's and stop worker's timers stopped and disabled until the gate holds
+  ansible.builtin.systemd_service:
+    name: '{{ item }}'
+    enabled: false
+    state: stopped
+  loop:
+    - '{{ control_plane_reaper_timer_name }}'
+    - '{{ control_plane_stop_timer_name }}'
+  when:
+    - control_plane_start_units | ansible.builtin.bool
+    - not (control_plane_lifecycle_ready | ansible.builtin.bool)
