@@ -1,0 +1,28 @@
+---
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Read what the stand-in was sent
+      ansible.builtin.slurp:
+        src: /var/lib/db-t1-backup-account-test/exec.log
+      register: db_t1_backup_account_verify_log
+
+    - name: The program ran its three statements
+      ansible.builtin.assert:
+        that:
+          - (db_t1_backup_account_verify_log.content | b64decode).splitlines() | length == 3
+
+    - name: Apply the role with no check value
+      ansible.builtin.include_role:
+        name: branchleft.db_t1_backup_account
+
+    - name: Read the log again
+      ansible.builtin.slurp:
+        src: /var/lib/db-t1-backup-account-test/exec.log
+      register: db_t1_backup_account_verify_log_after
+
+    - name: With no check value nothing reached the database
+      ansible.builtin.assert:
+        that:
+          - db_t1_backup_account_verify_log_after.content == db_t1_backup_account_verify_log.content

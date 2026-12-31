@@ -1,0 +1,5 @@
+---
+# The check value of ops1's login for this database server: the stored form of its password, made
+# on ops1 (the database_login_values role, name tenants-db-dump) and read with the host look. It
+# gives access to nothing by itself, so it is committed here. Empty, the role changes nothing.
+db_t1_backup_account_verifier: ''

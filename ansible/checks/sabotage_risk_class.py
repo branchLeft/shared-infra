@@ -72,6 +72,7 @@ DATA_ROLES = (
     "db1_backup_timers",
     "db1_stack",
     "db_t1",
+    "db_t1_backup_account",
     "db_t1_tenant_entry",
     "demo1_egress_spool",
     "host_tls_identity",
