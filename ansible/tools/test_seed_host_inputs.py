@@ -123,6 +123,8 @@ TENANTS = [
 EDGE1_KEYS = (*EDGE1_LIVE, MX1_KEY, JUMP_KEY)
 # The one typed ops1 key: no live file holds it, so the tool asks for it hidden, once.
 PORTAL_SMTP_KEY = "control_plane_portal_support_smtp_password"
+# The alpha owner sign-in subject: set alone with --set, never filled from a live file.
+ALPHA_SUBJECT_KEY = "control_plane_portal_alpha_owner_subject"
 OPS1_KEYS = (*OPS1_LIVE, CA_KEY, TENANTS_KEY, PORTAL_SMTP_KEY)
 
 
@@ -706,6 +708,20 @@ class FillTests(unittest.TestCase):
         self.assertEqual(PEM, document[CA_KEY])
         self.assertEqual(1, len(rig.prompts))
         self.assertIn(PORTAL_SMTP_KEY, rig.prompts[0])
+
+    def test_ops1_alpha_owner_subject_is_set_alone_and_hidden(self) -> None:
+        # The alpha owner's sign-in subject is set once with --set on an ops1 file already written.
+        rig = Rig(self, answers=[value_for(PORTAL_SMTP_KEY), value_for(ALPHA_SUBJECT_KEY)])
+        rig.seed_ops1()
+        self.assertEqual(0, rig.run("--host", "ops1"))
+        before = rig.document()
+        self.assertNotIn(ALPHA_SUBJECT_KEY, before)
+        rig.answers = [value_for(ALPHA_SUBJECT_KEY)]
+        self.assertEqual(0, rig.run("--host", "ops1", "--set", ALPHA_SUBJECT_KEY))
+        after = {**before, ALPHA_SUBJECT_KEY: value_for(ALPHA_SUBJECT_KEY)}
+        self.assertEqual(after, rig.document())
+        self.assertEqual(f"{ALPHA_SUBJECT_KEY}: ", rig.prompts[-1])
+        self.assertNotIn(value_for(ALPHA_SUBJECT_KEY), rig.everything)
 
     def test_every_value_but_the_tenants_is_a_string(self) -> None:
         rig = Rig(self, answers=[value_for(PORTAL_SMTP_KEY)])
