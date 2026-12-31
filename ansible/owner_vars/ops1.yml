@@ -96,7 +96,7 @@ control_plane_frontdoor_switch_on: true
 # The break-glass key that signs trial sign-in links (control_plane role). false: no key is made, the front
 # door offers no sign-in button. Turn on only once the demo host runs a gate that reads arrivalPublicKey: an
 # older gate skips a demo whose description carries one.
-control_plane_break_glass_enabled: false
+control_plane_break_glass_enabled: true
 host_age_identity_sealed:
   - name: collector-smtp-password
     src: sealed/ops1/collector-smtp-password.age

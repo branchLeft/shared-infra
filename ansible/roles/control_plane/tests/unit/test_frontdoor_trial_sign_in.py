@@ -123,9 +123,9 @@ class FrontDoorTrialSignInTests(unittest.TestCase):
         self.assertLess(names.index(COPY_KEY), check)
         self.assertLess(names.index(EMPTY_KEY), check)
 
-    def test_ops1_states_the_switch_and_leaves_it_off(self) -> None:
+    def test_ops1_states_the_switch_and_turns_it_on(self) -> None:
         owner = cast("dict[str, object]", _load(OWNER))
-        self.assertIs(owner["control_plane_break_glass_enabled"], False)
+        self.assertIs(owner["control_plane_break_glass_enabled"], True)
 
 
 if __name__ == "__main__":
