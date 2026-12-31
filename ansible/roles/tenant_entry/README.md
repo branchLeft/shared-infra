@@ -436,8 +436,9 @@ the next run registers the key and places the file.
 
 `register-all`, the root program the spool role runs after the spool's read-back, registers every
 claimed site with mail on, each under the register's lock alone. It skips a site with no stack, no
-mail or no secrets file, goes on after a refusal, prints one count per reason and no site name, and
-exits 1 when any site was refused or failed.
+mail or no secrets file. A site whose file is there but cannot be read is a failure, not a skip. The
+program goes on after a refusal, prints one count per reason and no site name, and exits 1 when any site
+was refused or failed.
 
 ## Named limits
 
