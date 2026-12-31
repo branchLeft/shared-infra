@@ -33,6 +33,8 @@
       - { path: /etc/branchleft/node-exporter-tls/server.key, content: '{{ converge_key }}' }
       - path: /opt/branchleft/mail-spool/compose.yml
         content: "services:\n  s:\n    environment:\n      SHIM_DRAIN_TOKEN: '${SHIM_DRAIN_TOKEN}'\n"
+      - path: /opt/branchleft/demo-1/compose.yml
+        content: "services:\n  s:\n    environment:\n      database__connection__password: '${GHOST_DB_PASSWORD}'\n"
       - { path: /home/ansible-ci/.ssh/authorized_keys, content: '{{ converge_public }}' }
       - { path: /root/.ssh/authorized_keys, content: '{{ converge_public }}' }
       - { path: /home/ansible-look/.ssh/authorized_keys, content: '{{ converge_public }}' }

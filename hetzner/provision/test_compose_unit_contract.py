@@ -130,6 +130,12 @@ CONTRACT_DOES_NOT_REACH: dict[str, str] = {
         "Compose stack, no Compose file for it is committed, and so there is no "
         "health signal for this contract to read."
     ),
+    "demo-1": (
+        "One named instance of the demo family, slot 1 (demo-1). The demo1_build role's holder list "
+        "names its slot Compose file, and the broker writes that file at run time from render-core, so "
+        "no Compose file for it is committed in this repository. Provisioned by "
+        "branchLeft/ghost-platform's demo-host/provision like every other demo slot."
+    ),
     "demo-0-a": (
         "One named instance of the same demo family, slot 0 colour a, which the "
         "ansible/roles/demo1_build role's test watches by path. Provisioned by "
