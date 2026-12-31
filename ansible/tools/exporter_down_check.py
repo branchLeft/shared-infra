@@ -26,8 +26,8 @@ import sys
 import time
 import urllib.parse
 import urllib.request
+from collections.abc import Callable, Iterator, Sequence
 from types import FrameType
-from typing import Callable, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 
 ALERT_NAME = "HostOrServiceDown"
 # Rule for: 5m, with the 30s scrape and 30s evaluation of the estate's Prometheus,
@@ -40,7 +40,7 @@ COMMAND_TIMEOUT_SECONDS = 120
 # The node exporter's scrape job in hetzner/monitoring/render.ts.
 NODE_JOB = "node"
 # A signal disposition, as signal.signal takes and returns it.
-Handler = Union[Callable[[int, Optional[FrameType]], object], int, None]
+Handler = Callable[[int, FrameType | None], object] | int | None
 
 EXIT_FIRED = 0
 EXIT_NOT_FIRED = 1
@@ -57,7 +57,7 @@ _INTERRUPT_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP, signal.SIGQU
 class Control:
     """Stops, starts and reads the state of one exporter."""
 
-    def __init__(self, stop_argv: List[str], start_argv: List[str], status_argv: List[str],
+    def __init__(self, stop_argv: list[str], start_argv: list[str], status_argv: list[str],
                  status_active: Callable[[str], bool]) -> None:
         self._stop = stop_argv
         self._start = start_argv
@@ -67,7 +67,7 @@ class Control:
     @staticmethod
     def _run(argv: Sequence[str]) -> "subprocess.CompletedProcess[str]":
         # Own session: a terminal's Ctrl-C reaches this process, not the ssh child.
-        return subprocess.run(list(argv), capture_output=True, text=True,
+        return subprocess.run(list(argv), capture_output=True, text=True,  # noqa: S603 - fixed argv, no shell
                               timeout=COMMAND_TIMEOUT_SECONDS, check=False,
                               start_new_session=True)
 
@@ -104,10 +104,10 @@ def docker_control(container: str) -> Control:
 
 def alert_firing(prometheus_url: str, instance_host: str) -> bool:
     """True when the live Prometheus reports the alert firing for this host."""
-    query = 'ALERTS{alertname="%s",host="%s",job="%s",alertstate="firing"}' % (
-        ALERT_NAME, instance_host, NODE_JOB)
+    query = (f'ALERTS{{alertname="{ALERT_NAME}",host="{instance_host}",'
+             f'job="{NODE_JOB}",alertstate="firing"}}')
     url = prometheus_url.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode({"query": query})
-    with urllib.request.urlopen(url, timeout=15) as resp:
+    with urllib.request.urlopen(url, timeout=15) as resp:  # noqa: S310 - operator-set URL
         body = json.loads(resp.read().decode("utf-8"))
     if body.get("status") != "success":
         return False
@@ -124,7 +124,7 @@ def watch(fired: Callable[[], bool], window: float, poll: float,
             if fired():
                 return True
         except (OSError, ValueError) as err:
-            _say("query error, retrying: %s" % type(err).__name__)
+            _say(f"query error, retrying: {type(err).__name__}")
         if clock() >= deadline:
             return False
         pause(poll)
@@ -132,10 +132,8 @@ def watch(fired: Callable[[], bool], window: float, poll: float,
 
 def _say(message: str) -> None:
     """Print one line on the restart path. Dead or closed stdout must never stop a restart."""
-    try:
+    with contextlib.suppress(Exception):  # output is best effort; the restart is not
         print(message, flush=True)
-    except Exception:  # noqa: BLE001 - output is best effort; the restart is not
-        pass
 
 
 @contextlib.contextmanager
@@ -147,9 +145,12 @@ def _signals_ignored() -> Iterator[None]:
         restore_signal_handlers(previous)
 
 
-def _ignore_interrupts() -> Dict[int, Handler]:
-    """Ignore the interrupt signals. A signal that cannot be set (not the main thread) is skipped, never fatal."""
-    previous: Dict[int, Handler] = {}
+def _ignore_interrupts() -> dict[int, Handler]:
+    """Ignore the interrupt signals.
+
+    A signal that cannot be set (not the main thread) is skipped, never fatal.
+    """
+    previous: dict[int, Handler] = {}
     for sig in _INTERRUPT_SIGNALS:
         try:
             previous[sig] = signal.signal(sig, signal.SIG_IGN)
@@ -158,15 +159,16 @@ def _ignore_interrupts() -> Dict[int, Handler]:
     return previous
 
 
-def _start_once(control: Control) -> Tuple[bool, str]:
+def _start_once(control: Control) -> tuple[bool, str]:
     """One restart attempt. Any exception from ssh is a failed attempt, never a skipped restart."""
     try:
         rc = control.start()
-        if rc == 0 and control.is_active():
-            return True, ""
-        return False, "exit %d" % rc
+        active = rc == 0 and control.is_active()
     except Exception as err:  # noqa: BLE001 - every failure is retried, then reported as exit 4
         return False, type(err).__name__
+    if active:
+        return True, ""
+    return False, f"exit {rc}"
 
 
 def restart(control: Control, clock_pause: Callable[[float], None] = time.sleep) -> bool:
@@ -174,24 +176,25 @@ def restart(control: Control, clock_pause: Callable[[float], None] = time.sleep)
         for attempt in range(1, RESTART_ATTEMPTS + 1):
             ok, why = _start_once(control)
             if ok:
-                _say("exporter restarted (attempt %d)" % attempt)
+                _say(f"exporter restarted (attempt {attempt})")
                 return True
-            _say("restart attempt %d failed (%s)" % (attempt, why))
+            _say(f"restart attempt {attempt} failed ({why})")
             if attempt < RESTART_ATTEMPTS:
                 clock_pause(RESTART_PAUSE_SECONDS)
     return False
 
 
-def _stop_once(control: Control) -> Tuple[bool, str]:
+def _stop_once(control: Control) -> tuple[bool, str]:
     try:
         rc = control.stop()
-        if rc != 0:
-            return False, "exit %d" % rc
-        if control.is_active():
-            return False, "still active"
-        return True, ""
+        active = rc == 0 and control.is_active()
     except Exception as err:  # noqa: BLE001 - a stop that raises is a stop failure
         return False, type(err).__name__
+    if rc != 0:
+        return False, f"exit {rc}"
+    if active:
+        return False, "still active"
+    return True, ""
 
 
 def run_check(control: Control, fired: Callable[[], bool], window: float, poll: float,
@@ -200,17 +203,18 @@ def run_check(control: Control, fired: Callable[[], bool], window: float, poll: 
     try:
         active = control.is_active()
     except Exception as err:  # noqa: BLE001
-        _say("cannot read the exporter state (%s); nothing was stopped" % type(err).__name__)
+        _say(f"cannot read the exporter state ({type(err).__name__}); nothing was stopped")
         return EXIT_PRECHECK_FAILED
     if not active:
         _say("exporter is not active before the stop; nothing was stopped")
         return EXIT_NOT_ACTIVE
     try:
         if fired():
-            _say("%s is already firing for this host; nothing was stopped" % ALERT_NAME)
+            _say(f"{ALERT_NAME} is already firing for this host; nothing was stopped")
             return EXIT_PRECHECK_FAILED
     except Exception as err:  # noqa: BLE001
-        _say("cannot read %s before the stop (%s); nothing was stopped" % (ALERT_NAME, type(err).__name__))
+        _say(f"cannot read {ALERT_NAME} before the stop ({type(err).__name__}); "
+             "nothing was stopped")
         return EXIT_PRECHECK_FAILED
     code = EXIT_NOT_FIRED
     stop_attempted = False
@@ -218,15 +222,15 @@ def run_check(control: Control, fired: Callable[[], bool], window: float, poll: 
         stop_attempted = True
         ok, why = _stop_once(control)
         if not ok:
-            _say("stop failed (%s)" % why)
+            _say(f"stop failed ({why})")
             code = EXIT_STOP_FAILED
         else:
-            _say("exporter stopped; watching for %s (window %ds)" % (ALERT_NAME, window))
+            _say(f"exporter stopped; watching for {ALERT_NAME} (window {int(window)}s)")
             if watch(fired, window, poll, clock, pause):
-                _say("%s fired" % ALERT_NAME)
+                _say(f"{ALERT_NAME} fired")
                 code = EXIT_FIRED
             else:
-                _say("%s did not fire within the window" % ALERT_NAME)
+                _say(f"{ALERT_NAME} did not fire within the window")
                 code = EXIT_NOT_FIRED
     except KeyboardInterrupt:
         code = EXIT_INTERRUPTED
@@ -238,19 +242,19 @@ def run_check(control: Control, fired: Callable[[], bool], window: float, poll: 
     return code
 
 
-def _on_signal(signum: int, frame: Optional[object]) -> None:
+def _on_signal(signum: int, frame: object | None) -> None:
     raise KeyboardInterrupt
 
 
-def install_signal_handlers() -> Dict[int, Handler]:
+def install_signal_handlers() -> dict[int, Handler]:
     """Make SIGTERM, SIGHUP and SIGQUIT end the watch like Ctrl-C. Returns the previous handlers."""
-    previous: Dict[int, Handler] = {}
+    previous: dict[int, Handler] = {}
     for sig in _INTERRUPT_SIGNALS:
         previous[sig] = signal.signal(sig, _on_signal)
     return previous
 
 
-def restore_signal_handlers(previous: Dict[int, Handler]) -> None:
+def restore_signal_handlers(previous: dict[int, Handler]) -> None:
     for sig, handler in previous.items():
         try:
             signal.signal(sig, handler if handler is not None else signal.SIG_DFL)
@@ -258,12 +262,14 @@ def restore_signal_handlers(previous: Dict[int, Handler]) -> None:
             pass
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--control", choices=("ssh", "docker"), default="ssh")
     parser.add_argument("--host", help="ssh target (control ssh)")
-    parser.add_argument("--unit", default="node_exporter.service", help="systemd unit (control ssh)")
-    parser.add_argument("--container", help="container name (control docker, rehearsal only)")
+    parser.add_argument("--unit", default="node_exporter.service",
+                        help="systemd unit (control ssh)")
+    parser.add_argument("--container",
+                        help="container name (control docker, rehearsal only)")
     parser.add_argument("--instance-host", required=True, help="the host label on the up series")
     parser.add_argument("--prometheus-url", required=True)
     parser.add_argument("--window", type=float, default=DEFAULT_WINDOW_SECONDS)
