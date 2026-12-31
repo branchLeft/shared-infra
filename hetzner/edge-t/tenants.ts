@@ -116,12 +116,56 @@ export function renderTenantHttpsBlock(posture: EdgePosture): Block {
     // After the protection chain and the upload guard, before the route lookup: a name the
     // edge does not hold is a 404 here, never a proxied request (render.md, "Widget assets").
     ...widgetAssets().map((line) => `\t${line}`),
+    ...tenantActivityPubLines().map((line) => `\t${line}`),
     ...tenantRouteLookup().map((line) => `\t${line}`),
     ...tenantProxyLines().map((line) => `\t${line}`),
     '}',
     ...blockedPageErrorBlock({ nosniff: true }),
   ];
   return { addresses: [':443'], body };
+}
+
+/** The one-line-per-name map of flagged hostnames to the service's private `address:port`. */
+export const TENANT_ACTIVITYPUB_GLOB = `${TENANT_DATA_DIR}/activitypub/*.map`;
+export const TENANT_ACTIVITYPUB_UPSTREAM = 'activitypub_upstream';
+export const TENANT_ACTIVITYPUB_ROUTED = 'activitypub_routed';
+export const TENANT_ACTIVITYPUB_PATHS = [
+  '/.ghost/activitypub/*',
+  '/.well-known/webfinger',
+  '/.well-known/nodeinfo',
+] as const;
+/** The registration route: answered only to the tenant egress source (#5611). */
+export const TENANT_ACTIVITYPUB_REGISTRATION_PATH = '/.ghost/activitypub/v1/site*';
+/** The host's environment value for the tenant egress source; never a literal here. */
+export const TENANT_EGRESS_ENV = '{env.TENANT_EGRESS_ADDRESS}';
+
+/**
+ * The registration refusal and the per-path route, in the order the :443 route needs: the
+ * refusal first, then the flagged names' proxy. A name the map does not hold gets the empty
+ * default, so its paths fall through to the tenant site as before.
+ */
+export function tenantActivityPubLines(): string[] {
+  return [
+    `@activitypub_registration {`,
+    `\tpath ${TENANT_ACTIVITYPUB_REGISTRATION_PATH}`,
+    `\tnot remote_ip ${TENANT_EGRESS_ENV}`,
+    '}',
+    `respond @activitypub_registration 404`,
+    `map {http.request.host} {${TENANT_ACTIVITYPUB_UPSTREAM}} {`,
+    '\tdefault ""',
+    `\timport ${TENANT_ACTIVITYPUB_GLOB}`,
+    '}',
+    `@${TENANT_ACTIVITYPUB_ROUTED} {`,
+    `\tpath ${TENANT_ACTIVITYPUB_PATHS.join(' ')}`,
+    `\texpression \`{${TENANT_ACTIVITYPUB_UPSTREAM}} != ""\``,
+    '}',
+    `handle @${TENANT_ACTIVITYPUB_ROUTED} {`,
+    `\treverse_proxy {${TENANT_ACTIVITYPUB_UPSTREAM}} {`,
+    '\t\theader_up Host {http.request.host}',
+    '\t\theader_up X-Forwarded-For {remote_host}',
+    '\t}',
+    '}',
+  ];
 }
 
 /** What a plain-HTTP request for a name this edge routes is told: use HTTPS. */
