@@ -17,6 +17,14 @@ services:
     restart: 'no'
     environment:
       DATABASE_URL: ${ACTIVITYPUB_MIGRATE_DATABASE_URL:?set ACTIVITYPUB_MIGRATE_DATABASE_URL in the host's activitypub environment file}
+    # Same hardening and caps as the service: read-only root, /tmp only, no capabilities.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: ${ACTIVITYPUB_MEM_LIMIT:?set ACTIVITYPUB_MEM_LIMIT in the host's activitypub environment file}
+    pids_limit: ${ACTIVITYPUB_PIDS_LIMIT:?set ACTIVITYPUB_PIDS_LIMIT in the host's activitypub environment file}
 
   activitypub:
     image: ghcr.io/branchleft/activitypub@sha256:3065c4abefab786748eaefb0f69b4fbf05be33a218b55fd395157a185a32a1d1
