@@ -28,7 +28,7 @@ class Demo1MailSpoolPath(unittest.TestCase):
         self.values = _ops1()
 
     def test_demo1_has_no_spool_path_row_until_the_descriptor_is_refreshed(self) -> None:
-        # agent/3806-ops1-narrow-2131: the demo1 row made ops1's spool plan refuse; it is re-landed later.
+        # agent/3806-ops1-narrow-2131: the demo1 row made ops1's spool plan refuse; re-landed later.
         self.assertEqual(self.values.get("spool_paths_hosts"), [])
 
     def test_alias_block_is_a_private_block_outside_the_estate_network(self) -> None:
