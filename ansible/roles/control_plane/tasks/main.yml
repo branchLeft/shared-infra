@@ -971,7 +971,8 @@
       {{ control_plane_project_env_enabled if (control_plane_provisioning_enabled | ansible.builtin.bool)
          else control_plane_project_env_disabled }}{% set subject =
          control_plane_portal_alpha_owner_subject | default('', true) | string %}{% if subject | length > 0 %}PORTAL_ALPHA_OWNER_SUBJECT={{ subject }}
-      {% endif %}{% set demo_zone = control_plane_lifecycle_estate.zones.demoZone | default('', true) | string | trim %}{% if demo_zone | length > 0 %}FRONTDOOR_DEMO_ZONE={{ demo_zone }}
+      {% endif %}{% set demo_zone = ((control_plane_lifecycle_estate | default({}, true)).zones | default({}, true)).demoZone | default('', true) | string
+        | trim %}{% if demo_zone | length > 0 %}FRONTDOOR_DEMO_ZONE={{ demo_zone }}
       {% endif %}{% if control_plane_frontdoor_problem_email | default('') | trim %}FRONTDOOR_PROBLEM_EMAIL={{
         control_plane_frontdoor_problem_email }}{% endif %}
     dest: '{{ control_plane_project_env_file }}'
