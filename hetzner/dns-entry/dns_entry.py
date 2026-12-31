@@ -12,7 +12,7 @@ a root-only file given as an argument; so is the values file.
 Exit codes (the controller's contract):
   0  done (written now, or already written for this idempotencyKey)
   3  refused, permanent: do not retry (bad request, no zone holds a hostname, a zone Pulumi owns, a
-     different SPF or DMARC record already at the name)
+     record that would stop an address wildcard answering, a different SPF or DMARC record already at the name)
   1  failed on the host or at the provider: retried
 
 Idempotency: a marker file per idempotencyKey is written only after every record is in place. A record that
@@ -46,36 +46,15 @@ TOKEN_LIMIT = 512
 EXIT_DONE = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = 3
-KEY = re.compile(r"\A[A-Za-z0-9._:-]{1,128}\Z")
+# `<tenant>/<step>@<input digest>`, with `#<suffix>` on a repeat (executePlan.ts).
+KEY = re.compile(r"\A[A-Za-z0-9._:/@#-]{1,512}\Z")
 # Zones Pulumi owns (hetzner/dnsZone.ts), pinned by test to the zone of every hetzner/dns/*.json.
 PULUMI_OWNED_ZONES = frozenset({"branchleft.co.uk", "publicpress.co.uk", "trypublicpress.co.uk"})
-# The only zones this program writes into: an allow-list, so a zone that is ours, or one not named here, is refused.
-TENANT_ZONES: frozenset = frozenset({"publicpress.co.uk"})
-# Tenant hosts live under this space (sites.md, D10). A host must be a name under it, never the space itself.
-TENANT_SPACE = "sites.publicpress.co.uk"
-# Every (name, type) that hetzner/dns/publicpress.co.uk.json declares (rrsets and hetzner_only), fully qualified.
-# Pulumi manages these; this program never creates or changes one. Pinned by test to the JSON.
-PULUMI_DECLARED: frozenset = frozenset({
-    ('*.sites.publicpress.co.uk', 'A'),
-    ('*.sites.publicpress.co.uk', 'TXT'),
-    ('_dmarc.publicpress.co.uk', 'TXT'),
-    ('_domainconnect.publicpress.co.uk', 'CNAME'),
-    ('autodiscover.publicpress.co.uk', 'CNAME'),
-    ('bl._domainkey.publicpress.co.uk', 'TXT'),
-    ('edge1.publicpress.co.uk', 'A'),
-    ('id.publicpress.co.uk', 'A'),
-    ('portal.publicpress.co.uk', 'A'),
-    ('publicpress.co.uk', 'A'),
-    ('publicpress.co.uk', 'MX'),
-    ('publicpress.co.uk', 'TXT'),
-    ('s1-ionos._domainkey.publicpress.co.uk', 'CNAME'),
-    ('s2-ionos._domainkey.publicpress.co.uk', 'CNAME'),
-    ('sites.publicpress.co.uk', 'A'),
-    ('sites.publicpress.co.uk', 'MX'),
-    ('sites.publicpress.co.uk', 'TXT'),
-    ('start.publicpress.co.uk', 'A'),
-    ('www.publicpress.co.uk', 'CNAME'),
-})
+# The controller's SITES_DOMAIN (services/provisioning-controller/src/sitesDomain.ts). A name one label under it
+# shares that zone's mail key and has no records of its own (plan.ts `sharedMailKey`). Writing TXT there would
+# also stop the *.sites wildcard answering the name, taking the site offline.
+SITES_DOMAIN = "sites.publicpress.co.uk"
+ADDRESS_TYPES = frozenset({"A", "AAAA", "CNAME"})
 # A name may hold one SPF and one DMARC record; a different one is refused, never added beside.
 SINGLE_TXT_TAGS = {"v=spf1": "SPF", "v=DMARC1": "DMARC"}
 
@@ -156,18 +135,40 @@ def parse_request(raw: bytes) -> Tuple[str, List[str]]:
     return key, hosts
 
 
+def is_own_site_name(host: str) -> bool:
+    """The controller's `isOwnSiteName`: lower case, one label directly under SITES_DOMAIN."""
+    suffix = "." + SITES_DOMAIN
+    if host != host.lower() or not host.endswith(suffix):
+        return False
+    label = host[: -len(suffix)]
+    return label != "" and "." not in label
+
+
+def _within(name: str, zone: str) -> bool:
+    return name == zone or name.endswith("." + zone)
+
+
 def owning_zone(hostname: str, zones: Sequence[Zone]) -> Zone:
-    """The longest zone that is the hostname or one of its parents. None, or a zone not on TENANT_ZONES: refused."""
-    best: Optional[Zone] = None
-    for zone in zones:
-        if hostname == zone.name or hostname.endswith("." + zone.name):
-            if best is None or len(zone.name) > len(best.name):
-                best = zone
-    if best is None:
+    """The longest zone at the provider that holds the hostname. Never one of ours that Pulumi owns."""
+    if any(_within(hostname, owned) for owned in PULUMI_OWNED_ZONES):
+        raise Refused("the hostname is in a zone Pulumi owns")
+    holding = [zone for zone in zones if _within(hostname, zone.name)]
+    if not holding:
         raise Refused("no zone at the provider holds this hostname")
-    if best.name not in TENANT_ZONES:
-        raise Refused("the hostname is in a zone that is not a tenant zone")
-    return best
+    return max(holding, key=lambda zone: len(zone.name))
+
+
+def check_wildcard_kept(rel: str, records_in_zone: Sequence[Existing]) -> None:
+    """Creating a name stops a wildcard answering it and its parents (RFC 4592). Refused if that wildcard
+    gives an address."""
+    labels = [] if rel == "@" else rel.split(".")
+    for start in range(len(labels)):
+        node = ".".join(labels[start:])
+        if any(_within(e.name, node) for e in records_in_zone):
+            return
+        wildcard = ".".join(["*"] + labels[start + 1 :])
+        if any(e.name == wildcard and e.rtype in ADDRESS_TYPES for e in records_in_zone):
+            raise Refused(f"writing would stop the wildcard {wildcard} answering {node}")
 
 
 def relative_name(fqdn: str, zone: Zone) -> str:
@@ -185,36 +186,31 @@ def _single_tag(value: str) -> Optional[str]:
     return None
 
 
-def check_tenant_hosts(hostnames: Sequence[str]) -> None:
-    """Every host is a tenant's own name under TENANT_SPACE: refused otherwise, the space's apex included."""
-    for host in hostnames:
-        if not host.endswith("." + TENANT_SPACE):
-            raise Refused("hostname is outside the tenant subdomain")
-
-
-def check_not_declared(specs: Sequence[records.RecordSpec]) -> None:
-    """No record may name a (name, type) that Pulumi declares: those are Pulumi's, not the tenant's."""
-    for spec in specs:
-        if (spec.name, spec.rtype) in PULUMI_DECLARED:
-            raise Refused(f"{spec.rtype} at {spec.name} is declared by Pulumi")
-
-
 def publish(
     client: DnsClient,
     hostnames: Sequence[str],
     values: records.ProviderValues,
 ) -> int:
-    """Write every record that is not already in place. Returns how many were written."""
+    """Write every record that is not already in place. Returns how many were written.
+
+    `hostnames` is every name of the tenant, as the controller sends it: our own site names are skipped."""
+    own_domains = [h for h in hostnames if not is_own_site_name(h)]
+    if hostnames and not own_domains:
+        return 0
     try:
-        specs = records.build_records(hostnames, values)
+        specs = records.build_records(own_domains, values)
     except records.RecordError as exc:
         raise Refused(str(exc)) from None
-    check_tenant_hosts([h.lower() for h in hostnames])
-    check_not_declared(specs)
     zones = client.zones()
     cache: Dict[str, List[Existing]] = {}
     todo: List[Tuple[Zone, str, records.RecordSpec]] = []
     # Plan every record first, so a refusal on any one writes nothing.
+    for host in sorted({h.lower() for h in own_domains}):
+        zone = owning_zone(host, zones)
+        if zone.id not in cache:
+            cache[zone.id] = client.existing(zone)
+        # Judged on the zone as it was read, before anything planned here is added to it.
+        check_wildcard_kept(relative_name(host, zone), cache[zone.id])
     for spec in specs:
         zone = owning_zone(spec.name, zones)
         if zone.id not in cache:
@@ -227,7 +223,6 @@ def publish(
         if tag is not None and any(_single_tag(e.value) == tag for e in here):
             raise Refused(f"a different {SINGLE_TXT_TAGS[tag]} record already exists at {spec.name}")
         todo.append((zone, rel, spec))
-        cache[zone.id].append(Existing(rel, spec.rtype, spec.value))
     for zone, rel, spec in todo:
         client.create(zone, rel, spec.rtype, spec.value, spec.ttl)
     return len(todo)
