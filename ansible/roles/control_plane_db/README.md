@@ -551,9 +551,9 @@ and refuses calls until the `provisioning` container is made anew. Restarting th
 settings have not changed, so Compose leaves the container alone. The next image pin does it, or the switch turned off,
 applied, turned on and applied again.
 
-## The provisioning controller's login (on; its switch is on)
+## The provisioning controller's login (off until its switch is on)
 
-`control_plane_db_controller_enabled` (vars/main.yml, `true`) is the one switch for the controller's reach
+`control_plane_db_controller_enabled` (vars/main.yml, `false`) is the one switch for the controller's reach
 into the portal database. It is read by three roles in this order on ops1: this one, `control_plane`, then
 `provisioning_controller_host`; the later two read this name with `default(false)` and define no switch of
 their own. Off, none of the three renders a byte of what follows.
