@@ -2031,5 +2031,62 @@ class Ops1DemoTenantOwnerEmailTests(unittest.TestCase):
         self.assertNotIn(self.ADDRESS, rig.everything)
 
 
+INVITEES_KEY = "control_plane_trial_invitees"
+INVITEES_FIRST = "rehearsal-invitee-one@example.test,rehearsal-invitee-two@example.test"
+INVITEES_SECOND = "rehearsal-invitee-three@example.test"
+
+
+class InviteesSetTests(unittest.TestCase):
+    """The owner step of workspace#3806: `--set control_plane_trial_invitees` on ops1. The typed
+    line is read with a hidden prompt, never printed, and replaces the whole list; the command
+    cannot add to a list it does not print, so the owner types every address each time."""
+
+    def ops1_with_fill(self) -> Rig:
+        rig = Rig(self, answers=[value_for(PORTAL_SMTP_KEY)])
+        rig.seed_ops1()
+        self.assertEqual(0, rig.run("--host", "ops1"))
+        rig.answers = []
+        rig.prompts.clear()
+        rig.out.truncate(0)
+        rig.out.seek(0)
+        rig.err.truncate(0)
+        rig.err.seek(0)
+        return rig
+
+    def test_the_typed_invitees_are_read_hidden_set_alone_and_never_printed(self) -> None:
+        rig = self.ops1_with_fill()
+        before = rig.document()
+        rig.answers = [INVITEES_FIRST]
+        self.assertEqual(0, rig.run("--host", "ops1", "--set", INVITEES_KEY))
+        self.assertEqual([f"{INVITEES_KEY}: "], rig.prompts)
+        document = rig.document()
+        self.assertEqual(INVITEES_FIRST, document[INVITEES_KEY])
+        self.assertEqual(
+            {k: v for k, v in before.items() if k != INVITEES_KEY},
+            {k: v for k, v in document.items() if k != INVITEES_KEY},
+        )
+        self.assertNotIn(INVITEES_FIRST, rig.everything)
+        self.assertIn(f"set {INVITEES_KEY} (", rig.stdout)
+
+    def test_the_command_replaces_the_list_it_held_and_keeps_no_earlier_address(self) -> None:
+        rig = self.ops1_with_fill()
+        rig.answers = [INVITEES_FIRST]
+        self.assertEqual(0, rig.run("--host", "ops1", "--set", INVITEES_KEY))
+        rig.answers = [INVITEES_SECOND]
+        self.assertEqual(0, rig.run("--host", "ops1", "--set", INVITEES_KEY))
+        document = rig.document()
+        self.assertEqual(INVITEES_SECOND, document[INVITEES_KEY])
+        self.assertNotIn(INVITEES_FIRST, json.dumps(document))
+        self.assertNotIn(INVITEES_FIRST, rig.everything)
+        self.assertNotIn(INVITEES_SECOND, rig.everything)
+
+    def test_an_empty_answer_writes_nothing_and_leaves_the_list_as_it_was(self) -> None:
+        rig = self.ops1_with_fill()
+        before = rig.document()
+        rig.answers = ["   "]
+        self.assertNotEqual(0, rig.run("--host", "ops1", "--set", INVITEES_KEY))
+        self.assertEqual(before, rig.document())
+
+
 if __name__ == "__main__":
     unittest.main()
