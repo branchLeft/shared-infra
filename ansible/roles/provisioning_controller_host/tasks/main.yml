@@ -153,6 +153,17 @@
     quiet: true
     fail_msg: provisioning_controller_host_rollout_sites must be a list of site slugs when the rollout is on.
 
+- name: Refuse a rollout switched on with a hold list that is not site slugs
+  ansible.builtin.assert:
+    that:
+      - not (provisioning_controller_host_rollout_enabled | bool) or
+        (provisioning_controller_host_rollout_hold_sites is sequence and provisioning_controller_host_rollout_hold_sites is not string)
+      - not (provisioning_controller_host_rollout_enabled | bool) or
+        (provisioning_controller_host_rollout_hold_sites | select('match', '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$') |
+        list | length == provisioning_controller_host_rollout_hold_sites | length)
+    quiet: true
+    fail_msg: provisioning_controller_host_rollout_hold_sites must be a list of site slugs when the rollout is on.
+
 # The release-records reader is written with the rollout (config.json.j2) and version 0.3.0 refuses a
 # releaseRecord it cannot read, so the rollout on needs each of its five inputs in the shape 0.3.0 reads.
 - name: Refuse a rollout switched on with a release-records reader that is not set or has the wrong shape
