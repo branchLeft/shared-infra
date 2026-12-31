@@ -1,0 +1,9 @@
+---
+argument_specs:
+  main:
+    short_description: Hold the ActivityPub compose file and its files for the app host
+    description: >-
+      The role takes no input. It carries the ActivityPub compose file and the files it mounts; the
+      address the service is pinned to is set from the same source as the host's environment file.
+    author: branchLeft
+    options: {}

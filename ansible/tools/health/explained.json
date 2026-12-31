@@ -805,6 +805,41 @@
       "name": "branchleft-media-backup.timer",
       "reason": "off on ops1: media_backup_enabled is false by default in ansible/roles/media_backup/defaults/main.yml and ops1 does not set it; the role installs this unit only while the switch is on (tasks/main.yml, the install task's when: line), and a switched-off host has its unit stopped and disabled",
       "file": "ansible/roles/media_backup/templates/branchleft-media-backup.timer.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-demo-reaper.service",
+      "reason": "the demo reaper's one-shot unit: a timer starts it only while the lifecycle gate holds and its inputs are set; installed switched off on ops1 until the owner's switch is on, so it reads inactive there by design",
+      "file": "ansible/roles/control_plane/tasks/_demo_lifecycle_worker.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-demo-reaper.timer",
+      "reason": "the demo reaper's timer: held stopped and disabled until the lifecycle gate holds and its inputs are all present, so it reads inactive on ops1 by design",
+      "file": "ansible/roles/control_plane/tasks/_demo_lifecycle_worker.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-demo-stop.service",
+      "reason": "the owner's demo stop worker's one-shot unit: started only by its timer, which is held off until the lifecycle gate holds, so it reads inactive on ops1 by design",
+      "file": "ansible/roles/control_plane/tasks/_demo_lifecycle_worker.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-demo-stop.timer",
+      "reason": "the owner's demo stop worker's timer: held stopped and disabled until the lifecycle gate holds and its inputs are present, so it reads inactive on ops1 by design",
+      "file": "ansible/roles/control_plane/tasks/_demo_lifecycle_worker.yml"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "provisioning-controller-failed.service",
+      "reason": "the failure unit that a failed provisioning pass starts (OnFailure=) to journal the failure; it runs only when a pass fails, so it reads inactive when none has",
+      "file": "ansible/roles/provisioning_controller_host/vars/main.yml"
     }
   ]
 }
