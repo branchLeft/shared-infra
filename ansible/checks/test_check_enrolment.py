@@ -17,6 +17,7 @@ from check_enrolment import (
     _BASE_LOADER,
     _PARSED,
     BACKUP_WORKER_TIMER_KEY,
+    BREAK_GLASS_SWITCH_KEY,
     BROKER_TUNNEL_CONTAINER_BIND_KEY,
     CONTROL_PLANE_BACKUP_TIMER_KEY,
     CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
@@ -1779,6 +1780,7 @@ class Sabotage(unittest.TestCase):
                     HEALTH_COLLECTOR_HOSTS_KEY,
                     HOST_AGE_IDENTITY_KEY,
                     IDENTITY_SWITCH_KEY,
+                    BREAK_GLASS_SWITCH_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
@@ -2054,6 +2056,7 @@ class Sabotage(unittest.TestCase):
                         "demo_lifecycle_image_digest",
                         "broker_tunnel_client_container_bind_address",
                         IDENTITY_SWITCH_KEY,
+                        BREAK_GLASS_SWITCH_KEY,
                     )
                 )
                 | HOST_AGE_IDENTITY_KEYS

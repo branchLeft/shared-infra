@@ -548,6 +548,13 @@ secret files and nothing else: the identity outputs file and the prospect login'
 - **The portal and the console are untouched by it.** The service adds a container and a secret mount of its own;
   neither the portal's nor the console's configuration changes, so Compose has no reason to recreate them for it.
 
+### Trial sign-in links
+
+`control_plane_break_glass_enabled` (off by default) makes the break-glass key once, root-only, and
+publishes its public half. The front door is then given `FRONTDOOR_TRIAL_ZONE` (the demo zone) and
+`FRONTDOOR_TRIAL_SIGN_IN_KEY_FILE`, a copy of the key that root and group 1000 can read, mounted as a
+compose secret. Off, the copy is empty and neither setting is written, so there is no sign-in button.
+
 ### The demo lifecycle worker
 
 One container does one pass of the demo lifecycle each time its timer fires: it reads the control
