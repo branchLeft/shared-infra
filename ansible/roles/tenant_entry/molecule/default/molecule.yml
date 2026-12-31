@@ -66,6 +66,7 @@ provisioner:
         scenario_node: /usr/local/lib/branchleft-tenant-entry/node/bin/node
         scenario_node_version: v26.5.0
         scenario_docker_log: /var/tmp/stand-in-docker.log
+        scenario_spool_log: /var/tmp/stand-in-spool.log
         scenario_opt_dir: /opt/branchleft
         scenario_bind_address: 10.20.2.30
         scenario_etc_dir: /etc/branchleft

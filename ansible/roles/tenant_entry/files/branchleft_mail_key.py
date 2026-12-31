@@ -7,7 +7,8 @@ the spool up, so a spool that lost its queue gets each key back at the next appl
 
 The key goes on standard input and nowhere else. Nothing here prints it or puts it in an argument,
 a message or an exception text, and program output that repeats it is withheld. `register-all`
-prints counts of reasons only, never a site's name. It never passes the spool's rotate option.
+prints counts of reasons only: a site's name goes to this host's own log. It never passes the
+spool's rotate option.
 """
 
 import contextlib
@@ -17,6 +18,7 @@ import os
 import re
 import subprocess
 import sys
+import syslog
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import IO, Final, Protocol
@@ -44,6 +46,11 @@ SECRETS_LIMIT: Final = 64 * 1024
 # The size branchleft_tenant_entry.py allows for a stack file (STACK_FILE_LIMIT).
 STACK_LIMIT: Final = 256 * 1024
 LOCK_NAME: Final = ".lock"
+# A healthy spool answers in well under a second. `register-all` holds up a delivery, so it waits
+# no longer than this for one call and asks nothing more of a spool that does not answer.
+CALL_TIMEOUT_SECONDS: Final = 30
+METRICS_FILE: Final = "site_mail_keys.prom"
+METRIC: Final = "branchleft_site_mail_keys_not_registered"
 # Every reason a register can end with. `register-all` prints one count for each, in this order.
 REASONS: Final = (
     "written",
@@ -52,6 +59,7 @@ REASONS: Final = (
     "skipped-no-mail",
     "skipped-no-secrets",
     "refused-settings",
+    "refused-address-taken",
     "refused-key",
     "refused-spool",
     "failed-stack-unreadable",
@@ -60,8 +68,18 @@ REASONS: Final = (
     "failed-probe-failed",
     "failed-image-lacks-key-stdin",
     "failed-spool-failed",
+    "not-tried",
+)
+# These say that the spool itself does not work, whichever site is asked for.
+SPOOL_DOWN: Final = (
+    "failed-spool-unreachable",
+    "failed-probe-failed",
+    "failed-image-lacks-key-stdin",
 )
 WITHHELD: Final = "withheld: the message held a secret value"
+
+
+Logger = Callable[[str], None]
 
 
 class Completed(Protocol):
@@ -98,6 +116,13 @@ class Layout:
     entry_dir: str = "/etc/branchleft/tenant-entry"
     etc_dir: str = "/etc/branchleft"
     opt_dir: str = "/opt/branchleft"
+    metrics_dir: str = "/var/lib/branchleft/backup-worker-exporter"
+
+
+def address_of(environment: Mapping[str, str]) -> str | None:
+    """The host name of the site's address: one label of the public sites domain, or None."""
+    match = SITE_URL_PATTERN.match(environment.get("url", ""))
+    return None if match is None else match.group(1) + SITES_SUFFIX
 
 
 def domain_of(environment: Mapping[str, str]) -> str | None:
@@ -106,11 +131,9 @@ def domain_of(environment: Mapping[str, str]) -> str | None:
     Refused (None) when the address is not https under one label of the public sites domain, or
     when the login or the sender differs from that host name.
     """
-    url = environment.get("url", "")
-    match = SITE_URL_PATTERN.match(url)
-    if match is None:
+    domain = address_of(environment)
+    if domain is None:
         return None
-    domain = match.group(1) + SITES_SUFFIX
     if environment.get("mail__options__auth__user") != domain:
         return None
     if environment.get("bulkEmail__mailgun__domain") != domain:
@@ -216,6 +239,24 @@ def _stack_environment(layout: Layout, slug: str) -> tuple[dict[str, str], bool]
     return dict(environment), "networks" in ghost
 
 
+def taken_by_another(layout: Layout, slug: str, domain: str) -> bool:
+    """True when another claimed site's stack already has this address, with mail on or off.
+
+    A stack that cannot be read names no address here: `register-all` reports it, and one damaged
+    site must not stop every other. The spool still refuses a name that another key holds.
+    """
+    for other in claimed_sites(layout):
+        if other == slug:
+            continue
+        try:
+            stack = _stack_environment(layout, other)
+        except ValueError:
+            continue
+        if stack is not None and address_of(stack[0]) == domain:
+            return True
+    return False
+
+
 def register_site(layout: Layout, slug: str, run: Runner) -> Settled:
     """Register one claimed site's key when its stack has mail on. Used by `register-all` only.
 
@@ -240,6 +281,8 @@ def register_site(layout: Layout, slug: str, run: Runner) -> Settled:
     domain = domain_of(environment)
     if domain is None:
         return Settled("refused-settings")
+    if taken_by_another(layout, slug, domain):
+        return Settled("refused-address-taken")
     key = key_of(secrets)
     if key is None:
         return Settled("refused-key")
@@ -269,21 +312,61 @@ def claimed_sites(layout: Layout) -> list[str]:
     ]
 
 
-def register_all(layout: Layout, run: Runner, out: IO[str]) -> int:
-    """Register every claimed site, each under the lock alone. A refusal or a failure goes on.
+def write_gauge(layout: Layout, count: int) -> bool:
+    """Tell the host's metrics exporter how many sites have no key. False when it cannot be told."""
+    path = os.path.join(layout.metrics_dir, METRICS_FILE)
+    staged = path + ".new"
+    text = (
+        f"# HELP {METRIC} Sites with mail on whose key the spool did not take.\n"
+        f"# TYPE {METRIC} gauge\n{METRIC} {count}\n"
+    )
+    try:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(staged)
+        fd = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchmod(handle.fileno(), 0o644)
+            handle.write(text)
+        os.replace(staged, path)
+    except OSError:
+        return False
+    return True
 
-    Prints one count for each reason and nothing else. Returns 1 when any site was refused or
-    failed, after every site has been tried.
+
+def register_all(layout: Layout, run: Runner, out: IO[str], log: Logger) -> int:
+    """Register every claimed site, each under the lock alone.
+
+    One site that is refused or fails does not stop the others or the delivery this runs in: its
+    name and reason go to the host's own log, and the gauge raises an alarm. Prints one count for
+    each reason and never a name. Returns 1 when the spool itself does not work, and asks nothing
+    more of it then; also when a site has no key and the exporter could not be told.
     """
     counts = dict.fromkeys(REASONS, 0)
+    down = False
     for slug in claimed_sites(layout):
+        if down:
+            counts["not-tried"] += 1
+            continue
         with site_lock(layout):
-            counts[register_site(layout, slug, run).reason] += 1
+            reason = register_site(layout, slug, run).reason
+        counts[reason] += 1
+        down = reason in SPOOL_DOWN
+        if reason.startswith(("refused-", "failed-")):
+            log(f"verb=register-all slug={slug} result={reason}")
     out.write(" ".join(f"{reason}={counts[reason]}" for reason in REASONS) + "\n")
-    bad = sum(
-        count for reason, count in counts.items() if reason.startswith(("refused-", "failed-"))
+    without_key = sum(
+        count
+        for reason, count in counts.items()
+        if reason.startswith(("refused-", "failed-", "not-tried"))
     )
-    return 1 if bad else 0
+    told = write_gauge(layout, without_key)
+    if without_key and not told:
+        out.write("the metrics exporter could not be told\n")
+    return 1 if down or (without_key and not told) else 0
+
+
+def syslog_line(line: str) -> None:
+    syslog.syslog(syslog.LOG_AUTH | syslog.LOG_INFO, line)
 
 
 def run_command(argv: Sequence[str], stdin: bytes | None) -> Completed:
@@ -293,7 +376,7 @@ def run_command(argv: Sequence[str], stdin: bytes | None) -> Completed:
         input=stdin if stdin is not None else b"",
         capture_output=True,
         env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"},
-        timeout=120,
+        timeout=CALL_TIMEOUT_SECONDS,
         check=False,
     )
     return _Done(
@@ -318,6 +401,7 @@ def main(
     run: Runner = run_command,
     out: IO[str] = sys.stdout,
     err: IO[str] = sys.stderr,
+    log: Logger = syslog_line,
 ) -> int:
     """The root program's one entry: `register-all`, as root, and nothing else."""
     if list(argv) != ["register-all"]:
@@ -326,8 +410,9 @@ def main(
     if geteuid() != 0:
         err.write("refused: not-root\n")
         return 3
-    return register_all(layout, run, out)
+    return register_all(layout, run, out, log)
 
 
 if __name__ == "__main__":
+    syslog.openlog("branchleft-tenant-entry")
     sys.exit(main(sys.argv[1:]))
