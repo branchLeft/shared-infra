@@ -12,17 +12,7 @@ Owner command (run on a machine with ssh to the host and HTTP to Prometheus):
         --control ssh --host HOST --unit node_exporter.service \\
         --instance-host HOST_LABEL --prometheus-url http://127.0.0.1:9090
 
-Exit codes:
-    0  the alert fired and the exporter is running again
-    1  the alert did not fire within the window; the exporter is running again
-    2  the exporter was not active before the stop; nothing was stopped
-    3  the stop failed or the exporter stayed active; the exporter is running again
-    4  RESTART FAILED: the exporter is still stopped; start it by hand at once
-    5  interrupted; the exporter is running again
-    6  the alert was already firing, or could not be read, before the stop; nothing was stopped
-
-While the exporter is restarted, SIGINT, SIGTERM, SIGHUP and SIGQUIT are ignored,
-and the ssh child runs in its own session, so no later signal cuts the restart short.
+The exit codes and the signal rules are in ansible/tools/README.md.
 
 Standard library only. The docker control is for a local rehearsal, never a host.
 """
