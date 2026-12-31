@@ -11,7 +11,6 @@ holds the verbs, the order and the exit codes.
 import base64
 import binascii
 import contextlib
-import datetime
 import fcntl
 import hashlib
 import hmac
@@ -2290,9 +2289,7 @@ def step_import_sign(host: Host, slug: str) -> list[str]:
     if require_awaiting(host, slug, promotion)["state"] != "awaiting":
         refuse("record-passed")
     try:
-        deadline = datetime.datetime.strptime(expires, "%Y-%m-%dT%H:%M:%SZ").replace(
-            tzinfo=datetime.UTC
-        )
+        deadline = datetime.strptime(expires, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
     except ValueError:
         refuse("bad-expiry")
     if deadline.timestamp() <= time.time():
