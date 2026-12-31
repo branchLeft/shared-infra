@@ -1,7 +1,7 @@
 ---
 argument_specs:
   main:
-    short_description: Make ops1's listed-image signing key and install the push wrapper and timer, off until a command is set
+    short_description: Make ops1's listed-image signing key and install the push wrapper and timer, off while a command is set
     description: >-
       Makes ops1's own request-signing key on the host once, writes its public
       half beside it, copies the carried image list, installs the verify wrapper
@@ -13,12 +13,12 @@ argument_specs:
         type: list
         elements: str
         required: false
-        default: []
+        default: [/usr/local/bin/node, /usr/local/libexec/branchleft/listed-image-push.mjs]
         description: Argv words of the control plane's listed-image CLI. Empty keeps the timer off.
       ops1_image_push_base_url:
         type: str
         required: false
-        default: ''
+        default: 'http://127.0.0.1:18090'
         description: Base URL of the demo host's broker, reached through the tunnel ops1 already dials.
       ops1_image_push_host:
         type: str

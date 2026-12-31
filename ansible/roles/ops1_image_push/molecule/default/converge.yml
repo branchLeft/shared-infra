@@ -13,3 +13,4 @@
       vars:
         # The role is linked alone here, so its sibling's release file is not beside it.
         ops1_image_push_program_src: ''
+        ops1_image_push_command: []

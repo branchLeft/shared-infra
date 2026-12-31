@@ -56,6 +56,16 @@ class DemoImagesListed(unittest.TestCase):
             _value(defaults, "ops1_image_push_program_sha256"),
         )
 
+    def test_ops1_runs_the_push_program_at_the_brokers_tunnel(self) -> None:
+        defaults = ROLES / "ops1_image_push" / "defaults" / "main.yml"
+        program = _value(defaults, "ops1_image_push_program_dest")
+        self.assertEqual(
+            _value(defaults, "ops1_image_push_command"), f"[/usr/local/bin/node, {program}]"
+        )
+        tunnel = ROLES / "broker_tunnel_client" / "vars" / "main.yml"
+        port = _value(tunnel, "broker_tunnel_client_local_port")
+        self.assertEqual(_value(defaults, "ops1_image_push_base_url"), f"http://127.0.0.1:{port}")
+
 
 if __name__ == "__main__":
     unittest.main()
