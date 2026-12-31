@@ -1803,10 +1803,24 @@ before it stay as they were set.
 Stops one tenant node exporter, watches the live Prometheus for `HostOrServiceDown`
 (`hetzner/monitoring/render.ts`, `for: 5m`), and starts the exporter again. The start runs
 in every path once the stop was attempted, including a missed alert, a failed stop and an
-interrupt. Exit codes are in the module docstring; exit 4 means the exporter is still stopped.
+interrupt. Exit 4 means the exporter is still stopped.
 
     python3 ansible/tools/exporter_down_check.py --control ssh --host HOST \
         --instance-host HOST_LABEL --prometheus-url URL
+
+Exit codes:
+
+- 0: the alert fired and the exporter is running again
+- 1: the alert did not fire within the window; the exporter is running again
+- 2: the exporter was not active before the stop; nothing was stopped
+- 3: the stop failed or the exporter stayed active; the exporter is running again
+- 4: RESTART FAILED: the exporter is still stopped; start it by hand at once
+- 5: interrupted; the exporter is running again
+- 6: the alert was already firing, or could not be read, before the stop; nothing was stopped
+
+While the exporter is restarted, SIGINT, SIGTERM, SIGHUP and SIGQUIT are ignored, and the ssh
+child runs in its own session, so no later signal cuts the restart short. The docker control is
+for a local rehearsal, never a host.
 
 The default window is 360 s, not 300 s: `for: 5m` plus the 30 s scrape and 30 s evaluation
 means the alert can fire about 6 minutes after the stop. `--control docker` exists only for a
