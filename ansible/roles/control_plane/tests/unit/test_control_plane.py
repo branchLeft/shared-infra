@@ -1902,7 +1902,8 @@ class FrontDoorInputTests(unittest.TestCase):
                     self.variables["control_plane_project_env_enabled"]
                 ),
                 control_plane_project_env_disabled=disabled,
-                # An empty demo zone writes no FRONTDOOR_DEMO_ZONE line (test_frontdoor_demo_zone.py).
+                # An empty demo zone writes no FRONTDOOR_DEMO_ZONE line
+                # (see test_frontdoor_demo_zone.py).
                 control_plane_lifecycle_estate={"zones": {"demoZone": ""}},
             )
         )
