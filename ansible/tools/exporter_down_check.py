@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """Owner-run check that the estate's "host down" alert fires when a tenant exporter stops.
 
-Stops one node exporter on a tenant host, watches the live Prometheus for the
-HostOrServiceDown alert (hetzner/monitoring/render.ts, for: 5m), then starts the
-exporter again. The start runs in every path once the stop was attempted:
-success, a missed alert, a stop that failed, an interrupt (Ctrl-C, SIGTERM).
+Checks the live Prometheus first (the host is up and nothing is already firing for
+it), then stops one node exporter on a tenant host, watches for the HostOrServiceDown
+alert (hetzner/monitoring/render.ts, for: 5m), then starts the exporter again. Once a
+stop was attempted the start runs in every path: success, a missed alert, a stop that
+failed, an interrupt (Ctrl-C, SIGTERM, SIGHUP). Signals are ignored while restarting.
 
 Owner command (run on a machine with ssh to the host and HTTP to Prometheus):
 
@@ -19,6 +20,8 @@ Exit codes:
     3  the stop failed or the exporter stayed active; the exporter is running again
     4  RESTART FAILED: the exporter is still stopped; start it by hand at once
     5  interrupted; the exporter is running again
+    6  the pre-stop Prometheus check failed (host not up, alert already firing, or query
+       error); nothing was stopped
 
 Standard library only. The docker control is for a local rehearsal, never a host.
 """
@@ -31,7 +34,8 @@ import sys
 import time
 import urllib.parse
 import urllib.request
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 
 ALERT_NAME = "HostOrServiceDown"
 # Rule for: 5m, with the 30s scrape and 30s evaluation of the estate's Prometheus,
@@ -41,6 +45,8 @@ DEFAULT_POLL_SECONDS = 15
 RESTART_ATTEMPTS = 3
 RESTART_PAUSE_SECONDS = 10
 COMMAND_TIMEOUT_SECONDS = 120
+# A failed command (timeout, OS error) is reported as this return code, never raised.
+COMMAND_FAILED_RC = -1
 
 EXIT_FIRED = 0
 EXIT_NOT_FIRED = 1
@@ -48,6 +54,17 @@ EXIT_NOT_ACTIVE = 2
 EXIT_STOP_FAILED = 3
 EXIT_RESTART_FAILED = 4
 EXIT_INTERRUPTED = 5
+EXIT_PRECHECK_FAILED = 6
+
+RESTART_SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def _say(message: str) -> None:
+    """Print, but a closed terminal must never abort the restart."""
+    try:
+        print(message, flush=True)
+    except OSError:
+        pass
 
 
 class Control:
@@ -67,9 +84,17 @@ class Control:
 
     @staticmethod
     def _run(argv: Sequence[str]) -> "subprocess.CompletedProcess[str]":
-        return subprocess.run(  # noqa: S603 - fixed argv from constants, no shell
-            list(argv), capture_output=True, text=True, timeout=COMMAND_TIMEOUT_SECONDS, check=False
-        )
+        try:
+            return subprocess.run(  # noqa: S603 - fixed argv from constants, no shell
+                list(argv),
+                capture_output=True,
+                text=True,
+                timeout=COMMAND_TIMEOUT_SECONDS,
+                check=False,
+                start_new_session=True,  # a terminal's signals do not reach the ssh child
+            )
+        except (OSError, subprocess.SubprocessError) as err:
+            return subprocess.CompletedProcess(list(argv), COMMAND_FAILED_RC, "", str(err))
 
     def stop(self) -> int:
         return self._run(self._stop).returncode
@@ -102,15 +127,41 @@ def docker_control(container: str) -> Control:
     )
 
 
-def alert_firing(prometheus_url: str, instance_host: str) -> bool:
-    """True when the live Prometheus reports the alert firing for this host."""
-    query = f'ALERTS{{alertname="{ALERT_NAME}",host="{instance_host}",alertstate="firing"}}'
+def prom_query(prometheus_url: str, query: str) -> list[object]:
+    """Run an instant query.
+
+    Raises:
+        OSError: the request failed.
+        ValueError: the reply was not a successful query result.
+    """
     url = prometheus_url.rstrip("/") + "/api/v1/query?" + urllib.parse.urlencode({"query": query})
     with urllib.request.urlopen(url, timeout=15) as resp:  # noqa: S310 - http(s) checked in main
         body = json.loads(resp.read().decode("utf-8"))
     if body.get("status") != "success":
+        raise ValueError(body.get("status"))
+    result: list[object] = body.get("data", {}).get("result", [])
+    return result
+
+
+def alert_firing(prometheus_url: str, instance_host: str) -> bool:
+    """True when the live Prometheus reports the alert firing for this host."""
+    query = f'ALERTS{{alertname="{ALERT_NAME}",host="{instance_host}",alertstate="firing"}}'
+    return len(prom_query(prometheus_url, query)) > 0
+
+
+def ready_to_stop(prometheus_url: str, instance_host: str) -> bool:
+    """True only when the host is up and nothing is already firing for it.
+
+    Raises on a query error: the caller then stops nothing.
+    """
+    up = prom_query(prometheus_url, f'up{{host="{instance_host}",job="node"}} == 1')
+    if not up:
+        _say(f"precheck: up{{host={instance_host}}} is not 1; nothing was stopped")
         return False
-    return len(body.get("data", {}).get("result", [])) > 0
+    if alert_firing(prometheus_url, instance_host):
+        _say(f"precheck: {ALERT_NAME} already firing for {instance_host}; nothing was stopped")
+        return False
+    return True
 
 
 def watch(
@@ -127,7 +178,7 @@ def watch(
             if fired():
                 return True
         except (OSError, ValueError) as err:
-            print(f"query error, retrying: {type(err).__name__}", flush=True)
+            _say(f"query error, retrying: {type(err).__name__}")
         if clock() >= deadline:
             return False
         pause(poll)
@@ -137,16 +188,33 @@ def restart(control: Control, clock_pause: Callable[[float], None] = time.sleep)
     for attempt in range(1, RESTART_ATTEMPTS + 1):
         rc = control.start()
         if rc == 0 and control.is_active():
-            print(f"exporter restarted (attempt {attempt})", flush=True)
+            _say(f"exporter restarted (attempt {attempt})")
             return True
-        print(f"restart attempt {attempt} failed (exit {rc})", flush=True)
+        _say(f"restart attempt {attempt} failed (exit {rc})")
         if attempt < RESTART_ATTEMPTS:
             clock_pause(RESTART_PAUSE_SECONDS)
     return False
 
 
+@contextmanager
+def _signals_ignored() -> Iterator[None]:
+    """Ignore interrupts and hangups while the exporter is being restarted."""
+    previous: list[tuple[signal.Signals, signal._HANDLER]] = []
+    try:
+        for sig in RESTART_SIGNALS:
+            previous.append((sig, signal.signal(sig, signal.SIG_IGN)))
+    except ValueError:  # not the main thread: signals cannot be changed here
+        pass
+    try:
+        yield
+    finally:
+        for sig, handler in previous:
+            signal.signal(sig, handler)
+
+
 def run_check(
     control: Control,
+    ready: Callable[[], bool],
     fired: Callable[[], bool],
     window: float,
     poll: float,
@@ -154,38 +222,48 @@ def run_check(
     pause: Callable[[float], None] = time.sleep,
 ) -> int:
     if not control.is_active():
-        print("exporter is not active before the stop; nothing was stopped", flush=True)
+        _say("exporter is not active before the stop; nothing was stopped")
         return EXIT_NOT_ACTIVE
+    try:
+        proceed = ready()
+    except (OSError, ValueError) as err:
+        _say(f"precheck query error ({type(err).__name__}); nothing was stopped")
+        proceed = False
+    if not proceed:
+        return EXIT_PRECHECK_FAILED
     code = EXIT_NOT_FIRED
     stop_attempted = False
     try:
         stop_attempted = True
         rc = control.stop()
         if rc != 0 or control.is_active():
-            print(f"stop failed (exit {rc}) or exporter still active", flush=True)
+            _say(f"stop failed (exit {rc}) or exporter still active")
             code = EXIT_STOP_FAILED
         else:
-            print(f"exporter stopped; watching for {ALERT_NAME} (window {window:.0f}s)", flush=True)
+            _say(f"exporter stopped; watching for {ALERT_NAME} (window {window:.0f}s)")
             if watch(fired, window, poll, clock, pause):
-                print(f"{ALERT_NAME} fired", flush=True)
+                _say(f"{ALERT_NAME} fired")
                 code = EXIT_FIRED
             else:
-                print(f"{ALERT_NAME} did not fire within the window", flush=True)
+                _say(f"{ALERT_NAME} did not fire within the window")
                 code = EXIT_NOT_FIRED
     except KeyboardInterrupt:
         code = EXIT_INTERRUPTED
     finally:
         if stop_attempted:
-            if not restart(control, pause):
-                print(
-                    "RESTART FAILED: the exporter is still stopped. Start it by hand now.",
-                    flush=True,
-                )
-                code = EXIT_RESTART_FAILED
+            with _signals_ignored():
+                restarted = restart(control, pause)
+                if not restarted:
+                    if control.is_active():
+                        _say("the stop was refused; the exporter is still running")
+                        code = EXIT_STOP_FAILED
+                    else:
+                        _say("RESTART FAILED: the exporter is still stopped. Start it by hand now.")
+                        code = EXIT_RESTART_FAILED
     return code
 
 
-def _on_sigterm(signum: int, frame: object | None) -> None:
+def _on_terminate(signum: int, frame: object | None) -> None:
     raise KeyboardInterrupt
 
 
@@ -214,11 +292,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             parser.error("--container is required with --control docker")
         control = docker_control(args.container)
 
+    def ready() -> bool:
+        return ready_to_stop(args.prometheus_url, args.instance_host)
+
     def fired() -> bool:
         return alert_firing(args.prometheus_url, args.instance_host)
 
-    signal.signal(signal.SIGTERM, _on_sigterm)
-    return run_check(control, fired, args.window, args.poll)
+    signal.signal(signal.SIGTERM, _on_terminate)
+    signal.signal(signal.SIGHUP, _on_terminate)
+    return run_check(control, ready, fired, args.window, args.poll)
 
 
 if __name__ == "__main__":
