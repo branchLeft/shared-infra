@@ -73,6 +73,9 @@ demo_lifecycle_image_digest: '' # noqa: var-naming[no-role-prefix]
 # sets this switch the worker writes no file, so an apply that lands the program changes nothing. Defined
 # here and nowhere in vars/: a role's vars/ outranks the owner's vars_files, so only defaults/ can be set.
 control_plane_lifecycle_demo_bindings_enabled: false
+# The demo reaper ends trials whose term has passed. Off until every open paid request is shown to hold
+# its trial (see tasks/_demo_reaper_and_stop.yml). Off holds its timer stopped and disabled.
+control_plane_reaper_enabled: false
 # The worker's own request-signing key. On, by the owner's decision: the role makes the key once on the
 # host (its private half never leaves it) and publishes the public half. The demo host accepts the key
 # only once that half is merged into broker_deploy and delivered. Off, the role leaves the key's files
