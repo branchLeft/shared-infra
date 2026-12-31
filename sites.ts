@@ -250,4 +250,3 @@ export const staticSites: StaticSite[] = [
     hostname: 'sites.publicpress.co.uk',
   },
 ];
-export const deliberateSabotage: number = "not a number";
