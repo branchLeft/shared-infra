@@ -13,6 +13,13 @@
       "digest": "",
       "repo": "branchLeft/ghost-platform",
       "signer": "branchLeft/ghost-platform/.github/workflows/demo-gate-image.yml"
+    },
+    {
+      "name": "ghost-tenant",
+      "repository": "ghcr.io/branchleft/ghost-tenant",
+      "digest": "",
+      "repo": "branchLeft/ghost-platform",
+      "signer": "branchLeft/ghost-platform/.github/workflows/registry-push.yml"
     }
   ]
 }
