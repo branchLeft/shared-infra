@@ -513,20 +513,6 @@
       "file": "ansible/roles/tenant_backup_enrol/templates/enrol-tenant-backup.service.j2"
     },
     {
-      "host": "demo1",
-      "kind": "unit",
-      "name": "branchleft-image-settle.service",
-      "reason": "off on demo1: demo1_image_settle_enabled defaults to false and no owner file sets it, so the role writes the service and holds the timer off; nothing else starts this service",
-      "file": "ansible/roles/demo1_image_settle/defaults/main.yml"
-    },
-    {
-      "host": "demo1",
-      "kind": "unit",
-      "name": "branchleft-image-settle.timer",
-      "reason": "off on demo1: demo1_image_settle_enabled defaults to false and no owner file sets it, so the role writes the timer and holds it off until the owner switches it on",
-      "file": "ansible/roles/demo1_image_settle/defaults/main.yml"
-    },
-    {
       "host": "ops1",
       "kind": "unit",
       "name": "enrol-tenant-backup.timer",

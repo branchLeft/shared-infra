@@ -15,22 +15,22 @@ It is built from the `monitoring_stack` role and the patterns under `ansible/pat
 
 ## What it changes on a host
 
-| Path                                              | Owner       | Mode                  | Source                                                                       |
-| ------------------------------------------------- | ----------- | --------------------- | ---------------------------------------------------------------------------- |
-| `/opt/branchleft/broker/node/` (the Node runtime) | root        | 0755                  | Node tarball, checked against its published sha256                           |
-| `broker` account                                  | system      | no login shell        | none                                                                         |
-| `/etc/branchleft/`                                | root        | 0755                  | none                                                                         |
-| `/var/lib/branchleft/`                            | root        | 0755                  | none                                                                         |
-| `/var/lib/branchleft/broker-slots/`               | broker      | 0755                  | none                                                                         |
-| `/var/lib/branchleft/broker-slots/admin-keys/`    | broker      | 0700                  | none                                                                         |
-| `/var/lib/branchleft/demo-occupancy/`             | root        | 0700                  | none                                                                         |
-| `/opt/branchleft/broker/releases/<version>/`      | root        | dirs 0755, files 0644 | the pinned release files, `broker_deploy_release_dir`                        |
-| `/opt/branchleft/broker/current` (link)           | root        | link                  | the release directory                                                        |
+| Path                                              | Owner       | Mode                  | Source                                                                           |
+| ------------------------------------------------- | ----------- | --------------------- | -------------------------------------------------------------------------------- |
+| `/opt/branchleft/broker/node/` (the Node runtime) | root        | 0755                  | Node tarball, checked against its published sha256                               |
+| `broker` account                                  | system      | no login shell        | none                                                                             |
+| `/etc/branchleft/`                                | root        | 0755                  | none                                                                             |
+| `/var/lib/branchleft/`                            | root        | 0755                  | none                                                                             |
+| `/var/lib/branchleft/broker-slots/`               | broker      | 0755                  | none                                                                             |
+| `/var/lib/branchleft/broker-slots/admin-keys/`    | broker      | 0700                  | none                                                                             |
+| `/var/lib/branchleft/demo-occupancy/`             | root        | 0700                  | none                                                                             |
+| `/opt/branchleft/broker/releases/<version>/`      | root        | dirs 0755, files 0644 | the pinned release files, `broker_deploy_release_dir`                            |
+| `/opt/branchleft/broker/current` (link)           | root        | link                  | the release directory                                                            |
 | `/etc/branchleft/broker-image-verify-key.bin`     | root:broker | 0640                  | ops1's image-only public key (`files/ops1-image-push-key.hex`), pinned by sha256 |
-| `/etc/branchleft/broker-verify-key.bin`           | root:broker | 0640                  | the 32 raw bytes of `files/broker-verify-key.hex`, held to a sha256          |
-| `/etc/branchleft/broker.env`                      | root        | 0600                  | `templates/broker.env.j2`, the shipped template with the slots-file line set |
-| `/etc/sudoers.d/branchleft-slot`                  | root        | 0440                  | `templates/branchleft-slot.sudoers.j2`, one literal line per invocation      |
-| `/etc/systemd/system/branchleft-broker.service`   | root        | 0644                  | `files/branchleft-broker.service`                                            |
+| `/etc/branchleft/broker-verify-key.bin`           | root:broker | 0640                  | the 32 raw bytes of `files/broker-verify-key.hex`, held to a sha256              |
+| `/etc/branchleft/broker.env`                      | root        | 0600                  | `templates/broker.env.j2`, the shipped template with the slots-file line set     |
+| `/etc/sudoers.d/branchleft-slot`                  | root        | 0440                  | `templates/branchleft-slot.sudoers.j2`, one literal line per invocation          |
+| `/etc/systemd/system/branchleft-broker.service`   | root        | 0644                  | `files/branchleft-broker.service`                                                |
 
 After the role the unit is loaded, enabled and active, and the broker answers
 `GET /status/0` on the loopback address.
