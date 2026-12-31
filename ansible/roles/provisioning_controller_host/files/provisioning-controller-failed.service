@@ -1,0 +1,16 @@
+# Started by OnFailure= on the provisioning controller's pass and the approvals relay, when either
+# unit fails. It only records the failure in the journal, under its own tag, so the failure is read
+# where the pass writes its run and step. It names no customer, and reads no key or state file.
+[Unit]
+Description=Records that a provisioning controller unit failed
+
+[Service]
+Type=oneshot
+User=root
+Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin
+ExecStart=/usr/bin/logger --priority user.err --tag provisioning-controller-failed "a provisioning controller unit failed: read its journal for the run and the step"
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateNetwork=yes

@@ -98,6 +98,8 @@ ALLOWED_PREFIXES = (
     "/etc/systemd/system/provisioning-controller.",
     # The site rollout's periodic service and timer (RolloutTimerTests).
     "/etc/systemd/system/provisioning-controller-rollout.",
+    # The failure unit OnFailure= starts when a controller unit fails (test_provisioning_controller_failure_unit.py).
+    "/etc/systemd/system/provisioning-controller-failed.",
     # The approvals relay's own units (test_provisioning_controller_relay_units.py).
     "/etc/systemd/system/provisioning-controller-relay.",
     # The placement recorder's program, installed where its own header documents it (see
