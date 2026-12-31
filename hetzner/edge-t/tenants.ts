@@ -1,3 +1,5 @@
+import { isIP } from 'node:net';
+
 import { blockedPageErrorBlock } from '../edge/blockedPage';
 import { ghostBodyCapDirectives, ghostBodyCapMatchers } from '../edge/ghostRequests';
 import type { EdgePosture } from '../edge/posture';
@@ -86,7 +88,7 @@ export function tenantProxyLines(): string[] {
 }
 
 /** See render.comments.md, block 7. */
-export function renderTenantHttpsBlock(posture: EdgePosture): Block {
+export function renderTenantHttpsBlock(posture: EdgePosture, egressAddress: string = ''): Block {
   const tls = tlsDirective();
   const body: string[] = [
     ...logDirective(ACCESS_LOG),
@@ -116,7 +118,7 @@ export function renderTenantHttpsBlock(posture: EdgePosture): Block {
     // After the protection chain and the upload guard, before the route lookup: a name the
     // edge does not hold is a 404 here, never a proxied request (render.md, "Widget assets").
     ...widgetAssets().map((line) => `\t${line}`),
-    ...tenantActivityPubLines().map((line) => `\t${line}`),
+    ...tenantActivityPubLines(egressAddress).map((line) => `\t${line}`),
     ...tenantRouteLookup().map((line) => `\t${line}`),
     ...tenantProxyLines().map((line) => `\t${line}`),
     '}',
@@ -136,19 +138,23 @@ export const TENANT_ACTIVITYPUB_PATHS = [
 ] as const;
 /** The registration route: answered only to the tenant egress source (#5611). */
 export const TENANT_ACTIVITYPUB_REGISTRATION_PATH = '/.ghost/activitypub/v1/site*';
-/** The host's environment value for the tenant egress source; never a literal here. */
-export const TENANT_EGRESS_ENV = '{env.TENANT_EGRESS_ADDRESS}';
 
 /**
  * The registration refusal and the per-path route, in the order the :443 route needs: the
  * refusal first, then the flagged names' proxy. A name the map does not hold gets the empty
  * default, so its paths fall through to the tenant site as before.
+ *
+ * With no egress address the registration route is a 404 for every source (fail closed).
+ * With one, every source but that address gets the 404. The address is the host's value,
+ * passed in by the caller; this file never holds one (render.md, "ActivityPub paths").
  */
-export function tenantActivityPubLines(): string[] {
+export function tenantActivityPubLines(egressAddress: string = ''): string[] {
+  const refusal = [`@activitypub_registration {`, `\tpath ${TENANT_ACTIVITYPUB_REGISTRATION_PATH}`];
+  if (egressAddress !== '') {
+    refusal.push(`\tnot remote_ip ${checkedEgressAddress(egressAddress)}`);
+  }
   return [
-    `@activitypub_registration {`,
-    `\tpath ${TENANT_ACTIVITYPUB_REGISTRATION_PATH}`,
-    `\tnot remote_ip ${TENANT_EGRESS_ENV}`,
+    ...refusal,
     '}',
     `respond @activitypub_registration 404`,
     `map {http.request.host} {${TENANT_ACTIVITYPUB_UPSTREAM}} {`,
@@ -163,9 +169,19 @@ export function tenantActivityPubLines(): string[] {
     `\treverse_proxy {${TENANT_ACTIVITYPUB_UPSTREAM}} {`,
     '\t\theader_up Host {http.request.host}',
     '\t\theader_up X-Forwarded-For {remote_host}',
+    // The service cannot set cookies on the tenant's origin.
+    '\t\theader_down -Set-Cookie',
     '\t}',
     '}',
   ];
+}
+
+/** An IP literal only: anything else would be written into the Caddyfile as a matcher. */
+function checkedEgressAddress(address: string): string {
+  if (isIP(address) === 0) {
+    throw new Error('the tenant egress address must be an IP literal');
+  }
+  return address;
 }
 
 /** What a plain-HTTP request for a name this edge routes is told: use HTTPS. */

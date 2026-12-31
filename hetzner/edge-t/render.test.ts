@@ -22,6 +22,7 @@ import {
   renderTenantGhostBruteForceScenario,
   renderTenantStack,
 } from './render';
+import { MEDIA_SHARDS } from './media';
 
 const STACK = path.join(__dirname, 'stack');
 const ESTATE_STACK = path.join(__dirname, '..', 'edge', 'stack');
@@ -379,20 +380,36 @@ function activityPubFacts(block: string): {
   };
 }
 
-/** Returns why the registration route is not refused to everyone but the egress source; empty when it is. */
-function registrationProblems(caddyfile: string): string[] {
+/**
+ * Returns why the registration route is not refused as the egress address requires: every
+ * source but that address for a set address, every source for an empty one. Empty when it is.
+ */
+function registrationProblems(caddyfile: string, egressAddress: string): string[] {
   const block = httpsBlock(caddyfile);
   const facts = activityPubFacts(block);
   if (facts.registrationAt < 0) return ['no @activitypub_registration matcher'];
   const problems: string[] = [];
   if (!facts.refusal.includes('\tpath /.ghost/activitypub/v1/site*'))
     problems.push('matcher is not the registration path');
-  if (!facts.refusal.includes('\tnot remote_ip {env.TENANT_EGRESS_ADDRESS}'))
+  if (egressAddress === '') {
+    if (facts.refusal.includes('remote_ip'))
+      problems.push('registration route has a source allowance with no egress address');
+  } else if (!facts.refusal.includes(`\tnot remote_ip ${egressAddress}`)) {
     problems.push('matcher does not refuse every source but the egress address');
+  }
   if (!block.includes('respond @activitypub_registration 404'))
     problems.push('refusal is not a 404');
   return problems;
 }
+
+/** The lines of the service's reverse_proxy block, from its opening line to its closing brace. */
+function activityPubProxyBlock(block: string): string {
+  const rest = block.slice(block.indexOf('reverse_proxy {activitypub_upstream} {'));
+  return rest.slice(0, rest.search(/\n\s*\}\n/));
+}
+
+// A documentation-range address (RFC 5737), used only as a test input: no rendered file holds it.
+const TEST_EGRESS = '192.0.2.10';
 
 describe('the ActivityPub paths on the tenant edge', () => {
   const caddyfile = renderTenantCaddyfile();
@@ -418,21 +435,51 @@ describe('the ActivityPub paths on the tenant edge', () => {
     expect(block).toContain('header_up X-Forwarded-For {remote_host}');
   });
 
-  it('refuses the registration route to every source but the egress address (#5611)', () => {
-    expect(registrationProblems(caddyfile)).toEqual([]);
+  it('strips Set-Cookie from the service’s responses, so it cannot set cookies on the origin', () => {
+    expect(activityPubProxyBlock(block)).toContain('header_down -Set-Cookie');
+  });
+
+  it('set-cookie control: without the strip the proxy block is reported', () => {
+    const unstripped = caddyfile.replace('header_down -Set-Cookie\n', '');
+    expect(activityPubProxyBlock(httpsBlock(unstripped))).not.toContain('header_down -Set-Cookie');
+  });
+
+  it('fails closed with no egress address: the registration route is a 404 for every source', () => {
+    expect(registrationProblems(caddyfile, '')).toEqual([]);
     const facts = activityPubFacts(block);
     expect(facts.registrationAt).toBeLessThan(facts.proxyAt);
   });
 
+  it('allows only the egress address when one is set (#5611)', () => {
+    const set = renderTenantCaddyfile(TENANT_POSTURE, MEDIA_SHARDS, TEST_EGRESS);
+    expect(registrationProblems(set, TEST_EGRESS)).toEqual([]);
+    const facts = activityPubFacts(httpsBlock(set));
+    expect(facts.registrationAt).toBeLessThan(facts.proxyAt);
+  });
+
   it('outside-refused control: a registration route open to any source is reported', () => {
-    const widened = caddyfile.replace('\tnot remote_ip {env.TENANT_EGRESS_ADDRESS}\n', '');
-    expect(registrationProblems(widened)).toContain(
+    const set = renderTenantCaddyfile(TENANT_POSTURE, MEDIA_SHARDS, TEST_EGRESS);
+    const widened = set.replace(`\tnot remote_ip ${TEST_EGRESS}\n`, '');
+    expect(registrationProblems(widened, TEST_EGRESS)).toContain(
       'matcher does not refuse every source but the egress address'
     );
   });
 
-  it('holds no literal address or name for the egress source, the service or a flagged name', () => {
-    expect(block).not.toMatch(/remote_ip (?!\{env\.)/);
+  it('widened-allowance control: an address set where none is expected is reported', () => {
+    const set = renderTenantCaddyfile(TENANT_POSTURE, MEDIA_SHARDS, TEST_EGRESS);
+    expect(registrationProblems(set, '')).toContain(
+      'registration route has a source allowance with no egress address'
+    );
+  });
+
+  it('refuses a value that is not an IP literal rather than writing it into the Caddyfile', () => {
+    expect(() => renderTenantCaddyfile(TENANT_POSTURE, MEDIA_SHARDS, '{env.X}')).toThrow(
+      'IP literal'
+    );
+  });
+
+  it('holds no literal address or name for the service or a flagged name in the committed render', () => {
+    expect(block).not.toMatch(/remote_ip/);
     expect(block).not.toMatch(/\b10\.20\.1\.\d+/);
   });
 });

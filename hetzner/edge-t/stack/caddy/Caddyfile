@@ -384,7 +384,6 @@ EDGE_BLOCKED_PAGE_EOF 403
 		}
 		@activitypub_registration {
 			path /.ghost/activitypub/v1/site*
-			not remote_ip {env.TENANT_EGRESS_ADDRESS}
 		}
 		respond @activitypub_registration 404
 		map {http.request.host} {activitypub_upstream} {
@@ -399,6 +398,7 @@ EDGE_BLOCKED_PAGE_EOF 403
 			reverse_proxy {activitypub_upstream} {
 				header_up Host {http.request.host}
 				header_up X-Forwarded-For {remote_host}
+				header_down -Set-Cookie
 			}
 		}
 		map {http.request.host} {tenant_upstream} {
