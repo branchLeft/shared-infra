@@ -12,15 +12,15 @@ argument_specs:
     options:
       demo1_edge_enabled:
         type: bool
-        default: false
+        default: true
         description: The owner's switch. False changes nothing on demo1.
       demo1_edge_private:
         type: bool
-        default: false
+        default: true
         description: >-
           The private switch. True runs the go-live program with its own-trial door for the slots of
           demo1_build_edge_slots only (an empty list: none). Refused together with the open switch, or
-          with more than two slots. False changes nothing about the slots.
+          with more than seven slots. False changes nothing about the slots.
       demo1_edge_image:
         type: str
         default: ''

@@ -6,6 +6,7 @@ before any host is touched. Molecule runs the same paths on a container in CI.
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -41,17 +42,17 @@ def find(tasks: list[dict], module: str) -> list[dict]:
 
 
 class SwitchDefaultsTests(unittest.TestCase):
-    def test_private_switch_is_off_by_default(self) -> None:
+    def test_private_switch_is_on_and_open_switch_is_off(self) -> None:
         defaults = load(ROLE / "defaults" / "main.yml")
-        self.assertIs(defaults["demo1_edge_private"], False)
+        self.assertIs(defaults["demo1_edge_private"], True)
         self.assertIs(defaults["demo1_edge_open"], False)
-        self.assertIs(defaults["demo1_edge_enabled"], False)
+        self.assertIs(defaults["demo1_edge_enabled"], True)
 
-    def test_argument_spec_declares_the_private_switch_off_by_default(self) -> None:
+    def test_argument_spec_declares_the_private_switch_on_by_default(self) -> None:
         spec = load(ROLE / "meta" / "argument_specs.yml")
         options = spec["argument_specs"]["main"]["options"]
         self.assertEqual(options["demo1_edge_private"]["type"], "bool")
-        self.assertIs(options["demo1_edge_private"]["default"], False)
+        self.assertIs(options["demo1_edge_private"]["default"], True)
 
     def test_the_image_pattern_takes_the_pin_file_name(self) -> None:
         constants = load(ROLE / "vars" / "main.yml")
@@ -64,9 +65,20 @@ class SwitchDefaultsTests(unittest.TestCase):
         constants = load(ROLE / "vars" / "main.yml")
         self.assertEqual(constants["demo1_edge_candidate"], "/var/lib/branchleft/demo-candidates/front-door.Caddyfile")
 
-    def test_the_slot_limit_is_two(self) -> None:
+    def test_the_slot_limit_is_every_slot(self) -> None:
         constants = load(ROLE / "vars" / "main.yml")
-        self.assertEqual(constants["demo1_edge_private_max_slots"], 2)
+        self.assertEqual(constants["demo1_edge_private_max_slots"], 7)
+
+    def test_the_vendored_go_live_takes_every_slot_the_role_names(self) -> None:
+        # The role's slot limit and the go-live program it runs must agree: a cap below seven refuses a list
+        # of seven slots after the role has passed (ghost-platform demo_go_live.py, OWN_TRIAL_MAX_SLOTS).
+        source = (ROLE.parent / "demo1_build" / "files" / "ghost-platform" / "demo-host" / "provision" / "demo_go_live.py").read_text(encoding="utf-8")
+        cap = re.search(r"^OWN_TRIAL_MAX_SLOTS = (\d+)$", source, re.MULTILINE)
+        self.assertIsNotNone(cap)
+        constants = load(ROLE / "vars" / "main.yml")
+        self.assertGreaterEqual(int(cap.group(1)), constants["demo1_edge_private_max_slots"])
+        build = load(ROLE.parent / "demo1_build" / "defaults" / "main.yml")
+        self.assertLessEqual(len(build["demo1_build_edge_slots"]), int(cap.group(1)))
 
 
 class PlanRefusalsTests(unittest.TestCase):
