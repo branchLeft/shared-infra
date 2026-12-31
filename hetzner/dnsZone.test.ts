@@ -515,7 +515,9 @@ describe('the checked-in trypublicpress.co.uk zone', () => {
 
   it('answers every trial slot host with the demo address, through the wildcard and no record of its own', () => {
     // The demo slots' names under the zone: demo-0 to demo-5, and a site label as the slot host issues.
-    const slotHosts = [0, 1, 2, 3, 4, 5].map((slot) => `demo-${slot}`).concat('k7mvalebrightq2w3e4r5');
+    const slotHosts = [0, 1, 2, 3, 4, 5]
+      .map((slot) => `demo-${slot}`)
+      .concat('k7mvalebrightq2w3e4r5');
     const wildcard = find('*', 'A');
     expect(wildcard?.values).toEqual(['2.28.114.186']);
     for (const host of slotHosts) {
