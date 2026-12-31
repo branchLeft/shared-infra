@@ -242,6 +242,7 @@
   when:
     - control_plane_break_glass_enabled | bool
     - control_plane_lifecycle_account_present | ansible.builtin.bool
+    - not ansible_check_mode
 
 # Every file and directory one pass reads, looked at after the role wrote what it writes. The timer is
 # held to this list below. In check mode a fresh host has not had its files written yet, so a plan
