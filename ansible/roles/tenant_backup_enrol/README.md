@@ -55,7 +55,7 @@ Nothing is typed on ops1. host_age_identity opens each sealed value with the hos
 ## What is missing on ops1 today
 
 - `host_age_identity` runs on ops1, which has made its key. No value is sealed to it yet.
-- The root program asks the enrolment for `--from-database-server` and copies no record. The backup worker's release it runs must carry that flag, or the enrolment refuses on usage (fails closed). The backup worker pin (`backup_worker_source_sha`, bf9cbc33) already names a ghost-platform commit with the flag, so this role's change does not move it.
+- The root program asks the enrolment for `--from-database-server` and copies no record. The backup worker's release it runs must carry that flag, or the enrolment refuses on usage (fails closed). The backup worker pin (`backup_worker_source_sha`) names a ghost-platform commit with the flag and the post-quantum recipient check (6634afe7); this change moves it there, with every release checksum.
 
 ## Tests
 
