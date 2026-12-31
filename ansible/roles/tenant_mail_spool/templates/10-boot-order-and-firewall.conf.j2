@@ -8,11 +8,16 @@
 Wants=branchleft-docker-user-policy.service
 After=branchleft-docker-user-policy.service
 PartOf=branchleft-docker-user-policy.service
+# The unit that puts the two mail-range INPUT rules in place. Wants= and After=, for the same
+# reason: its failure is caught by the checks below, which read those rules.
+Wants=branchleft-mail-spool-input.service
+After=branchleft-mail-spool-input.service
 
 [Service]
 # systemd appends these after the shared unit's own ExecStartPre (the pull, which may fail
 # without stopping the start). Each line checks one rule the policy program writes for the
-# spool's bridge and mail range: four in INPUT, and the DOCKER-USER one that stops the spool
+# spool's bridge and mail range: four in INPUT (two from the policy program, two from
+# branchleft-mail-spool-input.service), and the DOCKER-USER one that stops the spool
 # dialling out. A line that fails stops the unit before ExecStart, so the spool does not start
 # while one of the five rules is missing.
 ExecStartPre=/usr/sbin/iptables -w -C INPUT -i br-mailspool -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT

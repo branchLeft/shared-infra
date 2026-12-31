@@ -81,26 +81,13 @@
 
     # The firewall gate, proved by running it: each of the five rules is taken out in turn,
     # the unit's restart must fail before ExecStart, and the rule goes back at its place. The
-    # INPUT rules were loaded by prepare.yml in this order, so their positions are 1 to 4.
+    # mail-range rules are put at the top of INPUT by the role's rules unit, the drop first and the
+    # accept second: the accept is 1, the drop 2. The two bridge rules prepare.yml loaded follow at 3 and 4.
     - name: Prove the start is refused while each firewall rule is missing, one rule at a time
       ansible.builtin.include_tasks: tasks/gate_case.yml
       loop:
         - chain: INPUT
           pos: 1
-          args:
-            - '-i'
-            - 'br-mailspool'
-            - '-m'
-            - 'conntrack'
-            - '--ctstate'
-            - 'ESTABLISHED,RELATED'
-            - '-j'
-            - 'ACCEPT'
-        - chain: INPUT
-          pos: 2
-          args: ['-i', 'br-mailspool', '-j', 'DROP']
-        - chain: INPUT
-          pos: 3
           args:
             - '-s'
             - '10.231.204.0/23'
@@ -111,8 +98,22 @@
             - '-j'
             - 'ACCEPT'
         - chain: INPUT
-          pos: 4
+          pos: 2
           args: ['-s', '10.231.204.0/23', '-j', 'DROP']
+        - chain: INPUT
+          pos: 3
+          args:
+            - '-i'
+            - 'br-mailspool'
+            - '-m'
+            - 'conntrack'
+            - '--ctstate'
+            - 'ESTABLISHED,RELATED'
+            - '-j'
+            - 'ACCEPT'
+        - chain: INPUT
+          pos: 4
+          args: ['-i', 'br-mailspool', '-j', 'DROP']
         - chain: DOCKER-USER
           pos: 1
           args: ['-i', 'br-mailspool', '!', '-o', 'br-mailspool', '-j', 'DROP']

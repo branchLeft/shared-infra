@@ -202,6 +202,29 @@
 - name: Make systemd read the drop-in before the spool's unit is started
   ansible.builtin.meta: flush_handlers
 
+# The two mail-range INPUT rules the drop-in's checks read. Nothing else writes them, so this role
+# does, through a unit that also runs at every boot. It is started before the spool's unit, so the
+# checks find the rules. Check mode cannot start a unit systemd has not read yet; a plan shows the
+# unit file change, and the first real run starts it.
+- name: Place the unit that puts the mail-range INPUT rules in place
+  ansible.builtin.template:
+    src: branchleft-mail-spool-input.service.j2
+    dest: '{{ tenant_mail_spool_input_unit_dest }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+- name: Make systemd read the mail-range rules unit before it is started
+  ansible.builtin.meta: flush_handlers
+
+- name: Enable the mail-range rules unit and start it, so the rules are in place before the spool starts
+  ansible.builtin.systemd_service:
+    name: '{{ tenant_mail_spool_input_unit }}'
+    enabled: true
+    state: started
+  when: not ansible_check_mode
+
 # The stamp: one SHA-256 over the content the running spool depends on, worked out from what this
 # run wants, not from what it changed. The hash line takes part, so the stamp is no_log.
 - name: Work out the stamp of the content the spool depends on

@@ -117,9 +117,11 @@
         group: root
         mode: '0644'
 
-    # The four INPUT rules the policy program writes, appended in the order it writes them (the
-    # accept above the drop, so a packet in the range is accepted when it is a reply).
-    - name: Load the four INPUT rules the policy program writes
+    # The two INPUT rules for the bridge that the policy program writes, appended in the order it
+    # writes them (the accept above the drop). The two mail-range rules are NOT loaded here: the role
+    # writes them itself (branchleft-mail-spool-input.service), and loading them here would hide a
+    # host where that unit does not put them in place.
+    - name: Load the two INPUT rules for the bridge that the policy program writes
       ansible.builtin.command:
         argv: "{{ ['iptables', '-w', '-A', 'INPUT'] + item }}"
       loop:
@@ -132,15 +134,6 @@
           - '-j'
           - 'ACCEPT'
         - ['-i', 'br-mailspool', '-j', 'DROP']
-        - - '-s'
-          - '10.231.204.0/23'
-          - '-m'
-          - 'conntrack'
-          - '--ctstate'
-          - 'ESTABLISHED,RELATED'
-          - '-j'
-          - 'ACCEPT'
-        - ['-s', '10.231.204.0/23', '-j', 'DROP']
       changed_when: true
 
     # Docker makes this chain on a host. There is no Docker here, so it is made by hand.

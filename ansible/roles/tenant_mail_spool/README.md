@@ -48,14 +48,15 @@ The change that sets `tenant_mail_spool_enabled` to true also removes the stack'
 
 ## The five firewall checks
 
-The policy program writes these rules for the spool's bridge `br-mailspool` and for the mail
-range `10.231.204.0/23`. Each start checks all five with `iptables -C` and refuses to start the
-spool while one is missing:
+The policy program writes the DOCKER-USER rule and the two INPUT rules for the spool's bridge
+`br-mailspool`. This role writes the two INPUT rules for the mail range `10.231.204.0/23` itself,
+through `branchleft-mail-spool-input.service`, which runs at every boot before the spool's unit.
+Each start checks all five with `iptables -C` and refuses to start the spool while one is missing:
 
 - in `DOCKER-USER`: `-i br-mailspool ! -o br-mailspool -j DROP`, which stops the spool dialling
   out. Docker rebuilds that chain when it restarts, so it can be missing while the others stand.
 
-In `INPUT`:
+In `INPUT`. The first two are the bridge's (the policy program); the last two are the mail range's (the unit):
 
 - `-i br-mailspool -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT`
 - `-i br-mailspool -j DROP`

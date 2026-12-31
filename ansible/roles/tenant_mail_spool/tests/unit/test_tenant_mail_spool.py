@@ -186,6 +186,75 @@ class FreshHostPlan(unittest.TestCase):
         self.assertRegex(apply, r"will not give another path to the spool's account")
 
 
+class MailRangeInputRules(unittest.TestCase):
+    """The two mail-range INPUT rules the drop-in's checks read are written by this role.
+
+    Before this change nothing wrote them: the policy program writes only the bridge rules, and the
+    Molecule prepare loaded the range rules by hand, so a real host had no rule and the spool
+    refused to start on every release.
+    """
+
+    INPUT_UNIT = ROLE / "templates/branchleft-mail-spool-input.service.j2"
+    PREPARE = ROLE / "molecule/default/prepare.yml"
+
+    def setUp(self) -> None:
+        self.unit = self.INPUT_UNIT.read_text()
+        self.lines = [line.strip() for line in self.unit.splitlines()]
+
+    def test_the_unit_writes_both_range_rules_at_the_top_of_input(self) -> None:
+        self.assertIn(
+            "ExecStart=/usr/sbin/iptables -w -I INPUT 1 -s 10.231.204.0/23 -j DROP", self.lines
+        )
+        self.assertIn(
+            "ExecStart=/usr/sbin/iptables -w -I INPUT 1 -s 10.231.204.0/23 "
+            "-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+            self.lines,
+        )
+
+    def test_the_drop_is_inserted_before_the_accept_so_the_accept_sits_above_it(self) -> None:
+        drop = self.lines.index(
+            "ExecStart=/usr/sbin/iptables -w -I INPUT 1 -s 10.231.204.0/23 -j DROP"
+        )
+        accept = next(
+            i
+            for i, line in enumerate(self.lines)
+            if line.startswith("ExecStart=") and line.endswith("-j ACCEPT") and "10.231.204.0/23" in line
+        )
+        self.assertLess(drop, accept)
+
+    def test_each_start_removes_the_rules_first_so_a_restart_does_not_duplicate_them(self) -> None:
+        self.assertIn(
+            "ExecStartPre=-/usr/sbin/iptables -w -D INPUT -s 10.231.204.0/23 -j DROP", self.lines
+        )
+        self.assertIn(
+            "ExecStartPre=-/usr/sbin/iptables -w -D INPUT -s 10.231.204.0/23 "
+            "-m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT",
+            self.lines,
+        )
+
+    def test_the_unit_is_a_oneshot_that_stays_active_and_is_wanted_at_boot(self) -> None:
+        self.assertIn("Type=oneshot", self.lines)
+        self.assertIn("RemainAfterExit=yes", self.lines)
+        self.assertIn("WantedBy=multi-user.target", self.lines)
+        self.assertFalse(any(line.startswith("ExecStop=") for line in self.lines))
+
+    def test_the_spool_drop_in_wants_and_orders_after_the_rules_unit(self) -> None:
+        text = DROPIN.read_text()
+        self.assertIn("Wants=branchleft-mail-spool-input.service", text)
+        self.assertIn("After=branchleft-mail-spool-input.service", text)
+
+    def test_the_role_starts_the_rules_unit_before_the_spool_is_started(self) -> None:
+        apply_text = APPLY.read_text()
+        rules_start = apply_text.index("name: '{{ tenant_mail_spool_input_unit }}'")
+        spool_start = apply_text.index("Enable the spool's unit and start it")
+        self.assertLess(rules_start, spool_start)
+        self.assertIn("tenant_mail_spool_input_unit_dest", apply_text)
+
+    def test_the_test_scaffolding_does_not_load_the_range_rules_itself(self) -> None:
+        # A prepare that loads these rules hides a host where the role does not write them.
+        self.assertNotIn("10.231.204.0/23", self.PREPARE.read_text())
+
+
 if __name__ == "__main__":
     unittest.main()
 

@@ -1,0 +1,27 @@
+# Written by the tenant_mail_spool role. It puts the two INPUT rules for the mail range in place
+# before the spool's unit starts, and again at every boot. iptables rules live only in the kernel,
+# and nothing here persists them (the same reason branchleft-sgw-listener-rule.service gives).
+#
+# 10.231.204.0/23 is the spool's own slot networks. Replies to a connection the host made are
+# accepted from the range; a new connection from the range to the host is dropped. No port is
+# opened.
+#
+# Each start removes the two rules and inserts them again, so a restart does not duplicate them.
+# The drop is inserted first and the accept second, both at the top of INPUT, so the accept sits
+# above the drop. A removal that finds nothing is ignored. An insert that fails fails this unit,
+# and the spool's unit then refuses to start: its ExecStartPre checks read these rules.
+#
+# There is no ExecStop: stopping this unit leaves the rules in place, which is the safe side of a stop.
+[Unit]
+Description=branchLeft mail spool INPUT rules for the mail range
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStartPre=-/usr/sbin/iptables -w -D INPUT -s 10.231.204.0/23 -j DROP
+ExecStartPre=-/usr/sbin/iptables -w -D INPUT -s 10.231.204.0/23 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+ExecStart=/usr/sbin/iptables -w -I INPUT 1 -s 10.231.204.0/23 -j DROP
+ExecStart=/usr/sbin/iptables -w -I INPUT 1 -s 10.231.204.0/23 -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+
+[Install]
+WantedBy=multi-user.target

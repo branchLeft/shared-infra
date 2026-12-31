@@ -30,6 +30,8 @@ tenant_mail_spool_compose_template_path: /etc/systemd/system/branchleft-compose@
 tenant_mail_spool_dropin_dir: /etc/systemd/system/branchleft-compose@mail-spool-for-all-tenant-sites.service.d
 tenant_mail_spool_dropin_dest: /etc/systemd/system/branchleft-compose@mail-spool-for-all-tenant-sites.service.d/10-boot-order-and-firewall.conf
 tenant_mail_spool_policy_unit: branchleft-docker-user-policy.service
+tenant_mail_spool_input_unit: branchleft-mail-spool-input.service
+tenant_mail_spool_input_unit_dest: /etc/systemd/system/branchleft-mail-spool-input.service
 
 tenant_mail_spool_docker: /usr/bin/docker
 tenant_mail_spool_volume: branchleft-mail-spool-data
