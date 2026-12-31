@@ -82,6 +82,19 @@ class Demo1DrainTokenIsHashed(unittest.TestCase):
         digest = hashlib.sha256((self.ROLE / "files" / "ghost-platform" / golden_rel).read_bytes())
         self.assertEqual(pinned[0], digest.hexdigest())
 
+    def test_the_spool_image_is_the_hash_capable_build(self) -> None:
+        golden = (
+            self.ROLE / "files" / "ghost-platform" / "render-core" / "test" / "golden"
+            / "mail-spool-compose.demo1.yml"
+        ).read_text(encoding="utf-8")
+        self.assertIn("mailgun-shim:02f1abd42cee2064d16ceaeb76a45fc719e57775@sha256:42220a00", golden)
+
+    def test_a_missing_hash_line_skips_the_spool_not_the_apply(self) -> None:
+        tasks = yaml.safe_load((self.ROLE / "tasks" / "main.yml").read_text(encoding="utf-8"))
+        spool = [t for t in tasks if "_spool.yml" in str(t)]
+        self.assertTrue(spool)
+        self.assertIn("token_line_present", str(spool[0].get("when", "")))
+
     def test_the_token_file_line_is_a_hash_line(self) -> None:
         loaded = yaml.safe_load((self.ROLE / "vars" / "main.yml").read_text(encoding="utf-8"))
         pattern = re.compile(loaded["demo1_egress_spool_token_line_pattern"])
