@@ -47,14 +47,35 @@ EXIT_DONE = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = 3
 KEY = re.compile(r"\A[A-Za-z0-9._:-]{1,128}\Z")
-# Zones Pulumi owns (hetzner/dnsZone.ts). This program never writes into them.
-# Pinned by test to the zone of every hetzner/dns/*.json.
+# Zones Pulumi owns (hetzner/dnsZone.ts), pinned by test to the zone of every hetzner/dns/*.json.
 PULUMI_OWNED_ZONES = frozenset({"branchleft.co.uk", "publicpress.co.uk", "trypublicpress.co.uk"})
-# The only zones this program writes into: an allow-list of tenant zones, so a zone that is ours, or one not
-# yet named here, is refused. Tenant sites live at *.sites.publicpress.co.uk (sites.md, D10), so that is the zone.
-# It is also Pulumi-owned (PULUMI_OWNED_ZONES), and owning_zone checks that first: every request into it is refused
-# until the owner decides whether Pulumi's zone may take the tenant records.
+# The only zones this program writes into: an allow-list, so a zone that is ours, or one not named here, is refused.
 TENANT_ZONES: frozenset = frozenset({"publicpress.co.uk"})
+# Tenant hosts live under this space (sites.md, D10). A host must be a name under it, never the space itself.
+TENANT_SPACE = "sites.publicpress.co.uk"
+# Every (name, type) that hetzner/dns/publicpress.co.uk.json declares (rrsets and hetzner_only), fully qualified.
+# Pulumi manages these; this program never creates or changes one. Pinned by test to the JSON.
+PULUMI_DECLARED: frozenset = frozenset({
+    ('*.sites.publicpress.co.uk', 'A'),
+    ('*.sites.publicpress.co.uk', 'TXT'),
+    ('_dmarc.publicpress.co.uk', 'TXT'),
+    ('_domainconnect.publicpress.co.uk', 'CNAME'),
+    ('autodiscover.publicpress.co.uk', 'CNAME'),
+    ('bl._domainkey.publicpress.co.uk', 'TXT'),
+    ('edge1.publicpress.co.uk', 'A'),
+    ('id.publicpress.co.uk', 'A'),
+    ('portal.publicpress.co.uk', 'A'),
+    ('publicpress.co.uk', 'A'),
+    ('publicpress.co.uk', 'MX'),
+    ('publicpress.co.uk', 'TXT'),
+    ('s1-ionos._domainkey.publicpress.co.uk', 'CNAME'),
+    ('s2-ionos._domainkey.publicpress.co.uk', 'CNAME'),
+    ('sites.publicpress.co.uk', 'A'),
+    ('sites.publicpress.co.uk', 'MX'),
+    ('sites.publicpress.co.uk', 'TXT'),
+    ('start.publicpress.co.uk', 'A'),
+    ('www.publicpress.co.uk', 'CNAME'),
+})
 # A name may hold one SPF and one DMARC record; a different one is refused, never added beside.
 SINGLE_TXT_TAGS = {"v=spf1": "SPF", "v=DMARC1": "DMARC"}
 
@@ -136,8 +157,7 @@ def parse_request(raw: bytes) -> Tuple[str, List[str]]:
 
 
 def owning_zone(hostname: str, zones: Sequence[Zone]) -> Zone:
-    """The longest zone that is the hostname or one of its parents. None, a Pulumi-owned zone, or a zone not on
-    TENANT_ZONES: refused."""
+    """The longest zone that is the hostname or one of its parents. None, or a zone not on TENANT_ZONES: refused."""
     best: Optional[Zone] = None
     for zone in zones:
         if hostname == zone.name or hostname.endswith("." + zone.name):
@@ -145,8 +165,6 @@ def owning_zone(hostname: str, zones: Sequence[Zone]) -> Zone:
                 best = zone
     if best is None:
         raise Refused("no zone at the provider holds this hostname")
-    if best.name in PULUMI_OWNED_ZONES:
-        raise Refused("the hostname is in a zone Pulumi owns")
     if best.name not in TENANT_ZONES:
         raise Refused("the hostname is in a zone that is not a tenant zone")
     return best
@@ -167,6 +185,20 @@ def _single_tag(value: str) -> Optional[str]:
     return None
 
 
+def check_tenant_hosts(hostnames: Sequence[str]) -> None:
+    """Every host is a tenant's own name under TENANT_SPACE: refused otherwise, the space's apex included."""
+    for host in hostnames:
+        if not host.endswith("." + TENANT_SPACE):
+            raise Refused("hostname is outside the tenant subdomain")
+
+
+def check_not_declared(specs: Sequence[records.RecordSpec]) -> None:
+    """No record may name a (name, type) that Pulumi declares: those are Pulumi's, not the tenant's."""
+    for spec in specs:
+        if (spec.name, spec.rtype) in PULUMI_DECLARED:
+            raise Refused(f"{spec.rtype} at {spec.name} is declared by Pulumi")
+
+
 def publish(
     client: DnsClient,
     hostnames: Sequence[str],
@@ -177,6 +209,8 @@ def publish(
         specs = records.build_records(hostnames, values)
     except records.RecordError as exc:
         raise Refused(str(exc)) from None
+    check_tenant_hosts([h.lower() for h in hostnames])
+    check_not_declared(specs)
     zones = client.zones()
     cache: Dict[str, List[Existing]] = {}
     todo: List[Tuple[Zone, str, records.RecordSpec]] = []
