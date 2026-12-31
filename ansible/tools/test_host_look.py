@@ -7463,7 +7463,8 @@ class SigninRefusalsTests(unittest.TestCase):
     def test_counts_and_newest_times_by_reason_for_each_surface(self) -> None:
         portal = self._raw(
             self.PORTAL_LINE,
-            '2026-12-30T08:00:00.000000001Z {"event":"portal.signin_refused","reason":"login-missing"}',
+            '2026-12-30T08:00:00.000000001Z {"event":"portal.signin_refused",'
+            '"reason":"login-missing"}',
             '2026-12-29T09:00:00Z {"event":"portal.signin_refused","reason":"token is malformed"}',
         )
         console = self._raw()
@@ -7497,7 +7498,7 @@ class SigninRefusalsTests(unittest.TestCase):
             '2026-12-30T01:00:00Z {"event":"portal.error","step":"pool","error":"Error"}',
             "2026-12-30T01:00:01Z not json {",
             '2026-12-30T01:00:02Z {"event":"portal.signin_refused","reason":"login-spent"',
-            "no timestamp {\"event\":\"portal.signin_refused\",\"reason\":\"login-spent\"}",
+            'no timestamp {"event":"portal.signin_refused","reason":"login-spent"}',
             '2026-12-30T01:00:03Z ["portal.signin_refused"]',
         )
         self.assertEqual(
@@ -7528,10 +7529,18 @@ class SigninRefusalsTests(unittest.TestCase):
         self.assertIn("signin-refusals", look.SCHEMAS)
         self.assertIn("signin-refusals", look.CHECKS)
         self.assertIn("signin_refused_portal_login_missing_count", look.SCHEMAS["signin-refusals"])
-        self.assertTrue(look.field_ok(look.SCHEMAS["signin-refusals"],
-                                      "signin_refused_console_bad_signature_count", "3"))
-        self.assertFalse(look.field_ok(look.SCHEMAS["signin-refusals"],
-                                       "signin_refused_console_bad_signature_last_at", "someone"))
+        self.assertTrue(
+            look.field_ok(
+                look.SCHEMAS["signin-refusals"], "signin_refused_console_bad_signature_count", "3"
+            )
+        )
+        self.assertFalse(
+            look.field_ok(
+                look.SCHEMAS["signin-refusals"],
+                "signin_refused_console_bad_signature_last_at",
+                "someone",
+            )
+        )
 
 
 class SigninReasonMapTests(unittest.TestCase):
@@ -7573,8 +7582,10 @@ class SigninReasonMapTests(unittest.TestCase):
     def test_an_address_refusal_prints_its_own_count(self) -> None:
         raw = look.Raw(
             0,
-            ('2026-12-30T09:00:00Z {"event":"portal.signin_refused",'
-             '"reason":"address is not confirmed"}',),
+            (
+                '2026-12-30T09:00:00Z {"event":"portal.signin_refused",'
+                '"reason":"address is not confirmed"}',
+            ),
         )
         out = look.Out(look.SCHEMAS["signin-refusals"])
         look.fmt_signin_refusals(out, [look.Raw(0), raw, look.Raw(0)])
