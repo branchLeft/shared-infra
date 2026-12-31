@@ -206,15 +206,11 @@ mail_collector_hosts:
     app_host_ip: '10.21.0.10'
 mail_collector_demo_mail_domain: 'trypublicpress.co.uk'
 # The owner's table of far hosts whose mail spool ops1 drains (the spool_paths role, README "The
-# derived list"). demo1 has a row: ops1 dials demo1's public address and pins its sshd host key, and
-# the forward lands on demo1's drain port (demo1_egress_spool_drain_port, 8095) on its loopback. The
-# address and key are the same public values as the broker tunnel's above; the host key is the delivery
-# look demo1-ssh-host-key. The alias is the descriptor's appHostIp of mail_collector_hosts.
-spool_paths_hosts:
-  - slug: demo1
-    ssh_host: '2.28.114.186'
-    spool_port: 8095
-    host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYvp0Y4zUS8B8npr/KbVmhiC0DGziZt3NK0CsKyhx'
+# derived list"). Narrowed to empty (agent/3806-ops1-narrow-2131): the demo1 row made ops1's spool plan
+# refuse the demo1 descriptor's address (the descriptor on ops1 still holds 10.233.0.1, outside the alias
+# block), so ops1 stopped applying from 13:30Z. Re-land the demo1 row only with the descriptor refreshed
+# to the alias first (workspace#3806 comment). The alias block above stays; it is inert with no row.
+spool_paths_hosts: []
 # The container forward's bind address: the trial broker network's gateway, one private address. Set, the
 # broker_tunnel_client role makes that network (internal, its own bridge) and the rule that holds it to the
 # demo lifecycle worker. It must equal the role's gateway; the role asserts it.

@@ -16,7 +16,6 @@ import yaml  # type: ignore[import-untyped]
 from check_enrolment import ROOT
 
 OPS1 = ROOT / "ansible" / "owner_vars" / "ops1.yml"
-DEMO1_SPOOL_PORT = 8095
 
 
 def _ops1() -> dict[str, object]:
@@ -28,19 +27,9 @@ class Demo1MailSpoolPath(unittest.TestCase):
     def setUp(self) -> None:
         self.values = _ops1()
 
-    def _demo1_row(self) -> dict[str, object]:
-        rows = self.values.get("spool_paths_hosts")
-        if not isinstance(rows, list):
-            self.fail("spool_paths_hosts must be set on ops1")
-        matched = [row for row in rows if isinstance(row, dict) and row.get("slug") == "demo1"]
-        self.assertEqual(len(matched), 1, "spool_paths_hosts needs exactly one demo1 row")
-        return matched[0]
-
-    def test_demo1_has_a_spool_path_row(self) -> None:
-        row = self._demo1_row()
-        self.assertEqual(row.get("spool_port"), DEMO1_SPOOL_PORT)
-        self.assertTrue(str(row.get("ssh_host", "")).strip(), "demo1 row needs ssh_host")
-        self.assertTrue(str(row.get("host_key", "")).startswith("ssh-ed25519 "))
+    def test_demo1_has_no_spool_path_row_until_the_descriptor_is_refreshed(self) -> None:
+        # agent/3806-ops1-narrow-2131: the demo1 row made ops1's spool plan refuse; it is re-landed later.
+        self.assertEqual(self.values.get("spool_paths_hosts"), [])
 
     def test_alias_block_is_a_private_block_outside_the_estate_network(self) -> None:
         block = ipaddress.IPv4Network(str(self.values.get("spool_paths_alias_block", "")))
