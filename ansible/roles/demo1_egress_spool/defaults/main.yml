@@ -11,7 +11,7 @@
 # the files and every checksum in one change (README, "Vendored files"): a copy
 # that does not match its pin stops the role before it writes. This role is the
 # only pin of the egress program and its unit in this repository.
-demo1_egress_spool_source_sha: 7237c6609f2e567076075959d0f82cc05f28db65
+demo1_egress_spool_source_sha: a22210a632067e601554c278bf1df62efdf9c36f
 
 # The three files, one path from the repository root and one sha256 each. The
 # Compose file is the committed golden of the renderer: the image digest, the
@@ -22,7 +22,7 @@ demo1_egress_spool_files:
   - path: demo-host/provision/branchleft-demo-egress.service
     sha256: 61e92ee046676efa1c3685b46d36cd08bcd038abf8299bed04fc6fb96881a4ae
   - path: render-core/test/golden/mail-spool-compose.demo1.yml
-    sha256: f41547c04436d950e5e8dec83c6b4efd12f011de35ac7081e5451b0cdf6ae617
+    sha256: b94abdcc0fb2280587810240fdb374448b6020586fd7a2c32cbdac9920f51ca1
 
 # The host port the spool's drain endpoint is published on, on 127.0.0.1 only.
 # The pinned Compose file publishes this port; the role refuses a file that
