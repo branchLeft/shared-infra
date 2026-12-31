@@ -175,9 +175,15 @@ class TheList(unittest.TestCase):
         self.assertEqual(
             listed,
             {
-                "ghost-tenant": "sha256:8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d",
-                "drain-sidecar": "sha256:d181d72055ab1e0c30c11c65595e1b79206fd5cdf519ab06d17271107eb0b954",
-                "mailgun-shim": "sha256:42220a0003cbe13f5f397ee9948f6bd28b6c72f23edcb81c2c12a2f9b396d689",
+                "ghost-tenant": (
+                    "sha256:8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d"
+                ),
+                "drain-sidecar": (
+                    "sha256:d181d72055ab1e0c30c11c65595e1b79206fd5cdf519ab06d17271107eb0b954"
+                ),
+                "mailgun-shim": (
+                    "sha256:42220a0003cbe13f5f397ee9948f6bd28b6c72f23edcb81c2c12a2f9b396d689"
+                ),
             },
         )
 
@@ -186,7 +192,9 @@ class TheList(unittest.TestCase):
         ops1 = (ansible / "owner_vars" / "ops1.yml").read_text()
         demo1_build = (ansible / "roles" / "demo1_build" / "defaults" / "main.yml").read_text()
         site = re.search(r"^demo_lifecycle_image_digest: '(sha256:[0-9a-f]{64})'", ops1, re.M)
-        sidecar = re.search(r"^demo1_build_sidecar_digest: (sha256:[0-9a-f]{64})", demo1_build, re.M)
+        sidecar = re.search(
+            r"^demo1_build_sidecar_digest: (sha256:[0-9a-f]{64})", demo1_build, re.M
+        )
         assert site is not None and sidecar is not None
         by_name = {image.name: image.digest for image in tool.load_images(LIST)}
         self.assertEqual(by_name["ghost-tenant"], site.group(1))
