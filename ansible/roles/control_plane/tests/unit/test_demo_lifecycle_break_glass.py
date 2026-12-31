@@ -1,13 +1,14 @@
 """Unit tests for the break-glass public key the demo lifecycle worker reads (workspace#5855).
 
-Sign-in links from the trial mail are opened with a break-glass key. The worker checks them with the
-PUBLIC half only, which the program reads from the file named by LIFECYCLE_BREAK_GLASS_PUBLIC_KEY_FILE.
-Without that setting the worker never reads the key, so a sign-in link opens nothing.
+Sign-in links from the trial mail are opened with a break-glass key. The worker checks them with
+the PUBLIC half only, which the program reads from the file named by
+LIFECYCLE_BREAK_GLASS_PUBLIC_KEY_FILE. Without that setting the worker never reads the key, so a
+sign-in link opens nothing.
 
 The wiring: while control_plane_break_glass_enabled is on, the role copies the public half into a
 directory of the worker's own, the environment file names the copy at the path the unit mounts, and
-the unit mounts that directory read only. The directory always exists (empty while the switch is off),
-so the unit's mount never fails. Off, the environment file names no key at all.
+the unit mounts that directory read only. The directory always exists (empty while the switch is
+off), so the unit's mount never fails. Off, the environment file names no key at all.
 
 The texts are tested as written in vars/main.yml and tasks/, never as a rendered copy of the shipped
 switch alone.
@@ -24,7 +25,6 @@ from sink_support import (
     _text,
     _written,
 )
-
 from test_demo_lifecycle_arrival import _ansible, _render
 
 WORKER_TASKS = MAIN_TASKS.parent / "_demo_lifecycle_worker.yml"
@@ -66,12 +66,8 @@ class BreakGlassEnvTests(unittest.TestCase):
 
 class BreakGlassMountTests(unittest.TestCase):
     def test_the_unit_mounts_the_directory_read_only_at_the_path_the_setting_names(self) -> None:
-        self.assertEqual(
-            _resolved_vars()["control_plane_lifecycle_break_glass_path"], MOUNT_PATH
-        )
-        self.assertIn(
-            f"source={HOST_DIR},target={MOUNT_PATH},readonly", _text(UNIT)
-        )
+        self.assertEqual(_resolved_vars()["control_plane_lifecycle_break_glass_path"], MOUNT_PATH)
+        self.assertIn(f"source={HOST_DIR},target={MOUNT_PATH},readonly", _text(UNIT))
 
     def test_the_directory_the_role_copies_into_is_the_one_the_unit_mounts(self) -> None:
         values = _resolved_vars()
@@ -93,9 +89,12 @@ class BreakGlassPublishTests(unittest.TestCase):
         self.assertIn("control_plane_break_glass_enabled", when)
         self.assertIn("control_plane_lifecycle_account_present", when)
 
-    def test_the_copy_is_skipped_in_check_mode_because_its_source_is_not_written_there(self) -> None:
-        # The key file is written by tasks that check mode skips, so the copy cannot find its source
-        # there: a plan with the switch on would fail on every first check (review of workspace#5855).
+    def test_the_copy_is_skipped_in_check_mode_because_its_source_is_not_written_there(
+        self,
+    ) -> None:
+        # The key file is written by tasks that check mode skips, so the copy cannot find its
+        # source there: a plan with the switch on would fail on every first check
+        # (review of workspace#5855).
         self.assertIn("not ansible_check_mode", str(self.task.get("when", "")))
 
     def test_the_copy_reads_the_public_file_and_writes_the_worker_copy_owned_by_its_account(
