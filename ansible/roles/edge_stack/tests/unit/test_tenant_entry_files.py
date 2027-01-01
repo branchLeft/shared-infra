@@ -246,13 +246,22 @@ class TasksHaveTheRightShape(unittest.TestCase):
         )
 
     def test_nothing_runs_a_program_or_a_shell(self) -> None:
+        # The entry program is never started here. The two commands are a read of the running
+        # Caddy container's id and the `caddy reload` that serves a changed media block. No shell.
+        commands = {
+            "Find the running Caddy container the media block is reloaded in",
+            "Reload Caddy so the media site block is served",
+        }
         for task in TASKS:
             with self.subTest(task=task.get("name")):
-                self.assertTrue(set(task) & {"ansible.builtin.file", "ansible.builtin.copy"})
-                self.assertFalse(
-                    set(task)
-                    & {"ansible.builtin.command", "ansible.builtin.shell", "ansible.builtin.raw"}
-                )
+                shells = {"ansible.builtin.shell", "ansible.builtin.raw", "ansible.builtin.script"}
+                self.assertFalse(set(task) & shells)
+                if "ansible.builtin.command" in task:
+                    self.assertIn(str(task.get("name")), commands)
+        self.assertEqual(
+            sorted(str(task.get("name")) for task in TASKS if "ansible.builtin.command" in task),
+            sorted(commands),
+        )
 
     def test_the_file_is_included_for_the_tenant_profile_only(self) -> None:
         # It is the last task of the run file, which main.yml reaches only when the owner's switch
@@ -283,21 +292,57 @@ class TasksHaveTheRightShape(unittest.TestCase):
     def test_the_media_site_block_is_root_0644_and_written_only_once_the_origin_is_set(
         self,
     ) -> None:
-        task = task_named("Write the media site block Caddy imports, once the owner has set the media origin")
+        task = task_named(
+            "Write the media site block Caddy imports, once the owner has set the media origin"
+        )
         arguments = params(task)
         self.assertEqual(
             arguments["dest"],
-            "{{ edge_stack_entry_media_dir }}/{{ edge_stack_entry_media_origin }}.caddy",
+            "{{ edge_stack_entry_media_dir }}/{{ edge_stack_media_host }}.caddy",
         )
         self.assertEqual(
             (arguments["owner"], arguments["group"], arguments["mode"]), ("root", "root", "0644")
         )
         self.assertEqual(
             arguments["content"],
-            "{{ edge_stack_entry_media_origin }} {\n\timport tenant_media\n}\n",
+            "{{ edge_stack_media_host }} {\n\timport tenant_media\n}\n",
         )
         self.assertIn("edge_stack_entry_media_origin", task["when"])
         self.assertNotIn("edge_stack_entry_media_origin", VARS, "the origin is the owner's value")
+
+    def test_the_media_origin_is_a_bare_host_before_any_file_is_named_from_it(self) -> None:
+        names = [str(task.get("name")) for task in TASKS]
+        host = names.index("Name the media site from the owner's origin, as a bare host")
+        refuse = names.index("Refuse a media origin that is not a bare hostname")
+        write = names.index(
+            "Write the media site block Caddy imports, once the owner has set the media origin"
+        )
+        self.assertLess(host, refuse)
+        self.assertLess(refuse, write)
+        strip = params(TASKS[host])["edge_stack_media_host"]
+        self.assertIn("regex_replace('^https?://', '')", strip)
+        self.assertIn("regex_replace('/+$', '')", strip)
+        self.assertIn("is match(", str(params(TASKS[refuse])))
+
+    def test_caddy_is_reloaded_when_the_media_block_changes_and_not_in_a_plan(self) -> None:
+        write = task_named(
+            "Write the media site block Caddy imports, once the owner has set the media origin"
+        )
+        self.assertEqual(write["register"], "edge_stack_media_block")
+        lookup = task_named("Find the running Caddy container the media block is reloaded in")
+        self.assertTrue(lookup["check_mode"] is False)
+        self.assertIn("label=com.docker.compose.service=caddy", params(lookup)["argv"])
+        reload = task_named("Reload Caddy so the media site block is served")
+        self.assertIn("edge_stack_media_block is changed", reload["when"])
+        self.assertIn("not ansible_check_mode", reload["when"])
+        argv = params(reload)["argv"]
+        at = argv.index("exec")
+        self.assertEqual(argv[at + 2 : at + 4], ["caddy", "reload"])
+        self.assertIn("edge_stack_caddy_container.stdout", argv[at + 1])
+        self.assertIn("/etc/caddy/Caddyfile", argv)
+        plan = task_named("Say that Caddy would be reloaded for the media block, in a plan")
+        self.assertIn("ansible_check_mode", plan["when"])
+        self.assertIn("edge_stack_media_block is changed", plan["when"])
 
     def test_no_value_is_an_input(self) -> None:
         defaults = mapping(ROLE / "defaults" / "main.yml")

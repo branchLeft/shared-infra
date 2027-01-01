@@ -51,16 +51,70 @@
 
 # The media site block Caddy imports (`import /etc/caddy-media/*.caddy`, the Caddyfile's last line), so the
 # media address answers. Its name is the platform's media origin, the owner's value (zones.mediaOrigin, the
-# public name of the media address). Until the owner sets it the block is not written and nothing here
-# fails: the edge then serves no media, as before. The file sits in MEDIA_DIR, not in folders/.
+# public name of the media address, https://<host>). Until the owner sets it the block is not written and
+# nothing here fails: the edge then serves no media, as before. The file sits in MEDIA_DIR, not in folders/.
+# The origin is taken as a bare host: the scheme and any trailing slash are dropped, and what remains must be
+# a hostname, so the file name and the site address are never `https://...`.
+- name: Name the media site from the owner's origin, as a bare host
+  ansible.builtin.set_fact:
+    edge_stack_media_host: "{{ edge_stack_entry_media_origin | default('') | regex_replace('^https?://', '') | regex_replace('/+$', '') }}"
+  when: edge_stack_entry_media_origin | default('') | length > 0
+
+- name: Refuse a media origin that is not a bare hostname
+  ansible.builtin.assert:
+    that:
+      - edge_stack_media_host is match('^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)+\Z')
+    fail_msg: 'The media origin must be https://<host> with a bare hostname; it is refused without a scheme or path.'
+  when: edge_stack_entry_media_origin | default('') | length > 0
+
 - name: Write the media site block Caddy imports, once the owner has set the media origin
   ansible.builtin.copy:
-    content: "{{ edge_stack_entry_media_origin }} {\n\timport tenant_media\n}\n"
-    dest: '{{ edge_stack_entry_media_dir }}/{{ edge_stack_entry_media_origin }}.caddy'
+    content: "{{ edge_stack_media_host }} {\n\timport tenant_media\n}\n"
+    dest: '{{ edge_stack_entry_media_dir }}/{{ edge_stack_media_host }}.caddy'
     owner: root
     group: root
     mode: '0644'
   when: edge_stack_entry_media_origin | default('') | length > 0
+  register: edge_stack_media_block
+
+# Caddy reads the imported block only when it is reloaded: the same `caddy reload` the stack delivery runs,
+# in the running Caddy container, found by its Compose labels (no env file, which this file never names).
+# The lookup is a read, so a plan runs it; the reload runs only when this block changed and not in a plan,
+# where a line says what would happen.
+- name: Find the running Caddy container the media block is reloaded in
+  ansible.builtin.command:
+    argv:
+      - docker
+      - ps
+      - --quiet
+      - --filter
+      - label=com.docker.compose.service=caddy
+      - --filter
+      - 'label=com.docker.compose.project.working_dir={{ edge_stack_project_dir }}'
+  register: edge_stack_caddy_container
+  check_mode: false
+  changed_when: false
+  when: edge_stack_entry_media_origin | default('') | length > 0
+
+- name: Say that Caddy would be reloaded for the media block, in a plan
+  ansible.builtin.debug:
+    msg: 'Would reload Caddy so the media site block {{ edge_stack_media_host }} is served.'
+  when: edge_stack_media_block is defined and edge_stack_media_block is changed and ansible_check_mode
+
+- name: Reload Caddy so the media site block is served
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - '{{ edge_stack_caddy_container.stdout | trim }}'
+      - caddy
+      - reload
+      - --config
+      - /etc/caddy/Caddyfile
+      - --adapter
+      - caddyfile
+  when: edge_stack_media_block is defined and edge_stack_media_block is changed and not ansible_check_mode
+  changed_when: true
 
 # The bucket-to-shard list the program reads when a descriptor names media. Root's and 0644, rendered from
 # media.ts (hetzner/edge-t/media-shards.json). The program refuses (exit 3) while it is absent or writable
