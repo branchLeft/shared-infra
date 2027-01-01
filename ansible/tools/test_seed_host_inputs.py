@@ -25,9 +25,14 @@ import yaml  # type: ignore[import-untyped]
 ROOT = Path(__file__).resolve().parents[2]
 ROLES = ROOT / "ansible" / "roles"
 
-# The host whose private inputs file exists already and which this tool does not seed: db1 has
-# no live file to read. A new host in the loader's rows fails until it is named here or in the tool.
-UNSUPPORTED = frozenset({"db1"})
+# A host of the loader's rows that the tool does not seed. None now: db1 is seeded by typed inputs
+# only. A new host in the loader's rows fails until it is named here or in the tool.
+UNSUPPORTED: frozenset[str] = frozenset()
+
+# db1's three typed inputs. Placeholders only: a documentation address and a made-up password.
+DB1_PASSWORD = "db1-placeholder-not-a-secret"
+DB1_TENANTS = "alpha-shop beta-shop"
+DB1_OPS1_HOST = "192.0.2.10"
 
 PEM = "-----BEGIN CERTIFICATE-----\nMIIBsentinelcertbody\n-----END CERTIFICATE-----\n"
 RECIPIENT_A = "age1" + "q" * 58
@@ -1417,7 +1422,7 @@ class WriteTests(unittest.TestCase):
         self.assertFalse(rig.dest.exists())
 
     def test_an_unknown_host_is_refused(self) -> None:
-        for host in ("db1",):
+        for host in ("db9",):
             rig = Rig(self)
             self.assertEqual(1, rig.run("--host", host), host)
             self.assertFalse(rig.dest.exists())
@@ -1427,6 +1432,53 @@ class WriteTests(unittest.TestCase):
             rig = Rig(self)
             with self.assertRaises(SystemExit):
                 rig.run("--host", "edge1", *extra)
+
+
+class Db1Tests(unittest.TestCase):
+    """db1 has no live file: its three inputs are typed, checked, and written by one fill."""
+
+    def test_db1_is_filled_by_three_typed_inputs_in_row_order(self) -> None:
+        rig = Rig(self, answers=[DB1_PASSWORD, DB1_TENANTS, DB1_OPS1_HOST])
+        self.assertEqual(0, rig.run("--host", "db1"))
+        self.assertEqual(
+            {
+                "db1_stack_exporter_password": DB1_PASSWORD,
+                "db1_grants_tenants": ["alpha-shop", "beta-shop"],
+                "db1_grants_ops1_host": DB1_OPS1_HOST,
+            },
+            rig.document(),
+        )
+        self.assertEqual(3, len(rig.prompts))
+        self.assertIn("typed (3)", rig.stdout)
+        self.assertNotIn(DB1_PASSWORD, rig.everything)
+        self.assertNotIn(DB1_OPS1_HOST, rig.everything)
+
+    def test_a_duplicate_tenant_slug_refuses_and_writes_nothing(self) -> None:
+        rig = Rig(self, answers=[DB1_PASSWORD, "alpha-shop alpha-shop", DB1_OPS1_HOST])
+        self.assertEqual(1, rig.run("--host", "db1"))
+        self.assertFalse(rig.dest.exists())
+        self.assertIn("still missing (1): db1_grants_tenants", rig.stdout)
+
+    def test_a_tenant_slug_outside_the_rule_refuses_and_is_never_printed(self) -> None:
+        rig = Rig(self, answers=[DB1_PASSWORD, "Bad_Slug", DB1_OPS1_HOST])
+        self.assertEqual(1, rig.run("--host", "db1"))
+        self.assertFalse(rig.dest.exists())
+        self.assertNotIn("Bad_Slug", rig.everything)
+
+    def test_an_ops1_address_that_is_not_one_ipv4_address_refuses(self) -> None:
+        rig = Rig(self, answers=[DB1_PASSWORD, DB1_TENANTS, "192.0.2.0/24"])
+        self.assertEqual(1, rig.run("--host", "db1"))
+        self.assertFalse(rig.dest.exists())
+        self.assertIn("still missing (1): db1_grants_ops1_host", rig.stdout)
+
+    def test_db1_rotation_with_set_changes_only_the_password(self) -> None:
+        rig = Rig(self, answers=[DB1_PASSWORD, DB1_TENANTS, DB1_OPS1_HOST])
+        self.assertEqual(0, rig.run("--host", "db1"))
+        rig.answers = ["rotated-placeholder"]
+        self.assertEqual(0, rig.run("--host", "db1", "--set", "db1_stack_exporter_password"))
+        document = rig.document()
+        self.assertEqual("rotated-placeholder", document["db1_stack_exporter_password"])
+        self.assertEqual(["alpha-shop", "beta-shop"], document["db1_grants_tenants"])
 
 
 class SetTests(unittest.TestCase):

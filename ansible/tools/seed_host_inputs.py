@@ -58,6 +58,9 @@ ADDRESSES: Final = "addresses"
 # options and no comment, and one IPv4 address.
 KEYLINE: Final = "keyline"
 IPV4: Final = "ipv4"
+# Typed only, as a list of tenant slugs on one line, separated by spaces: the tenants whose grants the
+# db1_grants role keeps. Each token must match the slug rule and the length limit; no duplicates.
+SLUGS: Final = "slugs"
 SLOT_ADOPT: Final = "adopt"
 
 type Value = str | Sequence[str] | Sequence[Mapping[str, str | int | bool]]
@@ -77,7 +80,6 @@ def _env(filename: str, name: str) -> Source:
 
 
 # The hosts this tool seeds, each with its row of the loader (host_inputs_required_by_host).
-# db1 has its file already and no live file to read; a test names it.
 HOSTS: Final[dict[str, tuple[str, ...]]] = {
     "edge1": (
         "monitoring_stack_smtp_username",
@@ -145,6 +147,13 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "wedding_website_app1_legacy_auth_secret",
     ),
     "appt1": ("tenant_entry_key", "tenant_entry_from", "tenant_entry_bind_address"),
+    # db1 has no live file the hand install left: its three inputs are typed once with --host db1
+    # (the file is created by the fill) or with --set on a later rotation.
+    "db1": (
+        "db1_stack_exporter_password",
+        "db1_grants_tenants",
+        "db1_grants_ops1_host",
+    ),
     "dbt1": (
         "db_t1_tenant_entry_controller_key",
         "db_t1_tenant_entry_controller_address",
@@ -312,11 +321,16 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # The front door's problem-report address: one plain line, typed with --set. Optional; the fill
     # never asks for it.
     "control_plane_frontdoor_problem_email": (Source(TYPED, ""),),
+    # db1's three inputs have no live file: the exporter's password is typed hidden, the tenant
+    # slugs and the ops1 address are typed on one line each. Nothing here is read from the host.
+    "db1_stack_exporter_password": (Source(TYPED, ""),),
+    "db1_grants_tenants": (Source(SLUGS, ""),),
+    "db1_grants_ops1_host": (Source(IPV4, ""),),
 }
 
 # Fixed texts. Nothing here ever holds a value: an error is a code, and a code is one of these.
 MESSAGES: Final[dict[str, str]] = {
-    "unknown-host": "this tool seeds edge1, edget, ops1, app1, appt1, dbt1 or mx1 only",
+    "unknown-host": "this tool seeds edge1, edget, ops1, app1, appt1, dbt1, db1 or mx1 only",
     "not-root": "must run as root",
     "directory": "a directory above the file is not a real directory owned by root and closed",
     "exists": "the inputs file appeared meanwhile and was not overwritten",
@@ -797,10 +811,33 @@ def ask_ipv4(ctx: Context, key: str) -> str | None:
     )
 
 
+def ask_slugs(ctx: Context, key: str) -> list[str] | None:
+    """One line of tenant slugs, separated by spaces. Any token that does not match the slug rule, is
+    too long, or repeats another refuses the whole line; the token is never printed."""
+    try:
+        line = ctx.ask_secret(f"{key}: tenant slugs, separated by spaces: ")
+    except (EOFError, OSError):
+        return None
+    tokens = line.split()
+    valid = all(
+        SLUG_PATTERN.fullmatch(token) and len(token) <= SLUG_MAX_LENGTH for token in tokens
+    )
+    if not tokens or not valid or len(set(tokens)) != len(tokens):
+        ctx.flush_input()
+        print(
+            "that is not a list of distinct tenant slugs; nothing is written.",
+            file=ctx.err,
+        )
+        return None
+    return tokens
+
+
 def ask_for(ctx: Context, key: str) -> Value | None:
     kind = SOURCES[key][0].kind
     if kind == WHOLE:
         return ask_certificate(ctx, key)
+    if kind == SLUGS:
+        return ask_slugs(ctx, key)
     if kind == RECIPIENTS:
         return ask_tenants(ctx, key)
     if kind == STACKS:
@@ -1063,7 +1100,7 @@ class QuietParser(argparse.ArgumentParser):
 def parse_args(argv: Sequence[str] | None, stream: TextIO) -> argparse.Namespace:
     parser = QuietParser(stream)
     parser.add_argument(
-        "--host", required=True, help="edge1, edget, ops1, app1, appt1, dbt1 or mx1"
+        "--host", required=True, help="edge1, edget, ops1, app1, appt1, dbt1, db1 or mx1"
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--replace", action="store_true", help="replace an existing file")
