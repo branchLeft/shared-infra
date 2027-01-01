@@ -5,9 +5,8 @@
 # the host: the networks and the one published port below are what keep
 # queued mail on this host, and a file that drops one still starts.
 #
-# `${SHIM_DRAIN_TOKEN_SHA256}` is the SHA-256 of the drain token, written into
-# /etc/branchleft/mail-spool.env by this host's delivery. The token itself
-# is never on this host.
+# `${SHIM_DRAIN_TOKEN_SHA256}` is the SHA-256 of the drain token (not the token), comes from /etc/branchleft/mail-spool.env,
+# root-owned 0600 and written by an operator alone.
 name: 'mail-spool'
 services:
   mail-spool:
