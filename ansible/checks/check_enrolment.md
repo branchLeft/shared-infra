@@ -199,6 +199,8 @@ is not loaded there.
   (`CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY`): absent is off, and the one value it may hold is `'listed'`, which
   passes the sealed owner address to the reconciler as its front-door account list. Any other value, empty
   included, is refused, and the key on any other host is refused as an unknown key.
+  The identity step may also take `control_plane_identity_resend_invites` (`RESEND_INVITES_SWITCH_KEY`), a bool,
+  allowed on ops1 only and optional: absent is off, and any other type is refused.
   The `host_age_identity` role adds two, both optional and allowed on the hosts that apply the role
   (`HOST_AGE_IDENTITY_HOSTS`: app1, db1, edge1, micros1 and ops1): `host_age_identity_enabled`, a bool, and
   `host_age_identity_sealed`, a list. A list that is not empty needs the bool to be true, since the role skips the
