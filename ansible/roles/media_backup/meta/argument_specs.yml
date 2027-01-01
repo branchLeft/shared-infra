@@ -49,8 +49,8 @@ argument_specs:
           on, so a run with the defaults cannot stop production backups.
       media_backup_calendar:
         type: str
-        default: 'Sun *-*-* 05:00:00'
-        description: The systemd OnCalendar value of the weekly timer, in UTC.
+        default: '*-*-* 05:00:00'
+        description: The systemd OnCalendar value of the timer, in UTC. Nightly by default.
       media_backup_max_requests_per_second:
         type: int
         default: 50

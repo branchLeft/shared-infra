@@ -75,10 +75,10 @@
         quiet: true
         fail_msg: The service unit is not as the role defines it.
 
-    - name: Assert the timer is weekly and persistent
+    - name: Assert the timer is nightly and persistent
       ansible.builtin.assert:
         that:
-          - "'OnCalendar=Sun *-*-* 05:00:00' in media_backup_verify_timer_lines"
+          - "'OnCalendar=*-*-* 05:00:00' in media_backup_verify_timer_lines"
           - "'Persistent=true' in media_backup_verify_timer_lines"
         quiet: true
         fail_msg: The timer unit is not as the role defines it.
