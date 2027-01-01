@@ -203,16 +203,22 @@
         group: root
         mode: '0755'
 
-    - name: Install the service and the timer
+    - name: Install the push service
       ansible.builtin.template:
-        src: '{{ item }}.j2'
-        dest: '/etc/systemd/system/{{ item }}'
+        src: branchleft-listed-image-push.service.j2
+        dest: /etc/systemd/system/branchleft-listed-image-push.service
         owner: root
         group: root
         mode: '0644'
-      loop:
-        - branchleft-listed-image-push.service
-        - branchleft-listed-image-push.timer
+      notify: Reload systemd
+
+    - name: Install the push timer
+      ansible.builtin.template:
+        src: branchleft-listed-image-push.timer.j2
+        dest: /etc/systemd/system/branchleft-listed-image-push.timer
+        owner: root
+        group: root
+        mode: '0644'
       notify: Reload systemd
 
     # Queued handlers run here, so the enable below starts the timer with the unit file as it
