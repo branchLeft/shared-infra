@@ -87,13 +87,19 @@ EDGE_STACK_ACME_EMAIL_KEY = "edge_stack_acme_email"
 # text whose shape the role holds (edge_entry_key_pattern), so only the type is read here. Both are
 # required on edget, where the file ships the switch false.
 EDGE_ENTRY_SWITCH_KEY = "edge_entry_enabled"
-# mx1's three switches: the sites key on, the collector off until its own preconditions hold, and
-# the delivery report mailboxes on.
+# mx1's four switches: the sites key on, the collector off until its own preconditions hold, the
+# delivery report mailboxes on, and delivery status notices offered on port 587 on.
 MX1_SITES_SWITCH_KEY = "mail_reconcilers_sites_key_enabled"
 MX1_COLLECTOR_SWITCH_KEY = "mail_reconcilers_collector_enabled"
 MX1_RETURN_PATH_SWITCH_KEY = "mail_reconcilers_return_path_enabled"
+MX1_DSN_SWITCH_KEY = "mail_reconcilers_dsn_submission_enabled"
 MX1_SWITCH_KEYS = frozenset(
-    (MX1_SITES_SWITCH_KEY, MX1_COLLECTOR_SWITCH_KEY, MX1_RETURN_PATH_SWITCH_KEY)
+    (
+        MX1_SITES_SWITCH_KEY,
+        MX1_COLLECTOR_SWITCH_KEY,
+        MX1_RETURN_PATH_SWITCH_KEY,
+        MX1_DSN_SWITCH_KEY,
+    )
 )
 EDGE_ENTRY_KEY_KEY = "edge_entry_key"
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
