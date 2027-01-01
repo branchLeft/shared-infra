@@ -49,8 +49,10 @@ seeds edge1, edget (edge-t), ops1, app1, appt1 (app-t1), dbt1 (db-t1) and mx1. a
 only typed inputs: the tenant entry controller's key, and for appt1 its source addresses (one line,
 space-separated) and for dbt1 its address. edget has two inputs, `ci_jump_user` and
 `ci_jump_spool_user` (the names of its two jump accounts), each typed because it exists nowhere on
-the host; the second is added later with `--set ci_jump_spool_user` when the spool tunnels are wanted. mx1 has one input, `mx1_abuse_page_token`, typed for the same reason. db1 already has its file and no live file to read; a test names it, so
-a new host row in the loader fails until it is classified.
+the host; the second is added later with `--set ci_jump_spool_user` when the spool tunnels are wanted. mx1 has one input, `mx1_abuse_page_token`, typed for the same reason. db1 has no live file to read either: its three inputs are typed with `--host db1`
+(`db1_stack_exporter_password` hidden, `db1_grants_tenants` as slugs separated by spaces,
+`db1_grants_ops1_host` as one IPv4 address), and the fill creates the file. A rotation is `--set KEY`.
+A test names the hosts the tool seeds, so a new host row in the loader fails until it is classified.
 
 What it does, in this order:
 
@@ -130,6 +132,14 @@ the loader row). Each name is never printed. Run them one at a time:
 python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_edge1_jump_user
 python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_edget_jump_user
 python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set provisioning_controller_host_demo_tenant_owner_email
+```
+
+The people invited to try the platform (`control_plane_trial_invitees`, optional and set-only) are typed the same way,
+as one line of addresses separated by commas. Setting it again replaces the whole list; the owner's
+own sealed address is always included and need not be typed. The next gated apply writes the lists:
+
+```text
+python3 -I /var/lib/pull-trigger/current/ansible/tools/seed_host_inputs.py --host ops1 --set control_plane_trial_invitees
 ```
 
 The ledger writer key (`ring_controller_host_ledger_writer_key`) is typed the same way, once, as one hidden line:
@@ -475,13 +485,10 @@ or has any component named like a secret (`SECRET_FILE_NAME`). The guard is not 
 added by naming its exact path in `FACT_FILES`, and `test_host_look.py` pins the whole table. The text
 of a file read this way is parsed in memory and never printed, and a link is not read (the resolver
 file is the one exception: it is a link to the resolver's stub on most hosts, and is read only).
-The one exemption from the secret rule is the read `jump-keys`, whose one file is the jump hosts' key
-file, `/etc/ssh/authorized_keys.d/branchleft-jump` (`JUMP_KEY_FILE`, the ci_jump role's
-`ci_jump_key_file`): its directory is named `authorized_keys.d`, which `SECRET_FILE_NAME` matches. The
-exemption (`FACT_PATH_EXEMPTIONS`) is by the read's name and that whole path together; the same path
-under another name, and any other path under this name, are still refused, and the path must still be
-clean. `NamedReadGuardTests` pins both, and holds a red-then-green test that a widened exemption would
-read another file in that directory.
+The one exemption from the secret rule is the read `database-ca-certificate`, whose one file is the
+database's CA certificate: its name ends in `.pem`, which `SECRET_FILE_NAME` matches. The exemption
+(`FACT_PATH_EXEMPTIONS`) is by the read's name and that whole path together, and the path must still
+be clean.
 
 Which check shows which field, with no new check name (the workflow's menu is unchanged):
 
@@ -528,44 +535,20 @@ Four more portal reads run as `portal-settings` runs (the database container, a 
 
 - **`portal-billing`** (`portal.tenant_billing`, `portal.tenant_erasure_request`, `portal.approval`, `portal.tenant_register`, `portal.account`): `portal_billing_migration_recorded` (migration `0014_tenant_billing` is in drizzle's record, by its sha256), `portal_billing_rows`, `portal_cleanup_would_act`: one word for three things the owner acts on, `none` when all three are zero: a sign-up old enough to be deleted (30 days or more, no row in `portal.approval`, not paid), a customer marked overdue, and a request to erase. `some` means at least one of the three is not zero; the owner reads in the admin portal which, `unreadable` when the read failed or a count is missing. The three counts behind it are kept apart inside the query and are never printed: with one or two publishers a count of 1 would name which one it is, and "some" says the same without that. The owner reads in the admin portal which of the three it is.
 - **`portal-documents`** (`portal.document_version`, `portal.document_acceptance`): `portal_document_versions_published` (rows whose `published_at` has passed) and `portal_documents_tenants_accepted` (distinct tenants with an acceptance).
-- **`portal-controller-grants`** (`portal_controller` on `approval`, `controller_fact` and `move_approval`): `portal_controller_grant_<n>` lists each held `table.PRIVILEGE` pair, from fixed identifiers only; `portal_controller_move_approval_columns` and `..._unexpected_columns` count the readable columns of `move_approval`; `portal_controller_grants_within_expected` is `true` only when the held pairs are exactly `approval.SELECT`, `controller_fact.INSERT`, `controller_fact.SELECT` and `move_approval.SELECT`, on the ten named columns and no other. The expected set is what ghost-platform commit `f6f9ea9e` grants (migrations `0031_controller_fact` and `0032_controller_fact`, and the manifest's `controllerRole` grants); the test holds its digest, `9919ea27`, against the ops1 portal image pin.
+- **`portal-controller-grants`** (`portal_controller` on `approval`, `controller_fact` and `move_approval`): `portal_controller_grant_<n>` lists each held `table.PRIVILEGE` pair, from fixed identifiers only; `portal_controller_move_approval_columns` and `..._unexpected_columns` count the readable columns of `move_approval`; `portal_controller_grants_within_expected` is `true` only when the held pairs are exactly `approval.SELECT`, `controller_fact.INSERT`, `controller_fact.SELECT` and `move_approval.SELECT`, on the ten named columns and no other. The expected set is what ghost-platform commit `e65b825f` grants (migrations `0031_controller_fact` and `0032_controller_fact`, and the manifest's `controllerRole` grants; migrations 0033 to 0053 grant nothing further on these tables); the test holds its digest, `0f2e0b9f`, against the ops1 portal image pin.
 - **`portal-placement`** (`portal.tenant_register`, `portal.tenant_history`): counts of allocated tenants (a host or a slot), of those with a host, a slot and an image digest (`portal_placement_allocated_complete` is their equality), of distinct hosts, of placement history rows, and of allocated tenants per ring. Host labels are not printed: the ring is the fixed enumerated label on main, and a host label is not.
 - **`portal-accounts`**: counts of Professional enquiries, accounts, tenants with no account, tenants whose `zitadel_org_id` is not their account's `identity_org_id` (erased tenants aside), support-access readings by state and open support requests.
 - **`ghost-services`**: compose stacks with a running `ghost-a` or `ghost-b`, those with both and those with one. A stack with neither running is not counted, and no project name is printed.
 - **`warmup-ledger`**: day rows, last day, stage, last action, the real sends of the day before it and the `event` rows of the ledger's last seven days. The ledger has no deferred count. No reason, alert, gate or receiver is printed.
-- **`prometheus-series`** (`edge1`): constant GETs of Prometheus on its loopback port: whether the last config reload worked, the number of scrape jobs, mx1's deferral, bounce and rejection counts over 6 hours, the SNDS reputation series and how many are red, the slot image series, the number of loaded alert rules and one SHA-256 of their sorted names (compare with `grep -h 'alert:' alerts.yml rules.d/* | awk '{print $NF}' | LC_ALL=C sort | shasum -a 256`). A missing series prints `absent`, never zero.
+- **`prometheus-series`** (`edge1`): constant GETs of Prometheus on its loopback port: whether the last config reload worked, the number of scrape jobs, mx1's deferral, bounce and rejection counts over 6 hours, the SNDS reputation series and how many are red, the slot image series, how many scanner pages are firing and the two things its rule reads (sites with no verdict source, and gateway picture-check readings), the number of loaded alert rules and one SHA-256 of their sorted names (compare with `grep -h 'alert:' alerts.yml rules.d/* | awk '{print $NF}' | LC_ALL=C sort | shasum -a 256`). A missing series prints `absent`, never zero.
 - **`edge-nat-counter`** (`edge1`): the number of masquerade rules of the table `ip branchleft_edge_nat` and the sum of their packet and byte counters. No rule text.
 - **`grafana-health`** (`edge1`): the word Grafana's `/api/health` gives for its database. No credential is sent.
-- **`edge-entry-key`** (`edget`): the option word of the controller's one key line: `restrict` only for `restrict,command="…"`, else `other` or `none`. Never the key or the command.
 - **`journal-egress-revert`** (`demo1`): the journal of the dead-man revert's unit, as the other `journal-*` checks print one.
 
 `portal-refusals` (sign-in refusals by class) is not built: no table or journal field on main records a refusal's class; the sign-in path answers `SIGN_IN_REFUSED` over HTTP and logs nothing.
 
-Two more reads, neither runs a command. **`edget-caddy-upstreams`** (host `edget`) reads the Caddyfile on the host (`/opt/branchleft/edge/caddy/Caddyfile`, the file the `caddy-config` check proves the running Caddy reads). It prints counts only: `edget_caddy_sites`, `edget_caddy_upstreams`, `edget_caddy_upstreams_reachable`, `edget_caddy_upstreams_unreachable` and `edget_caddy_upstreams_unparsed` (a token that is not `host:port` with an ASCII port of 1 to 65535). Then, per upstream in file order, `edget_caddy_upstream_<n>_reachable` (`yes` or `no`) and `edget_caddy_upstream_<n>_tcp` (the connect's word). No label, address, host, port or hash of any of them is printed; upstreams past 200 are counted (`edget_caddy_upstreams_unlisted`), not listed. A connect is made only to an IPv4 address in the private networks the tenant router already probes; a name is never resolved and a public address is never connected. At most 40 connects run, each with a 2-second budget. **`uptime-independent-count`** (host `ops1`) reads the independent uptime collector's sample files (`/var/lib/branchleft/status-uptime/samples`) and prints the samples recorded in the last 24 hours, the endpoint file count and the newest sample's time (UTC). No endpoint name is printed. `secret-file-mode` also lists demo1's four fixed secret files (the broker environment, the mail spool environment, the node exporter's TLS key and the demo DNS-01 token).
-
-**`journal-ssh-keys`** is a check of its own (it is in the workflow's menu). It is one
-`journalctl -u ssh.service -n 5000 --no-pager -o short-iso --grep='Accepted \w+ for '`: the last 5000
-accepted logins, not the last 5000 lines, so the failed attempts a public host collects do not crowd
-a key that logs in rarely out of the window (the first and last entry times say how far back it
-reaches). That is the one journal read wider than 500 lines, and it is allowed by exact match:
-`_assert_journalctl` lets `JOURNAL_ACCEPTED_GREP` (no other `--grep`, and not twice) only for `-u
-ssh.service`, only up to `JOURNAL_WIDE_MAX_LINES`; every other journal read stays at 500
-(`JournalWindowGuardTests`, with a red-then-green test for the unit and the bound). It prints, for each distinct
-accepted key, source and account, one row `ssh_key_N_*`: `fingerprint` (the SHA256 fingerprint of
-the key's public half, 43 characters and no more; for a certificate login, the certificate's own),
-`label` (`controller` or `ci` when the fingerprint is in the closed table `KEY_LABELS`, else
-`other`), `source` (`edget` when the address is the second hop's, the one entry in `KEY_SOURCES`,
-else the kind of the address: `private`, `loopback`, `public`, `link-local`, `other`), `user` (the
-account when it is in the closed list `KEY_ACCOUNTS`, else `other`) and `count`. At most 60 rows;
-`journal_ssh_keys_groups` is how many there were. `journal_ssh_keys_accepted`,
-`_accepted_with_key` and `_accepted_without_key` count the accepted logins (a password login has
-no key and no row), and the entry counts and first and last times are those of every journal check.
-A line counts only when `Accepted` starts sshd's message (a refused user named `Accepted` does not
-make a login), and an IPv4-mapped IPv6 source is read as its IPv4 address. No address, no port and no account name outside the list is printed; a test holds each table equal
-to the repository's own copy (the second hop's owner variables and the roles' account names). The
-jump account's name is held out of this public repository, so a login as it prints `other`.
-Each host shows its own sshd: app-t1 and db-t1 show the controller's key arriving from `edget`, and
-edge1 and edge-t show it accepted by the jump account (printed as `other`, as its name is held out).
+`secret-file-mode` also lists demo1's four fixed secret files (the broker environment, the mail spool
+environment, the node exporter's TLS key and the demo DNS-01 token).
 
 **`journal-deploy`** (ops1) reads the deploy wrapper's refusals. `branchleft_deploy.py` writes each
 refused or failed deploy to the journal under the tag `branchleft-deploy` as `'<stack>': refused:
@@ -580,25 +563,6 @@ can raise, and `other` is any text no pattern matches. Two raises with the same 
 (`login_needed`), and a raise that only adds a prefix to another's message carries that message's
 word. `DeployRefusalTests` reads every raise in the wrapper's source and holds each to a word, so a
 new raise without a pattern fails the tests. A rollback line is not a refusal and is not counted.
-
-The same check reads the jump hosts' key file (the named read `jump-keys`) and prints the
-controller's line of it, and nothing else of the file: `jump_keys_state` (`ok`, `absent`,
-`unreadable`, `not-regular` or `too-large`; every host but edge1 and edge-t has no such file, so
-prints `absent`), `jump_controller_key_lines` (how many lines of the file hold the controller's
-key, found by the SHA256 fingerprint of each line's key, computed here; the other keys' lines are
-never looked at beyond that), `jump_controller_key_fingerprint` (only when a line was found, and
-only ever `CONTROLLER_FINGERPRINT`: the schema accepts no other), `jump_controller_key_permitopen_count`
-and `jump_controller_key_permitopen_N`: each `permitopen` option of those lines, as a label from the
-closed table `PERMITOPEN_TARGETS` (`edget:22`, `appt1:22`, `dbt1:22`, `micros1:22`), else `other`; an address, a
-port outside the table or a name is never printed. Options are read as sshd reads them: a
-`permitopen` inside another option's quoted value is not a target. The expectation: on edge1 the
-controller's line has one target, `edget:22`; on edge-t, three, `appt1:22`, `dbt1:22` and `micros1:22`; any `other`,
-or a count that differs, is the controller's key reaching more than the design says. A test holds the
-table, the file path and each host's expected destinations equal to the role's variables and the two
-jump hosts' owner variables. This is the file's `permitopen` set, not what sshd effectively allows
-(a `Match` block or another file could still narrow or widen it); `ssh-effective` and the role's own
-read-back cover the rest. The first and last entry times are the earliest and the latest of the
-window, whichever order `journalctl` lists them in (`JournalReachTests`).
 
 `controller-pass` also prints `readable_approvals`: the count the provisioning controller prints on
 each database-backed pass (`{"readable_approvals":N}`, the rows of the approvals table its database
@@ -652,8 +616,7 @@ verb in the app host's journal.
 Not shown by any field, by design: a tenant's active theme (it is a row in the tenant's database, which
 no read-only look opens), the report of the demo host's secret-holder scan (the scan runs inside a
 gated apply and keeps no report file; the look cannot rerun it, because it reads file content for
-secrets), the permit list of every key but the controller's on the edge (only the controller's line of
-the jump key file is read, by `journal-ssh-keys`), the demo
+secrets), the permit lists of the jump hosts' key file, the demo
 gate and the edge's unit (neither has a unit name in the delivered code yet), the export directory of
 a promotion (an operator's `--dest-dir`, not a fixed path), and a growing or killed process's behaviour.
 

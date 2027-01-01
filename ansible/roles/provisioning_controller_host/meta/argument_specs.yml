@@ -75,7 +75,7 @@ argument_specs:
         type: str
         default: ''
         description: >-
-          edge-t's ssh host key, as above. Pinned for the address 94.130.108.53.
+          edge-t's ssh host key, as above. Pinned for edge-t's public address.
       provisioning_controller_host_app_t1_host_key:
         type: str
         default: ''
@@ -105,8 +105,14 @@ argument_specs:
         type: list
         default: []
         description: >-
-          The site slugs the rollout moves, in order. Required, non-empty only by the controller's own
-          rule; this role checks each is a slug. Read only when the switch above is on.
+          The site slugs the rollout moves, in order. Empty, the default, moves every paid tenant the
+          register holds. Written, this role checks each is a slug. Read only when the switch above is on.
+      provisioning_controller_host_rollout_hold_sites:
+        type: list
+        default: []
+        description: >-
+          The site slugs the rollout never moves, from the paid list or from the written list. Empty
+          holds none. This role checks each is a slug. Read only when the switch above is on.
       provisioning_controller_host_release_record_endpoint:
         type: str
         default: ''

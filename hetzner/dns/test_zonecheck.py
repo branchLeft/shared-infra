@@ -824,6 +824,7 @@ class CheckedInPublicPressTest(unittest.TestCase):
                 ("sites", "MX"),
                 ("sites", "TXT"),
                 ("edge1", "A"),
+                ("media", "A"),
                 ("www", "CNAME"),
             },
         )

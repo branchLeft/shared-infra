@@ -274,9 +274,10 @@ half can be read and given to the far host first. No path starts until the owner
 - **systemd-networkd must be managing the host's links.** If it is not, the alias never exists, the
   forward cannot bind, the unit exits and the collector is refused: honest, but it needs the owner to
   read.
-- **A plan on a fresh host shows less than an apply.** The descriptors the collector role writes in the
-  same run are not on disk during a plan, so the first plan lists no path. The harness's fresh-host step
-  runs this state.
+- **A plan reads the collector's host list as well as the disk.** The descriptors the collector role
+  writes in the same run are not on disk during a plan, so in check mode `mail_collector_hosts` gives
+  the addresses it will write. A host being removed from that list is still shown until the apply. A
+  host with no such list, as in the harness's fresh-host step, shows only what is on disk.
 - **An unstarted path is not an alarm by itself.** A unit whose key is missing stays inactive and does
   not fail, so nothing pages on it from here. The collector's silence does.
 - **A retired path leaves its key behind.** The role never removes a key. Removing it is the owner's act.

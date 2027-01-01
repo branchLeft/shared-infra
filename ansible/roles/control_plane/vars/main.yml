@@ -108,17 +108,30 @@ control_plane_frontdoor_outputs_pattern: '(?s)\A(?=.*"prospectOrgId"\s*:\s*"[^"]
 control_plane_frontdoor_only_secret_files:
   - '{{ control_plane_frontdoor_credential_file }}'
 
+# Who may ask for a trial and who is mailed about one: the sealed owner address and the invitees of the
+# optional host input control_plane_trial_invitees (comma-separated). Only plain addresses are kept, so a
+# missing or malformed value adds nobody. The front door's list, the reconciler's invitations and the
+# trial mail list are all written from this one value.
+control_plane_trial_addresses: >-
+  {{ ([control_plane_lifecycle_sealed_owner_email | default('', true) | string]
+      + (control_plane_trial_invitees | default('', true) | string).split(',') | map('trim') | list)
+     | select('match', control_plane_lifecycle_owner_email_pattern) | unique | list }}
+
 # The front door's account list (compose.yml's `frontdoor` service reads it with FRONTDOOR_ACCOUNTS=listed):
-# the sealed owner address alone, and only while the identity switch is listed. It is always written, empty
-# when the switch is off or the sealed address is not one plain address, so the mount never meets a missing
+# control_plane_trial_addresses, one a line, and only while the identity switch is listed. It is always written, empty
+# when the switch is off or there is no address, so the mount never meets a missing
 # file. Owned by root and readable by the image user's group, as the outputs file is.
 control_plane_frontdoor_accounts_file: /etc/branchleft/control-plane/frontdoor-accounts
 control_plane_frontdoor_accounts_text: |
-  {% if control_plane_identity_accounts == 'listed'
-        and (control_plane_lifecycle_sealed_owner_email | default('', true) | string) is match(control_plane_lifecycle_owner_email_pattern) -%}
-  {{ control_plane_lifecycle_sealed_owner_email }}
+  {% if control_plane_identity_accounts == 'listed' -%}
+  {% for address in control_plane_trial_addresses -%}
+  {{ address }}
+  {% endfor -%}
   {% endif -%}
 control_plane_frontdoor_container: control-plane-frontdoor-1
+# The front door's copy of the break-glass private key (compose.yml's `frontdoor-trial-sign-in-key` secret),
+# empty while control_plane_break_glass_enabled is off.
+control_plane_frontdoor_trial_key_file: /etc/branchleft/control-plane/frontdoor-trial-sign-in-key
 
 # ----- The provisioning API, off until the owner enables it -----
 # The owner credential and the estate tenant key: the role makes each one on the host when it is absent (tasks/main.yml), and
@@ -255,8 +268,9 @@ control_plane_api_socket_dir_mode: '0710'
 # What this host may name uid 1000 and gid 1000, which the service's image runs as and which the directory and
 # the password file are given to by number. A host account or group at those numbers can open the socket and
 # read the password, so the role refuses by name unless the number is unnamed on the host or its name is in
-# this list (the owner's to widen, in this file).
-control_plane_api_host_id_1000_allowed_names: []
+# this list (the owner's to widen, in this file). The owner's decision on ops1 (30 Dec 2026, "Allow deploy"):
+# the deploy account may hold uid and gid 1000 on ops1 only, so the name is listed for that host and no other.
+control_plane_api_host_id_1000_allowed_names: "{{ ['deploy'] if (enrolled_host | default('', true)) == 'ops1' else [] }}"
 # The password file the override mounts as the service's one secret. A test holds it equal to the file
 # control_plane_db keeps.
 control_plane_api_credential_file: /etc/branchleft/control-plane/provisioning-api-password
@@ -616,9 +630,16 @@ control_plane_lifecycle_bindings_env_text: |
 control_plane_lifecycle_service_name: branchleft-demo-lifecycle.service
 control_plane_lifecycle_timer_name: branchleft-demo-lifecycle.timer
 
+# The reaper (frees a slot when a term has passed or the prospect has ended it) and the owner's stop
+# worker: one pass each, copied from the lifecycle worker's pair and gated on the same condition.
+control_plane_reaper_service_name: branchleft-demo-reaper.service
+control_plane_reaper_timer_name: branchleft-demo-reaper.timer
+control_plane_stop_service_name: branchleft-demo-stop.service
+control_plane_stop_timer_name: branchleft-demo-stop.timer
+
 # ----- The trial mail switch (listed for release 7b) -----
 # Whose trial mail may go to a real prospect address. Constants, not inputs: a change is a reviewed
-# commit. Allowed: '' (nobody) or 'listed' (the one address on the list below). 'everyone' is refused
+# commit. Allowed: '' (nobody) or 'listed' (the addresses on the list below). 'everyone' is refused
 # by name in tasks/main.yml: opening trials to the public is the owner's decision.
 control_plane_lifecycle_arrival_accounts: 'listed'
 # The page the trial mail points at: the portal's own address, until the portal has a page for the
@@ -627,17 +648,17 @@ control_plane_lifecycle_arrival_accounts: 'listed'
 control_plane_lifecycle_trial_page_url: https://portal.publicpress.co.uk/
 # The list file the worker reads, owned by its own account, mounted read-only at the path the program
 # reads (LIFECYCLE_ARRIVAL_ACCOUNT_LIST_FILE). It always exists so the unit's mount never fails: when the
-# switch is off, or the owner's address is not one plain address, it is empty and nobody is mailed.
+# switch is off, or there is no address, it is empty and nobody is mailed.
 control_plane_lifecycle_arrival_list_file: '{{ control_plane_lifecycle_config_dir }}/arrival-accounts'
 control_plane_lifecycle_arrival_list_path: /run/lifecycle/arrival-accounts
-# The list's text: the sealed owner address and a line feed only when listed and the sealed address is
-# valid; otherwise nothing. It reads the sealed fact alone, never the owner address the copy uses, so an
-# address given in the host's inputs can never reach the list. The task that writes it gives a string
-# even when this renders to nothing (see tasks/_demo_lifecycle_worker.yml).
+# The list's text: control_plane_trial_addresses, one a line, only when listed; otherwise nothing. It
+# never reads the owner address the copy uses (demo_lifecycle_owner_email). The task that writes it gives
+# a string even when this renders to nothing (see tasks/_demo_lifecycle_worker.yml).
 control_plane_lifecycle_arrival_list_text: |
-  {% if control_plane_lifecycle_arrival_accounts == 'listed'
-        and (control_plane_lifecycle_sealed_owner_email | default('', true) | string) is match(control_plane_lifecycle_owner_email_pattern) -%}
-  {{ control_plane_lifecycle_sealed_owner_email }}
+  {% if control_plane_lifecycle_arrival_accounts == 'listed' -%}
+  {% for address in control_plane_trial_addresses -%}
+  {{ address }}
+  {% endfor -%}
   {% endif -%}
 # The three settings the program reads, present only when listed. Appended to the environment file.
 control_plane_lifecycle_arrival_env_text: |

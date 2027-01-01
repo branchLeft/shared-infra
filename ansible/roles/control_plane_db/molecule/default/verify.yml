@@ -1991,6 +1991,8 @@
         verify_prospect_staged: /etc/branchleft/control-plane/provision/prospect-new-password
         verify_reader_staged: /etc/branchleft/control-plane/provision/documents-reader-new-password
         verify_account_maker_staged: /etc/branchleft/control-plane/provision/account-maker-new-password
+        verify_api_staged: /etc/branchleft/control-plane/provision/provisioning-api-new-password
+        verify_controller_staged: /etc/branchleft/control-plane/provision/controller-new-password
         verify_texts: "{{ control_plane_db_verify_calls | map(attribute='argv') | map('join', ' ') | list }}"
         verify_add_text: "{{ verify_texts | select('search', '--add-principals') | first }}"
         verify_migrate_text: "{{ verify_texts | select('search', '--migrate-only') | first }}"
@@ -2040,10 +2042,10 @@
             quiet: true
             fail_msg: The delivery did not add the principals once before the migration, or the administrator's URL was in a file or an argument.
 
-        - name: Assert the principals run was given the migrator's staged copy and the four new logins' staged passwords, each at the image user's mode
+        - name: Assert the principals run was given the migrator's staged copy and the six new logins' staged passwords, each at the image user's mode
           ansible.builtin.assert:
             that:
-              - verify_adds[0].mounts | length == 5
+              - verify_adds[0].mounts | length == 7
               - verify_adds[0].mounts['/etc/branchleft/control-plane/provision/migrator-url'].mode == '0640'
               - verify_adds[0].mounts['/etc/branchleft/control-plane/provision/migrator-url'].gid == 1000
               - verify_adds[0].mounts[verify_provisioner_staged].mode == '0640'
@@ -2055,16 +2057,23 @@
               - verify_adds[0].mounts[verify_reader_staged].gid == 1000
               - verify_adds[0].mounts[verify_account_maker_staged].mode == '0640'
               - verify_adds[0].mounts[verify_account_maker_staged].gid == 1000
+              - verify_adds[0].mounts[verify_api_staged].mode == '0640'
+              - verify_adds[0].mounts[verify_api_staged].gid == 1000
+              - verify_adds[0].mounts[verify_controller_staged].mode == '0640'
+              - verify_adds[0].mounts[verify_controller_staged].gid == 1000
               - "'PORTAL_PROVISIONER_PASSWORD_FILE=/provision/provisioner-new-password' in verify_adds[0].argv"
               - "'PORTAL_PROSPECT_PASSWORD_FILE=/provision/prospect-new-password' in verify_adds[0].argv"
               - "'PORTAL_DOCUMENTS_READER_PASSWORD_FILE=/provision/documents-reader-new-password' in verify_adds[0].argv"
               - "'PORTAL_ACCOUNT_MAKER_PASSWORD_FILE=/provision/account-maker-new-password' in verify_adds[0].argv"
+              - "'PORTAL_PROVISIONING_API_PASSWORD_FILE=/provision/provisioning-api-new-password' in verify_adds[0].argv"
+              - "'PORTAL_CONTROLLER_PASSWORD_FILE=/provision/controller-new-password' in verify_adds[0].argv"
               - "'PORTAL_TENANT_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
               - "'PORTAL_OWNER_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
               - "'PORTAL_MIGRATOR_PASSWORD_FILE' not in (verify_adds[0].argv | join(' '))"
               - >-
-                control_plane_db_verify_pg.given == ['portal_account_maker_login', 'portal_documents_reader_login',
-                'portal_prospect_login', 'portal_provisioner_login']
+                control_plane_db_verify_pg.given == ['portal_account_maker_login', 'portal_controller_login',
+                'portal_documents_reader_login', 'portal_prospect_login', 'portal_provisioner_login',
+                'portal_provisioning_api_login']
             quiet: true
             fail_msg: The principals run was given a file it should not be, was not given a new login's password, or a staged file was at the wrong mode.
 
@@ -2268,7 +2277,12 @@
           ansible.builtin.import_tasks: tasks/ask.yml
           vars:
             ask_name: delivery of an image without the principals mode
-            ask_extra: '{{ verify_deliver_extra }}'
+            # The provisioning API's and the controller's login switches are off here: an image without the
+            # principals mode never makes those logins, so with a switch on its login check refuses by design
+            # (b58ac5267). This case tests the principals skip and the migrate, which the switches do not touch.
+            ask_extra: >-
+              {{ verify_deliver_extra
+                 | combine({"control_plane_db_api_enabled": false, "control_plane_db_controller_enabled": false}) }}
 
         - name: Read the calls
           ansible.builtin.import_tasks: tasks/calls.yml

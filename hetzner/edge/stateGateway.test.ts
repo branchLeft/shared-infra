@@ -3,8 +3,8 @@ import * as path from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { hostRedirects, sites, staticSites } from '../../sites';
-import type { EdgeSite } from '../../siteTypes';
+import { hostRedirects, sites, staticSites } from '../../sites/sites';
+import type { EdgeSite } from '../../sites/siteTypes';
 import { ZONE_FILES } from '../dnsZone';
 import { blackboxTargets } from '../monitoring/render';
 import { POSTURE, RATE_LIMIT_EVENTS, RATE_LIMIT_WINDOW_SECONDS, type EdgePosture } from './posture';

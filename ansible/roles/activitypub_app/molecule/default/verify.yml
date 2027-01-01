@@ -1,0 +1,24 @@
+---
+# The role writes nothing to the instance. The check is that the instance holds no ActivityPub
+# compose file, so a later change that makes the role install one is caught here on purpose.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Read the paths the role would write to if it installed the compose file
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /opt/activitypub/compose.yml
+        - /etc/activitypub/compose.yml
+      register: activitypub_app_verify_paths
+
+    - name: Assert the role wrote no compose file on the instance
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists == false
+        quiet: true
+        fail_msg: 'The role wrote {{ item.item }}, which it has no task to do.'
+      loop: '{{ activitypub_app_verify_paths.results }}'
+      loop_control:
+        label: '{{ item.item }}'

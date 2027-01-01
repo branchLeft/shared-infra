@@ -57,11 +57,8 @@ on:
           - demo-export-manifest
           - docker-user-chain
           - drain-token-hash
-          - edge-entry-key
           - edge-live-colour
           - edge-nat-counter
-          - edge-rootfs-readonly
-          - edget-caddy-upstreams
           - edget-cert-check
           - etc-branchleft
           - file-stat
@@ -73,13 +70,11 @@ on:
           - image-digests
           - journal-broker
           - journal-deploy
-          - journal-docker
           - journal-egress-revert
           - journal-health
           - journal-relay
           - journal-ring
           - journal-ssh
-          - journal-ssh-keys
           - listeners
           - mail-spool-queue
           - portal-accounts
@@ -97,10 +92,8 @@ on:
           - ssh-effective
           - status-uptime
           - tenant-routers
-          - trial-broker-listen
           - unit-status
           - units
-          - uptime-independent-count
           - warmup-ledger
 
 permissions:

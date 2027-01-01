@@ -6,7 +6,7 @@ import path from 'node:path';
 import prettier from 'prettier';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { sites } from '../../sites';
+import { sites } from '../../sites/sites';
 import {
   loadPostmortems,
   parsePostmortem,

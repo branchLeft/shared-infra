@@ -252,6 +252,19 @@ class HealthListsTests(unittest.TestCase):
         self.fixture.list_host(_listing(units=("keep.service", "slot@0.service")))
         self.assert_clean(self.fixture.run())
 
+    def test_template_prefix_held_in_vars_covers_listed_instance(self) -> None:
+        _write(self.fixture.root / VARS_FILE, "---\npfx: slot@\n")
+        self.fixture.task("- name: '{{ pfx }}{{ item }}.service'\n  ansible.builtin.systemd:\n")
+        self.fixture.list_host(_listing(units=("keep.service", "slot@0.service")))
+        self.assert_clean(self.fixture.run())
+
+    def test_listed_instance_with_no_template_prefix_is_red(self) -> None:
+        _write(self.fixture.root / VARS_FILE, "---\npfx: other@\n")
+        self.fixture.task("- name: '{{ pfx }}{{ item }}.service'\n  ansible.builtin.systemd:\n")
+        self.fixture.list_host(_listing(units=("keep.service", "slot@0.service")))
+        problems = self.fixture.run()
+        self.assertTrue(any("name=slot@0.service" in line for line in problems))
+
     def test_compose_instance_named_in_task_is_checked(self) -> None:
         self.fixture.task("unit: branchleft-compose@web.service\n")
         problems = self.fixture.run()
@@ -480,6 +493,25 @@ class HealthListsTests(unittest.TestCase):
             for entry in health_lists.load_explained(health_lists.ROOT)
         }
         for name in ("warmup-controller.timer", "warmup-controller.service"):
+            self.assertNotIn(name, listed)
+            self.assertIn(("ops1", name), explained)
+            self.assertTrue(explained[("ops1", name)].reason.startswith("off on ops1:"))
+
+    def test_demo_reaper_and_stop_units_are_explained_on_ops1_not_listed(self) -> None:
+        # control_plane delivers both timers and both oneshots to ops1, held off by default
+        # (their switches are false): each is explained as off, and none is listed.
+        manifest = health_lists.load_list(health_lists.ROOT, "ops1")
+        listed = {spec.timer for spec in manifest.timers} | set(manifest.units)
+        explained = {
+            (entry.host, entry.name): entry
+            for entry in health_lists.load_explained(health_lists.ROOT)
+        }
+        for name in (
+            "branchleft-demo-reaper.timer",
+            "branchleft-demo-reaper.service",
+            "branchleft-demo-stop.timer",
+            "branchleft-demo-stop.service",
+        ):
             self.assertNotIn(name, listed)
             self.assertIn(("ops1", name), explained)
             self.assertTrue(explained[("ops1", name)].reason.startswith("off on ops1:"))

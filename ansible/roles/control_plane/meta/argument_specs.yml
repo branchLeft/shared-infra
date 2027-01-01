@@ -51,6 +51,15 @@ argument_specs:
           or empty. A different key orphans the sign-in service's encrypted data. Needed
           only when the file is absent or empty: then the run stops before any write if it
           was not given.
+      control_plane_portal_alpha_owner_subject:
+        type: str
+        required: false
+        no_log: true
+        description: >-
+          The sign-in subject of the one owner who may upgrade a trial to Essentials and sign up with no
+          trial during the alpha (PORTAL_ALPHA_OWNER_SUBJECT, read by the tenant portal and the front
+          door). Written to /etc/branchleft/control-plane/portal-alpha-owner.env on every run; not given
+          or empty: nothing is allowed, which is the default.
       control_plane_portal_support_smtp_password:
         type: str
         required: false
@@ -61,6 +70,23 @@ argument_specs:
           /etc/branchleft/control-plane/portal-support/smtp-password on every run when given,
           so a rotated value is written; the portal reads it at its start. Not given: nothing is
           written and the portal's support mail stays off.
+      control_plane_trial_invitees:
+        type: str
+        required: false
+        no_log: true
+        description: >-
+          Addresses invited to try the platform, separated by commas, from the host's inputs. With
+          the sealed owner address they are the front door's account list, the reconciler's
+          invitations and the trial mail list; any other address is refused by both. Each must be one
+          plain address or the play stops. Not given or empty: the sealed owner address alone.
+      control_plane_identity_owner_login:
+        type: str
+        required: false
+        no_log: true
+        description: >-
+          The owner's existing sign-in login, which the identity reconciler grants the owner project role
+          (ZITADEL_OWNER_LOGIN). A private host input from host_inputs, typed once by the owner. Not given or
+          empty: nothing is granted. The reconciler only grants to an existing, verified, active person.
       control_plane_bring_up:
         type: bool
         default: true
@@ -84,6 +110,12 @@ argument_specs:
           control_plane_app_image is given, because the applications image the stack already runs
           may not carry the service. Off, the role writes an interpolation file that keeps it at
           scale 0. Not a secret.
+      control_plane_frontdoor_problem_email:
+        type: str
+        required: false
+        description: >-
+          The problem-report address the front door shows on the sign-up form, passed to the front door as
+          FRONTDOOR_PROBLEM_EMAIL. Empty writes no line. Set from the owner's host input; never printed.
       control_plane_identity_enabled:
         type: bool
         default: false

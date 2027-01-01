@@ -6,13 +6,17 @@ gives it the listed name and then checks the pinned digest, as the spool and gat
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
+import re
 import shutil
 import tempfile
 import unittest
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest import mock
 
 import carry_image as tool
 
@@ -169,8 +173,49 @@ class SettleAll(unittest.TestCase):
 
 
 class TheList(unittest.TestCase):
-    def test_the_shipped_list_lists_nothing(self) -> None:
-        self.assertEqual(tool.listed(tool.load_images(LIST)), ())
+    def test_the_shipped_list_lists_the_site_and_the_sidecar(self) -> None:
+        listed = {image.name: image.digest for image in tool.listed(tool.load_images(LIST))}
+        self.assertEqual(
+            listed,
+            {
+                "ghost-tenant": (
+                    "sha256:8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d"
+                ),
+                "drain-sidecar": (
+                    "sha256:d181d72055ab1e0c30c11c65595e1b79206fd5cdf519ab06d17271107eb0b954"
+                ),
+                "mailgun-shim": (
+                    "sha256:42220a0003cbe13f5f397ee9948f6bd28b6c72f23edcb81c2c12a2f9b396d689"
+                ),
+                "demo-edge": (
+                    "sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d"
+                ),
+                "demo-gate": (
+                    "sha256:59f2a29b7b4d6b0b8f800eabc713ec833c7a405e7f3402a89ca95d251e311c26"
+                ),
+            },
+        )
+
+    def test_the_shipped_list_digests_are_the_ones_the_host_pins_name(self) -> None:
+        ansible = Path(__file__).resolve().parents[4]
+        ops1 = (ansible / "owner_vars" / "ops1.yml").read_text()
+        demo1_build = (ansible / "roles" / "demo1_build" / "defaults" / "main.yml").read_text()
+        site = re.search(r"^demo_lifecycle_image_digest: '(sha256:[0-9a-f]{64})'", ops1, re.M)
+        sidecar = re.search(
+            r"^demo1_build_sidecar_digest: (sha256:[0-9a-f]{64})", demo1_build, re.M
+        )
+        assert site is not None and sidecar is not None
+        by_name = {image.name: image.digest for image in tool.load_images(LIST)}
+        self.assertEqual(by_name["ghost-tenant"], site.group(1))
+        self.assertEqual(by_name["drain-sidecar"], sidecar.group(1))
+
+    def test_the_spool_image_is_listed_with_its_attested_digest(self) -> None:
+        by_name = {image.name: image for image in tool.load_images(LIST)}
+        self.assertEqual(by_name["mailgun-shim"].repository, "ghcr.io/branchleft/mailgun-shim")
+        self.assertEqual(
+            by_name["mailgun-shim"].signer,
+            "branchLeft/ghost-platform/.github/workflows/mailgun-shim-image.yml",
+        )
 
     def test_a_malformed_digest_is_refused(self) -> None:
         with self.assertRaisesRegex(tool.RefusedError, "image_digest"):
@@ -203,6 +248,61 @@ def entry(**changes: str) -> dict[str, str]:
     }
     values.update(changes)
     return values
+
+
+class ShippedListToSettleStep(unittest.TestCase):
+    """The whole link: the shipped list, read as the timer reads it, is named by settle-all."""
+
+    def test_settle_all_names_every_shipped_entry_with_a_digest(self) -> None:
+        host = Loaded()
+        results = dict(tool.settle_all(tool.listed(tool.load_images(LIST)), host))
+        self.assertEqual(results["ghost-tenant"], "named")
+        self.assertEqual(results["drain-sidecar"], "named")
+        self.assertEqual(results["mailgun-shim"], "named")
+        self.assertEqual(tool.exit_code(list(results.items())), 0)
+
+    def test_the_settle_command_the_timer_runs_names_the_site_image(self) -> None:
+        host = Loaded()
+        out = io.StringIO()
+        with mock.patch.object(tool, "run", host), contextlib.redirect_stdout(out):
+            code = tool.main(["settle-all"])
+        self.assertEqual(code, 0)
+        self.assertIn("ghost-tenant: named", out.getvalue())
+        self.assertIn(
+            "branchleft/ghost-tenant:"
+            "sha256-8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d",
+            host.tags,
+        )
+
+
+@dataclass
+class Loaded:
+    """A docker host: each listed digest is loaded unnamed; a tag names it at the digest."""
+
+    tags: list[str] = field(default_factory=list)
+    pinned: set[str] = field(default_factory=set)
+
+    def __post_init__(self) -> None:
+        self.loaded = {image.digest for image in tool.listed(tool.load_images(LIST))}
+
+    def __call__(self, argv: Sequence[str]) -> Reply:
+        if tuple(argv[:3]) == ("docker", "image", "inspect"):
+            ref = argv[3]
+            if ref in self.pinned:
+                return Reply(
+                    stdout=json.dumps([{"Id": "sha256:" + "c" * 64, "RepoDigests": [ref]}])
+                )
+            if ref in self.loaded:
+                return Reply(stdout=json.dumps([{"Id": ref, "RepoDigests": []}]))
+            return Reply(returncode=1)
+        if tuple(argv[:2]) == ("docker", "tag"):
+            digest, name = argv[2], argv[3]
+            self.tags.append(name)
+            self.pinned.add(f"{name.split(':')[0]}@{digest}")
+            return Reply()
+        if tuple(argv[:2]) == ("docker", "create"):
+            return Reply(stdout="probe-id")
+        return Reply()
 
 
 if __name__ == "__main__":

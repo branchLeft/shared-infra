@@ -7,30 +7,33 @@ The images come through the broker's existing `POST /image` route; the list is
 ## What the role does
 
 - Makes `push.key` (32 random bytes, `root`, `0600`) once, on the host, with `files/make_push_key.py`.
-  It never replaces an existing key; a key with no public half gets its public half derived again. The public half is written to `push.pub.hex`; the owner pins it
-  on the demo host as the broker's image-only key (`BROKER_IMAGE_VERIFY_KEY_FILE`, see below).
+  It never replaces an existing key; a key with no public half gets its public half derived again. The public half is written to `push.pub.hex`.
 - Copies the list to `/etc/branchleft/image-push/carried_images.json`.
 - Installs `/usr/local/sbin/branchleft-listed-image-verify`, which runs the installed verifier with
   `--bundle-from-oci`, as the sender calls it with three arguments and ops1 holds no GitHub credential.
 - With `ops1_image_push_program_src` and `ops1_image_push_program_sha256` set, copies the push program
   (`listedImagePush.mjs` from a CI-built broker release) to `ops1_image_push_program_dest` and stops the run
   unless the installed bytes hash to the pinned sha256.
-- Installs a service and an hourly timer. The timer is enabled only when `ops1_image_push_command` is
-  set. With the list empty the command prints `{"listed":0}` and does nothing else.
+- Installs a service and a ten-minute timer. The timer is enabled only when `ops1_image_push_command` is
+  set. With the image list empty the command prints `{"listed":0}` and does nothing else.
 
 The pull uses the registry read key the owner places at `/etc/branchleft/registry/docker`, through
 `DOCKER_CONFIG`, as `deploy_verifier` and `branchleft-compose@` do. The role does not place it.
 
 ## What the role does not do
 
-- The key, its directories and the push program are not gated: they are made on every run, so the owner can
-  pin the public half with the command still empty. The list, the verify wrapper and the timer stay behind
-  `ops1_image_push_command`. Its name is on `checks/host_roles/ops1.yml`, which is owner-owned and merges first.
-- It does not set `ops1_image_push_command`. That is the owner's choice of image for the command.
+- The key, its directories and the push program are not gated: they are made on every run, so the
+  owner can pin the public half with the command still empty. The list, the verify wrapper and the timer stay behind
+  `ops1_image_push_command`.
+- The command and base URL are set in `defaults/main.yml`; the owner places the registry key below.
 - Its Molecule scenario is under `molecule/default`. The Python tools are tested under `files/` with unittest.
+
+## The two ends
+
+The defaults run the installed program with the host's Node against `http://127.0.0.1:18090`, the
+local end of `broker_tunnel_client`. demo1's broker trusts this host's `push.pub.hex` for the image
+route only (`broker_deploy`, `files/ops1-image-push-key.hex`). A new key on ops1 needs a new pin there.
 
 ## The owner's steps
 
-1. Pin ops1's public key (`push.pub.hex`) on the demo host: the image-only key, in a reviewed change to
-   the demo host's broker deploy, with a broker release that reads `BROKER_IMAGE_VERIFY_KEY_FILE`.
-2. Set `ops1_image_push_command` and `ops1_image_push_base_url` (a follow-up PR; the role is already wired).
+1. Place the registry read key at `/etc/branchleft/registry/docker` on ops1. Until then the pull fails.

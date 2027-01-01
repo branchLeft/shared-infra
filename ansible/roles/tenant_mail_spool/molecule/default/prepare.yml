@@ -66,6 +66,27 @@
         group: root
         mode: '0755'
 
+    # The register-all program the apply runs after the read-back. The tenant entry role installs
+    # it on a real host, beside its judge, and its register directory is the program's own.
+    - name: Make the directory of the shared mail key module and the register directory
+      ansible.builtin.file:
+        path: '{{ item.path }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '{{ item.mode }}'
+      loop:
+        - { path: /usr/local/lib/branchleft-tenant-entry, mode: '0755' }
+        - { path: /etc/branchleft/tenant-entry, mode: '0700' }
+
+    - name: Install the shared mail key module from the tenant entry role
+      ansible.builtin.copy:
+        src: '{{ playbook_dir }}/../../../tenant_entry/files/branchleft_mail_key.py'
+        dest: /usr/local/lib/branchleft-tenant-entry/branchleft_mail_key.py
+        owner: root
+        group: root
+        mode: '0644'
+
     # The shared Compose unit, taken from the repository so the test runs against the real unit.
     - name: Install the shared Compose unit template
       ansible.builtin.copy:

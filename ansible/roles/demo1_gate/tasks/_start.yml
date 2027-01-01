@@ -74,6 +74,7 @@
       (demo1_gate_container_inspect.stdout | trim != demo1_gate_image_inspect.stdout | trim)
       or demo1_gate_program_result is changed
       or demo1_gate_unit_result is changed
+      or demo1_gate_sign_in_result is changed
     - not ansible_check_mode
 
 # A start that the unit reports is not a gate that stays up: the launcher refuses and exits, or

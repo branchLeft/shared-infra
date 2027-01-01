@@ -6,6 +6,8 @@
 - broker_deploy
 # verdict_hop makes the machine's hop group and volume, before any demo slot.
 - verdict_hop
+# demo1_image_settle names the loaded images before demo1_build, which needs the edge image by name.
+- demo1_image_settle
 - demo1_build
 - demo1_egress_spool
 # demo1_gate installs nothing until its image digest is set (off by default).
@@ -24,5 +26,4 @@
 # export_bundler is last of all, so that its refusal of a Docker older than 28 (it checks only once the owner
 # has seeded the controller's key) holds nothing else back. It carries the export bundler that a demo's
 # promotion runs, and the restricted account that ops1 reaches it through.
-- demo1_image_settle
 - export_bundler

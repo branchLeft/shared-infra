@@ -80,6 +80,11 @@ jobs:
     runs-on: ubuntu-latest
     # Observed 0.25-0.4min over the last 20 successful runs (p95 0.4min).
     timeout-minutes: 10
+    # actions: read lets the queue-proof step read this workflow's merge queue run.
+    permissions:
+      actions: read
+      contents: read
+      packages: read
 
     steps:
       - name: Checkout
@@ -87,10 +92,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # A push to main repeats the commit the merge queue just passed, so the steps
+      # below run again only when that cannot be proved (scripts/queue_proof.py).
+      - name: Ask whether the merge queue already passed this commit
+        id: proof
+        uses: ./.github/actions/queue-proof
+        with:
+          workflow: .github/workflows/ci.yml
+
       - name: Setup pnpm
+        if: steps.proof.outputs.tested != 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
+        if: steps.proof.outputs.tested != 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: .nvmrc
@@ -98,14 +113,17 @@ jobs:
           registry-url: https://npm.pkg.github.com
 
       - name: Install dependencies
+        if: steps.proof.outputs.tested != 'true'
         run: pnpm install --frozen-lockfile
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Type check
+        if: steps.proof.outputs.tested != 'true'
         run: pnpm exec tsc --noEmit
 
       - name: Format check
+        if: steps.proof.outputs.tested != 'true'
         run: pnpm run format:check
 
   mail-typecheck:
@@ -264,6 +282,11 @@ jobs:
     defaults:
       run:
         working-directory: hetzner
+    # actions: read lets the queue-proof step read this workflow's merge queue run.
+    permissions:
+      actions: read
+      contents: read
+      packages: read
 
     steps:
       - name: Checkout
@@ -271,10 +294,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # A push to main repeats the commit the merge queue just passed, so the steps
+      # below run again only when that cannot be proved (scripts/queue_proof.py).
+      - name: Ask whether the merge queue already passed this commit
+        id: proof
+        uses: ./.github/actions/queue-proof
+        with:
+          workflow: .github/workflows/ci.yml
+
       - name: Setup pnpm
+        if: steps.proof.outputs.tested != 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
+        if: steps.proof.outputs.tested != 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: hetzner/.nvmrc
@@ -283,11 +316,12 @@ jobs:
           registry-url: https://npm.pkg.github.com
 
       - name: Install dependencies
+        if: steps.proof.outputs.tested != 'true'
         run: pnpm install --frozen-lockfile
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      # The edge renderer's suite imports the repository root's `sites.ts`,
+      # The edge renderer's suite imports `sites/sites.ts`,
       # which is the point of it -- the hostname registry has one copy. Vitest
       # transforms that file, and to transform it, it loads the tsconfig
       # nearest to it, which is the root's. That file extends a package, and a
@@ -296,12 +330,14 @@ jobs:
       # fails as `Tsconfig not found`, which reads like a missing file rather
       # than a missing install.
       - name: Install the repository root's dependencies
+        if: steps.proof.outputs.tested != 'true'
         run: pnpm install --frozen-lockfile
         working-directory: .
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Type check
+        if: steps.proof.outputs.tested != 'true'
         run: pnpm exec tsc --noEmit
 
       # estate.ts constructs resources at module scope, so it is not
@@ -317,6 +353,7 @@ jobs:
       # for this step to pass, which is exactly the failure mode a version
       # mismatch or a broken package boundary would produce.
       - name: Unit tests
+        if: steps.proof.outputs.tested != 'true'
         run: pnpm run test
 
   hetzner-host-typecheck:
@@ -336,6 +373,11 @@ jobs:
     defaults:
       run:
         working-directory: hetzner-host
+    # actions: read lets the queue-proof step read this workflow's merge queue run.
+    permissions:
+      actions: read
+      contents: read
+      packages: read
 
     steps:
       - name: Checkout
@@ -343,10 +385,20 @@ jobs:
         with:
           persist-credentials: false
 
+      # A push to main repeats the commit the merge queue just passed, so the steps
+      # below run again only when that cannot be proved (scripts/queue_proof.py).
+      - name: Ask whether the merge queue already passed this commit
+        id: proof
+        uses: ./.github/actions/queue-proof
+        with:
+          workflow: .github/workflows/ci.yml
+
       - name: Setup pnpm
+        if: steps.proof.outputs.tested != 'true'
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
+        if: steps.proof.outputs.tested != 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version-file: hetzner-host/.nvmrc
@@ -355,11 +407,13 @@ jobs:
           registry-url: https://npm.pkg.github.com
 
       - name: Install dependencies
+        if: steps.proof.outputs.tested != 'true'
         run: pnpm install --frozen-lockfile
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Type check
+        if: steps.proof.outputs.tested != 'true'
         run: pnpm exec tsc --noEmit
 
       # cloudInit.ts renders the one document that grants the CI deploy
@@ -368,6 +422,7 @@ jobs:
       # at all. Both are create-time-only and in `ignoreChanges`, so a wrong
       # answer is permanent and appears in no later diff.
       - name: Unit tests
+        if: steps.proof.outputs.tested != 'true'
         run: pnpm run test
 
   ovh-copy2-checks:
@@ -485,23 +540,40 @@ jobs:
     # as root on a platform host, so its argument validation is the boundary
     # between a scoped deploy key and a root shell. These tests are the proof
     # that boundary still holds.
+    # actions: read lets the queue-proof step read this workflow's merge queue run.
+    permissions:
+      actions: read
+      contents: read
+      packages: read
+
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
+      # A push to main repeats the commit the merge queue just passed, so the steps
+      # below run again only when that cannot be proved (scripts/queue_proof.py).
+      - name: Ask whether the merge queue already passed this commit
+        id: proof
+        uses: ./.github/actions/queue-proof
+        with:
+          workflow: .github/workflows/ci.yml
+
       - name: Shellcheck
+        if: steps.proof.outputs.tested != 'true'
         run: shellcheck -x hetzner/provision/*.sh
 
       # A managed Python, so the YAML parser the stack-keys check uses can be
       # installed without touching the system interpreter.
       - name: Set up Python
+        if: steps.proof.outputs.tested != 'true'
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
 
       - name: Install the YAML parser the stack-keys check uses
+        if: steps.proof.outputs.tested != 'true'
         run: python3 -m pip install --quiet pyyaml==6.0.3
 
       # The suite's floor is 3.9 (macOS's system python3), recorded as MIN_PYTHON in
@@ -510,9 +582,11 @@ jobs:
       # cannot import into one synthetic failing test and reports a smaller count that
       # reads like an unrelated pre-existing failure. This fails loudly first.
       - name: Python version floor (hetzner/provision needs >= 3.9)
+        if: steps.proof.outputs.tested != 'true'
         run: python3 scripts/assert-min-python-version.py 3.9 --suite hetzner/provision
 
       - name: Python unit tests
+        if: steps.proof.outputs.tested != 'true'
         run: python3 -m unittest discover -s hetzner/provision -p 'test_*.py' -v
 
       # Runs the reconciler against a real dockerd in a privileged
@@ -520,6 +594,7 @@ jobs:
       # spool's, so the drain-bridge rules are shown to bite, not just to be
       # written.
       - name: Spool bridge egress proof
+        if: steps.proof.outputs.tested != 'true'
         run: python3 hetzner/scripts/prove_spool_bridge_egress.py
 
       # Runs the reconciler against a real dockerd in a privileged
@@ -527,30 +602,35 @@ jobs:
       # in for edge1 and db1, so the 8301/8302 refusal is shown to bite on a
       # published port, and to stop biting when its rule is removed.
       - name: Control-plane port policy proof
+        if: steps.proof.outputs.tested != 'true'
         run: python3 hetzner/scripts/prove_control_plane_port_policy.py
 
       # Runs the pinned Prometheus image from compose.yml, restarts it on the same
       # volume, and fails if a restart resets an alert's pending time. Without
       # --rules.alert.for-grace-period=0s the 5m alert's clock restarts on every redeploy.
       - name: Prometheus pending-time restart proof
+        if: steps.proof.outputs.tested != 'true'
         run: python3 hetzner/monitoring/prove_for_state_restart.py
 
       # The red half of the proof: the same compose.yml without the grace-period
       # flag must print the reset line. A crash exits non-zero without it, so it
       # cannot pass as the red.
       - name: Prometheus pending-time proof is red without the flag
+        if: steps.proof.outputs.tested != 'true'
         run: python3 hetzner/monitoring/prove_for_state_restart.py --without-flag=--rules.alert.for-grace-period=0s --expect fail
 
       # probe-object-storage.py signs its own requests, and a wrong signature
       # is an opaque 403 against this endpoint -- indistinguishable from a
       # wrong key or a wrong region, and debugged in the wrong place.
       - name: Python unit tests (hetzner/scripts)
+        if: steps.proof.outputs.tested != 'true'
         run: python3 -m unittest discover -s hetzner/scripts -p 'test_*.py' -v
 
       # test_passphrase_probe_pattern.py lives at hetzner/ root, not under
       # provision/ or scripts/, so neither discover invocation above ever
       # collects it -- an unwired regression test guards nothing.
       - name: Python unit tests (hetzner root)
+        if: steps.proof.outputs.tested != 'true'
         run: python3 -m unittest hetzner.test_passphrase_probe_pattern -v
 
       # zonecheck.py is the gate the DNS cutover runbook stops on: an empty
@@ -559,6 +639,7 @@ jobs:
       # serving the zone, two sides that are secretly one provider -- each of
       # which must fail the check rather than print an all-clear.
       - name: Python unit tests (hetzner/dns)
+        if: steps.proof.outputs.tested != 'true'
         run: python3 -m unittest discover -s hetzner/dns -p 'test_*.py' -v
 
       # Run the checker itself, not only its tests. Its whole subject is the
@@ -566,6 +647,7 @@ jobs:
       # a subdirectory that silently runs the package root's program instead of
       # its own -- previews a plan for the wrong resources and exits 0.
       - name: Verify the Hetzner Pulumi project layout
+        if: steps.proof.outputs.tested != 'true'
         run: python3 hetzner/scripts/check-hetzner-projects.py
 
       # Same reasoning, different failure: addressPlan.ts is the source of
@@ -576,6 +658,7 @@ jobs:
       # clean, and masquerades the wrong range -- every check that exists
       # otherwise reports the resulting host healthy.
       - name: Verify the address plan against its shell-side literals
+        if: steps.proof.outputs.tested != 'true'
         run: python3 hetzner/scripts/check-address-plan-drift.py
 
   # The real previews the nightly drift check judges, recorded (scripts/pulumi_real_preview_cases.py).
@@ -905,7 +988,7 @@ jobs:
               - '.github/workflows/ci.yml'
             # The release-records program (releaseRecords.ts, project dir
             # hetzner/release-records/) imports releaseRecordsBucket.ts,
-            # releaseRecordsBucketResources.ts and mediaBucketResources.ts (the
+            # releaseRecordsBucketResources.ts, weddingWebsiteBucket.ts and mediaBucketResources.ts (the
             # S3-compatible provider), and mediaBuckets.ts through them. It reads
             # no other stack. The runbook is not an input: a docs-only edit parks no
             # apply. Pinned against the real import graph by
@@ -914,6 +997,7 @@ jobs:
               - 'hetzner/releaseRecords.ts'
               - 'hetzner/releaseRecordsBucket.ts'
               - 'hetzner/releaseRecordsBucketResources.ts'
+              - 'hetzner/weddingWebsiteBucket.ts'
               - 'hetzner/mediaBucketResources.ts'
               - 'hetzner/mediaBuckets.ts'
               - 'hetzner/release-records/Pulumi.yaml'
@@ -3462,6 +3546,8 @@ jobs:
           RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
           RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
           RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
+          # Optional: the wedding site's bucket is declared only while this is set.
+          WEDDING_WEBSITE_GATE_KEY: ${{ vars.WEDDING_WEBSITE_GATE_KEY }}
         run: |
           set -euo pipefail
           printf '%s' "$RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID" | pulumi config set --stack production --secret releaseRecords:accessKey
@@ -3469,6 +3555,9 @@ jobs:
           printf '%s' "$RELEASE_RECORDS_ADMIN_KEY" | pulumi config set --stack production releaseRecords:adminKey
           printf '%s' "$RELEASE_RECORDS_WRITER_KEY" | pulumi config set --stack production releaseRecords:writerKey
           printf '%s' "$RELEASE_RECORDS_READER_KEY" | pulumi config set --stack production releaseRecords:readerKey
+          if [ -n "$WEDDING_WEBSITE_GATE_KEY" ]; then
+            printf '%s' "$WEDDING_WEBSITE_GATE_KEY" | pulumi config set --stack production releaseRecords:weddingGateKey
+          fi
 
       - name: Preview the plan
         id: preview
@@ -3711,6 +3800,8 @@ jobs:
           RELEASE_RECORDS_ADMIN_KEY: ${{ secrets.RELEASE_RECORDS_ADMIN_KEY }}
           RELEASE_RECORDS_WRITER_KEY: ${{ secrets.RELEASE_RECORDS_WRITER_KEY }}
           RELEASE_RECORDS_READER_KEY: ${{ secrets.RELEASE_RECORDS_READER_KEY }}
+          # Optional: the wedding site's bucket is declared only while this is set.
+          WEDDING_WEBSITE_GATE_KEY: ${{ vars.WEDDING_WEBSITE_GATE_KEY }}
         run: |
           set -euo pipefail
           printf '%s' "$RELEASE_RECORDS_BUCKET_ADMIN_ACCESS_KEY_ID" | pulumi config set --stack production --secret releaseRecords:accessKey
@@ -3718,6 +3809,9 @@ jobs:
           printf '%s' "$RELEASE_RECORDS_ADMIN_KEY" | pulumi config set --stack production releaseRecords:adminKey
           printf '%s' "$RELEASE_RECORDS_WRITER_KEY" | pulumi config set --stack production releaseRecords:writerKey
           printf '%s' "$RELEASE_RECORDS_READER_KEY" | pulumi config set --stack production releaseRecords:readerKey
+          if [ -n "$WEDDING_WEBSITE_GATE_KEY" ]; then
+            printf '%s' "$WEDDING_WEBSITE_GATE_KEY" | pulumi config set --stack production releaseRecords:weddingGateKey
+          fi
 
       - name: Preview the plan
         env:

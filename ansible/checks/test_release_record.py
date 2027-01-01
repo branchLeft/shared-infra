@@ -71,8 +71,8 @@ class ParseSubjectTests(unittest.TestCase):
 
 class HostMappingTests(unittest.TestCase):
     def test_parses_host_to_paths(self) -> None:
-        hosts = parse_hosts('{"edge1": ["hetzner/edge/", "sites.ts"]}')
-        self.assertEqual(hosts, {"edge1": ("hetzner/edge/", "sites.ts")})
+        hosts = parse_hosts('{"edge1": ["hetzner/edge/", "sites/sites.ts"]}')
+        self.assertEqual(hosts, {"edge1": ("hetzner/edge/", "sites/sites.ts")})
 
     def test_refuses_a_non_object(self) -> None:
         with self.assertRaises(ValueError):
@@ -89,14 +89,14 @@ class PathMatchTests(unittest.TestCase):
         self.assertFalse(path_matches("hetzner/edgeX/render.ts", "hetzner/edge/"))
 
     def test_file_pattern_matches_exact_path_only(self) -> None:
-        self.assertTrue(path_matches("sites.ts", "sites.ts"))
-        self.assertFalse(path_matches("old/sites.ts", "sites.ts"))
+        self.assertTrue(path_matches("sites/sites.ts", "sites/sites.ts"))
+        self.assertFalse(path_matches("old/sites/sites.ts", "sites/sites.ts"))
 
 
 class RenderTests(unittest.TestCase):
     def test_flat_list_keeps_merge_order_and_pr_numbers(self) -> None:
         entries = [
-            _entry(11, "First change", "Edge reloads on a site change.", {"sites.ts"}),
+            _entry(11, "First change", "Edge reloads on a site change.", {"sites/sites.ts"}),
             _entry(None, "Second change", "", {"mail/x"}),
         ]
         text = render(entries, "a..b")
@@ -110,11 +110,11 @@ class RenderTests(unittest.TestCase):
 
     def test_grouped_entry_lands_under_each_host_and_untied_last(self) -> None:
         entries = [
-            _entry(1, "Both hosts", "Shared.", {"sites.ts", "mail/x"}),
+            _entry(1, "Both hosts", "Shared.", {"sites/sites.ts", "mail/x"}),
             _entry(2, "Edge only", "Edge.", {"hetzner/edge/render.ts"}),
             _entry(3, "Nothing matched", "Lone.", {"README.md"}),
         ]
-        hosts = {"edge1": ("hetzner/edge/", "sites.ts"), "mail1": ("mail/",)}
+        hosts = {"edge1": ("hetzner/edge/", "sites/sites.ts"), "mail1": ("mail/",)}
         text = render(entries, "a..b", hosts)
         self.assertLess(text.index("## edge1"), text.index("## mail1"))
         self.assertLess(text.index("## mail1"), text.index("## Not tied to a host"))

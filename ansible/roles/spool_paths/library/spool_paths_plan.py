@@ -10,6 +10,10 @@ plan says what an apply will do.
 
 The address a descriptor carries as `appHostIp` is the alias the path binds on ops1. It is the
 descriptor's, not the table's, so the collector and the path cannot disagree about it.
+
+A plan is the one exception. The collector role writes its descriptors in the same run, so in check
+mode the disk still holds the old ones. There the address the collector's host list is about to
+write replaces the one on disk; an apply reads the disk alone.
 """
 
 import ipaddress
@@ -56,6 +60,13 @@ options:
     description: The IPv4 block every alias must sit in, empty while no path is built.
     type: str
     default: ''
+  planned_hosts:
+    description: >-
+      The collector's host list, each with I(slug) and I(app_host_ip). Read in check mode only,
+      where its addresses replace those of the descriptors on disk, which are not yet written.
+    type: list
+    elements: dict
+    default: []
   reserved_blocks:
     description: IPv4 blocks no alias may touch.
     type: list
@@ -79,6 +90,7 @@ EXAMPLES = r"""
     hosts: '{{ spool_paths_hosts }}'
     alias_block: '{{ spool_paths_alias_block }}'
     reserved_blocks: '{{ spool_paths_reserved_blocks }}'
+    planned_hosts: '{{ mail_collector_hosts | default([]) }}'
   register: spool_paths_plan_result
 """
 
@@ -171,7 +183,11 @@ def descriptor_alias(entry: Path, slug: str) -> str | None:
         return None
     if not isinstance(document, dict) or document.get("slug") != slug:
         return None
-    alias = document.get("appHostIp")
+    return private_address(document.get("appHostIp"))
+
+
+def private_address(alias: object) -> str | None:
+    """Return the value when it is a private IPv4 address in its plain form, else None."""
     if not isinstance(alias, str):
         return None
     try:
@@ -181,6 +197,21 @@ def descriptor_alias(entry: Path, slug: str) -> str | None:
     if str(address) != alias or not any(address in block for block in PRIVATE_BLOCKS):
         return None
     return alias
+
+
+def planned_aliases(planned: list[object]) -> dict[str, str]:
+    """Return slug to alias for each well-formed entry of the collector's host list.
+
+    The collector role refuses a malformed entry itself, so one is passed over here.
+    """
+    found: dict[str, str] = {}
+    for entry in planned:
+        if not isinstance(entry, dict):
+            continue
+        slug, alias = entry.get("slug"), private_address(entry.get("app_host_ip"))
+        if isinstance(slug, str) and SLUG.match(slug) and alias is not None:
+            found[slug] = alias
+    return found
 
 
 def check_jump(jump: object, where: str) -> dict[str, object]:
@@ -319,6 +350,7 @@ def plan(
     descriptor_dir: str,
     config_dir: str,
     marker: str,
+    planned: list[object] | None = None,
 ) -> dict[str, object]:
     """Return the module's result for the given inputs.
 
@@ -332,6 +364,9 @@ def plan(
         raise Refusal(message)
     block = check_blocks(alias_block, reserved_blocks)
     descriptors, invalid = read_descriptors(Path(descriptor_dir))
+    pending = planned_aliases(planned or [])
+    descriptors.update(pending)
+    invalid = [name for name in invalid if name.removesuffix(".json") not in pending]
     table = {str(row["slug"]): row for row in rows}
     paths: list[dict[str, object]] = []
     for slug in sorted(descriptors.keys() & table.keys()):
@@ -360,6 +395,7 @@ def main() -> None:
             "marker": {"type": "str", "required": True},
             "hosts": {"type": "list", "elements": "dict", "default": []},
             "alias_block": {"type": "str", "default": ""},
+            "planned_hosts": {"type": "list", "elements": "dict", "default": []},
             "reserved_blocks": {"type": "list", "elements": "str", "default": []},
         },
         supports_check_mode=True,
@@ -372,6 +408,7 @@ def main() -> None:
             str(module.params["descriptor_dir"]),
             str(module.params["config_dir"]),
             str(module.params["marker"]),
+            list(module.params["planned_hosts"]) if module.check_mode else [],
         )
     except Refusal as refusal:
         module.fail_json(msg=str(refusal))

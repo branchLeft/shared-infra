@@ -98,6 +98,8 @@ ALLOWED_PREFIXES = (
     "/etc/systemd/system/provisioning-controller.",
     # The site rollout's periodic service and timer (RolloutTimerTests).
     "/etc/systemd/system/provisioning-controller-rollout.",
+    # The failure unit that OnFailure= starts (test_provisioning_controller_failure_unit.py).
+    "/etc/systemd/system/provisioning-controller-failed.",
     # The approvals relay's own units (test_provisioning_controller_relay_units.py).
     "/etc/systemd/system/provisioning-controller-relay.",
     # The placement recorder's program, installed where its own header documents it (see
@@ -696,6 +698,36 @@ class OfflineAttestationRefusalTests(unittest.TestCase):
         )
 
 
+class RolloutHoldListRefusalTests(unittest.TestCase):
+    """The hold list's refusal, evaluated from the real task file.
+
+    Sabotage: dropping the slug check on the hold list turns the bad-slug test below red.
+    """
+
+    @staticmethod
+    def refusing(hold: object) -> list[str]:
+        scope = {
+            **role_vars(),
+            PREFIX + "rollout_enabled": True,
+            PREFIX + "rollout_hold_sites": hold,
+        }
+        return [
+            str(task.get("name"))
+            for task in tasks()
+            if "ansible.builtin.assert" in task
+            and "hold list" in str(task.get("name", "")).lower()
+            and refuses(task, scope)
+        ]
+
+    def test_a_hold_list_of_slugs_is_accepted(self) -> None:
+        self.assertEqual(self.refusing(["beta-site"]), [])
+        self.assertEqual(self.refusing([]), [])
+
+    def test_a_hold_entry_that_is_not_a_slug_is_refused(self) -> None:
+        self.assertEqual(len(self.refusing(["../x"])), 1)
+        self.assertEqual(len(self.refusing("beta-site")), 1)
+
+
 class ConfigTests(unittest.TestCase):
     """The controller's configuration, as the role renders it."""
 
@@ -778,6 +810,26 @@ class ConfigTests(unittest.TestCase):
         )
         self.assertNotIn("customerStack", plain)
         self.assertEqual(plain, with_values)
+
+    def test_switched_on_with_no_sites_the_rollout_writes_no_list_and_holds_the_held_sites(
+        self,
+    ) -> None:
+        config = self.rendered(
+            {
+                **RELEASE_ON,
+                PREFIX + "rollout_sites": [],
+                PREFIX + "rollout_hold_sites": ["beta-site"],
+            }
+        )
+        self.assertEqual(
+            config["rollout"],
+            {
+                "enabled": True,
+                "holdSites": ["beta-site"],
+                "controllerUid": 1001,
+                "metricsFile": "/var/lib/branchleft/provisioning-controller-exporter/rollout.prom",
+            },
+        )
 
     def test_switched_on_the_rollout_renders_a_release_record_that_version_0_3_0_accepts(
         self,
@@ -1105,6 +1157,7 @@ class OneSwitchTests(unittest.TestCase):
             "provisioning_controller_host_database_secret_stat": {
                 "stat": {"exists": True, "isreg": True}
             },
+            "ansible_check_mode": False,
         }
         refusing = [task for task in database_refusals() if refuses(task, scope)]
         self.assertEqual(2, len(refusing))
@@ -1203,6 +1256,7 @@ class DatabaseSwitchTests(unittest.TestCase):
             **self.base,
             **DATABASE_ON,
             "provisioning_controller_host_database_secret_stat": stat,
+            "ansible_check_mode": False,
             **(overrides or {}),
         }
 

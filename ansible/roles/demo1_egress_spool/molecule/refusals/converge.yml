@@ -612,27 +612,40 @@
         - [chmod, '0600', /etc/branchleft/mail-spool.env]
       expect: 'is not mode 0600'
 
-- name: Refuse a drain token file with a name and no value
+# No SHA-256 line is not a refusal: the step only notes it, and the spool is skipped until the owner
+# seeds the line. The controls below must still succeed, so a missing line does not turn the apply red.
+- name: Accept a drain token file with the old raw token line only (the spool is skipped)
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: the file holds the raw token line only
+      tasks_from: _drain_file.yml
+      accepted: true
+      files:
+        - path: /etc/branchleft/mail-spool.env
+          content: "SHIM_DRAIN_TOKEN=test-sentinel-drain-token-0001\n"
+
+- name: Accept a drain token file with a name and no value (the spool is skipped)
   ansible.builtin.import_playbook: refused_case.yml
   vars:
     converge_case:
       name: the token line has no value
       tasks_from: _drain_file.yml
+      accepted: true
       files:
         - path: /etc/branchleft/mail-spool.env
-          content: "SHIM_DRAIN_TOKEN=\n"
-      expect: 'holds no line that sets SHIM_DRAIN_TOKEN to a value'
+          content: "SHIM_DRAIN_TOKEN_SHA256=\n"
 
-- name: Refuse a drain token file with no token line
+- name: Accept a drain token file with another variable only (the spool is skipped)
   ansible.builtin.import_playbook: refused_case.yml
   vars:
     converge_case:
       name: the file holds another variable only
       tasks_from: _drain_file.yml
+      accepted: true
       files:
         - path: /etc/branchleft/mail-spool.env
           content: "OTHER_VARIABLE=1\n"
-      expect: 'holds no line that sets SHIM_DRAIN_TOKEN to a value'
 
 - name: Refuse a missing drain token file
   ansible.builtin.import_playbook: refused_case.yml
@@ -718,8 +731,8 @@
       tasks_from: _compose_assert.yml
       edits:
         - path: /opt/branchleft/mail-spool/compose.yml
-          regexp: "SHIM_DRAIN_TOKEN: '.*'"
-          replace: "SHIM_DRAIN_TOKEN: 'a-literal-value'"
+          regexp: "SHIM_DRAIN_TOKEN_SHA256: '.*'"
+          replace: "SHIM_DRAIN_TOKEN_SHA256: 'a-literal-value'"
       expect: 'must carry the drain token only as an interpolation'
 
 - name: Refuse a Compose file with an extra network

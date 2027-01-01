@@ -69,7 +69,7 @@ each key's class says where its value comes from today.
 
 `host_inputs_optional_by_host` (in `vars/main.yml`) names inputs of a host's row that the
 file may leave out. Today that is `ci_jump_user` (edge1 and edget), `ntfy_pager_mx1_token` (edge1),
-`mx1_abuse_page_token` (mx1), `ci_jump_spool_user` (edget), `export_bundler_controller_key` (demo1: ops1's public key, one `ssh-ed25519` line, for the restricted export account), and the two `provisioning_controller_host_*_jump_user` names (ops1), and nothing else. (dbt1 had two optional registry inputs until 26 Nov 2026; its image is public and pulled with no login, so the inputs and the code that read them are gone.) An
+`mx1_abuse_page_token` (mx1), `ci_jump_spool_user` (edget), `export_bundler_controller_key` (demo1: ops1's public key, one `ssh-ed25519` line, for the restricted export account), the seven `wedding_website_app1_*` names (app1), the two `provisioning_controller_host_*_jump_user` names (ops1), `control_plane_frontdoor_problem_email` (ops1: the front door's problem-report address, one plain line; unset, no line is written), and nothing else. (dbt1 had two optional registry inputs until 26 Nov 2026; its image is public and pulled with no login, so the inputs and the code that read them are gone.) An
 absent optional input is not set, which leaves its role's argument unset, and the play goes
 on. A host whose every input in its row is optional (demo1 today, and edget, whose two inputs are
 `ci_jump_user` and `ci_jump_spool_user`) runs without the file at all: no file loads as an empty set of inputs and the
@@ -207,6 +207,9 @@ person who owns the demo tenant's Ghost, which the controller's secrets file car
 stays unconfigured. They are never in the repository or in a log. The owner adds each once with
 `seed_host_inputs.py --host ops1 --set KEY` (see `ansible/tools/README.md`), and the role that takes
 them delivers the value at the next gated apply.
+
+ops1's file may also hold the optional `control_plane_trial_invitees`: the addresses invited to try the platform, separated by
+commas, which `control_plane` adds to the front door's account list and the trial mail list.
 
 ## Requirements
 

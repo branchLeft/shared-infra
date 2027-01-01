@@ -21,7 +21,6 @@ error text. See `ansible/tools/README.md`, "What it prints".
 from __future__ import annotations
 
 import base64
-import binascii
 import ctypes
 import fnmatch
 import grp
@@ -43,7 +42,6 @@ import urllib.parse
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
-from itertools import islice
 from pathlib import Path
 from types import ModuleType
 from typing import Final
@@ -95,6 +93,8 @@ UNITS: Final[tuple[str, ...]] = (
     "ssh.service",
     "branchleft-broker.service",
     "branchleft-firewall.service",
+    # The own-chain firewall unit of the activitypub_firewall role: re-applies its rules at boot.
+    "activitypub-firewall.service",
     # The name the node_exporter role installs (ansible/roles/node_exporter/vars/main.yml). edge1
     # and demo1 run their exporter another way, so this unit reads inactive there by design.
     "node_exporter.service",
@@ -113,6 +113,8 @@ UNITS: Final[tuple[str, ...]] = (
     # rollout switch is set, so the timer reads inactive there by design).
     "provisioning-controller-rollout.service",
     "provisioning-controller-rollout.timer",
+    # The failure unit a failed provisioning pass starts (OnFailure=); it only journals the failure.
+    "provisioning-controller-failed.service",
     # demo1: the egress program's unit and the dead-man timer that puts its last confirmed table
     # back (a transient unit: `inactive` means no apply is waiting to be confirmed).
     "branchleft-demo-egress.service",
@@ -154,6 +156,12 @@ UNITS: Final[tuple[str, ...]] = (
     # ops1: the demo lifecycle worker (control_plane, off until the owner sets its three inputs).
     "branchleft-demo-lifecycle.service",
     "branchleft-demo-lifecycle.timer",
+    # ops1: the demo reaper and stop worker's oneshots and their timers (control_plane, both
+    # timers held off until the owner switches them on).
+    "branchleft-demo-reaper.service",
+    "branchleft-demo-reaper.timer",
+    "branchleft-demo-stop.service",
+    "branchleft-demo-stop.timer",
     "warmup-controller.service",
     "warmup-controller.timer",
     # demo1: the settle timer that names loaded carried images (off until the owner switches it on,
@@ -576,12 +584,6 @@ SECRET_FILE_NAME: Final = re.compile(
     r"secret|passw|token|credential|private|\.env\Z|\.pem\Z|\.key\Z|\Aid_|authorized_keys",
     re.IGNORECASE,
 )
-# The jump hosts' key file, one exact path. Its lines are public keys, but their options are the
-# estate's forwarding rules, so it is never read whole: see `FACT_FILES["jump-keys"]`.
-JUMP_KEY_FILE: Final = "/etc/ssh/authorized_keys.d/branchleft-jump"
-# The controller's key file on edget (the edge_entry role's `edge_entry_authorized_keys`). Its one
-# line holds a public key and the options that bound it; only the option word is printed.
-EDGE_ENTRY_KEY_FILE: Final = "/home/edge-entry/.ssh/authorized_keys"
 # Directories whose entries may be counted (the count, kinds, modes and owners; never a name or any
 # content). Never `break-glass`, which is not here and which a listing of the top level shows only
 # as a count.
@@ -694,6 +696,7 @@ PUBLIC_KEY_FILES: Final[frozenset[str]] = frozenset({IMAGE_PUSH_PUBLIC_FILE})
 # `tenant_mail_spool_drain_token_sha256` takes. The text is never printed nor given to a formatter.
 DRAIN_TOKEN_FILES: Final[Mapping[str, str]] = {
     "appt1": "/etc/branchleft/mail-collector/drain-tokens/appt1",
+    "demo1": "/etc/branchleft/mail-collector/drain-tokens/demo1",
 }
 # Larger than the 64 digits, so a token with a line end reads as `malformed` and not `too-large`.
 DRAIN_TOKEN_LIMIT: Final = 128
@@ -753,6 +756,15 @@ PROMETHEUS_QUERIES: Final[tuple[tuple[str, str], ...]] = (
     ("snds_reputation_series", "count(snds_reputation_status)"),
     ("snds_reputation_red", 'sum(snds_reputation_status{status="red"})'),
     ("slot_image_series", "count(branchleft_slot_image_info)"),
+    # The scanner page: how many are firing (`absent` for none), and how many sites' adapters with
+    # no verdict source (0 when all have one, `absent` when no site reports) and how many gateway
+    # readings of the picture check its rule can see.
+    (
+        "scanner_page_firing",
+        'count(ALERTS{alertname="ScannerNotConfiguredPage",alertstate="firing"})',
+    ),
+    ("scanner_unconfigured_series", "sum(scanning_storage_unconfigured_instances > bool 0)"),
+    ("gateway_picture_check_series", "count(branchleft_storage_gateway_picture_check)"),
 )
 # The loaded alert rules: their number, and one SHA-256 of their sorted names, to compare with the
 # `alert:` lines of the rule files on main. No name or expression is printed.
@@ -843,10 +855,6 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
         "/etc/sudoers.d/branchleft-slot",
         "/etc/pull-trigger/config.json",
     ),
-    # The jump hosts' one key file (the ci_jump role's `ci_jump_key_file`): public key lines with
-    # their forwarding options. Read for the controller's line alone, by key fingerprint, and only
-    # its fingerprint and the closed labels of its `permitopen` targets are printed.
-    "jump-keys": (JUMP_KEY_FILE,),
     # ops1: the backup program's two metric files in the exporter directory it writes to. The
     # success file holds the UTC times of its last verified and shipped stages; the failure file
     # holds the time its nightly unit last failed. Read for the age of the newest stored copy and
@@ -896,28 +904,20 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # each. Read for the agreement of the two ports; only hashes, colours and ports are printed.
     "edge-live-colours": (EDGE_LIVE_COLOURS_FILE,),
     "warmup-ledger": (WARMUP_LEDGER_FILE,),
-    # edget: the controller's one key line (`fmt_edge_entry_key`). Never the key, the command or any
-    # other text of it: only the closed option word.
-    "edge-entry-key": (EDGE_ENTRY_KEY_FILE,),
 }
 # The named reads that may hold a path the secret rule would refuse, each with that exact path. The
-# jump keys' directory is named `authorized_keys.d`, and the certificate's name ends in `.pem`; both
-# match `SECRET_FILE_NAME`. The rule is not widened: a read is exempt only under its own name and
-# only for its whole path, and a test pins each.
+# certificate's name ends in `.pem`, which matches `SECRET_FILE_NAME`. The rule is not widened: a
+# read is exempt only under its own name and only for its whole path, and a test pins each.
 FACT_PATH_EXEMPTIONS: Final[Mapping[str, str]] = {
-    "jump-keys": JUMP_KEY_FILE,
     # The certificate's name ends in `.pem`, which `SECRET_FILE_NAME` matches. Its public text is
     # printed only as the certificate body (`_database_certificate`); only this name and path.
     "database-ca-certificate": DATABASE_CA_FILE,
-    # The file is named `authorized_keys`, which `SECRET_FILE_NAME` matches.
-    "edge-entry-key": EDGE_ENTRY_KEY_FILE,
 }
 # The most bytes a named read of these facts reads: a verifier is 70, a certificate body fits in
 # 8192. A file over the limit is `too-large`, and nothing past the limit is read.
 FACT_READ_LIMITS: Final[Mapping[str, int]] = {
     "database-login-verifier": 1024,
     "database-ca-certificate": 8192,
-    "edge-entry-key": 4096,
 }
 FOLLOWED_FACTS: Final[frozenset[str]] = frozenset({"resolver"})
 
@@ -966,18 +966,6 @@ INSPECT_FORMAT: Final = (
     '{{range .Mounts}}{{if eq .Type "volume"}} volume={{.Name}} dest={{.Destination}}{{end}}{{end}}'
 )
 INSPECT_FORMATS: Final[frozenset[str]] = frozenset({INSPECT_FORMAT})
-# The read-only root filesystem of a running container, and its compose service name. The one label
-# it reads is the compose service label; the name printed is one of `EDGE_SERVICES` or `other`, and
-# the container's own name, id and every other label are never read.
-ROOTFS_FORMAT: Final = (
-    "readonly={{.HostConfig.ReadonlyRootfs}} "
-    'service={{index .Config.Labels "com.docker.compose.service"}}'
-)
-ROOTFS_FORMATS: Final[frozenset[str]] = frozenset({ROOTFS_FORMAT})
-# The services of the tenant edge's project: its compose file (hetzner/edge-t/stack/compose.yml) and
-# the certificate check's override beside it (compose.override.yml.j2). A test holds this list equal
-# to both files' services, so a new service turns it red until the list names it.
-EDGE_SERVICES: Final[tuple[str, ...]] = ("caddy", "crowdsec", "media-cache", "odask")
 # The one more `docker inspect` text: each container's environment, printed as fixed words only. The
 # range prints `env-key` for an entry whose first nine characters are `NODE_ENV=` and
 # `env-production` for the entry `NODE_ENV=production`; no entry, name or value is ever printed.
@@ -1024,12 +1012,6 @@ class EachContainer:
     """`docker inspect --format F NAME` for each running container name that `docker ps` lists."""
 
     format: str
-
-
-@dataclass(frozen=True)
-class EachContainerRootfs:
-    """`docker inspect --format ROOTFS_FORMAT NAME` for each running container. A failed inspect, or
-    an answer of another shape, is `unreadable`: it never reads as a boolean."""
 
 
 @dataclass(frozen=True)
@@ -1203,19 +1185,6 @@ class CaddyConfig:
     words, the image id and digests; the file is hashed and never opened for printing."""
 
 
-@dataclass(frozen=True)
-class EdgeUpstreams:
-    """The site blocks of the edge's Caddyfile on the host (`EDGE_CADDY_DIR`): for each block a
-    hash of its label, and for each `reverse_proxy` upstream a hash of its host, its port and one
-    TCP-connect word. Read by this program; the upstreams are probed, never requested."""
-
-
-@dataclass(frozen=True)
-class UptimeSamples:
-    """The independent uptime collector's sample files (`UPTIME_SAMPLES_DIR`): the count of samples
-    in the last day, the number of endpoint files and the newest sample's time. Read to count."""
-
-
 class SpoolQueue:
     """The mail spool's queue: the count of recipients in each status, the age of the newest
     batch and the age of the oldest recipient not yet drained. One fixed file (`SPOOL_DB_PATH`),
@@ -1247,8 +1216,6 @@ class GrafanaHealth:
 Step = (
     CaddyConfig
     | DemoEdgeImage
-    | EdgeUpstreams
-    | UptimeSamples
     | SpoolQueue
     | EdgeCertAsk
     | TenantScrapeUp
@@ -1256,7 +1223,6 @@ Step = (
     | GrafanaHealth
     | Run
     | EachContainer
-    | EachContainerRootfs
     | EgressProbe
     | NamedContainers
     | Tail
@@ -1370,19 +1336,6 @@ EGRESS_INSPECT_FORMAT: Final = (
     '{{range .Mounts}}{{if eq .Destination "' + GHOST_CONTENT_MOUNT + '"}} ghost{{end}}{{end}}'
 )
 EGRESS_INSPECT_LINE: Final = re.compile(r"([1-9][0-9]{0,9}) ([A-Za-z0-9_.:-]{1,80})( ghost)?")
-# The edge's Caddyfile on the host, read for its site blocks and `reverse_proxy` upstreams
-# (`edge-caddy-upstreams`). Upstreams are probed by a TCP connect only, and only at IPv4 addresses
-# in `TENANT_BIND_NETWORKS` (the private networks the tenant router probes already reach); a name
-# is never resolved and a public address is never connected. At most `EDGE_PROBE_LIMIT` connects
-# run. The counts cover every upstream; the per-upstream lines stop at `EDGE_UPSTREAM_LIMIT`.
-EDGE_PROBE_LIMIT: Final = 40
-EDGE_UPSTREAM_LIMIT: Final = 200
-EDGE_CADDYFILE: Final = f"{EDGE_CADDY_DIR}/Caddyfile"
-# The independent uptime collector's sample directory on ops1 (`ansible/roles/status_page`, one
-# `<key>.tsv` per endpoint, a line `<unix time><TAB><1 or 0>` per probe). Read by count only.
-UPTIME_SAMPLES_DIR: Final = "/var/lib/branchleft/status-uptime/samples"
-UPTIME_WINDOW_SECONDS: Final = 24 * 60 * 60
-_SAMPLE_LINE: Final = re.compile(r"(\d{1,11})\t[01]")
 IPTABLES: Final = "/usr/sbin/iptables"
 # The one firewall listing the docker-user-chain check makes: the DOCKER-USER chain of the filter
 # table, read as root (the look runs under sudo), never with a rule printed.
@@ -1460,14 +1413,6 @@ REOPENED_ERRORS: Final[frozenset[str]] = frozenset(
 )
 JOURNALCTL: Final = "/usr/bin/journalctl"
 SS: Final = "/usr/bin/ss"
-# ops1: the broker tunnel's port, and the two addresses it must be listening on: the loopback one
-# (`branchleft-broker-tunnel.service`) and the trial network's gateway (its drop-in). Printed as yes
-# or no only, under the fixed names below.
-BROKER_LISTEN_PORT: Final = 18090
-BROKER_LISTEN_ADDRESSES: Final[tuple[tuple[str, str], ...]] = (
-    ("gateway", "172.31.250.1"),
-    ("loopback", "127.0.0.1"),
-)
 SSHD: Final = "/usr/sbin/sshd"
 # `sshd -T` prints the configuration the daemon resolves (every drop-in, first value wins) and
 # `sshd -V` prints its version. Each is the one exact argument list; neither reads or changes a
@@ -1651,8 +1596,10 @@ PORTAL_ACCOUNTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
 )
 
 # The controller role's grants on the approval tables (`portal-controller-grants`). The expected set
-# is what ghost-platform commit f6f9ea9e grants, the commit the ops1 portal image is built from
-# (`control_plane_app_image` in owner_vars/ops1.yml, digest 9919ea27). Its migrations 0031 and 0032
+# is what ghost-platform commit e65b825f grants, the commit the ops1 portal image is built from
+# (`control_plane_app_image` in owner_vars/ops1.yml, digest 0f2e0b9f). Migrations 0033 to 0053 grant
+# nothing further on these three tables (0049 adds a read policy on hostname_register, not a grant
+# here; 0051 to 0053 grant only on other tables). Its migrations 0031 and 0032
 # and its manifest (`portal/data/provision/manifest.ts`, the `controllerRole` grants) agree on:
 # SELECT on `approval` (table), INSERT and SELECT on `controller_fact` (columns), and SELECT on ten
 # named columns of `move_approval` (0032 replaces 0031's eight). The query lists each (table,
@@ -1660,7 +1607,7 @@ PORTAL_ACCOUNTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
 # columns and of those outside the ten. Every word printed is a fixed identifier from these tuples.
 # `PORTAL_IMAGE_DIGEST` is the digest the test holds beside this list (`test_host_look.py`).
 CONTROLLER_ROLE_NAME: Final = "portal_controller"
-PORTAL_IMAGE_DIGEST: Final = "9919ea27821ba41f0a3e3e057ad9ec9d40ebf1679ae154af8b58bda2085a513c"
+PORTAL_IMAGE_DIGEST: Final = "0f2e0b9f9292b2f78df6e8b93a0665de4ec8cc7f06df5e85b9bce83b807d4cca"
 GRANT_TABLES: Final[tuple[str, ...]] = ("approval", "controller_fact", "move_approval")
 GRANT_PRIVILEGES: Final[tuple[str, ...]] = (
     "SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER",
@@ -1743,7 +1690,9 @@ PORTAL_PLACEMENT_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
 # The trial read (`portal-trial-states`): how many trials are in each state. A trial is a demo,
 # and its state is the `to_state` of its newest `demo_state_event` row (the highest sequence). The
 # states are the portal's DEMO_STATES (portal/data/src/demoStates.ts), in that order, then one
-# count of any state outside that list. Counts only: no demo id, label or address is read out.
+# count of any state outside that list. It counts state events only: a request that no state event
+# records is not in it (see `portal-trial-requests` for the requests). Counts only: no demo id,
+# label or address is read out.
 DEMO_STATES: Final[tuple[str, ...]] = (
     "VERIFIED",
     "WAITING",
@@ -1772,6 +1721,82 @@ PORTAL_TRIAL_STATES_QUERY: Final = (
 )
 PORTAL_TRIAL_STATES_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
     PORTAL_TRIAL_STATES_QUERY, PORTAL_STATEMENT_MS
+)
+
+# The trial requests (`portal-trial-requests`): how many requests the front door has saved in
+# `portal.demo_request`, how many are still open (claim_open), and how many open ones have no row
+# in `portal.demo_state_event`, so that nothing has begun them. Counts only: no address, name or
+# demo id is read out. The request table is the record of a submit; the state table is what the
+# lifecycle worker acts on.
+PORTAL_TRIAL_REQUESTS_FIELDS: Final[tuple[str, ...]] = (
+    "portal_requests_all",
+    "portal_requests_open",
+    "portal_requests_open_no_state_event",
+)
+PORTAL_TRIAL_REQUESTS_QUERY: Final = (
+    "SELECT (SELECT count(*) FROM portal.demo_request)"  # noqa: S608 (constant)
+    " || '|' || (SELECT count(*) FROM portal.demo_request WHERE claim_open)"
+    " || '|' || (SELECT count(*) FROM portal.demo_request AS r WHERE r.claim_open"
+    " AND NOT EXISTS (SELECT 1 FROM portal.demo_state_event AS e"
+    " WHERE e.demo_id = r.demo_id))"
+)
+PORTAL_TRIAL_REQUESTS_ARGV: Final[tuple[str, ...]] = _portal_db_argv(
+    PORTAL_TRIAL_REQUESTS_QUERY, PORTAL_STATEMENT_MS
+)
+
+# The sign-in refusals (`signin-refusals`): the one stderr line each portal surface writes when a
+# sign-in is refused (`signInRefusedLine`, ghost-platform portal/apps/src/shell/errorLine.ts). Each
+# surface's own container log is read, the newest 30 days, with Docker's timestamps. The reason in
+# the line is mapped to a closed word; a reason not in the map is `other`. The line's own text is
+# never printed, so no token, claim, address or subject can reach the log.
+SIGNIN_SURFACES: Final[Mapping[str, str]] = {
+    "portal": "control-plane-portal-1",
+    "console": "control-plane-console-1",
+    "frontdoor": "control-plane-frontdoor-1",
+}
+SIGNIN_LOG_SINCE: Final = "720h"
+SIGNIN_EVENT: Final = "portal.signin_refused"
+# The reasons the portal writes (`refuseSignIn` in shell/app.ts) and every refusal the identity
+# service's token checks return, each as the closed word printed for it: services/identity/src/
+# verifier.ts, tokens.ts (verifyClaims, including the role a surface requires) and
+# confirmedAddress.ts. The roles are the three the services define (desired.ts: owner,
+# tenant-admin, prospect).
+SIGNIN_REASON_WORDS: Final[Mapping[str, str]] = {
+    "login-missing": "login_missing",
+    "login-spent": "login_spent",
+    "login-spent-late": "login_spent_late",
+    "token-not-exchanged": "token_not_exchanged",
+    "token-not-verified": "token_not_verified",
+    "bind-refused": "bind_refused",
+    "token is malformed": "token_malformed",
+    "signing algorithm is not accepted": "algorithm_refused",
+    "token carries unsupported critical headers": "critical_header",
+    "token names no signing key": "no_key_id",
+    "signing key is not published": "key_not_published",
+    "signing key is not usable": "key_not_usable",
+    "token signature is invalid": "bad_signature",
+    "organisation is not permitted here": "organisation_refused",
+    "token could not be verified": "token_unverified",
+    "issuer is not the sign-in service": "issuer_refused",
+    "audience is missing or malformed": "audience_missing",
+    "token was not issued to this application": "not_this_application",
+    "token was issued to a different application": "other_application",
+    "expiry is missing": "expiry_missing",
+    "token has expired": "token_expired",
+    "token is not yet valid": "not_yet_valid",
+    "subject is missing": "subject_missing",
+    "organisation is missing": "organisation_missing",
+    "roles are missing": "roles_missing",
+    "role owner is missing": "role_owner_missing",
+    "role tenant-admin is missing": "role_tenant_admin_missing",
+    "role prospect is missing": "role_prospect_missing",
+    "role was not granted to the user’s organisation": "role_not_granted",
+    "address is not confirmed": "address_not_confirmed",
+}
+SIGNIN_REASON_ALL: Final[tuple[str, ...]] = (*SIGNIN_REASON_WORDS.values(), "other")
+SIGNIN_LOG_ARGVS: Final[tuple[tuple[str, ...], ...]] = tuple(
+    (DOCKER, "logs", "--since", SIGNIN_LOG_SINCE, "--timestamps", name)
+    for name in SIGNIN_SURFACES.values()
 )
 
 # The certificate check on the tenant edge (odask, the on-demand TLS ask). Its ask endpoint sits
@@ -1837,6 +1862,7 @@ PORTAL_DB_ARGVS: Final[frozenset[tuple[str, ...]]] = frozenset(
         PORTAL_PLACEMENT_ARGV,
         PORTAL_ACCOUNTS_ARGV,
         PORTAL_TRIAL_STATES_ARGV,
+        PORTAL_TRIAL_REQUESTS_ARGV,
     }
 )
 _PORTAL_SETTINGS_LINE: Final = re.compile(
@@ -1984,32 +2010,17 @@ DOCKER_VERSION_ARGV: Final = (DOCKER, "version", "--format", VERSION_FORMAT)
 # constant, and a test holds it equal to the role's pin. Empty while the role's pin is empty: then
 # nothing is asked of Docker and the word is `unknown`. Only `present`, `absent` or `unknown` is
 # printed; the reference itself is never printed.
-DEMO_EDGE_IMAGE: Final = ""
-DEMO_EDGE_PIN: Final = re.compile(r"[a-z][a-z0-9-]*@sha256:[0-9a-f]{64}")
+DEMO_EDGE_IMAGE: Final = (
+    "branchleft/demo-edge@sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d"
+)
+DEMO_EDGE_PIN: Final = re.compile(r"[a-z][a-z0-9./-]*@sha256:[0-9a-f]{64}")
 
 
 JOURNAL_MAX_LINES: Final = 500
-# The one wider read: the ssh unit's accepted logins alone. The filter is the exact word below (no
-# other `--grep` is allowed) and the bound holds only for that unit with that filter; every other
-# journal read stays at JOURNAL_MAX_LINES.
-SSH_UNIT: Final = "ssh.service"
-JOURNAL_WIDE_MAX_LINES: Final = 5000
-JOURNAL_ACCEPTED_GREP: Final = "--grep=Accepted \\w+ for "
 
 
 def _journal_unit(unit: str, lines: int) -> Run:
     return Run((JOURNALCTL, "-u", unit, "-n", str(lines), "--no-pager", "-o", "short-iso"))
-
-
-def _journal_accepted(unit: str, lines: int) -> Run:
-    """The last `lines` accepted logins of the unit: the same read with one filter, so the window
-    holds only logins and reaches back past the failed attempts a public host collects."""
-    return Run(
-        (
-            JOURNALCTL, "-u", unit, "-n", str(lines), "--no-pager", "-o", "short-iso",
-            JOURNAL_ACCEPTED_GREP,
-        )
-    )  # fmt: skip
 
 
 def _journal_ident(ident: str, lines: int) -> Run:
@@ -2125,38 +2136,19 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # The edge's Caddy: its state, image and directory mount; the digest of the Caddyfile its
     # running process reads and of the host's; and whether the two agree.
     "caddy-config": (CaddyConfig(),),
-    # The edge's Caddyfile on the host: each site block's label hash, and each reverse_proxy
-    # upstream's host hash, port and TCP-connect word (`fmt_edge_upstreams`). Nothing is requested.
-    "edget-caddy-upstreams": (EdgeUpstreams(),),
     # The certificate check's answer for a served and an unserved name (`fmt_edge_cert_check`).
     "edget-cert-check": (EdgeCertAsk(),),
-    # The independent uptime collector's samples in the last day, its endpoint files and the newest
-    # sample (`fmt_uptime_independent`). Counts and a time only.
-    "uptime-independent-count": (UptimeSamples(),),
     # The owner, group, mode and existence of each path of `STAT_PATHS`, and a digest of a file.
     "file-stat": tuple(Stat(path) for path in STAT_PATHS),
     # The listening sockets, and the host's way out: its default routes and its resolver.
     "listeners": (Run((SS, "-H", "-l", "-t", "-n")), Fact("routes"), Fact("resolver")),
-    # ops1: whether a TCP listener covers the broker tunnel's port on each expected address
-    # (`fmt_trial_broker_listen`). The socket list is read whole; only yes or no is printed.
-    "trial-broker-listen": (Run((SS, "-H", "-l", "-t", "-n")),),
     # What sshd resolves for its key exchange and which OpenSSH it is. The output of `sshd -T` is
     # read here and only the exchange names (from the closed list `KEX_NAMES`) are printed.
     "ssh-effective": (Run(SSHD_EFFECTIVE_ARGV), Run(SSHD_VERSION_ARGV)),
-    # `journalctl -u UNIT -n N` of the units whose lines the Town 1 evidence is read from.
-    "journal-docker": (_journal_unit("docker.service", 200),),
     "journal-ssh": (_journal_unit("ssh.service", 200),),
-    # The accepted logins of the ssh unit, by key: which key (its fingerprint and a label from a
-    # closed table), from what source (a label or a kind of address), for which account (a closed
-    # list, else `other`). No address, and no account name outside the list, is printed.
-    # The window is the last JOURNAL_WIDE_MAX_LINES accepted logins, not the last lines of the
-    # journal, so a key that logs in rarely, or on a host that failed attempts crowd, is still in
-    # it. The key file read is for the controller's key alone (`fmt_journal_ssh_keys`).
-    "journal-ssh-keys": (
-        _journal_accepted(SSH_UNIT, JOURNAL_WIDE_MAX_LINES),
-        Fact("jump-keys"),
-    ),
     "journal-broker": (_journal_unit("branchleft-broker.service", 200),),
+    # The demo lifecycle worker's own journal (the trial worker, on ops1). Not the broker's.
+    "journal-demo-lifecycle": (_journal_unit("branchleft-demo-lifecycle.service", 200),),
     "journal-health": (_journal_unit("branchleft-health-collect.service", 200),),
     "journal-ring": (_journal_unit("ring-controller.service", 200),),
     # demo1: the dead-man revert's own journal, which shows whether the egress table was put back.
@@ -2223,6 +2215,12 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "portal-placement": (Run(PORTAL_PLACEMENT_ARGV),),
     # The trials' count in each demo state, counts only (`fmt_portal_trial_states`).
     "portal-trial-states": (Run(PORTAL_TRIAL_STATES_ARGV),),
+    # The trial requests saved by the front door, and how many open ones no state event begins
+    # (`fmt_portal_trial_requests`). Counts only.
+    "portal-trial-requests": (Run(PORTAL_TRIAL_REQUESTS_ARGV),),
+    # The sign-in refusals the portal, the console and the front door logged in the last 30 days, by
+    # closed reason: a count and the newest time for each (`fmt_signin_refusals`). Counts only.
+    "signin-refusals": tuple(Run(argv) for argv in SIGNIN_LOG_ARGVS),
     "resources": (Fact("resources"),),
     # The sign-in service's counts and dates (`fmt_identity_counts`): organisations and people it
     # holds, when made, and how many through its sign-up forms. Two fixed reads of the one container
@@ -2230,8 +2228,9 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "identity-counts": (Run(IDENTITY_COUNTS_ARGV), Run(IDENTITY_DAYS_ARGV)),
     "host-age-key": (Fact("host-age-public"), Fact("host-age-sealed")),
     "controller-release": (ControllerRelease(),),
-    # ops1: the SHA-256 of appt1's drain token, the value `tenant_mail_spool_drain_token_sha256`
-    # takes (`fmt_drain_token_hash`). One state word, then the hash only when the file is exactly
+    # ops1: the SHA-256 of each drain token (appt1, demo1), the value that
+    # `tenant_mail_spool_drain_token_sha256` takes (`fmt_drain_token_hash`). One state word, then
+    # the hash only when the file is exactly
     # the expected shape.
     "drain-token-hash": tuple(DrainTokenHash(slug) for slug in DRAIN_TOKEN_FILES),
     # ops1: each candidate private block's name and whether a non-default route overlaps it
@@ -2254,9 +2253,6 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # Eight fixed `-S` listings (`DEMO_EGRESS_ARGVS`); only words and counts are printed.
     "demo-egress-chain": tuple(Run(argv) for argv in DEMO_EGRESS_ARGVS),
     "edge-live-colour": (Fact("edge-live-colours"),),
-    # Each running container's compose service name (a closed list, else `other`) and whether its
-    # root filesystem is read-only; `unreadable` when its inspect did not answer.
-    "edge-rootfs-readonly": (EachContainerRootfs(),),
     # Whether a running container can reach the metadata service or another private address, and
     # whether it reaches the database (the control). One word per connect; `container_egress_ok`.
     "container-egress": (EgressProbe(),),
@@ -2270,8 +2266,6 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     "edge-nat-counter": (Run(NFT_NAT_ARGV),),
     # edge1: Grafana's health word (`fmt_grafana_health`).
     "grafana-health": (GrafanaHealth(),),
-    # edget: the option word of the controller's key line (`fmt_edge_entry_key`).
-    "edge-entry-key": (Fact("edge-entry-key"),),
 }
 
 # --- the read-only rules, held against every step before it runs -----------------------------
@@ -2347,8 +2341,6 @@ def assert_read_only(step: Step) -> None:
         if step.path not in STAT_PATHS:
             raise NotReadOnly("stat-path-not-allowed")
         assert_fact_path(step.path)
-    elif isinstance(step, EachContainerRootfs):
-        pass  # the format and the names are fixed in code; nothing from the step is read
     elif isinstance(step, EgressProbe):
         pass  # no input: the names, the pids and the addresses are read in code
     elif isinstance(step, EachContainer):
@@ -2400,7 +2392,7 @@ def assert_read_only(step: Step) -> None:
         for argv in (CADDY_INSPECT_ARGV, CADDY_PID_ARGV):
             _assert_command(argv)
         return
-    elif isinstance(step, EdgeUpstreams | UptimeSamples | EdgeCertAsk | TenantScrapeUp):
+    elif isinstance(step, EdgeCertAsk | TenantScrapeUp):
         return
     elif isinstance(step, PrometheusSeries | GrafanaHealth):
         return  # no input: the addresses, the paths and the method are constants
@@ -2436,6 +2428,10 @@ def _assert_command(argv: Sequence[str]) -> None:
         return
     if tuple(argv) == MAIL_SPOOL_ARGV:
         # The one `docker ps` of the mail spool's compose project, by exact match.
+        return
+    if tuple(argv) in SIGNIN_LOG_ARGVS:
+        # The three `docker logs` of the sign-in refusals, by exact match: one per surface's
+        # container.
         return
     for word in argv[1:]:
         if not _word_ok(word):
@@ -2507,14 +2503,10 @@ def _assert_journalctl(args: Sequence[str]) -> None:
     if selector == "-t" and (not IDENT_NAME.fullmatch(name) or name not in IDENTS):
         raise NotReadOnly("identifier-not-on-the-list")
     rest = args[4:]
-    wide = JOURNAL_ACCEPTED_GREP in rest
-    if wide and (rest.count(JOURNAL_ACCEPTED_GREP) != 1 or (selector, name) != ("-u", SSH_UNIT)):
-        raise NotReadOnly("the-accepted-logins-window-is-the-ssh-unit-alone")
-    limit = JOURNAL_WIDE_MAX_LINES if wide else JOURNAL_MAX_LINES
-    if not count.isdigit() or not 1 <= int(count) <= limit:
+    if not count.isdigit() or not 1 <= int(count) <= JOURNAL_MAX_LINES:
         raise NotReadOnly("the-line-count-is-a-number-within-its-bound")
     for word in rest:
-        if word not in _JOURNAL_FLAGS and word != JOURNAL_ACCEPTED_GREP:
+        if word not in _JOURNAL_FLAGS:
             raise NotReadOnly("journalctl-flag-not-allowed")
 
 
@@ -2699,9 +2691,14 @@ ENTRY_REASON_WORDS: Final = (
     "record", "record-passed", "record-unreadable", "runner-missing", "site-address",
     "spool", "stack-missing", "stack-unreadable", "stack-user", "stop",
     "stream-long", "stream-sha256", "stream-short", "stream-total",
+    "approval-expired", "approval-not-later", "bad-payload", "nothing-passed", "other-request",
+    "publishing", "record-missing", "reset", "reset-in-progress", "reset-site-changed",
+    "reset-unfinished", "site-on-smtp", "site-public", "site-published", "site-unreadable",
+    "site-used",
     "proof-digest", "proof-encoding", "proof-missing", "proof-unknown-image", "proof-verify",
     "stage-proof", "verifier-missing",
     "bad-expiry", "expired", "no-key", "sign", "sign-key-missing",
+    "mail-key", "mail-key-refused", "mail-network-missing",
 )  # fmt: skip
 STOP_REASON: Final = ("step-failed", "input-changed", "none")
 # The events of the controller's run history (`STEP_EVENTS` and `RUN_EVENTS` in its
@@ -2864,53 +2861,15 @@ KEX_NAMES: Final[tuple[str, ...]] = (
 _KEX_ONE: Final = "(?:" + "|".join(re.escape(name) for name in (*KEX_NAMES, OTHER)) + ")"
 _KEX_LIST: Final = re.compile(f"{_KEX_ONE}(?:,{_KEX_ONE}){{0,31}}")
 
-# What `journal-ssh-keys` may print of a login, and nothing else. A test holds each table equal to
-# the repository's own copy (the second hop's owner variables and the roles' account names), so a
-# rotated key or a moved host makes that test fail, and the look never says `other` by surprise.
-# A key is named by the SHA256 fingerprint of its public half; a fingerprint outside the table is
-# printed as it is (a hash of a public key) under the label `other`.
-CONTROLLER_FINGERPRINT: Final = "SHA256:Lm48k5iloLSnPjuaSFRxmNr/fmHTi59fVmWQ1sqlVoI"
-KEY_LABELS: Final[Mapping[str, str]] = {
-    CONTROLLER_FINGERPRINT: "controller",
-    "SHA256:MDIsZuEy3wpzqeeRSwksfA82kcNUyryjj0S6AjGr4gQ": "ci",
-}
-KEY_LABEL_WORDS: Final[tuple[str, ...]] = ("controller", "ci", OTHER)
-# The source address the tenants hosts see for a login that came through the second hop. Any other
-# source is printed as its kind (`private`, `loopback`, `public`, `link-local`), never as an
-# address.
-KEY_SOURCES: Final[Mapping[str, str]] = {"10.20.1.210": "edget"}
-KEY_SOURCE_WORDS: Final[tuple[str, ...]] = (
-    "edget",
-    "private",
-    "loopback",
-    "public",
-    "link-local",
-    OTHER,
-)
-# The accounts a login may be printed as. The jump account is not here: its name is held out of
-# this public repository, and a login as it prints `other`.
-KEY_ACCOUNTS: Final[tuple[str, ...]] = (
-    "tenant-entry",
-    "tenantdb",
-    "ansible-look",
-    "ansible-ci",
-    "dbtunnel",
-    "root",
-)
-_FINGERPRINT: Final = re.compile(r"SHA256:[A-Za-z0-9+/]{43}")
-# The destinations the controller's line in the jump key file may permit, each printed as the name
-# of its host and port. A destination outside the table is printed as `other`, never as it is. A
-# test holds the table equal to the two jump hosts' owner variables.
+# The destinations the controller's key may be permitted to on the jump hosts, each as the name of
+# its host and port. `publish_host_secrets.py` reads the hosts behind the second hop from it, and a
+# test holds it equal to the two jump hosts' owner variables.
 PERMITOPEN_TARGETS: Final[Mapping[str, str]] = {
     "94.130.108.53:22": "edget:22",
     "10.20.1.201:22": "appt1:22",
     "10.20.1.200:22": "dbt1:22",
     "10.20.1.202:22": "micros1:22",
 }
-PERMITOPEN_WORDS: Final[tuple[str, ...]] = (*PERMITOPEN_TARGETS.values(), OTHER)
-JUMP_KEY_STATES: Final[tuple[str, ...]] = (
-    "ok", "absent", "unreadable", "not-regular", "too-large",
-)  # fmt: skip
 READABLE_UNREADABLE: Final = "unreadable"
 _READABLE: Final = re.compile(rf"\d{{1,9}}|{READABLE_UNREADABLE}")
 # The three paths the demo edge refuses for every slot, as the site renderer writes them.
@@ -3290,6 +3249,23 @@ _PORTAL_TRIAL_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"portal_trials_{state.lower()}": _INT for state in DEMO_STATES},
     "portal_trials_other_state": _INT,
 }
+_PORTAL_TRIAL_REQUESTS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "portal_requests_status": _enum("read", "unreadable"),
+    **{name: _INT for name in PORTAL_TRIAL_REQUESTS_FIELDS},
+}
+_SIGNIN_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    **{f"signin_refusals_{s}_status": _enum("read", "unreadable") for s in SIGNIN_SURFACES},
+    **{
+        f"signin_refused_{s}_{word}_count": _INT
+        for s in SIGNIN_SURFACES
+        for word in SIGNIN_REASON_ALL
+    },
+    **{
+        f"signin_refused_{s}_{word}_last_at": _TS
+        for s in SIGNIN_SURFACES
+        for word in SIGNIN_REASON_ALL
+    },
+}
 _EDGE_CERT_WORDS: Final = ("200", "400", "403", "429", "other", "unreachable")
 _EDGE_CERT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "edget_cert_check_served": _enum(
@@ -3348,34 +3324,6 @@ _BACKUP_STATUS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "backup_failed_after_last_ship": _BOOL,
 }
 
-_EDGET_CADDY_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
-    "edget_caddy_state": _enum("read", "absent", "not-regular", "unreadable", "too-large"),
-    "edget_caddy_sites": _INT,
-    "edget_caddy_upstreams": _INT,
-    "edget_caddy_upstreams_reachable": _INT,
-    "edget_caddy_upstreams_unreachable": _INT,
-    "edget_caddy_upstreams_unparsed": _INT,
-    "edget_caddy_upstreams_unlisted": _INT,
-    "edget_caddy_upstream_#_reachable": _enum("yes", "no"),
-    "edget_caddy_upstream_#_tcp": _enum(
-        "open", "refused", "timeout", "error", "skipped", "not-ipv4", "not-private", "unparsed"
-    ),
-}
-
-_UPTIME_INDEPENDENT_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
-    "uptime_independent_state": _enum("read", "absent", "unreadable"),
-    "uptime_independent_samples_24h": _INT,
-    "uptime_independent_endpoints": _INT,
-    "uptime_independent_newest": _TS,
-}
-
-_ROOTFS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
-    "rootfs_state": _enum("read", "unreadable"),
-    "rootfs_containers": _INT,
-    "rootfs_omitted": _INT,
-    "rootfs_#_service": _enum(*EDGE_SERVICES, OTHER, "none"),
-    "rootfs_#_readonly": _enum("true", "false", "unreadable"),
-}
 
 _SPOOL_QUEUE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "mail_spool_state": _enum("ok", "absent", "unreadable", "not-regular"),
@@ -3434,8 +3382,11 @@ _IDENTITY_CHECK_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
 }
 
 _MIB_OR_ABSENT: Final = re.compile(r"\d{1,9}|absent")
-# An age X25519 public key: `age1` and 58 characters of bech32.
-_AGE_PUBLIC_KEY: Final = re.compile(r"age1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58}")
+# An age public key, classic (`age1` and 58 bech32 characters) or post-quantum hybrid (`age1pq1`
+# and 1952 bech32 characters, a 1959-character line in all).
+_AGE_PUBLIC_KEY: Final = re.compile(
+    r"age1(?:pq1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{1952}|[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{58})"
+)
 # An OpenSSH ed25519 public key line: the type and the 68-character base64 blob, nothing after it.
 _SSH_ED25519_PUBLIC_KEY: Final = re.compile(r"ssh-ed25519 [A-Za-z0-9+/]{68}")
 # The demo lifecycle worker's request-signing public half: 64 lower-case hex digits.
@@ -3878,13 +3829,6 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         },
         _EGRESS_SCHEMA,
     ),
-    "trial-broker-listen": _schema(
-        {
-            "broker_listen_gateway": _enum("yes", "no"),
-            "broker_listen_loopback": _enum("yes", "no"),
-            "broker_listen_exit": _INT,
-        },
-    ),
     "ssh-effective": _schema(
         {
             "sshd_effective_exit": _INT,
@@ -3899,28 +3843,9 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
             "kex_curve25519_offered": _BOOL,
         }
     ),
-    "journal-docker": _schema(_journal_schema("journal_docker")),
     "journal-ssh": _schema(_journal_schema("journal_ssh", ssh=True)),
-    "journal-ssh-keys": _schema(
-        _journal_schema("journal_ssh_keys"),
-        {
-            "journal_ssh_keys_accepted": _INT,
-            "journal_ssh_keys_accepted_with_key": _INT,
-            "journal_ssh_keys_accepted_without_key": _INT,
-            "journal_ssh_keys_groups": _INT,
-            "ssh_key_#_fingerprint": _FINGERPRINT,
-            "ssh_key_#_label": _enum(*KEY_LABEL_WORDS),
-            "ssh_key_#_source": _enum(*KEY_SOURCE_WORDS),
-            "ssh_key_#_user": _enum(*KEY_ACCOUNTS, OTHER),
-            "ssh_key_#_count": _INT,
-            "jump_keys_state": _enum(*JUMP_KEY_STATES),
-            "jump_controller_key_lines": _INT,
-            "jump_controller_key_fingerprint": re.compile(re.escape(CONTROLLER_FINGERPRINT)),
-            "jump_controller_key_permitopen_count": _INT,
-            "jump_controller_key_permitopen_#": _enum(*PERMITOPEN_WORDS),
-        },
-    ),
     "journal-broker": _schema(_journal_schema("journal_broker")),
+    "journal-demo-lifecycle": _schema(_journal_schema("journal_demo_lifecycle")),
     "journal-egress-revert": _schema(_journal_schema("journal_egress_revert")),
     "portal-accounts": _schema(
         {"portal_accounts_status": _enum("read", "unreadable")},
@@ -3968,14 +3893,6 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
         }
     ),
     "grafana-health": _schema({"grafana_health": _enum(*GRAFANA_WORDS)}),
-    "edge-entry-key": _schema(
-        {
-            "edge_entry_key_status": _enum(
-                "read", "absent", "not-regular", "too-large", "unreadable", "not-one-line"
-            ),
-            "edge_entry_key_option": _enum("restrict", "none", "other"),
-        }
-    ),
     "journal-health": _schema(_journal_schema("journal_health"), _HEALTH_RUN_SCHEMA),
     "journal-ring": _schema(_journal_schema("journal_ring")),
     "journal-relay": _schema(
@@ -4081,8 +3998,6 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "backup-status": _schema(_BACKUP_STATUS_SCHEMA),
     "status-uptime": _schema(_STATUS_UPTIME_SCHEMA),
-    "edget-caddy-upstreams": _schema(_EDGET_CADDY_SCHEMA),
-    "uptime-independent-count": _schema(_UPTIME_INDEPENDENT_SCHEMA),
     "mail-spool-queue": _schema(_SPOOL_QUEUE_SCHEMA),
     "mail-collector-last-drain": _schema(_MAIL_COLLECTOR_LAST_DRAIN_SCHEMA),
     "mail-spool-running": _schema(_MAIL_SPOOL_RUNNING_SCHEMA),
@@ -4093,6 +4008,8 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "portal-controller-grants": _schema(_PORTAL_CONTROLLER_GRANTS_SCHEMA),
     "portal-placement": _schema(_PORTAL_PLACEMENT_SCHEMA),
     "portal-trial-states": _schema(_PORTAL_TRIAL_SCHEMA),
+    "portal-trial-requests": _schema(_PORTAL_TRIAL_REQUESTS_SCHEMA),
+    "signin-refusals": _schema(_SIGNIN_SCHEMA),
     "edget-cert-check": _schema(_EDGE_CERT_SCHEMA),
     "resources": _schema(_RESOURCES_SCHEMA),
     "identity-counts": _schema(_IDENTITY_COUNTS_SCHEMA),
@@ -4119,7 +4036,6 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     "database-login": _schema(_DATABASE_LOGIN_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
     "edge-live-colour": _schema(_EDGE_LIVE_SCHEMA),
-    "edge-rootfs-readonly": _schema(_ROOTFS_SCHEMA),
     "demo-export-manifest": _schema(_EXPORT_MANIFEST_SCHEMA),
 }
 
@@ -4655,68 +4571,7 @@ def _grafana_health(
     return database if database in ("ok", "failing") else "error"
 
 
-def _caddy_sites(text: str) -> list[tuple[str, list[str]]]:
-    """Each top-level site block of a rendered Caddyfile: its label, and the upstream tokens of each
-    `reverse_proxy` line inside it (a `@matcher` and the options after `{` are not upstreams).
-    Blocks start at column 0 with a label and `{`; global options and `(snippet)` blocks are
-    skipped."""
-    sites: list[tuple[str, list[str]]] = []
-    current: list[str] | None = None
-    for line in text.splitlines():
-        if current is None:
-            label = line.rstrip()
-            if label.endswith("{") and label[:1] not in ("", " ", "\t", "{", "(", "#"):
-                current = []
-                sites.append((label[:-1].strip(), current))
-            continue
-        if line.rstrip() == "}":
-            current = None
-            continue
-        tokens = line.split()
-        if tokens[:1] != ["reverse_proxy"]:
-            continue
-        for item in tokens[1:]:
-            if item == "{":
-                break
-            if not item.startswith("@"):
-                current.append(item)
-    return sites
-
-
 _ASCII_PORT: Final = re.compile(r"[0-9]{1,5}")
-
-
-def _split_upstream(token: str) -> tuple[str, int] | None:
-    """The host and port of one `host:port` upstream, or None when it is not that shape. The port
-    is ASCII digits only, 1 to 65535: `isdigit` would accept a superscript digit and then fail."""
-    host, sep, port = token.rpartition(":")
-    if not sep or _ASCII_PORT.fullmatch(port) is None or not 0 < int(port) <= 65535:
-        return None
-    return host, int(port)
-
-
-def _tcp_word(host: str, port: int, budget: list[int]) -> str:
-    """One TCP connect to a private IPv4 upstream, within `PROBE_SECONDS`; nothing is sent. Returns
-    a word: `open`, `refused`, `timeout`, `error`, `skipped` (the connect budget is spent), or why
-    no connect was made (`not-ipv4`, `not-private`)."""
-    try:
-        address = ipaddress.IPv4Address(host)
-    except ValueError:
-        return "not-ipv4"
-    if not any(address in net for net in TENANT_BIND_NETWORKS):
-        return "not-private"
-    if budget[0] <= 0:
-        return "skipped"
-    budget[0] -= 1
-    try:
-        with socket.create_connection((str(address), port), timeout=PROBE_SECONDS):
-            return "open"
-    except ConnectionRefusedError:
-        return "refused"
-    except TimeoutError:
-        return "timeout"
-    except OSError:
-        return "error"
 
 
 class Files:
@@ -4819,71 +4674,6 @@ class Files:
     def grafana_health(self) -> Raw:
         """One line: a word of `GRAFANA_WORDS`."""
         return Raw(0, (_grafana_health(),))
-
-    def edge_upstreams(self) -> Raw:
-        """The Caddyfile's state word (code 1 absent, 2 unreadable, 3 not a regular file, 4 too
-        large), then one bare `site` line per site block and one `upstream <tcp word>` line per
-        upstream, in file order (`upstream unparsed` for a token that is not host:port). No label,
-        host or port is returned: the text is read here and never printed."""
-        try:
-            info = Path(EDGE_CADDYFILE).lstat()
-        except FileNotFoundError:
-            return Raw(1)
-        except OSError:
-            return Raw(2)
-        if not stat.S_ISREG(info.st_mode):
-            return Raw(3)
-        if info.st_size > FILE_LIMIT:
-            return Raw(4)
-        try:
-            text = Path(EDGE_CADDYFILE).read_bytes().decode("utf-8", errors="replace")
-        except OSError:
-            return Raw(2)
-        budget = [EDGE_PROBE_LIMIT]
-        lines: list[str] = []
-        for _label, tokens in _caddy_sites(text):
-            lines.append("site")
-            for token in tokens:
-                parsed = _split_upstream(token)
-                if parsed is None:
-                    lines.append("upstream unparsed")
-                    continue
-                host, port = parsed
-                lines.append(f"upstream {_tcp_word(host, port, budget)}")
-        return Raw(0, tuple(lines))
-
-    def uptime_samples(self) -> Raw:
-        """`<samples in the last day>|<endpoint files>|<newest sample's unix time or none>`, from
-        the collector's sample files. Code 1 is absent, 2 unreadable or not the sample shape. Only
-        the count and the times are kept; no endpoint name is printed."""
-        try:
-            names = sorted(os.listdir(UPTIME_SAMPLES_DIR))
-        except FileNotFoundError:
-            return Raw(1)
-        except OSError:
-            return Raw(2)
-        now = datetime.now(UTC).timestamp()
-        recent, endpoints, newest = 0, 0, None
-        for name in names:
-            if not name.endswith(".tsv"):
-                continue
-            endpoints += 1
-            try:
-                with open(os.path.join(UPTIME_SAMPLES_DIR, name), "rb") as handle:  # noqa: PTH123
-                    data = handle.read(FILE_LIMIT + 1)
-            except OSError:
-                return Raw(2)
-            if len(data) > FILE_LIMIT:
-                return Raw(2)
-            for line in data.decode("ascii", errors="replace").splitlines():
-                match = _SAMPLE_LINE.fullmatch(line)
-                if match is None:
-                    return Raw(2)
-                when = int(match[1])
-                newest = when if newest is None or when > newest else newest
-                if now - UPTIME_WINDOW_SECONDS < when <= now:
-                    recent += 1
-        return Raw(0, (f"{recent}|{endpoints}|{'none' if newest is None else newest}",))
 
     def tail(self, path: str) -> Raw:
         """The last lines of one allowed file. Code 1 is absent, 2 is unreadable."""
@@ -5483,20 +5273,6 @@ def _each_container(fmt: str, runner: Runner) -> Raw:
     return Raw(0, tuple(out), skipped)
 
 
-def _each_container_rootfs(runner: Runner) -> Raw:
-    code, listing = runner((DOCKER, "ps", "--format", "{{.Names}}"), STEP_SECONDS)
-    if code != 0:
-        return Raw(code)
-    lines: list[str] = []
-    for name in (line.strip() for line in listing.splitlines() if line.strip()):
-        if not CONTAINER_NAME.fullmatch(name):
-            lines.append("unreadable")
-            continue
-        code, text = runner((DOCKER, "inspect", "--format", ROOTFS_FORMAT, name), STEP_SECONDS)
-        lines.append(text.strip() if code == 0 else "unreadable")
-    return Raw(0, tuple(lines))
-
-
 def _demo_edge_image(runner: Runner) -> Raw:
     """One word for the demo edge image: `present` or `absent` by the role's own check (the exact
     reference is among the image's repository digests), asked of Docker with the role's exact
@@ -5923,8 +5699,6 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
     if isinstance(step, Run):
         code, text = runner(step.argv, STEP_SECONDS)
         return Raw(code, tuple(text.splitlines()))
-    if isinstance(step, EachContainerRootfs):
-        return _each_container_rootfs(runner)
     if isinstance(step, EachContainer):
         return _each_container(step.format, runner)
     if isinstance(step, NamedContainers):
@@ -5979,10 +5753,6 @@ def run_step(step: Step, runner: Runner, files: Files) -> Raw:
         return files.prometheus_series()
     if isinstance(step, GrafanaHealth):
         return files.grafana_health()
-    if isinstance(step, EdgeUpstreams):
-        return files.edge_upstreams()
-    if isinstance(step, UptimeSamples):
-        return files.uptime_samples()
     if isinstance(step, SpoolQueue):
         return files.spool_queue()
     return files.names(step.directory)
@@ -6005,13 +5775,6 @@ _SSH_MESSAGE: Final = r"^\S+ [\w.@-]+(?:\[\d+\])?: Accepted "
 _SSH_ACCEPTED: Final = re.compile(_SSH_MESSAGE + r"\w+ for\b")
 # The source address of an accepted login: its kind is counted, the address is never printed.
 _SSH_SOURCE: Final = re.compile(_SSH_MESSAGE + r"\w+ for \S+ from (\S+) port\b")
-# An accepted login as sshd logs it at the default level: the method, the account, the source and,
-# for a key, the type and the fingerprint (a certificate's own fingerprint comes first). The
-# fingerprint must be exactly 43 characters and end the word, so a longer string is no fingerprint.
-_SSH_KEY_LOGIN: Final = re.compile(
-    _SSH_MESSAGE + r"\w+ for (\S+) from (\S+) port \d{1,5} ssh2"
-    r"(?:: \S+ (SHA256:[A-Za-z0-9+/]{43})(?=\s|\Z))?"
-)
 _OWNER_LINE: Final = re.compile(
     r"\bverb=owner slug=\S+ result=(done|failed|refused)(?: (?:reason|step)=(\S+))?"
 )
@@ -6965,15 +6728,6 @@ def fmt_listeners(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"tcp_listeners_{kind}", classes.count(kind))
 
 
-def _covers(local: str, address: str) -> bool:
-    """Whether a listening socket's local address (`host:port`, as `ss` prints it) is the expected
-    address on the broker port, or a wildcard on that port (which accepts on every address)."""
-    host, _, port = local.rpartition(":")
-    host = host.strip("[]").partition("%")[0]
-    wildcard = host in ("*", "0.0.0.0", "::")  # noqa: S104 (a word read from `ss`, nothing is bound)
-    return port == str(BROKER_LISTEN_PORT) and (host == address or wildcard)
-
-
 def fmt_drain_token_hash(out: Out, results: Sequence[Raw]) -> None:
     """Each drain token file's state word, and its SHA-256 only when the state is `ok`. The
     formatter sees the hash and the word, never the token: the step returns nothing else."""
@@ -7016,20 +6770,6 @@ def fmt_spool_alias_block(out: Out, results: Sequence[Raw]) -> None:
         network = ipaddress.IPv4Network(block)
         hit = any(network.overlaps(route) for route in routes)
         out.put(f"spool_alias_candidate_{index}", "collides" if hit else "clear")
-
-
-def fmt_trial_broker_listen(out: Out, results: Sequence[Raw]) -> None:
-    """Whether a listener covers the broker tunnel's port on each expected address: `yes` or `no`
-    under the names `broker_listen_gateway` and `broker_listen_loopback`. A failed read prints its
-    exit code and no yes or no, so it never reads as a `no`. Never an address."""
-    (sockets,) = results
-    _exit(out, "broker_listen_exit", sockets)
-    if sockets.code != 0:
-        return
-    locals_ = [line.split()[3] for line in sockets.lines if len(line.split()) >= 4]
-    for name, address in BROKER_LISTEN_ADDRESSES:
-        covered = any(_covers(local, address) for local in locals_)
-        out.put(f"broker_listen_{name}", "yes" if covered else "no")
 
 
 _OPENSSH_VERSION: Final = re.compile(r"OpenSSH_(\d{1,3})\.(\d{1,3})")
@@ -7089,136 +6829,6 @@ def _journal_formatter(prefix: str, *, ssh: bool = False) -> Formatter:
         _journal(out, prefix, results[0], ssh=ssh)
 
     return fmt
-
-
-def _key_source(text: str) -> str:
-    """The label of a login's source: `edget` for the one listed address, else its kind.
-
-    An IPv4-mapped IPv6 address (`::ffff:a.b.c.d`) is read as the IPv4 address it carries, so the
-    listed address matches however sshd spells it. Nothing that is not an address is a label.
-    """
-    try:
-        address = ipaddress.ip_address(text.partition("%")[0])
-    except ValueError:
-        return OTHER
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        address = address.ipv4_mapped
-    return KEY_SOURCES.get(str(address)) or _address_kind(str(address))
-
-
-_KEY_TYPE: Final = re.compile(r"(?:ssh-|ecdsa-sha2-|sk-)[a-z0-9@.-]{1,60}\Z")
-
-
-def _split_outside_quotes(text: str, separators: str) -> list[str]:
-    """Split on any separator character that is not inside double quotes (a backslash inside
-    quotes escapes the next character, as in sshd's key options). Empty parts are dropped."""
-    parts: list[str] = []
-    current: list[str] = []
-    quoted = escaped = False
-    for char in text:
-        if escaped:
-            escaped = False
-        elif quoted and char == "\\":
-            escaped = True
-        elif char == '"':
-            quoted = not quoted
-        elif char in separators and not quoted:
-            parts.append("".join(current))
-            current = []
-            continue
-        current.append(char)
-    parts.append("".join(current))
-    return [part for part in parts if part]
-
-
-def _key_line(line: str) -> tuple[str, list[str]] | None:
-    """The fingerprint and the `permitopen` destinations of one authorized-keys line, or None.
-
-    The options come first (one word, as they hold no space outside quotes), then the key type and
-    the key. A destination is read only from an option of that name, never from inside another
-    option's quoted value. Comments and blank lines, and a line that is no key line, give None.
-    """
-    words = _split_outside_quotes(line, " \t")
-    for index in (0, 1):
-        if len(words) <= index + 1 or not _KEY_TYPE.fullmatch(words[index]):
-            continue
-        try:
-            blob = base64.b64decode(words[index + 1], validate=True)
-        except (binascii.Error, ValueError):
-            return None
-        digest = base64.b64encode(hashlib.sha256(blob).digest()).decode().rstrip("=")
-        options = _split_outside_quotes(words[0], ",") if index == 1 else []
-        targets = []
-        for option in options:
-            name, _, value = option.partition("=")
-            if name.lower() == "permitopen" and len(value) >= 2 and value[0] == value[-1] == '"':
-                targets.append(value[1:-1])
-        return f"SHA256:{digest}", targets
-    return None
-
-
-def _jump_key_rows(out: Out, raw: Raw) -> None:
-    """The controller's line in the jump key file: its fingerprint, and each `permitopen`
-    destination as a label from `PERMITOPEN_TARGETS` (else `other`). Nothing else of the file."""
-    state, text = (raw.lines + ("unreadable", ""))[:2]
-    out.put("jump_keys_state", state)
-    if state != "ok":
-        return
-    lines = 0
-    labels: list[str] = []
-    for line in text.splitlines():
-        parsed = _key_line(line)
-        if parsed is not None and parsed[0] == CONTROLLER_FINGERPRINT:
-            lines += 1
-            labels += [PERMITOPEN_TARGETS.get(target, OTHER) for target in parsed[1]]
-    out.put("jump_controller_key_lines", lines)
-    if lines:
-        out.put("jump_controller_key_fingerprint", CONTROLLER_FINGERPRINT)
-    out.put("jump_controller_key_permitopen_count", len(labels))
-    for index, label in enumerate(islice(sorted(labels), MAX_ITEMS), start=1):
-        out.put(f"jump_controller_key_permitopen_{index}", label)
-
-
-def fmt_journal_ssh_keys(out: Out, results: Sequence[Raw]) -> None:
-    """The accepted logins of the ssh unit, one row per distinct key, source and account.
-
-    A row is the key's fingerprint and its label from `KEY_LABELS` (else `other`), the source as
-    its label from `KEY_SOURCES` or else the kind of its address, the account when it is in
-    `KEY_ACCOUNTS` (else `other`), and how many logins it was. No address and no account name
-    outside the list is printed. A login without a key (a password) is counted, with no row.
-    Then, from the jump key file, the controller's line alone (`_jump_key_rows`).
-    """
-    raw, keys = results
-    _jump_key_rows(out, keys)
-    _journal(out, "journal_ssh_keys", raw)
-    entries = _journal_entries(raw)
-    accepted = [match for _, text in entries if (match := _SSH_KEY_LOGIN.search(text))]
-    total = sum(1 for _, text in entries if _SSH_ACCEPTED.search(text))
-    out.put("journal_ssh_keys_accepted", total)
-    rows: dict[tuple[str, str, str, str], int] = {}
-    for match in accepted:
-        user, source, fingerprint = match[1], match[2], match[3]
-        if fingerprint is None:
-            continue
-        row = (
-            fingerprint,
-            KEY_LABELS.get(fingerprint, OTHER),
-            _key_source(source),
-            user if user in KEY_ACCOUNTS else OTHER,
-        )
-        rows[row] = rows.get(row, 0) + 1
-    with_key = sum(rows.values())
-    out.put("journal_ssh_keys_accepted_with_key", with_key)
-    out.put("journal_ssh_keys_accepted_without_key", total - with_key)
-    out.put("journal_ssh_keys_groups", len(rows))
-    for index, ((fingerprint, label, source, user), count) in enumerate(
-        islice(rows.items(), MAX_ITEMS), start=1
-    ):
-        out.put(f"ssh_key_{index}_fingerprint", fingerprint)
-        out.put(f"ssh_key_{index}_label", label)
-        out.put(f"ssh_key_{index}_source", source)
-        out.put(f"ssh_key_{index}_user", user)
-        out.put(f"ssh_key_{index}_count", count)
 
 
 _HEALTH_RUN: Final = re.compile(
@@ -8342,35 +7952,6 @@ def fmt_edge_nat_counter(out: Out, results: Sequence[Raw]) -> None:
         out.put("edge_nat_masquerade_bytes", sum(size for _packets, size in counted))
 
 
-# The role's line is `restrict,command="..." ssh-ed25519 <body>`. Anything added to the options
-# (which could give back what `restrict` took) makes the word `other`.
-_EDGE_ENTRY_RESTRICTED: Final = re.compile(
-    r'restrict,command="[^"\\]*" ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [^\r\n]*)?'
-)
-
-
-def _edge_entry_option_word(line: str) -> str:
-    """`restrict` for the role's exact shape, `none` for a key with no options, else `other`."""
-    if _EDGE_ENTRY_RESTRICTED.fullmatch(line):
-        return "restrict"
-    return "none" if line.startswith("ssh-") else OTHER
-
-
-def fmt_edge_entry_key(out: Out, results: Sequence[Raw]) -> None:
-    """The option word of the controller's one key line. Never the key, the command or a comment;
-    a file that is not one line prints no word."""
-    state, text = (results[0].lines + ("unreadable", ""))[:2]
-    if state != "ok":
-        out.put("edge_entry_key_status", state)
-        return
-    lines = [line for line in text.split("\n") if line.strip() and not line.startswith("#")]
-    if len(lines) != 1:
-        out.put("edge_entry_key_status", "not-one-line")
-        return
-    out.put("edge_entry_key_status", "read")
-    out.put("edge_entry_key_option", _edge_entry_option_word(lines[0]))
-
-
 def fmt_portal_accounts(out: Out, results: Sequence[Raw]) -> None:
     """The enquiry, account and support-access counts. A failed or odd answer prints
     `portal_accounts_status: unreadable` and nothing of the answer."""
@@ -8660,33 +8241,6 @@ def fmt_identity_counts(out: Out, results: Sequence[Raw]) -> None:
 
 
 _EDGE_LIVE_LIMIT: Final = 999
-
-
-_ROOTFS_LINE: Final = re.compile(r"readonly=(true|false) service=([a-z0-9][a-z0-9_.-]{0,62})?")
-
-
-def fmt_edge_rootfs(out: Out, results: Sequence[Raw]) -> None:
-    """Per running container, by position: its compose service name (one of `EDGE_SERVICES`,
-    `other`, or `none` for no label), and whether its root filesystem is read-only: `true`, `false`,
-    or `unreadable` when its inspect did not answer in that shape. A failed listing prints its state
-    word alone, so a missing listing never reads as no containers."""
-    (raw,) = results
-    if raw.code != 0:
-        out.put("rootfs_state", "unreadable")
-        return
-    out.put("rootfs_state", "read")
-    out.put("rootfs_containers", len(raw.lines))
-    out.put("rootfs_omitted", max(0, len(raw.lines) - MAX_ITEMS))
-    for index, line in enumerate(raw.lines[:MAX_ITEMS], start=1):
-        match = _ROOTFS_LINE.fullmatch(line)
-        if match is None:
-            service, readonly = "none", "unreadable"
-        else:
-            label = match[2] or ""
-            service = "none" if not label else _pick(label, EDGE_SERVICES, OTHER)
-            readonly = match[1]
-        out.put(f"rootfs_{index}_service", service)
-        out.put(f"rootfs_{index}_readonly", readonly)
 
 
 def fmt_edge_live_colour(out: Out, results: Sequence[Raw]) -> None:
@@ -9301,72 +8855,6 @@ def fmt_file_stat(out: Out, results: Sequence[Raw]) -> None:
         out.put(f"{prefix}_sha256", digest)
 
 
-_EDGE_SITE_LINE: Final = re.compile(r"site")
-_EDGE_UPSTREAM_LINE: Final = re.compile(
-    r"upstream (open|refused|timeout|error|skipped|not-ipv4|not-private|unparsed)"
-)
-_EDGE_STATES: Final[Mapping[int, str]] = {1: "absent", 3: "not-regular", 4: "too-large"}
-_UPTIME_LINE: Final = re.compile(r"(\d{1,9})\|(\d{1,9})\|(\d{1,11}|none)")
-
-
-def fmt_edge_upstreams(out: Out, results: Sequence[Raw]) -> None:
-    """The edge's Caddyfile: its state, then counts over every site and upstream (reachable is a
-    TCP connect that opened; unreachable is any other parsed upstream, including one not probed;
-    unparsed is a token that is not host:port), then per upstream in file order its reachable
-    yes or no and its TCP word. No label, host, address or port is printed. Only the first
-    `EDGE_UPSTREAM_LIMIT` upstreams are listed; the rest are counted. A line the program did not
-    write prints nothing of itself."""
-    (raw,) = results
-    if raw.code != 0:
-        out.put("edget_caddy_state", _EDGE_STATES.get(raw.code, "unreadable"))
-        return
-    out.put("edget_caddy_state", "read")
-    sites = 0
-    words: list[str] = []
-    for line in raw.lines:
-        if _EDGE_SITE_LINE.fullmatch(line) is not None:
-            sites += 1
-            continue
-        match = _EDGE_UPSTREAM_LINE.fullmatch(line)
-        if match is not None:
-            words.append(match[1])
-    reachable = words.count("open")
-    unparsed = words.count("unparsed")
-    out.put("edget_caddy_sites", sites)
-    out.put("edget_caddy_upstreams", len(words))
-    out.put("edget_caddy_upstreams_reachable", reachable)
-    out.put("edget_caddy_upstreams_unreachable", len(words) - reachable - unparsed)
-    out.put("edget_caddy_upstreams_unparsed", unparsed)
-    out.put("edget_caddy_upstreams_unlisted", max(0, len(words) - EDGE_UPSTREAM_LIMIT))
-    for position, word in enumerate(words[:EDGE_UPSTREAM_LIMIT], start=1):
-        out.put(f"edget_caddy_upstream_{position}_reachable", "yes" if word == "open" else "no")
-        out.put(f"edget_caddy_upstream_{position}_tcp", word)
-
-
-def fmt_uptime_independent(out: Out, results: Sequence[Raw]) -> None:
-    """How many samples the independent collector recorded in the last day, how many endpoint
-    files it keeps, and the newest sample's time (UTC). A missing or odd store prints its state
-    word and nothing else. Endpoint names are read and never printed."""
-    raw = results[0]
-    if raw.code == 1:
-        out.put("uptime_independent_state", "absent")
-        return
-    match = _UPTIME_LINE.fullmatch(raw.lines[0]) if raw.code == 0 and len(raw.lines) == 1 else None
-    if match is None:
-        out.put("uptime_independent_state", "unreadable")
-        return
-    recent, endpoints, newest = match.groups()
-    out.put("uptime_independent_state", "read")
-    out.put("uptime_independent_samples_24h", recent)
-    out.put("uptime_independent_endpoints", endpoints)
-    stamp = (
-        "none"
-        if newest == "none"
-        else datetime.fromtimestamp(int(newest), UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    )
-    out.put("uptime_independent_newest", stamp)
-
-
 def fmt_mail_spool_queue(out: Out, results: Sequence[Raw]) -> None:
     """The mail spool's queue: the state word, and only when it is `ok` the count of recipients in
     each shim status, the count in any other status, the newest batch's age in whole minutes and
@@ -9411,6 +8899,63 @@ def fmt_portal_trial_states(out: Out, results: Sequence[Raw]) -> None:
     for state, count in zip(DEMO_STATES, counts, strict=False):
         out.put(f"portal_trials_{state.lower()}", count)
     out.put("portal_trials_other_state", counts[-1])
+
+
+def fmt_portal_trial_requests(out: Out, results: Sequence[Raw]) -> None:
+    """How many requests are saved, how many are open, and how many open ones no state event
+    begins. Three counts, `|`-separated. A failed or odd answer prints
+    `portal_requests_status: unreadable` and no count, so it never reads as a zero."""
+    answer = _single_answer(results[0])
+    counts = answer.split("|") if answer is not None else []
+    if len(counts) != len(PORTAL_TRIAL_REQUESTS_FIELDS) or not all(
+        re.fullmatch(r"[0-9]{1,9}", count) for count in counts
+    ):
+        out.put("portal_requests_status", "unreadable")
+        return
+    out.put("portal_requests_status", "read")
+    for name, count in zip(PORTAL_TRIAL_REQUESTS_FIELDS, counts, strict=True):
+        out.put(name, count)
+
+
+_SIGNIN_LOG_LINE: Final = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z (\{.*\})")
+
+
+def _signin_refusals(raw: Raw) -> list[tuple[str, str]]:
+    """The (time, closed word) of each sign-in refusal line in one container's log. A line that is
+    not that event, or whose reason is not a string, is not counted; a reason not in the map is
+    `other`. The line's text is read here and never printed."""
+    found: list[tuple[str, str]] = []
+    for line in raw.lines:
+        match = _SIGNIN_LOG_LINE.fullmatch(line)
+        if match is None:
+            continue
+        try:
+            record = json.loads(match[2])
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("event") != SIGNIN_EVENT:
+            continue
+        reason = record.get("reason")
+        word = SIGNIN_REASON_WORDS.get(reason, "other") if isinstance(reason, str) else "other"
+        found.append((f"{match[1]}Z", word))
+    return found
+
+
+def fmt_signin_refusals(out: Out, results: Sequence[Raw]) -> None:
+    """Per surface (portal, console, frontdoor): `read` or `unreadable`. For each closed reason seen
+    there, its count and the time of its newest refusal. A surface that could not be read prints
+    no count, so an unreadable log never reads as a zero."""
+    for surface, raw in zip(SIGNIN_SURFACES, results, strict=True):
+        if raw.code != 0:
+            out.put(f"signin_refusals_{surface}_status", "unreadable")
+            continue
+        out.put(f"signin_refusals_{surface}_status", "read")
+        found = _signin_refusals(raw)
+        for word in SIGNIN_REASON_ALL:
+            times = [moment for moment, seen in found if seen == word]
+            if times:
+                out.put(f"signin_refused_{surface}_{word}_count", len(times))
+                out.put(f"signin_refused_{surface}_{word}_last_at", max(times))
 
 
 def fmt_edge_cert_check(out: Out, results: Sequence[Raw]) -> None:
@@ -9480,12 +9025,10 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "files-sha256": fmt_files_sha256,
     "etc-branchleft": fmt_etc_branchleft,
     "listeners": fmt_listeners,
-    "trial-broker-listen": fmt_trial_broker_listen,
     "ssh-effective": fmt_ssh_effective,
-    "journal-docker": _journal_formatter("journal_docker"),
     "journal-ssh": _journal_formatter("journal_ssh", ssh=True),
-    "journal-ssh-keys": fmt_journal_ssh_keys,
     "journal-broker": _journal_formatter("journal_broker"),
+    "journal-demo-lifecycle": _journal_formatter("journal_demo_lifecycle"),
     "journal-egress-revert": _journal_formatter("journal_egress_revert"),
     "portal-accounts": fmt_portal_accounts,
     "ghost-services": fmt_ghost_services,
@@ -9493,7 +9036,6 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "prometheus-series": fmt_prometheus_series,
     "edge-nat-counter": fmt_edge_nat_counter,
     "grafana-health": fmt_grafana_health,
-    "edge-entry-key": fmt_edge_entry_key,
     "journal-health": fmt_journal_health,
     "journal-ring": _journal_formatter("journal_ring"),
     "journal-relay": fmt_journal_relay,
@@ -9501,8 +9043,6 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "controller-pass": fmt_controller_pass,
     "backup-status": fmt_backup_status,
     "status-uptime": fmt_status_uptime,
-    "edget-caddy-upstreams": fmt_edge_upstreams,
-    "uptime-independent-count": fmt_uptime_independent,
     "mail-spool-queue": fmt_mail_spool_queue,
     "mail-collector-last-drain": fmt_mail_collector_last_drain,
     "mail-spool-running": fmt_mail_spool_running,
@@ -9513,6 +9053,8 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "portal-controller-grants": fmt_portal_controller_grants,
     "portal-placement": fmt_portal_placement,
     "portal-trial-states": fmt_portal_trial_states,
+    "portal-trial-requests": fmt_portal_trial_requests,
+    "signin-refusals": fmt_signin_refusals,
     "edget-cert-check": fmt_edge_cert_check,
     "resources": fmt_resources,
     "identity-counts": fmt_identity_counts,
@@ -9524,7 +9066,6 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "database-login": fmt_database_login,
     "secret-file-mode": fmt_secret_file_mode,
     "edge-live-colour": fmt_edge_live_colour,
-    "edge-rootfs-readonly": fmt_edge_rootfs,
     "container-egress": fmt_container_egress,
     "demo-export-manifest": fmt_demo_export_manifest,
 }

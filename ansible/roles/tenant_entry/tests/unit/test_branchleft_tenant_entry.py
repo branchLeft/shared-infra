@@ -27,6 +27,7 @@ import threading
 import time
 import unittest
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import IO, Final, cast
 from unittest import mock
@@ -37,13 +38,23 @@ from ruamel.yaml import YAML
 ROLE = Path(__file__).resolve().parents[2]
 ROLES = ROLE.parent
 JUDGE = ROLE / "files" / "tenant_compose_check.py"
+MAIL_KEY = ROLE / "files" / "branchleft_mail_key.py"
+# A made-up site under the public sites domain, and a made-up key in the key's shape.
+DOMAIN = "blog.sites.publicpress.co.uk"
+SITE_URL = "https://" + DOMAIN
+MAIL_KEY_VALUE = "EXAMPLE-key_0123456789abcdefghijklmnopqrstu"
 
+SPOOL_CONTAINER = "mail-spool-for-all-tenant-sites-mail-spool-1"
 SLUG = "example-tenant"
 OTHER = "example-other"
 CANARY = "EXAMPLE_SECRET_CANARY_7f3a"
 OWNER_EMAIL = "owner@example.invalid"
 TEMPLATE = "GHOST_DB_PASSWORD=\nGHOST_OWNER_EMAIL=\n"
-VALUES = {"GHOST_DB_PASSWORD": CANARY, "GHOST_OWNER_EMAIL": OWNER_EMAIL}
+VALUES = {
+    "GHOST_DB_PASSWORD": CANARY,
+    "GHOST_OWNER_EMAIL": OWNER_EMAIL,
+    "GHOST_BULK_EMAIL_API_KEY": MAIL_KEY_VALUE,
+}
 CONTAINER_ID = "a" * 64
 DEFERRED = "deferred: restart queued, the new file is read when the unit starts"
 IMAGE_DIGEST = "sha256:" + "b" * 64
@@ -100,7 +111,9 @@ def stack_parameters(**changes: object) -> dict[str, object]:
         "size": "standard",
         "mail": True,
         "environment": {
-            "url": "https://blog.example.invalid",
+            "url": SITE_URL,
+            "mail__options__auth__user": DOMAIN,
+            "bulkEmail__mailgun__domain": DOMAIN,
             "database__client": "mysql",
             "database__connection__password": {"secret": "GHOST_DB_PASSWORD"},
             "mail__options__port": 587,
@@ -246,6 +259,7 @@ class FakeHost:
             owner_program="/fake/owner.mjs",
             slot_program="/fake/slot",
             judge_module=str(JUDGE),
+            mail_key_module=str(MAIL_KEY),
             systemctl="/fake/systemctl",
             docker="/fake/docker",
             router_env_dir=str(self.etc / "tenant-health"),
@@ -293,6 +307,13 @@ class FakeHost:
         self.secrets_returncode = 0
         self.slot_returncode = 0
         self.containers = CONTAINER_ID
+        # The mail spool's answers to the probe and to `register`, and what it was asked.
+        self.spool_probe = entry.Outcome(2, "", "Refused: standard input must hold one key")
+        self.spool_register = entry.Outcome(0, "Registered ok\n", "")
+        self.spool_calls: list[tuple[list[str], bytes | None]] = []
+        # The health the fake reports for each running container, and the service it is named for.
+        self.health = "healthy"
+        self.service = "ghost-a"
         self.owner_returncode = 0
         # Image references the host's local store holds, and whether a pull succeeds.
         self.images: set[str] = set()
@@ -316,10 +337,23 @@ class FakeHost:
         self.import_raises: BaseException | None = None
         self.stop_rc = 0
         self.stops: list[list[str]] = []
+        self.reset_argv: list[list[str]] = []
+        self.reset_rc = 0
+        self.site_out = "private\n"
+        self.site_rc = 0
+        self.state_out = (
+            json.dumps(
+                {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
+            )
+            + "\n"
+        )
+        self.state_rc = 0
         # The import directory as the program was started: what was on disk during the run.
         self.seen_in_import: dict[str, bytes] = {}
         # Set by the container test: the real docker binary, run as it is.
         self.real_docker: str | None = None
+        # The exit code of `docker network inspect`: 0 when the site's mail network is on the host.
+        self.network_rc = 0
 
     def runner(
         self, argv: Sequence[str], stdin: bytes | None, timeout: float = entry.STEP_TIMEOUT_SECONDS
@@ -359,8 +393,17 @@ class FakeHost:
         self.case.fail(f"an unexpected program ran: {program}")
 
     def docker(self, args: list[str]) -> entry.Outcome:
+        if args[:2] == ["network", "inspect"]:
+            # Answers with the network's name, as `--format={{.Name}}` does, when it is there.
+            return entry.Outcome(
+                self.network_rc, args[-1] + "\n" if self.network_rc == 0 else "", ""
+            )
         if args[:2] == ["image", "inspect"]:
             return entry.Outcome(0 if args[-1] in self.images else 1, "", "")
+        if args[:1] == ["inspect"]:
+            # One line per container id given after the format: service, health, image.
+            rows = f"{self.service}|{self.health}|{IMAGE_REF}\n"
+            return entry.Outcome(0, rows * len(args[3:]), "")
         if args[0] == "pull":
             self.case.assertEqual(args[1:-1], ["--quiet"])
             if self.pull_stopped:
@@ -404,12 +447,24 @@ class FakeHost:
             return entry.Outcome(self.stop_rc, "", "")
         # The marker is read by `cat`, and tested by `test -f`. The import's own argv names the
         # marker too (as --marker), so only the last words of the command tell the three apart.
+        if SPOOL_CONTAINER in args:
+            self.spool_calls.append((list(args), stdin))
+            return self.spool_probe if "--sender-domain" not in args else self.spool_register
         if args[-2:] == ["cat", entry.IMPORT_MARKER]:
             return entry.Outcome(0, self.marker_text or "", "")
         if args[-3:] == ["test", "-f", entry.IMPORT_MARKER]:
             return entry.Outcome(0 if self.marker_text is not None else 1, "", "")
         if args[-3:] == ["test", "-f", entry.IMPORT_RUNNER]:
             return entry.Outcome(self.runner_present_rc, "", "")
+        if "--site-state" in args:
+            return entry.Outcome(self.state_rc, self.state_out, "")
+        if "--site-private" in args:
+            return entry.Outcome(self.site_rc, self.site_out, "")
+        if "--reset" in args:
+            self.reset_argv.append(["/fake/docker", *args])
+            if self.reset_rc == 0:
+                self.marker_text = None
+            return entry.Outcome(self.reset_rc, "", "")
         self.import_argv.append(["/fake/docker", *args])
         self.import_stdin = stdin
         self.seen_in_import = {
@@ -561,7 +616,9 @@ MEDIA_BASE = "https://media.example.invalid/bucket/tenant"
 # The rendered environment as the renderer writes a gateway tenant's media feature: the address and
 # the prefix sit under wrappedConfig, and staticFileURLPrefix is a key prefix, not an address.
 RENDERED = {
-    "url": "https://tenant.example.invalid",
+    "url": SITE_URL,
+    "mail__options__auth__user": DOMAIN,
+    "bulkEmail__mailgun__domain": DOMAIN,
     "storage__media__wrappedConfig__cdnUrl": "https://media.example.invalid/bucket",
     "storage__media__wrappedConfig__tenantPrefix": "tenant",
     "storage__media__wrappedConfig__staticFileURLPrefix": "content/media",
@@ -1503,7 +1560,7 @@ class StackTests(EntryTestCase):
             jget(document, *a, "environment", "database__connection__password"),
             "${GHOST_DB_PASSWORD:?set GHOST_DB_PASSWORD in the env file}",
         )
-        self.assertEqual(jget(document, *a, "environment", "url"), "https://blog.example.invalid")
+        self.assertEqual(jget(document, *a, "environment", "url"), SITE_URL)
         self.assertEqual(jget(document, *a, "environment", "mail__options__port"), "587")
         self.assertEqual(jget(document, *a, "environment", "privacy__useGravatar"), "false")
         self.assertEqual(jget(document, *a, "cpus"), "1.0")
@@ -1539,6 +1596,10 @@ class StackTests(EntryTestCase):
     def test_hostile_values_that_pass_the_schema_cannot_change_the_stacks_shape(self) -> None:
         # Guard: build_stack encodes every value; it adds no key from a parameter.
         hostile = {
+            # The site's own address and mail names, so mail can be on: the key is registered first.
+            "url": SITE_URL,
+            "mail__options__auth__user": DOMAIN,
+            "bulkEmail__mailgun__domain": DOMAIN,
             "storage__files__bucket": "/:/host:rw",
             "storage__images__bucket": "0:0",
             "storage__media__bucket": 'a", "user": "0:0", "volumes": ["/:/host',
@@ -2025,7 +2086,7 @@ class StackTests(EntryTestCase):
             self.assertNotIn(CANARY, " ".join(call.argv))
 
 
-SITE_ADDRESS = "https://blog.example.invalid"
+SITE_ADDRESS = SITE_URL
 SCRIPT_ADDRESS = f"{SITE_ADDRESS}/bl-assets/admin-toolbar.min.js"
 
 
@@ -2520,6 +2581,18 @@ class MailReleaseTests(EntryTestCase):
         self.assertEqual(self.compose.read_bytes(), before)
         self.assertEqual(self.host.restarted, [])
 
+    def test_a_passed_record_with_a_reset_under_way_does_not_release_mail(self) -> None:
+        # Guard: an interrupted reset keeps the record `passed`, so the release also reads
+        # `resetting`. A half-emptied site must not have its mail switched to SMTP.
+        self.write_record("passed")
+        record = json.loads(self.record_file.read_text())
+        record["resetting"] = "approval-1"
+        self.record_file.write_text(json.dumps(record))
+        before = self.compose.read_bytes()
+        code, out, err = self.restack_with(self.smtp_env())
+        self.assertEqual((code, out, err), (entry.EXIT_REFUSED, "", self.REFUSED_TRANSPORT))
+        self.assertEqual(self.compose.read_bytes(), before)
+
     def test_the_release_with_another_frozen_change_is_refused_naming_only_the_other(self) -> None:
         # Guard: the exception skips only mail__transport. Another frozen setting in the same
         # request is still refused by name, and nothing changes. (`mail__options__port` stands in
@@ -2552,23 +2625,57 @@ class StatusTests(EntryTestCase):
     def test_status_says_only_that_for_a_slug_this_entry_point_never_claimed(self) -> None:
         self.host.hand_made_tenant()
         code, out, _err = self.host.request(f"status {OTHER}")
-        self.assertEqual((code, out), (entry.EXIT_DONE, "claimed-here=no\n"))
+        self.assertEqual(
+            (code, out), (entry.EXIT_DONE, "claimed-here=no\nhealth=unknown\nrunning=unknown\n")
+        )
 
     def test_status_follows_a_slug_through_the_steps(self) -> None:
         self.host.claim()
+        self.host.containers = ""
         self.assertEqual(
             self.host.request(f"status {SLUG}")[1],
             "claimed-here=yes\nuid=30000\nport_a=40000\nport_b=40001\nport_health=40002\n"
             "port_front=40003\n"
-            "volumes=yes\nsecrets=no\nstack=no\nenabled=no\nslot=no\nunit=inactive\n",
+            "volumes=yes\nsecrets=no\nstack=no\nenabled=no\nslot=no\nunit=inactive\n"
+            "health=unknown\nrunning=unknown\n",
         )
         self.host.get_to("key")
         self.assertEqual(
             self.host.request(f"status {SLUG}")[1],
             "claimed-here=yes\nuid=30000\nport_a=40000\nport_b=40001\nport_health=40002\n"
             "port_front=40003\n"
-            "volumes=yes\nsecrets=yes\nstack=no\nenabled=yes\nslot=yes\nunit=inactive\n",
+            "volumes=yes\nsecrets=yes\nstack=no\nenabled=yes\nslot=yes\nunit=inactive\n"
+            "health=unknown\nrunning=unknown\n",
         )
+
+    def health_and_running(self) -> str:
+        """The last two lines of a claimed slug's status, read after the host's fake is set."""
+        lines = self.host.request(f"status {SLUG}")[1].splitlines()
+        self.assertEqual(sum(line.startswith("health=") for line in lines), 1)
+        return lines[-2] + " " + lines[-1]
+
+    def test_status_reports_health_and_digest_of_the_one_running_ghost(self) -> None:
+        # Guard: a caller reads the host's own word on health, and the digest the site runs.
+        self.host.claim()
+        self.host.health = "healthy"
+        self.assertEqual(self.health_and_running(), f"health=healthy running={IMAGE_DIGEST}")
+        self.host.health = "unhealthy"
+        self.assertEqual(self.health_and_running(), f"health=unhealthy running={IMAGE_DIGEST}")
+
+    def test_status_says_unknown_for_a_starting_container_no_container_or_two(self) -> None:
+        self.host.claim()
+        self.host.health = "starting"
+        self.assertEqual(self.health_and_running(), "health=unknown running=" + IMAGE_DIGEST)
+        self.host.health = "healthy"
+        self.host.containers = ""
+        self.assertEqual(self.health_and_running(), "health=unknown running=unknown")
+        self.host.containers = CONTAINER_ID + "\n" + "b" * 64
+        self.assertEqual(self.health_and_running(), "health=unknown running=unknown")
+
+    def test_status_says_unknown_when_the_running_container_is_not_a_ghost(self) -> None:
+        self.host.claim()
+        self.host.service = "db"
+        self.assertEqual(self.health_and_running(), "health=unknown running=unknown")
 
 
 IMAGE_REF = f"ghcr.io/branchleft/ghost-tenant@{IMAGE_DIGEST}"
@@ -2676,12 +2783,13 @@ class ImageTests(EntryTestCase):
         self.assertEqual(self.host.files(), before)
         self.assertEqual({call.argv[0] for call in self.host.calls}, {"/fake/env"})
 
-    def test_status_without_stdin_is_byte_for_byte_the_old_status(self) -> None:
+    def test_status_without_stdin_adds_only_the_health_and_running_lines(self) -> None:
         self.host.claim()
         before = len(self.host.calls)
         code, out, _err = self.host.request(f"status {SLUG}")
         self.assertEqual(code, entry.EXIT_DONE)
         self.assertNotIn("image=", out)
+        self.assertTrue(out.endswith(f"health=healthy\nrunning={IMAGE_DIGEST}\n"), out)
         self.assertFalse(any("image" in call.argv for call in self.host.calls[before:]))
 
     def test_status_with_a_reference_adds_one_presence_line_from_the_local_store(self) -> None:
@@ -2699,7 +2807,10 @@ class ImageTests(EntryTestCase):
 
     def test_status_reports_an_absent_image_as_no(self) -> None:
         code, out, _err = self.host.request(f"status {OTHER}", raw=(IMAGE_REF + "\n").encode())
-        self.assertEqual((code, out), (entry.EXIT_DONE, "claimed-here=no\nimage=no\n"))
+        self.assertEqual(
+            (code, out),
+            (entry.EXIT_DONE, "claimed-here=no\nhealth=unknown\nrunning=unknown\nimage=no\n"),
+        )
 
     def test_status_refuses_a_bad_reference_on_stdin_by_name(self) -> None:
         self.assert_refused(
@@ -2861,7 +2972,7 @@ class PlatformContractTests(EntryTestCase):
             }
         )
         self.assertEqual(
-            self.host.stack(**stack_parameters(environment=values))[0], entry.EXIT_DONE
+            self.host.stack(**stack_parameters(mail=False, environment=values))[0], entry.EXIT_DONE
         )
         written = jmap(self.document(), "services", "ghost-a", "environment")
         self.assertEqual(sorted(written), sorted(values))
@@ -2869,9 +2980,10 @@ class PlatformContractTests(EntryTestCase):
     def test_a_name_the_renderer_added_is_accepted_and_written_as_its_value(self) -> None:
         # sendWelcomeEmail is in the contract; a false value reaches the compose text as "false".
         self.assertIn("sendWelcomeEmail", contract_names())
-        environment = {"url": "https://blog.example.invalid", "sendWelcomeEmail": False}
+        environment = {"url": SITE_URL, "sendWelcomeEmail": False}
         self.assertEqual(
-            self.host.stack(**stack_parameters(environment=environment))[0], entry.EXIT_DONE
+            self.host.stack(**stack_parameters(mail=False, environment=environment))[0],
+            entry.EXIT_DONE,
         )
         self.assertEqual(
             jget(self.document(), "services", "ghost-a", "environment", "sendWelcomeEmail"),
@@ -2884,9 +2996,9 @@ class PlatformContractTests(EntryTestCase):
             with self.subTest(name=name):
                 self.assertIsNotNone(entry.ENV_KEY_PATTERN.match(name))
                 self.assertNotIn(name, contract_names())
-                environment = {"url": "https://blog.example.invalid", name: "v"}
+                environment = {"url": SITE_URL, name: "v"}
                 self.assert_refused(
-                    self.host.stack(**stack_parameters(environment=environment)),
+                    self.host.stack(**stack_parameters(mail=False, environment=environment)),
                     "field-environment",
                 )
                 self.assert_nothing_written()
@@ -3891,6 +4003,13 @@ class ImportMarkerTests(EntryTestCase):
                 self.assertEqual(json.loads(self.record_file().read_text())["state"], "awaiting")
                 self.assertTrue(key_file(self.host).exists())
 
+    def test_a_failed_import_leaves_its_colour_in_the_record(self) -> None:
+        # The program can stop after the site's pass and before the record says so. The colour is
+        # written first, so the reset can find that pass in the site.
+        self.host.import_rc = 7
+        self.assertEqual(import_send(self, import_stream(self))[0], entry.EXIT_FAILED)
+        self.assertIsNotNone(json.loads(self.record_file().read_text()).get("colour"))
+
     def test_a_marker_from_an_earlier_attempt_is_refused_and_nothing_runs(self) -> None:
         # Attempt 1 passed in the site, and the host died before its record said so. Its key is
         # gone (swept); attempt 2 asks again for the same promotion.
@@ -3909,6 +4028,909 @@ class ImportMarkerTests(EntryTestCase):
         return self.host.awaiting_dir / f"{SLUG}.json"
 
 
+class ImportResetTests(EntryTestCase):
+    """`import-reset`: the host empties a passed import itself, deciding from its own records."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("secrets")
+        self.now = int(time.time())
+        self.earlier = self.iso(self.now - 30 * 3600)
+        code, _o, err = self.host.request(f"await-import {SLUG}", {"promotion": PROMOTION})
+        self.assertEqual(code, 0, err)
+        code, _o, err = self.host.stack(**stack_parameters(environment=RENDERED))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.host.request(f"enable {SLUG}")[0], 0)
+        code, out, err = self.host.request(
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": ATTEMPT, "approved_at": self.earlier},
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.public = out.strip()
+        code, _o, err = self.import_send(import_stream(self))
+        self.assertEqual(code, entry.EXIT_DONE, err)
+        self.record_file = self.host.awaiting_dir / f"{SLUG}.json"
+
+    @staticmethod
+    def iso(epoch: int) -> str:
+        return datetime.fromtimestamp(epoch, UTC).isoformat()
+
+    def import_send(self, raw: bytes) -> tuple[int, str, str]:
+        return self.host.request(f"import {SLUG}", raw=raw)
+
+    def reset(self, payload: object = None, raw: bytes | None = None) -> tuple[int, str, str]:
+        if raw is None:
+            document: dict[str, object] = {
+                "promotion": PROMOTION,
+                "approval_id": "approval-2",
+                "approved_at": self.iso(self.now - 3600),
+            }
+            document.update(cast(dict[str, object], payload or {}))
+            payload = document
+        return self.host.request(f"import-reset {SLUG}", payload if raw is None else None, raw=raw)
+
+    def assert_nothing_changed(self, result: tuple[int, str, str], reason: str) -> None:
+        self.assertEqual(result[0], entry.EXIT_REFUSED)
+        self.assertEqual(result[2], f"refused: {reason}\n")
+        self.assertEqual(result[1], "")
+        self.assertEqual(self.host.reset_argv, [])
+        self.assertIsNotNone(self.host.marker_text)
+
+    def test_a_passed_import_is_emptied_and_the_host_waits_again(self) -> None:
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=awaiting\n")
+        self.assertEqual(len(self.host.reset_argv), 1)
+        self.assertIsNone(self.host.marker_text)
+        record = json.loads(self.record_file.read_text())
+        self.assertEqual((record["state"], record["report"]), ("awaiting", []))
+        self.assertNotIn("approved_at", record)
+
+    def test_a_repeated_reset_after_it_worked_says_there_is_nothing_to_reset(self) -> None:
+        self.assertEqual(self.reset()[0], entry.EXIT_DONE)
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
+
+    def test_a_published_site_with_its_record_deleted_is_refused(self) -> None:
+        self.record_file.unlink()
+        self.assert_nothing_changed(self.reset(), "record-missing")
+
+    def test_a_record_that_says_unpublished_but_a_public_site_is_refused(self) -> None:
+        self.host.site_out = "public\n"
+        self.assert_nothing_changed(self.reset(), "site-public")
+
+    def test_a_site_that_cannot_say_whether_it_is_private_is_refused(self) -> None:
+        self.host.site_rc = 1
+        self.assert_nothing_changed(self.reset(), "site-unreadable")
+        self.host.site_rc = 0
+        self.host.site_out = "maybe\n"
+        self.assert_nothing_changed(self.reset(), "site-unreadable")
+
+    def test_a_publish_that_was_begun_and_not_finished_is_refused(self) -> None:
+        self.assertEqual(self.publishing()[0], entry.EXIT_DONE)
+        self.assert_nothing_changed(self.reset(), "publishing")
+
+    def test_a_record_that_says_published_is_refused(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        record["published"] = True
+        self.record_file.write_text(json.dumps(record))
+        self.assert_nothing_changed(self.reset(), "site-published")
+
+    def test_a_payload_with_any_other_field_or_a_missing_one_is_bad(self) -> None:
+        cases = [
+            {"promotion": PROMOTION, "approval_id": "a"},
+            {
+                "promotion": PROMOTION,
+                "approval_id": "a",
+                "approved_at": self.iso(self.now),
+                "published": False,
+            },
+            {"promotion": PROMOTION, "approval_id": 1, "approved_at": self.iso(self.now)},
+            {"promotion": PROMOTION, "approval_id": "a", "approved_at": "yesterday"},
+            {
+                "promotion": PROMOTION,
+                "approval_id": "a",
+                "approved_at": self.iso(self.now).replace("+00:00", ""),
+            },
+            {"promotion": "Not Plain", "approval_id": "a", "approved_at": self.iso(self.now)},
+        ]
+        for payload in cases:
+            with self.subTest(payload=payload):
+                self.assert_nothing_changed(
+                    self.host.request(f"import-reset {SLUG}", payload), "bad-payload"
+                )
+        raw = b'{"promotion": "' + b"x" * 1100 + b'"}'
+        self.assert_nothing_changed(self.reset(raw=raw), "bad-payload")
+        self.assert_nothing_changed(self.reset(raw=b"not json"), "bad-payload")
+
+    def test_an_awaiting_record_for_this_request_says_there_is_nothing_to_reset(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        record["state"] = "awaiting"
+        self.record_file.write_text(json.dumps(record))
+        self.host.marker_text = None  # the site holds no pass
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_an_awaiting_reset_retires_a_failed_attempts_keys_before_it_answers(self) -> None:
+        # The attempt that never passed left its key; the controller's reset at the start of the
+        # next attempt must empty it, or that attempt's import-key is refused key-in-use for 7 days.
+        record = json.loads(self.record_file.read_text())
+        record["state"] = "awaiting"
+        self.record_file.write_text(json.dumps(record))
+        self.host.marker_text = None  # the site holds no pass
+        code, _o, err = self.host.request(
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-2", "approved_at": self.earlier},
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertNotEqual(list(self.host.import_dir.glob(f"{SLUG}.*")), [])
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
+        self.assertEqual(list(self.host.import_dir.glob(f"{SLUG}.*")), [])
+        self.assertEqual(self.host.reset_argv, [])
+        code, _o, err = self.host.request(
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-3", "approved_at": self.earlier},
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+
+    def test_a_same_second_change_with_the_same_counts_is_used_and_refused(self) -> None:
+        # The site changed after the pass, in the same second the pass was written, and its counts
+        # did not move: the newest change time is the only thing that says so.
+        passed_second = json.loads(self.record_file.read_text())["passed_at"][:19] + "Z"
+        self.host.state_out = json.dumps(
+            {
+                "counts": {"posts": 2, "pages": 2, "members": 2},
+                "newest": passed_second,
+                "hashes": {},
+            }
+        )
+        self.assert_nothing_changed(self.reset(), "site-used")
+
+    def test_a_reset_that_failed_in_the_site_is_finished_by_the_next_call(self) -> None:
+        # The site's runner emptied part of the site and then failed. Its counts no longer match
+        # the import's, so the second lock would refuse site-used for ever. The next call, with the
+        # same approval, finishes the reset instead.
+        self.host.reset_rc = 7
+        self.assertEqual(self.reset()[0], entry.EXIT_FAILED)
+        self.host.state_out = json.dumps(
+            {"counts": {"posts": 0, "pages": 0, "members": 0}, "newest": None, "hashes": {}}
+        )
+        self.host.reset_rc = 0
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=awaiting\n")
+        record = json.loads(self.record_file.read_text())
+        self.assertEqual(record["state"], "awaiting")
+        self.assertNotIn("resetting", record)
+
+    def test_a_different_approval_cannot_finish_an_interrupted_reset(self) -> None:
+        self.host.reset_rc = 7
+        self.assertEqual(self.reset()[0], entry.EXIT_FAILED)
+        self.host.reset_rc = 0
+        self.host.reset_argv.clear()
+        self.assert_nothing_changed(self.reset({"approval_id": "approval-3"}), "reset-unfinished")
+
+    def test_every_call_to_the_site_runner_goes_through_node(self) -> None:
+        # The runner is a JavaScript file: run directly it cannot start in the container.
+        self.reset()
+        # A run names the runner and then its flag; `test -f` on the file is not a run.
+        runner_calls = [
+            c.argv
+            for c in self.host.calls
+            if entry.IMPORT_RUNNER in c.argv
+            and c.argv[-1] != entry.IMPORT_RUNNER
+            and c.argv[c.argv.index(entry.IMPORT_RUNNER) + 1].startswith("--")
+        ]
+        self.assertGreaterEqual(len(runner_calls), 4)
+        for argv in runner_calls:
+            with self.subTest(argv=argv):
+                self.assertEqual(argv[argv.index(entry.IMPORT_RUNNER) - 1], "node")
+
+    def awaiting_record(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        record["state"] = "awaiting"
+        self.record_file.write_text(json.dumps(record))
+
+    def test_an_awaiting_reset_empties_a_pass_the_record_never_took(self) -> None:
+        # The import passed in the site, then the host stopped before the record said so. Attempt 2
+        # asks to reset: the site's marker is the pass, and it is emptied as an unpublished import.
+        self.awaiting_record()
+        self.host.marker_text = runner_marker(PROMOTION)
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=awaiting\n")
+        self.assertEqual(len(self.host.reset_argv), 1)
+        self.assertEqual(json.loads(self.record_file.read_text())["state"], "awaiting")
+
+    def test_a_stranded_pass_whose_site_counts_changed_is_used_and_refused(self) -> None:
+        # The stranded pass's marker holds the counts it left; the site now holds other counts.
+        self.awaiting_record()
+        self.host.marker_text = runner_marker(PROMOTION)
+        self.host.state_out = (
+            json.dumps(
+                {"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
+            )
+            + "\n"
+        )
+        self.assert_nothing_changed(self.reset(), "site-used")
+
+    def test_an_awaiting_reset_with_another_promotions_marker_answers_none(self) -> None:
+        self.awaiting_record()
+        self.host.marker_text = runner_marker("promo-2")
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=none\n")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_a_repeat_refuses_a_site_that_grew_since_the_first_run(self) -> None:
+        # The first run recorded 2/2/2 before it emptied anything, then failed. Someone added a post
+        # in the meantime: the repeat must not finish the reset over it.
+        self.host.reset_rc = 7
+        self.assertEqual(self.reset()[0], entry.EXIT_FAILED)
+        self.host.state_out = json.dumps(
+            {"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
+        )
+        self.host.reset_rc = 0
+        self.host.reset_argv.clear()
+        self.assert_nothing_changed(self.reset(), "reset-site-changed")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_import_publishing_is_refused_while_a_reset_is_under_way(self) -> None:
+        self.host.reset_rc = 7
+        self.assertEqual(self.reset()[0], entry.EXIT_FAILED)
+        self.host.reset_rc = 0
+        self.assert_refused(
+            self.host.request(
+                f"import-publishing {SLUG}", {"promotion": PROMOTION, "approval_id": "approval-2"}
+            ),
+            "reset-in-progress",
+        )
+        self.assertEqual(json.loads(self.record_file.read_text())["state"], "passed")
+
+    def test_an_import_is_refused_while_a_reset_is_under_way(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        record["resetting"] = "approval-2"
+        record["reset_counts"] = {"posts": 2, "pages": 2, "members": 2}
+        self.record_file.write_text(json.dumps(record))
+        self.host.import_argv.clear()
+        self.assert_refused(self.import_send(import_stream(self)), "reset-in-progress")
+        self.assertEqual(self.host.import_argv, [])
+
+    def interrupted_reset_then(self, counts: dict[str, int], newest: str) -> None:
+        """A reset whose first run stopped after the pass was recorded, then the site as it is."""
+        before = "2026-12-20T04:00:00+00:00"
+        record = json.loads(self.record_file.read_text())
+        record["site_newest"] = before
+        self.record_file.write_text(json.dumps(record))
+        self.host.state_out = json.dumps(
+            {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": before, "hashes": {}}
+        )
+        self.host.reset_rc = 7
+        self.assertEqual(self.reset()[0], entry.EXIT_FAILED)
+        self.host.state_out = json.dumps({"counts": counts, "newest": newest, "hashes": {}})
+        self.host.reset_rc = 0
+        self.host.reset_argv.clear()
+
+    def test_a_repeat_refuses_a_post_edited_after_the_first_run_with_equal_counts(self) -> None:
+        self.interrupted_reset_then(
+            {"posts": 2, "pages": 2, "members": 2}, "2026-12-20T04:30:00+00:00"
+        )
+        self.assert_nothing_changed(self.reset(), "reset-site-changed")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_a_repeat_refuses_a_post_added_after_the_first_run(self) -> None:
+        self.interrupted_reset_then(
+            {"posts": 3, "pages": 2, "members": 2}, "2026-12-20T04:30:00+00:00"
+        )
+        self.assert_nothing_changed(self.reset(), "reset-site-changed")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_a_repeat_refuses_a_member_added_after_the_first_run(self) -> None:
+        self.interrupted_reset_then(
+            {"posts": 2, "pages": 2, "members": 3}, "2026-12-20T04:30:00+00:00"
+        )
+        self.assert_nothing_changed(self.reset(), "reset-site-changed")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_a_repeat_refuses_a_setting_changed_after_the_first_run(self) -> None:
+        self.interrupted_reset_then(
+            {"posts": 2, "pages": 2, "members": 2}, "2026-12-20T04:30:00+00:00"
+        )
+        self.assert_nothing_changed(self.reset(), "reset-site-changed")
+        self.assertEqual(self.host.reset_argv, [])
+
+    def test_a_repeat_that_only_finds_the_site_smaller_finishes_the_reset(self) -> None:
+        # Emptying removes rows and never moves the newest change time forward.
+        self.interrupted_reset_then(
+            {"posts": 0, "pages": 1, "members": 0}, "2026-12-20T04:00:00+00:00"
+        )
+        code, out, err = self.reset()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-reset promotion={PROMOTION} state=awaiting\n")
+
+    def test_an_unreadable_record_is_refused_by_name(self) -> None:
+        self.record_file.write_text("{ not json")
+        self.assert_nothing_changed(self.reset(), "record-unreadable")
+
+    def test_an_import_for_another_request_is_refused(self) -> None:
+        self.assert_nothing_changed(self.reset({"promotion": "promo-9"}), "other-request")
+
+    def test_a_site_that_was_published_is_never_emptied(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        record["published"] = True
+        self.record_file.write_text(json.dumps(record))
+        self.assert_nothing_changed(self.reset(), "site-published")
+
+    def test_a_record_that_does_not_say_unpublished_is_refused(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        del record["published"]
+        self.record_file.write_text(json.dumps(record))
+        self.assert_nothing_changed(self.reset(), "site-published")
+
+    def test_a_site_already_on_smtp_is_never_emptied(self) -> None:
+        # Guard: mail went live for this site, so a second import could send the owner's mail.
+        compose = self.host.opt / SLUG / "compose.yml"
+        document = json.loads(compose.read_text())
+        jmap(document, "services", "ghost-a", "environment")["mail__transport"] = "SMTP"
+        compose.write_text(json.dumps(document))
+        self.assert_nothing_changed(self.reset(), "site-on-smtp")
+
+    def test_a_new_approval_no_later_than_the_earlier_one_is_refused(self) -> None:
+        same = self.reset({"approved_at": self.earlier})
+        self.assert_nothing_changed(same, "approval-not-later")
+
+    def test_an_earlier_import_with_no_recorded_approval_time_is_refused(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        del record["approved_at"]
+        self.record_file.write_text(json.dumps(record))
+        self.assert_nothing_changed(self.reset(), "approval-not-later")
+
+    def test_an_approval_in_the_same_whole_second_as_the_earlier_one_is_not_later(self) -> None:
+        # approved_at is whole seconds as signed: a fraction of a second later is the same second.
+        second = self.now - 3600
+        record = json.loads(self.record_file.read_text())
+        record["approved_at"] = datetime.fromtimestamp(second, UTC).isoformat()
+        self.record_file.write_text(json.dumps(record))
+        whole = datetime.fromtimestamp(second, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+        self.assert_nothing_changed(
+            self.reset(
+                {"promotion": PROMOTION, "approval_id": "a2", "approved_at": whole + ".500Z"}
+            ),
+            "approval-not-later",
+        )
+
+    def test_an_approval_time_with_milliseconds_is_read_as_its_whole_second(self) -> None:
+        record = json.loads(self.record_file.read_text())
+        record["state"] = "awaiting"
+        self.record_file.write_text(json.dumps(record))
+        whole = datetime.fromtimestamp(self.now - 3600, UTC).strftime("%Y-%m-%dT%H:%M:%S")
+        code, _o, err = self.host.request(
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-2", "approved_at": whole + ".123Z"},
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+
+    def test_a_new_approval_older_than_a_day_is_refused(self) -> None:
+        self.assert_nothing_changed(
+            self.reset({"approved_at": self.iso(self.now - 25 * 3600)}), "approval-expired"
+        )
+
+    def test_a_failed_container_reset_keeps_the_passed_record(self) -> None:
+        self.host.reset_rc = 7
+        code, _out, err = self.reset()
+        self.assertEqual(code, entry.EXIT_FAILED, err)
+        record = json.loads(self.record_file.read_text())
+        self.assertEqual(record["state"], "passed")
+        self.assertIsNotNone(self.host.marker_text)
+
+    def publishing(
+        self, promotion: str = PROMOTION, approval_id: str = "approval-2"
+    ) -> tuple[int, str, str]:
+        return self.host.request(
+            f"import-publishing {SLUG}", {"promotion": promotion, "approval_id": approval_id}
+        )
+
+    def record(self) -> dict[str, object]:
+        return cast(dict[str, object], json.loads(self.record_file.read_text()))
+
+    def write_record(self, record: dict[str, object]) -> None:
+        self.record_file.write_text(json.dumps(record))
+
+    def test_import_publishing_moves_the_record_to_publishing_and_answers(self) -> None:
+        code, out, err = self.publishing()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-publishing promotion={PROMOTION} state=publishing\n")
+        self.assertEqual(self.record()["state"], "publishing")
+
+    def test_a_kill_between_the_write_and_the_answer_is_answered_the_same_on_repeat(self) -> None:
+        # The controller never saw the first answer: the record is already publishing.
+        self.publishing()
+        written = self.record_file.read_bytes()
+        code, out, err = self.publishing()
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        self.assertEqual(out, f"import-publishing promotion={PROMOTION} state=publishing\n")
+        self.assertEqual(self.record_file.read_bytes(), written)
+        self.assert_nothing_changed(self.reset(), "publishing")
+
+    def test_import_publishing_refuses_a_bad_payload_and_changes_nothing(self) -> None:
+        before = self.record_file.read_bytes()
+        cases: list[object] = [
+            {"promotion": PROMOTION},
+            {"promotion": PROMOTION, "approval_id": "a", "published": False},
+            {"promotion": PROMOTION, "approval_id": 3},
+        ]
+        for payload in cases:
+            with self.subTest(payload=payload):
+                self.assertEqual(
+                    self.host.request(f"import-publishing {SLUG}", payload)[2],
+                    "refused: bad-payload\n",
+                )
+        self.assertEqual(
+            self.host.request(f"import-publishing {SLUG}", raw=b"{")[2], "refused: bad-payload\n"
+        )
+        self.assertEqual(self.record_file.read_bytes(), before)
+
+    def test_import_publishing_refuses_a_missing_record_another_request_and_an_unpassed_import(
+        self,
+    ) -> None:
+        self.assertEqual(self.publishing(promotion="promo-9")[2], "refused: other-request\n")
+        record = self.record()
+        self.record_file.unlink()
+        self.assertEqual(self.publishing()[2], "refused: record-missing\n")
+        self.write_record({**record, "state": "awaiting"})
+        self.assertEqual(self.publishing()[2], "refused: nothing-passed\n")
+        self.assertEqual(self.record()["state"], "awaiting")
+
+    def test_after_publishing_begins_no_import_and_no_key_is_made(self) -> None:
+        self.publishing()
+        code, _out, err = self.import_send(import_stream(self))
+        self.assertEqual((code, err), (entry.EXIT_REFUSED, "refused: publishing\n"))
+        self.assertEqual(
+            self.host.request(
+                f"import-key {SLUG}", {"promotion": PROMOTION, "attempt": "attempt-3"}
+            )[2],
+            "refused: record-passed\n",
+        )
+
+    def test_a_site_whose_counts_differ_from_the_import_is_used_and_refused(self) -> None:
+        self.host.state_out = (
+            json.dumps(
+                {"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
+            )
+            + "\n"
+        )
+        self.assert_nothing_changed(self.reset(), "site-used")
+
+    def test_a_site_changed_after_the_import_is_used_and_refused(self) -> None:
+        passed = datetime.fromisoformat(str(self.record()["passed_at"]))
+        newer = (passed + timedelta(minutes=1)).isoformat()
+        self.host.state_out = (
+            json.dumps(
+                {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": newer, "hashes": {}}
+            )
+            + "\n"
+        )
+        self.assert_nothing_changed(self.reset(), "site-used")
+
+    def test_a_site_changed_before_the_import_is_not_used(self) -> None:
+        # The site's newest change at the pass is what the second lock compares against: a change
+        # older than the pass that the pass already recorded is not a use of the site.
+        passed = datetime.fromisoformat(str(self.record()["passed_at"]))
+        older = (passed - timedelta(hours=1)).isoformat()
+        record = self.record()
+        record["site_newest"] = older
+        self.write_record(record)
+        self.host.state_out = (
+            json.dumps(
+                {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": older, "hashes": {}}
+            )
+            + "\n"
+        )
+        self.assertEqual(self.reset()[0], entry.EXIT_DONE)
+
+    def test_a_site_whose_state_cannot_be_read_is_refused(self) -> None:
+        self.host.state_rc = 1
+        self.assert_nothing_changed(self.reset(), "site-unreadable")
+        self.host.state_rc = 0
+        self.host.state_out = "not json\n"
+        self.assert_nothing_changed(self.reset(), "site-unreadable")
+
+    def test_the_runners_real_state_shape_with_its_hashes_is_read(self) -> None:
+        # The exact keys the site runner's --site-state prints on main: counts, newest and hashes.
+        digest = hashlib.sha256(b"posts").hexdigest()
+        self.host.state_out = (
+            json.dumps(
+                {
+                    "counts": {"posts": 2, "pages": 2, "members": 2},
+                    "newest": None,
+                    "hashes": {"posts": digest},
+                }
+            )
+            + "\n"
+        )
+        self.assertEqual(self.reset()[0], entry.EXIT_DONE)
+
+    def test_a_site_state_whose_hashes_are_not_an_object_is_refused(self) -> None:
+        digest = hashlib.sha256(b"posts").hexdigest()
+        self.host.state_out = (
+            json.dumps(
+                {
+                    "counts": {"posts": 2, "pages": 2, "members": 2},
+                    "newest": None,
+                    "hashes": [digest],
+                }
+            )
+            + "\n"
+        )
+        self.assert_nothing_changed(self.reset(), "site-unreadable")
+
+    def test_a_site_state_whose_hash_values_are_not_sha256_hex_is_refused(self) -> None:
+        self.host.state_out = (
+            json.dumps(
+                {
+                    "counts": {"posts": 2, "pages": 2, "members": 2},
+                    "newest": None,
+                    "hashes": {"posts": 12345},
+                }
+            )
+            + "\n"
+        )
+        self.assert_nothing_changed(self.reset(), "site-unreadable")
+
+    def test_a_passed_record_without_its_pass_time_is_unreadable(self) -> None:
+        record = self.record()
+        del record["passed_at"]
+        self.write_record(record)
+        self.assert_nothing_changed(self.reset(), "record-unreadable")
+
+    def test_a_passed_record_without_its_newest_change_time_is_unreadable(self) -> None:
+        # A pass kept before the newest change time was recorded. The site has no newest time
+        # either, so the compare alone would match: the record itself must be refused.
+        record = self.record()
+        del record["site_newest"]
+        self.write_record(record)
+        self.host.state_out = (
+            json.dumps(
+                {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
+            )
+            + "\n"
+        )
+        self.assert_nothing_changed(self.reset(), "record-unreadable")
+
+    def test_a_reset_retires_the_failed_attempts_key_so_the_next_attempt_has_one_at_once(
+        self,
+    ) -> None:
+        # A key left behind when the host died between the pass and removing it.
+        key_file(self.host).write_text("AGE-SECRET-KEY-FAKE left behind\n", encoding="ascii")
+        sidecar_file(self.host).write_text(
+            json.dumps(
+                {
+                    "slug": SLUG,
+                    "promotion": PROMOTION,
+                    "attempt": ATTEMPT,
+                    "public": self.public,
+                    "expires": self.now + 7 * 24 * 3600,
+                },
+                sort_keys=True,
+            )
+        )
+        self.assertEqual(self.reset()[0], entry.EXIT_DONE)
+        self.assertFalse(key_file(self.host).exists())
+        self.assertFalse(sidecar_file(self.host).exists())
+        code, _out, err = self.host.request(
+            f"import-key {SLUG}",
+            {
+                "promotion": PROMOTION,
+                "attempt": "attempt-2",
+                "approved_at": self.iso(self.now - 3600),
+            },
+        )
+        self.assertEqual((code, err), (entry.EXIT_DONE, ""))
+        # The old bundle is sealed to the key just deleted: it can never be imported.
+        self.assertEqual(self.import_send(import_stream(self))[2], "refused: key-missing\n")
+
+    def test_import_key_refuses_an_approval_time_that_is_not_a_time(self) -> None:
+        code, _out, err = self.host.request(
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-2", "approved_at": "soon"},
+        )
+        self.assertEqual((code, err), (entry.EXIT_REFUSED, "refused: bad-payload\n"))
+
+
+# The transcript is the program's own behaviour, recorded: every import verb in order, with its
+# exact arguments, standard input, standard output and exit code. The clock is fixed so the file is
+# the same on every run. Set BRANCHLEFT_REGENERATE_TRANSCRIPT=1 to write it. Otherwise
+# the test fails when the program's answers differ from the file.
+TRANSCRIPT_PATH: Final = Path(__file__).with_name("transcripts") / "import_verbs.json"
+TRANSCRIPT_CLOCK: Final = 1798000000
+
+
+def transcript_iso(seconds_before: int) -> str:
+    return datetime.fromtimestamp(TRANSCRIPT_CLOCK - seconds_before, UTC).isoformat()
+
+
+class TranscriptTests(unittest.TestCase):
+    """The import verbs, run in order by the real program, against the file that records them."""
+
+    def new_host(self) -> FakeHost:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return FakeHost(self, Path(tmp.name))
+
+    @staticmethod
+    def call(
+        host: FakeHost,
+        steps: list[dict[str, object]],
+        name: str,
+        line: str,
+        payload: object = None,
+        raw: bytes | None = None,
+    ) -> None:
+        code, out, err = host.request(line, payload, raw=raw)
+        if raw is not None:
+            stdin = raw.decode("utf-8")
+        elif payload is not None:
+            stdin = json.dumps(payload, sort_keys=True)
+        else:
+            stdin = None
+        steps.append(
+            {"step": name, "argv": line, "stdin": stdin, "stdout": out, "stderr": err, "exit": code}
+        )
+
+    @staticmethod
+    def setting(steps: list[dict[str, object]], note: str) -> None:
+        steps.append({"setup": note})
+
+    def awaited_site(self, host: FakeHost, steps: list[dict[str, object]]) -> None:
+        host.get_to("secrets")
+        self.call(host, steps, "await", f"await-import {SLUG}", {"promotion": PROMOTION})
+        code, _o, err = host.stack(**stack_parameters(environment=RENDERED))
+        self.assertEqual(code, 0, err)
+        self.assertEqual(host.request(f"enable {SLUG}")[0], 0)
+
+    def nothing_scenario(self) -> list[dict[str, object]]:
+        host = self.new_host()
+        host.get_to("secrets")
+        steps: list[dict[str, object]] = []
+        self.call(host, steps, "status with no record", f"import-status {SLUG}")
+        self.call(
+            host,
+            steps,
+            "publish with no record",
+            f"import-publishing {SLUG}",
+            {"promotion": PROMOTION, "approval_id": "approval-1"},
+        )
+        self.call(host, steps, "reset with no record", f"import-reset {SLUG}", _reset_payload())
+        self.call(host, steps, "await", f"await-import {SLUG}", {"promotion": PROMOTION})
+        self.call(host, steps, "status awaiting", f"import-status {SLUG}")
+        self.call(host, steps, "reset awaiting", f"import-reset {SLUG}", _reset_payload())
+        self.call(
+            host,
+            steps,
+            "publish before any pass",
+            f"import-publishing {SLUG}",
+            {"promotion": PROMOTION, "approval_id": "approval-1"},
+        )
+        self.call(
+            host,
+            steps,
+            "publish bad payload",
+            f"import-publishing {SLUG}",
+            {"promotion": PROMOTION},
+        )
+        return steps
+
+    def publish_scenario(self) -> list[dict[str, object]]:
+        host = self.new_host()
+        steps: list[dict[str, object]] = []
+        self.awaited_site(host, steps)
+        self.call(
+            host,
+            steps,
+            "key",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": ATTEMPT, "approved_at": transcript_iso(3600)},
+        )
+        self.call(
+            host,
+            steps,
+            "key repeat",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": ATTEMPT, "approved_at": transcript_iso(3600)},
+        )
+        self.call(
+            host,
+            steps,
+            "key bad field",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": ATTEMPT, "published": False},
+        )
+        self.call(
+            host,
+            steps,
+            "key bad time",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-2", "approved_at": "soon"},
+        )
+        self.call(host, steps, "import", f"import {SLUG}", raw=import_stream_for(public_of(steps)))
+        self.call(host, steps, "status passed", f"import-status {SLUG}")
+        self.call(
+            host, steps, "import repeat", f"import {SLUG}", raw=import_stream_for(public_of(steps))
+        )
+        self.call(
+            host,
+            steps,
+            "publish other request",
+            f"import-publishing {SLUG}",
+            {"promotion": "promo-9", "approval_id": "approval-2"},
+        )
+        self.call(
+            host,
+            steps,
+            "publish",
+            f"import-publishing {SLUG}",
+            {"promotion": PROMOTION, "approval_id": "approval-2"},
+        )
+        self.call(
+            host,
+            steps,
+            "publish repeat",
+            f"import-publishing {SLUG}",
+            {"promotion": PROMOTION, "approval_id": "approval-2"},
+        )
+        self.call(host, steps, "status publishing", f"import-status {SLUG}")
+        self.call(
+            host,
+            steps,
+            "import while publishing",
+            f"import {SLUG}",
+            raw=import_stream_for(public_of(steps)),
+        )
+        self.call(host, steps, "reset while publishing", f"import-reset {SLUG}", _reset_payload())
+        self.call(
+            host,
+            steps,
+            "key while publishing",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-2"},
+        )
+        return steps
+
+    def reset_scenario(self) -> list[dict[str, object]]:
+        host = self.new_host()
+        steps: list[dict[str, object]] = []
+        self.awaited_site(host, steps)
+        self.call(
+            host,
+            steps,
+            "key",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": ATTEMPT, "approved_at": transcript_iso(30 * 3600)},
+        )
+        self.call(host, steps, "import", f"import {SLUG}", raw=import_stream_for(public_of(steps)))
+        self.setting(steps, "the site answers public")
+        host.site_out = "public\n"
+        self.call(host, steps, "reset public site", f"import-reset {SLUG}", _reset_payload())
+        host.site_out = "private\n"
+        self.setting(steps, "the site cannot say whether it is private")
+        host.site_rc = 1
+        self.call(host, steps, "reset unreadable site", f"import-reset {SLUG}", _reset_payload())
+        host.site_rc = 0
+        self.setting(steps, "the site reports counts that differ from the import")
+        host.state_out = (
+            json.dumps(
+                {"counts": {"posts": 3, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
+            )
+            + "\n"
+        )
+        self.call(host, steps, "reset used site", f"import-reset {SLUG}", _reset_payload())
+        host.state_out = (
+            json.dumps(
+                {"counts": {"posts": 2, "pages": 2, "members": 2}, "newest": None, "hashes": {}}
+            )
+            + "\n"
+        )
+        self.call(
+            host,
+            steps,
+            "reset approval not later",
+            f"import-reset {SLUG}",
+            _reset_payload(approved_at=transcript_iso(30 * 3600)),
+        )
+        self.call(
+            host,
+            steps,
+            "reset approval expired",
+            f"import-reset {SLUG}",
+            _reset_payload(approved_at=transcript_iso(25 * 3600)),
+        )
+        self.call(
+            host, steps, "reset bad field", f"import-reset {SLUG}", _reset_payload(published=False)
+        )
+        self.call(
+            host,
+            steps,
+            "reset other request",
+            f"import-reset {SLUG}",
+            _reset_payload(promotion="promo-9"),
+        )
+        self.call(host, steps, "reset", f"import-reset {SLUG}", _reset_payload())
+        self.call(host, steps, "reset again", f"import-reset {SLUG}", _reset_payload())
+        self.call(
+            host,
+            steps,
+            "key for the next attempt",
+            f"import-key {SLUG}",
+            {"promotion": PROMOTION, "attempt": "attempt-2", "approved_at": transcript_iso(3600)},
+        )
+        self.call(
+            host,
+            steps,
+            "import of the old attempt",
+            f"import {SLUG}",
+            raw=import_stream_for(public_of(steps)),
+        )
+        self.call(host, steps, "status after reset", f"import-status {SLUG}")
+        return steps
+
+    def scenarios(self) -> dict[str, list[dict[str, object]]]:
+        return {
+            "nothing_to_reset": self.nothing_scenario(),
+            "publish": self.publish_scenario(),
+            "reset": self.reset_scenario(),
+        }
+
+    def test_the_program_answers_as_its_recorded_transcript(self) -> None:
+        with mock.patch("time.time", return_value=float(TRANSCRIPT_CLOCK)):
+            generated = self.scenarios()
+        document = {
+            "about": "Recorded by the real program with fake age, docker and runner programs; "
+            "regenerate with BRANCHLEFT_REGENERATE_TRANSCRIPT=1.",
+            "scenarios": generated,
+        }
+        text = json.dumps(document, indent=2, sort_keys=True) + "\n"
+        if os.environ.get("BRANCHLEFT_REGENERATE_TRANSCRIPT") == "1":
+            TRANSCRIPT_PATH.parent.mkdir(parents=True, exist_ok=True)
+            TRANSCRIPT_PATH.write_text(text, encoding="utf-8")
+        self.assertTrue(TRANSCRIPT_PATH.is_file(), "the transcript file is missing")
+        self.assertEqual(json.loads(TRANSCRIPT_PATH.read_text(encoding="utf-8")), document)
+
+
+def _reset_payload(**changes: object) -> dict[str, object]:
+    payload: dict[str, object] = {
+        "promotion": PROMOTION,
+        "approval_id": "approval-2",
+        "approved_at": transcript_iso(3600),
+    }
+    payload.update(changes)
+    return payload
+
+
+def public_of(steps: list[dict[str, object]]) -> str:
+    """The public key the host printed for the first import-key of a scenario."""
+    key = next(step for step in steps if step.get("step") == "key")
+    return str(key["stdout"]).strip()
+
+
+def import_stream_for(public: str) -> bytes:
+    """The header and the encrypted bundle, sealed to the public key the host made."""
+    cipher = b"AGE:" + public.encode() + b":" + BUNDLE
+    header = {
+        "promotion": PROMOTION,
+        "attempt": ATTEMPT,
+        "colour": "a",
+        "demo_origin": DEMO,
+        "sha256": hashlib.sha256(cipher).hexdigest(),
+        "length": len(cipher),
+    }
+    return json.dumps(header).encode() + b"\n" + cipher
+
+
 def marker_from_run(args: list[str]) -> str:
     """The marker the runner writes on a pass: the promotion, attempt and digest it was given."""
 
@@ -3923,6 +4945,19 @@ def marker_from_run(args: list[str]) -> str:
             "sha256": value("--sha256"),
             "counts": {"posts": 2, "pages": 2, "members": 2},
             "uploads": {"images/a.png": "https://m/a"},
+        }
+    )
+
+
+def runner_marker(promotion: str) -> str:
+    """The start marker ghost-platform's runner leaves on a pass: `passed` holds the counts."""
+    return json.dumps(
+        {
+            "version": 1,
+            "promotion": promotion,
+            "baseline": {"posts": [], "tags": [], "newsletters": [], "labels": [], "files": []},
+            "passed": {"posts": 2, "pages": 2, "members": 2},
+            "resetting": None,
         }
     )
 
@@ -4108,13 +5143,21 @@ const fs = require('fs');
 const path = require('path');
 const argv = process.argv.slice(2);
 const at = (name) => argv[argv.indexOf(name) + 1];
+if (argv.includes('--site-state')) {
+  const empty = { counts: { posts: 0, pages: 0, members: 0 }, newest: null, hashes: {} };
+  process.stdout.write(JSON.stringify(empty) + '\\n');
+  process.exit(0);
+}
 const bundle = fs.readFileSync(at('--bundle'));
 const marker = at('--marker');
 fs.mkdirSync(path.dirname(marker), { recursive: true });
-const record = { uid: process.getuid(), argv, bytes: bundle.length };
+const counts = { posts: 0, pages: 0, members: 0 };
+const record = {
+  state: 'passed', promotion: at('--promotion'), attempt: at('--attempt'),
+  sha256: at('--sha256'), counts, uploads: {}, uid: process.getuid(), bytes: bundle.length, argv,
+};
 fs.writeFileSync(marker, JSON.stringify(record), { flag: 'wx' });
-const report = { counts: { posts: 0, pages: 0, members: 0 }, uploads: {} };
-process.stdout.write(JSON.stringify(report) + '\\n');
+process.stdout.write(JSON.stringify({ counts, uploads: {} }) + '\\n');
 """
 
 
@@ -4749,3 +5792,131 @@ class RestackJudgesMergedTests(EntryTestCase):
             ),
         )
         self.assertEqual(self.compose.read_bytes(), before)
+
+
+class MailKeyStackTests(EntryTestCase):
+    """The stack step registers the site's key with the spool, on standard input, first."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("secrets")
+        self.compose = self.host.opt / SLUG / "compose.yml"
+
+    def registered(self) -> list[tuple[list[str], bytes | None]]:
+        return [c for c in self.host.spool_calls if "--sender-domain" in c[0]]
+
+    def test_the_key_goes_on_standard_input_and_in_no_argument_message_or_log(self) -> None:
+        self.host.spool_register = entry.Outcome(0, f"Registered {MAIL_KEY_VALUE}\n", "")
+        code, out, err = self.host.stack()
+        self.assertEqual(code, entry.EXIT_DONE, err)
+        ((argv, stdin),) = self.registered()
+        self.assertEqual(stdin, (MAIL_KEY_VALUE + "\n").encode())
+        self.assertNotIn(MAIL_KEY_VALUE, " ".join(argv), "the key must not be an argument")
+        self.assertIn("--key-stdin", argv)
+        self.assertNotIn("--rotate", " ".join(argv))
+        self.assertNotIn(MAIL_KEY_VALUE, out + err + "".join(self.host.log))
+        self.assertNotIn(MAIL_KEY_VALUE, repr([c.argv for c in self.host.calls]))
+
+    def test_a_spool_output_that_repeats_the_key_is_withheld_from_a_failure(self) -> None:
+        self.host.spool_probe = entry.Outcome(2, "", "")
+        self.host.spool_register = entry.Outcome(3, "", f"Refused: {MAIL_KEY_VALUE} was seen")
+        code, out, err = self.host.stack()
+        self.assertEqual(code, entry.EXIT_REFUSED)
+        self.assertNotIn(MAIL_KEY_VALUE, err, "the withheld sentence, not the spool's text")
+        self.assertEqual(err, "refused: mail-key-refused\n")
+
+    def test_login_or_sender_not_the_site_name_is_refused_and_nothing_is_called(self) -> None:
+        other = environment_of(stack_parameters())
+        other["mail__options__auth__user"] = "other.sites.publicpress.co.uk"
+        self.assert_refused(
+            self.host.stack(**stack_parameters(environment=other)), "mail-key-refused"
+        )
+        self.assertEqual(self.registered(), [], "the spool must not be asked")
+
+    def test_an_address_another_claimed_site_has_is_refused_and_nothing_is_called(self) -> None:
+        # Guard: two sites' address, login and sender can agree and still be one other site's name.
+        (self.host.entry / f"{OTHER}.json").write_text('{"uid": 30040, "port": 40040}')
+        other = self.host.opt / OTHER
+        other.mkdir()
+        service = {"environment": {"url": SITE_URL}}
+        (other / "compose.yml").write_text(json.dumps({"services": {"ghost-a": service}}))
+        self.assertEqual(
+            self.host.stack(),
+            (entry.EXIT_REFUSED, "", "refused: mail-key-refused\naddress-taken\n"),
+        )
+        self.assertEqual(self.registered(), [], "the spool must not be asked")
+        self.assertFalse(self.compose.exists(), "no compose file with another site's address")
+
+    def test_an_old_image_is_named_and_register_is_never_called(self) -> None:
+        self.host.spool_probe = entry.Outcome(1, "", "Usage: register <credential-domain> --sender")
+        code, out, err = self.host.stack()
+        self.assertEqual(
+            (code, err), (entry.EXIT_FAILED, "failed: mail-key\nimage-lacks-key-stdin\n")
+        )
+        self.assertEqual(self.registered(), [], "an old image must never be asked to register")
+        self.assertFalse(self.compose.exists(), "no compose file when the key is not registered")
+
+    def test_a_spool_that_is_down_fails_then_the_next_run_registers_and_places_the_file(
+        self,
+    ) -> None:
+        self.host.spool_probe = entry.Outcome(1, "", "Error: No such container")
+        code, out, err = self.host.stack()
+        self.assertEqual(code, entry.EXIT_FAILED, "a spool that is down must be tried again")
+        self.assertFalse(self.compose.exists(), "no compose file until the key is registered")
+        self.host.spool_probe = entry.Outcome(2, "", "")
+        code, out, err = self.host.stack()
+        self.assertEqual((code, out), (entry.EXIT_DONE, "compose.yml written\n"), err)
+        self.assertTrue(self.compose.exists())
+
+    def test_a_file_already_in_place_still_registers_the_key(self) -> None:
+        self.assertEqual(self.host.stack()[0], entry.EXIT_DONE)
+        self.host.spool_calls.clear()
+        code, out, err = self.host.stack()
+        self.assertEqual((code, out), (entry.EXIT_DONE, "compose.yml already in place\n"), err)
+        self.assertEqual(
+            len(self.registered()), 1, "the key is registered on the in-place answer too"
+        )
+
+    def test_a_missing_mail_network_is_refused_before_anything_is_called(self) -> None:
+        self.host.network_rc = 1
+        self.assert_refused(self.host.stack(), "mail-network-missing")
+        self.assertEqual(self.registered(), [], "the spool must not be asked")
+        self.assertFalse(self.compose.exists(), "no compose file without the network")
+
+    def test_the_mail_network_is_checked_by_name_and_made_by_nothing(self) -> None:
+        self.assertEqual(self.host.stack()[0], entry.EXIT_DONE)
+        inspected = [c.argv for c in self.host.calls if c.argv[1:3] == ["network", "inspect"]]
+        self.assertEqual(len(inspected), 1)
+        self.assertEqual(inspected[0][-1], "branchleft-mail-30000")
+        self.assertFalse(
+            [c for c in self.host.calls if c.argv[1:2] == ["network"] and "create" in c.argv],
+            "tenant_entry must not make the spool's network",
+        )
+
+    def test_mail_off_calls_nothing_on_the_spool(self) -> None:
+        code, out, err = self.host.stack(**stack_parameters(mail=False))
+        self.assertEqual(code, entry.EXIT_DONE, err)
+        self.assertEqual(self.host.spool_calls, [])
+
+    def test_the_claim_refuses_the_site_after_the_last_mail_slot_before_anything_is_made(
+        self,
+    ) -> None:
+        # Every uid from 30000 to 30063 taken (30008 is reserved already), then the claim is asked.
+        for uid in range(entry.UID_MIN, entry.MAIL_SLOT_MAX + 1):
+            self.host.claims[f"example-hand{uid}"] = uid
+        self.host.claims.pop(SLUG, None)
+        self.assert_refused(self.host.request(f"claim {OTHER}"), "no-free-uid")
+        self.assertFalse((self.host.entry / f"{OTHER}.json").exists(), "no marker may be left")
+        self.assertNotIn(OTHER, self.host.claims)
+
+
+class MailSlotTests(unittest.TestCase):
+    def test_the_claim_limit_is_the_spool_slot_networks_range(self) -> None:
+        vars_text = (ROLES / "tenant_mail_spool" / "vars" / "main.yml").read_text(encoding="utf-8")
+        ((first, after_last),) = re.findall(r"range\((\d+), (\d+)\) \| map\('string'\)", vars_text)
+        self.assertEqual((int(first), int(after_last) - 1), (entry.UID_MIN, entry.MAIL_SLOT_MAX))
+
+    def test_the_container_name_is_the_spool_role_container(self) -> None:
+        vars_text = (ROLES / "tenant_mail_spool" / "vars" / "main.yml").read_text(encoding="utf-8")
+        (name,) = re.findall(r"^tenant_mail_spool_container: (\S+)$", vars_text, re.MULTILINE)
+        self.assertEqual(name, SPOOL_CONTAINER)

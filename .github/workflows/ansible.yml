@@ -335,14 +335,14 @@ jobs:
       - name: Test the shard selection
         run: '"$RUNNER_TEMP/ansible-venv/bin/python" -m unittest discover -b -s ansible/checks -p "test_ci_select.py"'
 
-  # The full lint runs as five legs at once, each on its own runner, so it takes as long as
+  # The full lint runs as six legs at once, each on its own runner, so it takes as long as
   # the longest leg and not the sum. The role unit tests are split over `units` (ROLE_UNIT_PART
   # light) and `heavy` (ROLE_UNIT_PART heavy, the roles in run_role_unit_tests.py's HEAVY_ROLES). In one job its steps ran one after the other for 15 to 20
   # minutes (ansible-lint about 4, the checks' tests 6 to 9, the role unit tests about 4) and a
   # slow runner reached the 20 minute limit. The tests of the checks alone took 7 to 12 minutes
-  # in one leg, so they run in two (`checks` and `slow`, see run_check_tests.py). The two legs
-  # take about the same time: `slow` runs the modules that run_check_tests.py names and the step
-  # "Test the tools" (about two minutes). Each leg restores the same tool environment; a
+  # in one leg, so they run in three (`checks`, `rest` and `slow`, see run_check_tests.py).
+  # `slow` runs the modules that run_check_tests.py names; `checks` runs two shares of the other
+  # modules and the step "Test the tools", and `rest` the third. Each leg restores the same tool environment; a
   # step carries `if: matrix.part == '<leg>'` and a step with no condition runs in every leg.
   # test_ci_gate_order.py holds every condition to a leg of the matrix, so a typo cannot
   # skip a step in all of them. `needs.lint.result` is success only when every leg is.
@@ -356,7 +356,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [static, checks, slow, units, heavy]
+        part: [static, checks, rest, slow, units, heavy]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -421,6 +421,7 @@ jobs:
         run: '"$RUNNER_TEMP/ansible-venv/bin/python" ansible/checks/check_pins.py'
 
       - name: yamllint every YAML file under ansible/
+        if: matrix.part == 'static'
         run: '"$RUNNER_TEMP/ansible-venv/bin/yamllint" --strict -c .yamllint ansible'
 
       - name: ansible-lint at the production profile
@@ -454,7 +455,13 @@ jobs:
       # two parts are every module exactly once.
       - name: Test the checks
         if: matrix.part == 'checks'
-        run: '"$RUNNER_TEMP/ansible-venv/bin/python" ansible/checks/run_check_tests.py main'
+        run: '"$RUNNER_TEMP/ansible-venv/bin/python" ansible/checks/run_check_tests.py main 1,2/3'
+
+      # The third share of the same modules, on its own runner beside the other two, so that
+      # no leg runs near the job's time limit.
+      - name: Test the rest of the checks
+        if: matrix.part == 'rest'
+        run: '"$RUNNER_TEMP/ansible-venv/bin/python" ansible/checks/run_check_tests.py main 3/3'
 
       - name: Test the slow checks
         if: matrix.part == 'slow'
@@ -465,9 +472,10 @@ jobs:
       # compare bytes, and read hetzner-host/cloudInit.ts and the fixed values it shares with
       # the tool, hetzner-host/pullBootstrapFixed.json; the filter above names both.
       # The interpreter is the venv's, so ansible-playbook is found beside it. It runs in the
-      # `slow` leg, which the checks leg's modules are balanced against.
+      # `checks` leg, after its two shares (about 4 minutes measured), so the `rest` leg holds
+      # only the third share (8m11s measured in run 52722463136, the leg 12m14s with the tools).
       - name: Test the tools
-        if: matrix.part == 'slow'
+        if: matrix.part == 'checks'
         run: '"$RUNNER_TEMP/ansible-venv/bin/python" -m unittest discover -b -s ansible/tools -p "test_*.py"'
 
       # A role that ships a program in files/ names that directory as the mypy_path of its
@@ -599,6 +607,7 @@ jobs:
           tar -xzf "$archive" -C "$RUNNER_TEMP"
           sudo install -m 0755 "$RUNNER_TEMP/age/age" "$RUNNER_TEMP/age/age-keygen" /usr/local/bin/
           age --version
+          age-keygen --help 2>&1 | grep -q -- '-pq' || { echo 'age-keygen has no -pq flag'; exit 1; }
           command -v age-keygen
 
       - name: Run every role's unit tests

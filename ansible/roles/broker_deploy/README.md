@@ -15,21 +15,22 @@ It is built from the `monitoring_stack` role and the patterns under `ansible/pat
 
 ## What it changes on a host
 
-| Path                                              | Owner       | Mode                  | Source                                                                       |
-| ------------------------------------------------- | ----------- | --------------------- | ---------------------------------------------------------------------------- |
-| `/opt/branchleft/broker/node/` (the Node runtime) | root        | 0755                  | Node tarball, checked against its published sha256                           |
-| `broker` account                                  | system      | no login shell        | none                                                                         |
-| `/etc/branchleft/`                                | root        | 0755                  | none                                                                         |
-| `/var/lib/branchleft/`                            | root        | 0755                  | none                                                                         |
-| `/var/lib/branchleft/broker-slots/`               | broker      | 0755                  | none                                                                         |
-| `/var/lib/branchleft/broker-slots/admin-keys/`    | broker      | 0700                  | none                                                                         |
-| `/var/lib/branchleft/demo-occupancy/`             | root        | 0700                  | none                                                                         |
-| `/opt/branchleft/broker/releases/<version>/`      | root        | dirs 0755, files 0644 | the pinned release files, `broker_deploy_release_dir`                        |
-| `/opt/branchleft/broker/current` (link)           | root        | link                  | the release directory                                                        |
-| `/etc/branchleft/broker-verify-key.bin`           | root:broker | 0640                  | the 32 raw bytes of `files/broker-verify-key.hex`, held to a sha256          |
-| `/etc/branchleft/broker.env`                      | root        | 0600                  | `templates/broker.env.j2`, the shipped template with the slots-file line set |
-| `/etc/sudoers.d/branchleft-slot`                  | root        | 0440                  | `templates/branchleft-slot.sudoers.j2`, one literal line per invocation      |
-| `/etc/systemd/system/branchleft-broker.service`   | root        | 0644                  | `files/branchleft-broker.service`                                            |
+| Path                                              | Owner       | Mode                  | Source                                                                           |
+| ------------------------------------------------- | ----------- | --------------------- | -------------------------------------------------------------------------------- |
+| `/opt/branchleft/broker/node/` (the Node runtime) | root        | 0755                  | Node tarball, checked against its published sha256                               |
+| `broker` account                                  | system      | no login shell        | none                                                                             |
+| `/etc/branchleft/`                                | root        | 0755                  | none                                                                             |
+| `/var/lib/branchleft/`                            | root        | 0755                  | none                                                                             |
+| `/var/lib/branchleft/broker-slots/`               | broker      | 0755                  | none                                                                             |
+| `/var/lib/branchleft/broker-slots/admin-keys/`    | broker      | 0700                  | none                                                                             |
+| `/var/lib/branchleft/demo-occupancy/`             | root        | 0700                  | none                                                                             |
+| `/opt/branchleft/broker/releases/<version>/`      | root        | dirs 0755, files 0644 | the pinned release files, `broker_deploy_release_dir`                            |
+| `/opt/branchleft/broker/current` (link)           | root        | link                  | the release directory                                                            |
+| `/etc/branchleft/broker-image-verify-key.bin`     | root:broker | 0640                  | ops1's image-only public key (`files/ops1-image-push-key.hex`), pinned by sha256 |
+| `/etc/branchleft/broker-verify-key.bin`           | root:broker | 0640                  | the 32 raw bytes of `files/broker-verify-key.hex`, held to a sha256              |
+| `/etc/branchleft/broker.env`                      | root        | 0600                  | `templates/broker.env.j2`, the shipped template with the slots-file line set     |
+| `/etc/sudoers.d/branchleft-slot`                  | root        | 0440                  | `templates/branchleft-slot.sudoers.j2`, one literal line per invocation          |
+| `/etc/systemd/system/branchleft-broker.service`   | root        | 0644                  | `files/branchleft-broker.service`                                                |
 
 After the role the unit is loaded, enabled and active, and the broker answers
 `GET /status/0` on the loopback address.
@@ -52,8 +53,8 @@ attestation has been verified against the broker's release workflow, as the brok
 runbook describes, and the tarball unpacked. The role does not verify an attestation, and a
 pin proves the bytes did not change since it was chosen, not that CI built them.
 
-Release 0.2.5 is carried: `broker_deploy_release_version` is `0.2.5` and
-`broker_deploy_release_pins` holds its six files, and those of 0.2.0 to 0.2.3, which stay for a rollback. While no release is carried (both inputs
+Release 0.2.6 is carried: `broker_deploy_release_version` is `0.2.6` and
+`broker_deploy_release_pins` holds its six files, and those of 0.2.0 to 0.2.3 and 0.2.5, which stay for a rollback. While no release is carried (both inputs
 empty), the role waits. It says so (a debug task, ANS-10) and ends with `meta: end_role`, first of
 `tasks/_release_pin.yml`, with nothing read from the host or written to it, in a plan and in an
 apply; the verify key check and every task after it are skipped with it, and the rest of the

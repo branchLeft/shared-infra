@@ -233,7 +233,7 @@ Renewal happens only on a delivery run.
 `files/storage_gateway_probe.py` is a standard-library Python program, typed and tested, run as root
 by `storage-gateway-probe.timer` every minute. It reads no secret. It writes
 `/var/lib/branchleft/backup-worker-exporter/storage_gateway.prom`, which the host's `node_exporter`
-serves, with seven gauges:
+serves, with these gauges:
 
 | Gauge (prefix `branchleft_storage_gateway_`) | Meaning                                                         |
 | -------------------------------------------- | --------------------------------------------------------------- |
@@ -243,6 +243,7 @@ serves, with seven gauges:
 | `window_deadline_hits`                       | Upstream calls that ran into the gateway's deadline, last 5 min |
 | `public_addresses`                           | Global addresses on the host; a private-only host has none      |
 | `outside_reachable`                          | 1 when a gateway port is open beyond the private address        |
+| `picture_check`                              | 1 when the picture check is switched on, 0 when it is off       |
 
 The alerts that read them are in `hetzner/monitoring/render.ts`, group `storage-gateway`
 (`hetzner/monitoring/render.md#the-storage-gateway-rule-group`): down, error rate, upstream deadline

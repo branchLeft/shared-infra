@@ -14,7 +14,6 @@ import re
 import unittest
 from typing import cast
 
-import jinja2
 import test_provisioning_controller_host_units as units
 
 ROLE = units.ROLE
@@ -251,28 +250,12 @@ class KeyWithoutTheGateway(unittest.TestCase):
 
 
 class PinnedBundle(unittest.TestCase):
-    """The pinned bundle does not read the section yet, so the inputs are refused until it does."""
+    """The pinned controller reads the section: the flag is on and no task refuses its owner URL."""
 
-    def holds(self, url: str, supported: bool) -> bool:
-        (task,) = [
-            t for t in units.tasks() if str(t.get("name", "")).startswith(REFUSE_UNSUPPORTED)
-        ]
-        that = str(cast(dict[str, object], task["ansible.builtin.assert"])["that"])
-        env = jinja2.Environment(undefined=jinja2.StrictUndefined)  # noqa: S701
-        env.filters["bool"] = bool  # the values given here are already booleans
-        values = {
-            URL: url,
-            CA: CERT if url else "",
-            PREFIX + "storage_gateway_supported": supported,
-        }
-        return env.from_string("{{ " + that + " }}").render(**values) == "True"
-
-    def test_the_inputs_are_refused_until_the_pinned_bundle_reads_the_section(self) -> None:
-        set_url = "https://gateway.example.test"
-        self.assertFalse(self.holds(set_url, supported=False))
-        self.assertTrue(self.holds("", supported=False))
-        self.assertTrue(self.holds(set_url, supported=True))
-        self.assertIs(units.role_vars()[PREFIX + "storage_gateway_supported"], False)
+    def test_the_flag_is_on_and_no_task_refuses_an_owner_url_for_it(self) -> None:
+        self.assertIs(units.role_vars()[PREFIX + "storage_gateway_supported"], True)
+        names = [str(t.get("name", "")) for t in units.tasks()]
+        self.assertFalse(any(n.startswith(REFUSE_UNSUPPORTED) for n in names))
 
 
 class LibraryIsOwnCopy(unittest.TestCase):

@@ -1,8 +1,10 @@
 ---
 # The dead-man revert, end to end, on the real firewall and the real systemd of the test
 # container: an apply that changes the egress table and does not confirm is put back by the
-# timer, and one that confirms is not. The window is 20 seconds in the case that must stop short
-# (the role's default is 900; the floor is 10) and 60 where the role has to run to its end:
+# timer, and one that confirms is not. The window is 60 seconds in every case (the role's default
+# is 900; the floor is 10). The case that must stop short reads the timer after the apply reaches
+# the drain token; with the textfile metric installed before the spool (#2077), that path ran past
+# a 20-second window on the runner, so the timer had fired before the check. The role has to run to its end:
 # the egress restart restarts the spool, and an apply slower than its window is reverted, which
 # is the timer doing its job.
 #
@@ -26,7 +28,7 @@
   gather_facts: false
   tags: [molecule-idempotence-notest]
   vars:
-    demo1_egress_spool_revert_seconds: 20
+    demo1_egress_spool_revert_seconds: 60
   tasks:
     - name: Run the case
       when: not ansible_check_mode
@@ -62,10 +64,10 @@
           ansible.builtin.assert:
             that:
               - ansible_failed_task.name is search('drain token')
-              - "demo1_egress_spool_revert_arm.stdout is search('revert: armed: .* 20s')"
+              - "demo1_egress_spool_revert_arm.stdout is search('revert: armed: .* 60s')"
             quiet: true
             fail_msg: >-
-              The apply did not stop at the drain token after arming the timer for 20s, so the
+              The apply did not stop at the drain token after arming the timer for 60s, so the
               case did not test what it says.
 
         - name: Read the timer, which is waiting because the apply was not confirmed

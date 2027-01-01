@@ -31,9 +31,9 @@ PIN_PATH = "/etc/branchleft/demo-edge.image.env"
 NOT_A_MAPPING = "a role variables file is not a mapping"
 DNS = "dns hetzner {file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}"
 PINNED = {
-    "branchleft_slot.py": "4df2cf13cceb02fc4d4c4812f1b39ff105adbaa603c31cd9bddb5d1b8679bcbc",
-    "render_demo_site.py": "2f5bbb8af6d19b1458b6c54233967d72dc01902fa4b9dce3a948e1645dd201a7",
-    "demo_go_live.py": "3ef39eb41b3692455f09458879383bd2ca3f3d121dbd6dac4e13ac3344da0d48",
+    "branchleft_slot.py": "64b9e867d7026c06721b14f1f1f8a2719371f55fdf5c112e6d8d5131721ffaf0",
+    "render_demo_site.py": "2c5fc3518b53066934b217b7760d9a9383555812b74ec9e85614f7abb381a030",
+    "demo_go_live.py": "27c94abc13d58da57c3ee140b9ae8a943e6541df6b38fe39636a37f94b141408",
 }
 # The values the broker's render gives every demo slot today, copied here with the source of each.
 # The test below holds the role's file to them, so a change on either side is red.
@@ -154,8 +154,9 @@ class BrokerPolicy(unittest.TestCase):
 class EdgeSlots(unittest.TestCase):
     """The slot list: default empty, the only input that picks the front door's slots."""
 
-    def test_default_is_the_empty_list(self) -> None:
-        self.assertEqual(load_role("defaults")["demo1_build_edge_slots"], [])
+    def test_default_is_every_slot(self) -> None:
+        expected = ["0", "1", "2", "3", "4", "5", "6"]
+        self.assertEqual(load_role("defaults")["demo1_build_edge_slots"], expected)
 
     def test_the_candidate_is_rendered_from_the_list_and_nothing_else(self) -> None:
         text = (TASKS / "_front_door.yml").read_text(encoding="utf-8")

@@ -25,7 +25,10 @@ it was given fails the run, and so does a total that differs from the number of 
 
 Usage (from the repository root, with the tool environment's interpreter):
 
-    python ansible/checks/run_check_tests.py main|slow
+    python ansible/checks/run_check_tests.py main|slow [K[,K]/N]
+
+A second argument runs only some shares of the part: `1,2/3` is the first two of three, `3/3`
+the last. A test's share is a digest of its class's name, so every runner agrees on it.
 
     CHECK_TESTS_JOBS=1 python ansible/checks/run_check_tests.py main   # serial, in this process
 ```

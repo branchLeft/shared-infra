@@ -9,6 +9,8 @@ and never does per invocation, and precisely what the `load` verb pins.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import errno
 import fcntl
 import os
@@ -23,6 +25,7 @@ import stat
 import subprocess
 import sys
 import time
+import unicodedata
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Protocol, Sequence, Union, cast
@@ -1950,15 +1953,76 @@ def _render_core_0_13_keys(slug: str) -> dict[str, object]:
     }
 
 
+# The sign-up pop-up keys render-core 0.15.0 adds to every demo: the approved
+# trial line, and a checkbox that is never required. The line must equal
+# render-core's `DEMO_SIGN_UP_TERMS_HTML`; the broker's golden files pin both.
+_DEMO_SIGN_UP_KEYS: dict[str, object] = {
+    "hostSettings__settingsOverrides__portal_signup_terms_html": (
+        "Only you can log in to your trial site. It sends email to your address and no other, "
+        "so nobody else can sign up or log in. The site sits behind a passphrase, and anyone "
+        "you give that to can still read it."
+    ),
+    "hostSettings__settingsOverrides__portal_signup_checkbox_required": False,
+}
+
+
+# render-core 0.11.0 writes only the Gravatar key of the 0.13.0 set.
+_GRAVATAR_ONLY = ("privacy__useGravatar",)
+_ALL_NEW_KEYS = tuple(_render_core_0_13_keys(""))
+# The 0.15.0 set: the 0.13.0 keys and the sign-up keys, only all together.
+_ALL_0_15_KEYS = _ALL_NEW_KEYS + tuple(_DEMO_SIGN_UP_KEYS)
+
+# The four keys render-core writes when a demo's `breakGlass` is `enabled`
+# (`breakGlassEnvironment`, environment.ts). Accepted only as a whole set, beside
+# the 0.13.0 keys, and only with the values checked below.
+_BREAK_GLASS_KEYS = (
+    "adapters__sso__active",
+    "adapters__sso__BreakGlassSSO__publicKey",
+    "adapters__sso__BreakGlassSSO__tenant",
+    "adapters__sso__BreakGlassSSO__supportIdentity",
+)
+_BREAK_GLASS_ACTIVE = "BreakGlassSSO"
+# base64 SPKI DER of an Ed25519 public key: a 12-byte fixed prefix, then 32 bytes.
+_ED25519_SPKI_PREFIX = bytes.fromhex("302a300506032b6570032100")
+_ED25519_SPKI_LENGTH = len(_ED25519_SPKI_PREFIX) + 32
+_MAX_EMAIL_LENGTH = 254
+# Characters refused anywhere in a support identity: shell- or env-unsafe ones
+# (compose would interpolate `$`) and YAML or quoting specials. Apostrophe is
+# not here: render-core accepts it in an owner address, so it is accepted.
+_EMAIL_UNSAFE_CHARS = frozenset("$`\"\\;&|<>(){}[]*?!#~")
+
+
+def _is_support_email(value: str) -> bool:
+    """Matches what render-core's `validateEmailAddress` accepts: exactly one
+    `@`, a dot in the domain, at most 254 characters, no whitespace or control
+    characters, and none of `_EMAIL_UNSAFE_CHARS`."""
+    if len(value) > _MAX_EMAIL_LENGTH or value.count("@") != 1:
+        return False
+    local, domain = value.split("@")
+    if not local or "." not in domain or any(not label for label in domain.split(".")):
+        return False
+    return not any(
+        ch.isspace() or unicodedata.category(ch).startswith("C") or ch in _EMAIL_UNSAFE_CHARS
+        for ch in value
+    )
+
+
 def _expected_compose(
-    slot: str, url: str, content_slug: str, *, capped: bool = True, render_core_0_13: bool = False
+    slot: str,
+    url: str,
+    content_slug: str,
+    *,
+    capped: bool = True,
+    added: tuple[str, ...] = (),
+    break_glass: tuple[str, str, str] | None = None,
 ) -> dict[str, object]:
     """The document render-core writes for demo `slot`, with the two per-lease
     values (`url`, the content slug) passed in. Every other field is derived
     from the slot exactly as render-core derives it. `capped=False` is the
     estate with no member or staff cap: `hostLimitsEnvironment` then writes
-    neither key, so both are absent. `render_core_0_13=True` adds exactly the
-    five keys of `_render_core_0_13_keys`. No other shape is accepted."""
+    neither key, so both are absent. `added` names the keys of
+    `_render_core_0_13_keys` and `_DEMO_SIGN_UP_KEYS` to include. No other
+    shape is accepted."""
     uid = _slot_uid(slot)
     name = f"demo-{slot}"
     data_dir = f"/data/{name}"
@@ -2006,8 +2070,10 @@ def _expected_compose(
         "bulkEmail__mailgun__apiKey": pass_ref,
     }
 
-    if render_core_0_13:
-        environment.update(_render_core_0_13_keys(name))
+    new_keys = {**_render_core_0_13_keys(name), **_DEMO_SIGN_UP_KEYS}
+    environment.update({key: new_keys[key] for key in added})
+    if break_glass is not None:
+        environment.update(zip(_BREAK_GLASS_KEYS, (_BREAK_GLASS_ACTIVE, *break_glass)))
     if capped:
         environment["hostSettings__limits__members__max"] = 50
         environment["hostSettings__limits__staff__max"] = 1
@@ -2064,7 +2130,13 @@ def _expected_compose(
 SLOT_ZERO = "0"
 
 
-def _expected_slot_zero_compose(url: str, content_slug: str, *, render_core_0_13: bool = False) -> dict[str, object]:
+def _expected_slot_zero_compose(
+    url: str,
+    content_slug: str,
+    *,
+    added: tuple[str, ...] = (),
+    break_glass: tuple[str, str, str] | None = None,
+) -> dict[str, object]:
     """The one document render-core writes for the owner's first lease
     (`renderSlot0Descriptor`): mail is off, so there is no mail-spool network,
     no credential and no mail transport. The stack is named `slot-0`, its
@@ -2100,8 +2172,10 @@ def _expected_slot_zero_compose(url: str, content_slug: str, *, render_core_0_13
         "privacy__useUpdateCheck": False,
         "logging__transports": '["stdout"]',
     }
-    if render_core_0_13:
-        environment.update(_render_core_0_13_keys(name))
+    new_keys = {**_render_core_0_13_keys(name), **_DEMO_SIGN_UP_KEYS}
+    environment.update({key: new_keys[key] for key in added})
+    if break_glass is not None:
+        environment.update(zip(_BREAK_GLASS_KEYS, (_BREAK_GLASS_ACTIVE, *break_glass)))
 
     def service(colour_index: int) -> dict[str, object]:
         port = 9300 + 2 * int(SLOT_ZERO) + colour_index
@@ -2150,6 +2224,42 @@ def _expected_slot_zero_compose(url: str, content_slug: str, *, render_core_0_13
     }
 
 
+def _is_ed25519_public_key(text: str) -> bool:
+    """True only for the canonical base64 of an Ed25519 SPKI DER public key.
+    Never echoes `text`."""
+    try:
+        raw = base64.b64decode(text, validate=True)
+    except (binascii.Error, ValueError):
+        return False
+    return (
+        len(raw) == _ED25519_SPKI_LENGTH
+        and raw[: len(_ED25519_SPKI_PREFIX)] == _ED25519_SPKI_PREFIX
+        and base64.b64encode(raw).decode("ascii") == text
+    )
+
+
+def _break_glass_from_doc(env: object, slug: str) -> tuple[str, str, str] | None:
+    """The break-glass values `ghost-a` carries, checked, or None when it
+    carries none of the four keys. Part of the set, a wrong `active`, or a value
+    that fails its check refuses. Returns (publicKey, tenant, supportIdentity).
+    Never echoes a value."""
+    if not isinstance(env, dict):
+        raise RefusedSlotFile("refused: the slot's compose.yml has no environment block")
+    present = [key for key in _BREAK_GLASS_KEYS if key in env]
+    if not present:
+        return None
+    if len(present) != len(_BREAK_GLASS_KEYS) or env[_BREAK_GLASS_KEYS[0]] != _BREAK_GLASS_ACTIVE:
+        raise RefusedSlotFile("refused: the slot's compose.yml sets part of the break-glass keys")
+    public_key, tenant, support = (env[key] for key in _BREAK_GLASS_KEYS[1:])
+    if not isinstance(public_key, str) or not _is_ed25519_public_key(public_key):
+        raise RefusedSlotFile("refused: the slot's break-glass public key is not an Ed25519 public key")
+    if tenant != slug:
+        raise RefusedSlotFile("refused: the slot's break-glass tenant is not the demo's own slug")
+    if not isinstance(support, str) or not _is_support_email(support):
+        raise RefusedSlotFile("refused: the slot's break-glass support identity is not an email address")
+    return public_key, tenant, support
+
+
 def check_slot_compose(text: str, slot: str) -> str:
     """Checks the broker's `compose.yml` for `slot` and returns root's own
     serialisation of it. Raises `RefusedSlotFile` for any other shape."""
@@ -2179,14 +2289,27 @@ def check_slot_compose(text: str, slot: str) -> str:
     if len(slugs) != 1:
         raise RefusedSlotFile("refused: the slot's compose.yml does not name exactly one content volume")
     slug = next(iter(slugs))
-    # Two shapes per slot: the pre-0.13 document and the one render-core 0.13.0
-    # writes with exactly the five new keys. Nothing else is widened.
+    # The shapes per slot: the pre-0.11 document, the one render-core 0.11.0
+    # writes with Gravatar off, the one 0.13.0 writes with exactly the five
+    # new keys, and the one 0.15.0 writes with the two sign-up keys beside them.
+    # With the demo's `breakGlass` enabled, the 0.13.0 or 0.15.0 document also
+    # carries the four break-glass keys. Their values are checked here, then the
+    # document must equal the one render-core would write with exactly them.
+    # Nothing else is widened.
+    break_glass = _break_glass_from_doc(services["ghost-a"].get("environment"), slug)
+    shapes: tuple[tuple[str, ...], ...] = (
+        ((), _GRAVATAR_ONLY, _ALL_NEW_KEYS, _ALL_0_15_KEYS)
+        if break_glass is None
+        else (_ALL_NEW_KEYS, _ALL_0_15_KEYS)
+    )
     accepted: list[dict[str, object]] = []
-    for new_keys in (False, True):
-        accepted.append(_expected_compose(slot, url, slug, capped=True, render_core_0_13=new_keys))
-        accepted.append(_expected_compose(slot, url, slug, capped=False, render_core_0_13=new_keys))
+    for added in shapes:
+        for capped in (True, False):
+            accepted.append(
+                _expected_compose(slot, url, slug, capped=capped, added=added, break_glass=break_glass)
+            )
         if slot == SLOT_ZERO:
-            accepted.append(_expected_slot_zero_compose(url, slug, render_core_0_13=new_keys))
+            accepted.append(_expected_slot_zero_compose(url, slug, added=added, break_glass=break_glass))
     for expected in accepted:
         if doc == expected:
             return yaml.safe_dump(expected, default_flow_style=False, sort_keys=True)

@@ -30,14 +30,17 @@ demo1_edge_loaded_caddyfile: '{{ demo1_edge_state_dir }}/loaded.Caddyfile'
 # The copy of the image pin the edge last started with. A new digest changes the pin file alone, and the
 # unit reads the pin only at start, so the pin is compared too: a digest change restarts the edge.
 demo1_edge_loaded_pin: '{{ demo1_edge_state_dir }}/loaded.image.env'
+# When the DNS token file was last written, as the edge last started with it: one number, never the token.
+# Caddy reads the token only at start, so a replaced token is used only after a restart.
+demo1_edge_loaded_token_time: '{{ demo1_edge_state_dir }}/loaded.token-time'
 demo1_edge_data_dir: /var/lib/branchleft/demo-edge/data
 demo1_edge_config_mount_dir: /var/lib/branchleft/demo-edge/config
 
 # The front door's pin file, which the unit reads as its EnvironmentFile (demo1_build writes it).
 demo1_edge_pin_file: /etc/branchleft/demo-edge.image.env
-# The private switch's slot list: each entry a slot number from 0 to 6 (the slot table), at most two.
+# The private switch's slot list: each entry a slot number from 0 to 6 (the slot table), at most seven (every slot).
 demo1_edge_slot_pattern: '\A[0-6]\Z'
-demo1_edge_private_max_slots: 2
+demo1_edge_private_max_slots: 7
 
 demo1_edge_unit_name: branchleft-demo-edge.service
 demo1_edge_unit_dest: /etc/systemd/system/branchleft-demo-edge.service

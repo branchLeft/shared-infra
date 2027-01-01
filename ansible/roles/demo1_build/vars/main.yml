@@ -446,6 +446,26 @@ demo1_build_secret_holders:
     owner: broker
     mode: '0600'
     reaches_other_host: false
+  # The demo edge's own certificate store (ansible/roles/demo1_edge): Caddy keeps the wildcard's private
+  # keys and its ACME account key here, written by the edge container as uid 65532. Every file in it is
+  # a key; the row names the directory, as the broker admin-keys row does.
+  - name: Demo edge's certificate store (private keys and ACME account key)
+    path_regex: '/var/lib/branchleft/demo-edge/data/.+'
+    reaches: "the demo wildcard's TLS private key and the ACME account key: the demo edge's own certificates"
+    off_host: 'not worthless: a TLS private key works from any host that holds it; the control is that it is on this host only'
+    owner: '65532'
+    mode: '0600'
+    reaches_other_host: false
+  # The demo edge's autosave (ansible/roles/demo1_edge): Caddy writes its live JSON config here on every
+  # start, admin off included, as uid 65532. The JSON names the DNS-01 token's path (not the token), and
+  # the scan reads *.json under /var/lib, so an unlisted copy refuses every later plan and apply.
+  - name: Demo edge's autosaved live config (names the DNS-01 token's path)
+    path_regex: '/var/lib/branchleft/demo-edge/config/caddy/autosave\.json'
+    reaches: "the demo edge's live Caddy config: the DNS-01 token's file path, not the token, and the demo zone's site routes"
+    off_host: 'not worthless: the routes and token path show what this host serves; the control is that it is on this host only'
+    owner: '65532'
+    mode: '0600'
+    reaches_other_host: false
   - name: Spool path account's authorised key
     path_regex: '/etc/ssh/branchleft-spool-path/authorized_keys'
     reaches: "the spool path account's login from ops1; the private half is on ops1 only"
@@ -483,6 +503,27 @@ demo1_build_secret_holders:
     mode: '0640'
     reaches_other_host: false
 
+  # ops1's image-only push key, written by broker_deploy (its README, the files table). Binary, so it is
+  # found by name as the row above is. It is the public half: the broker checks a pushed image's
+  # signature with it, on the image route alone.
+  - name: Broker image push verify key
+    path_regex: '/etc/branchleft/broker-image-verify-key\.bin'
+    reaches: "the broker's check of the image route's signatures; the public key only (it verifies and cannot sign), written from broker_deploy's carried hex"
+    off_host: 'public key: it verifies a signature and cannot sign one'
+    owner: root
+    mode: '0640'
+    reaches_other_host: false
+
+  # The demo gate's cookie-signing key, made once on this host by demo1_gate (its vars,
+  # demo1_gate_key_file) and mounted into the gate alone. Found by name (a .key file).
+  - name: Demo gate cookie-signing key
+    path_regex: '/etc/branchleft/demo-gate/signing\.key'
+    reaches: "the demo gate's visitor cookies on this host: a holder can sign a cookie that passes the gate in front of the trial sites"
+    off_host: 'not worthless: a cookie signed with a copy passes the gate of the trial sites on this host; it gives no login to a host or to Ghost'
+    owner: '1000'
+    mode: '0400'
+    reaches_other_host: false
+
   # The node exporter's TLS server key, written once by host_tls_identity (its vars, the demo1 row;
   # its README, the files table). It is the exporter's own TLS identity: the handshake proves
   # demo1's exporter to edge1's Prometheus with this key, and edge1 pins the certificate (server.crt).
@@ -509,6 +550,19 @@ demo1_build_secret_holders:
     reaches: 'nothing by itself: it names the variable the drain secret is read from, and the secret is in the mail spool env file above'
     off_host: "holds no secret: a variable's name only"
     owner: root
+    mode: '0644'
+    reaches_other_host: false
+
+  # The demo-1 slot's Compose file, written into the slot directory by the broker from render-core's
+  # compose (broker_deploy's release plugin renderCorePlugin.mjs; demo1_build's branchleft_slot.py
+  # SLOT_DIR). Each secret in it is a required reference, ${NAME:?...}, that names the variable and
+  # never its value; the value is in the env file that reference names. Only this one file is named:
+  # the other slots' compose files stay refused until each has its own row.
+  - name: Demo-1 slot Compose file (holds secret variables' names, not their values)
+    path_regex: '/opt/branchleft/demo-1/compose\.yml'
+    reaches: 'nothing by itself: it names the variables the slot reads its secrets from, and the values are in the env files those references name'
+    off_host: 'holds no secret: variable names and references only'
+    owner: broker
     mode: '0644'
     reaches_other_host: false
 

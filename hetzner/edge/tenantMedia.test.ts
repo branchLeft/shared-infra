@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import type { EdgeSite } from '../../siteTypes';
-import { sites } from '../../sites';
+import type { EdgeSite } from '../../sites/siteTypes';
+import { sites } from '../../sites/sites';
 import { POSTURE } from './posture';
 import { renderCaddyfile } from './render';
 

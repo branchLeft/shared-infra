@@ -3,16 +3,37 @@
     {
       "name": "demo-edge",
       "repository": "ghcr.io/branchleft/demo-edge",
-      "digest": "",
+      "digest": "sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d",
       "repo": "branchLeft/ghost-platform",
       "signer": "branchLeft/ghost-platform/.github/workflows/demo-edge-image.yml"
     },
     {
       "name": "demo-gate",
       "repository": "ghcr.io/branchleft/demo-gate",
-      "digest": "",
+      "digest": "sha256:59f2a29b7b4d6b0b8f800eabc713ec833c7a405e7f3402a89ca95d251e311c26",
       "repo": "branchLeft/ghost-platform",
       "signer": "branchLeft/ghost-platform/.github/workflows/demo-gate-image.yml"
+    },
+    {
+      "name": "ghost-tenant",
+      "repository": "ghcr.io/branchleft/ghost-tenant",
+      "digest": "sha256:8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d",
+      "repo": "branchLeft/ghost-platform",
+      "signer": "branchLeft/ghost-platform/.github/workflows/registry-push.yml"
+    },
+    {
+      "name": "drain-sidecar",
+      "repository": "ghcr.io/branchleft/drain-sidecar",
+      "digest": "sha256:d181d72055ab1e0c30c11c65595e1b79206fd5cdf519ab06d17271107eb0b954",
+      "repo": "branchLeft/ghost-platform",
+      "signer": "branchLeft/ghost-platform/.github/workflows/drain-sidecar-image.yml"
+    },
+    {
+      "name": "mailgun-shim",
+      "repository": "ghcr.io/branchleft/mailgun-shim",
+      "digest": "sha256:42220a0003cbe13f5f397ee9948f6bd28b6c72f23edcb81c2c12a2f9b396d689",
+      "repo": "branchLeft/ghost-platform",
+      "signer": "branchLeft/ghost-platform/.github/workflows/mailgun-shim-image.yml"
     }
   ]
 }

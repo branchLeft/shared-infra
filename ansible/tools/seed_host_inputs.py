@@ -58,6 +58,10 @@ ADDRESSES: Final = "addresses"
 # options and no comment, and one IPv4 address.
 KEYLINE: Final = "keyline"
 IPV4: Final = "ipv4"
+# Typed only, as a list of tenant slugs on one line, separated by spaces: the tenants whose grants
+# the db1_grants role keeps. Each token must match the slug rule and the length limit; no
+# duplicates.
+SLUGS: Final = "slugs"
 SLOT_ADOPT: Final = "adopt"
 
 type Value = str | Sequence[str] | Sequence[Mapping[str, str | int | bool]]
@@ -77,7 +81,6 @@ def _env(filename: str, name: str) -> Source:
 
 
 # The hosts this tool seeds, each with its row of the loader (host_inputs_required_by_host).
-# db1 has its file already and no live file to read; a test names it.
 HOSTS: Final[dict[str, tuple[str, ...]]] = {
     "edge1": (
         "monitoring_stack_smtp_username",
@@ -118,10 +121,17 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "backup_restore_state_copy_tenant_region",
         "backup_restore_state_copy_tenant_access_key_id",
         "control_plane_portal_support_smtp_password",
+        "control_plane_trial_invitees",
+        "control_plane_identity_owner_login",
+        "control_plane_portal_alpha_owner_subject",
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
         "ring_controller_host_ledger_writer_key",
+        "binlog_pull_db_host",
+        "binlog_pull_db_user",
+        "binlog_pull_db_ca_pem",
+        "control_plane_frontdoor_problem_email",
     ),
     "app1": (
         "website_app1_smtp_host",
@@ -129,8 +139,22 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "website_app1_smtp_user",
         "website_app1_smtp_password",
         "deploy_slot_keys_slots",
+        "wedding_website_app1_mail_from",
+        "wedding_website_app1_contact_email",
+        "wedding_website_app1_smtp_password",
+        "wedding_website_app1_s3_access_key_id",
+        "wedding_website_app1_s3_secret_access_key",
+        "wedding_website_app1_gate_secret",
+        "wedding_website_app1_legacy_auth_secret",
     ),
     "appt1": ("tenant_entry_key", "tenant_entry_from", "tenant_entry_bind_address"),
+    # db1 has no live file the hand install left: its three inputs are typed once with --host db1
+    # (the file is created by the fill) or with --set on a later rotation.
+    "db1": (
+        "db1_stack_exporter_password",
+        "db1_grants_tenants",
+        "db1_grants_ops1_host",
+    ),
     "dbt1": (
         "db_t1_tenant_entry_controller_key",
         "db_t1_tenant_entry_controller_address",
@@ -151,10 +175,24 @@ NOT_YET_ROUTED: Final = frozenset({STACKS_KEY})
 SET_ONLY: Final = frozenset(
     {
         "export_bundler_controller_key",
+        "control_plane_trial_invitees",
         "provisioning_controller_host_edge1_jump_user",
         "provisioning_controller_host_edget_jump_user",
         "provisioning_controller_host_demo_tenant_owner_email",
         "ring_controller_host_ledger_writer_key",
+        "binlog_pull_db_host",
+        "binlog_pull_db_user",
+        "binlog_pull_db_ca_pem",
+        "control_plane_identity_owner_login",
+        "control_plane_portal_alpha_owner_subject",
+        "wedding_website_app1_mail_from",
+        "wedding_website_app1_contact_email",
+        "wedding_website_app1_smtp_password",
+        "wedding_website_app1_s3_access_key_id",
+        "wedding_website_app1_s3_secret_access_key",
+        "wedding_website_app1_gate_secret",
+        "wedding_website_app1_legacy_auth_secret",
+        "control_plane_frontdoor_problem_email",
     }
 )
 
@@ -230,6 +268,13 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
         _env("state-copy.env", "STATE_COPY_TENANT_ACCESS_KEY_ID"),
     ),
     "control_plane_portal_support_smtp_password": (Source(TYPED, ""),),
+    "control_plane_trial_invitees": (Source(TYPED, ""),),
+    # The owner's sign-in login, granted the owner role by the identity reconciler. Typed once
+    # with --set; empty or absent grants nothing.
+    "control_plane_identity_owner_login": (Source(TYPED, ""),),
+    # The sign-in subject of the alpha owner (PORTAL_ALPHA_OWNER_SUBJECT). Typed once with --set;
+    # empty or absent allows nobody.
+    "control_plane_portal_alpha_owner_subject": (Source(TYPED, ""),),
     "website_app1_smtp_host": (_env("website.env", "CONTACT_SMTP_HOST"),),
     "website_app1_smtp_port": (_env("website.env", "CONTACT_SMTP_PORT"),),
     "website_app1_smtp_user": (_env("website.env", "CONTACT_SMTP_USER"),),
@@ -238,6 +283,14 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # has on the host. The source's filename is the program, for the notes.
     STACKS_KEY: (Source(STACKS, VOLUME_PROGRAM),),
     "deploy_slot_keys_slots": (Source(SLOTS, ""),),
+    # The wedding site's own values: none has a live file, and each is typed once with --set.
+    "wedding_website_app1_mail_from": (Source(TYPED, ""),),
+    "wedding_website_app1_contact_email": (Source(TYPED, ""),),
+    "wedding_website_app1_smtp_password": (Source(TYPED, ""),),
+    "wedding_website_app1_s3_access_key_id": (Source(TYPED, ""),),
+    "wedding_website_app1_s3_secret_access_key": (Source(TYPED, ""),),
+    "wedding_website_app1_gate_secret": (Source(TYPED, ""),),
+    "wedding_website_app1_legacy_auth_secret": (Source(TYPED, ""),),
     "ci_jump_user": (Source(TYPED, ""),),
     "ci_jump_spool_user": (Source(TYPED, ""),),
     "tenant_entry_key": (Source(KEYLINE, ""),),
@@ -260,11 +313,25 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # The ledger writer key: one hidden line, the access key id and the secret key split by a space.
     # Typed once with --set; the role writes it as the two-line file.
     "ring_controller_host_ledger_writer_key": (Source(TYPED, ""),),
+    # The binlog pull's database host and account, typed once with --set once the owner turns the
+    # role on; the CA certificate is a whole certificate, asked for with --set as the backup
+    # copy's is.
+    "binlog_pull_db_host": (Source(TYPED, ""),),
+    "binlog_pull_db_user": (Source(TYPED, ""),),
+    "binlog_pull_db_ca_pem": (Source(WHOLE, "dbt1-ca.pem"),),
+    # The front door's problem-report address: one plain line, typed with --set. Optional; the fill
+    # never asks for it.
+    "control_plane_frontdoor_problem_email": (Source(TYPED, ""),),
+    # db1's three inputs have no live file: the exporter's password is typed hidden, the tenant
+    # slugs and the ops1 address are typed on one line each. Nothing here is read from the host.
+    "db1_stack_exporter_password": (Source(TYPED, ""),),
+    "db1_grants_tenants": (Source(SLUGS, ""),),
+    "db1_grants_ops1_host": (Source(IPV4, ""),),
 }
 
 # Fixed texts. Nothing here ever holds a value: an error is a code, and a code is one of these.
 MESSAGES: Final[dict[str, str]] = {
-    "unknown-host": "this tool seeds edge1, edget, ops1, app1, appt1, dbt1 or mx1 only",
+    "unknown-host": "this tool seeds edge1, edget, ops1, app1, appt1, dbt1, db1 or mx1 only",
     "not-root": "must run as root",
     "directory": "a directory above the file is not a real directory owned by root and closed",
     "exists": "the inputs file appeared meanwhile and was not overwritten",
@@ -745,10 +812,31 @@ def ask_ipv4(ctx: Context, key: str) -> str | None:
     )
 
 
+def ask_slugs(ctx: Context, key: str) -> list[str] | None:
+    """One line of tenant slugs, separated by spaces. Any token that does not match the slug rule,
+    is too long, or repeats another refuses the whole line; the token is never printed."""
+    try:
+        line = ctx.ask_secret(f"{key}: tenant slugs, separated by spaces: ")
+    except (EOFError, OSError):
+        return None
+    tokens = line.split()
+    valid = all(SLUG_PATTERN.fullmatch(token) and len(token) <= SLUG_MAX_LENGTH for token in tokens)
+    if not tokens or not valid or len(set(tokens)) != len(tokens):
+        ctx.flush_input()
+        print(
+            "that is not a list of distinct tenant slugs; nothing is written.",
+            file=ctx.err,
+        )
+        return None
+    return tokens
+
+
 def ask_for(ctx: Context, key: str) -> Value | None:
     kind = SOURCES[key][0].kind
     if kind == WHOLE:
         return ask_certificate(ctx, key)
+    if kind == SLUGS:
+        return ask_slugs(ctx, key)
     if kind == RECIPIENTS:
         return ask_tenants(ctx, key)
     if kind == STACKS:
@@ -790,7 +878,7 @@ def collect(ctx: Context, host: str) -> Collected:
         if key in SET_ONLY:
             continue
         for source in SOURCES[key]:
-            if source.kind in (SLOTS, TYPED, ADDRESSES, KEYLINE, IPV4):
+            if source.kind in (SLOTS, TYPED, SLUGS, ADDRESSES, KEYLINE, IPV4):
                 break
             state, value = live.lookup(source)
             if state == "found" and value is not None:
@@ -1011,7 +1099,7 @@ class QuietParser(argparse.ArgumentParser):
 def parse_args(argv: Sequence[str] | None, stream: TextIO) -> argparse.Namespace:
     parser = QuietParser(stream)
     parser.add_argument(
-        "--host", required=True, help="edge1, edget, ops1, app1, appt1, dbt1 or mx1"
+        "--host", required=True, help="edge1, edget, ops1, app1, appt1, dbt1, db1 or mx1"
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--replace", action="store_true", help="replace an existing file")

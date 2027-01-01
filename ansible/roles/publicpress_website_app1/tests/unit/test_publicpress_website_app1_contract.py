@@ -83,7 +83,7 @@ def ports_used_on_app1() -> set[int]:
         used.update(int(port) for port in bound.findall(compose.read_text(encoding="utf-8")))
     prometheus = REPO / "hetzner" / "monitoring" / "stack" / "prometheus" / "prometheus.yml"
     used.update(int(port) for port in bound.findall(prometheus.read_text(encoding="utf-8")))
-    sites = (REPO / "sites.ts").read_text(encoding="utf-8")
+    sites = (REPO / "sites" / "sites.ts").read_text(encoding="utf-8")
     used.update(edge_site_app1_ports(sites, STACK))
     return used
 
@@ -129,7 +129,7 @@ class PortTests(unittest.TestCase):
             self.assertIn(PORT, edge_site_app1_ports(sites, STACK), order)
 
     def test_the_real_edge_registry_has_the_stacks_own_entry_and_no_other_on_the_port(self) -> None:
-        sites = (REPO / "sites.ts").read_text(encoding="utf-8")
+        sites = (REPO / "sites" / "sites.ts").read_text(encoding="utf-8")
         self.assertIn(f"name: '{STACK}'", sites)
         self.assertNotIn(PORT, edge_site_app1_ports(sites, STACK))
 

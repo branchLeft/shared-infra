@@ -25,9 +25,14 @@ import yaml  # type: ignore[import-untyped]
 ROOT = Path(__file__).resolve().parents[2]
 ROLES = ROOT / "ansible" / "roles"
 
-# The host whose private inputs file exists already and which this tool does not seed: db1 has
-# no live file to read. A new host in the loader's rows fails until it is named here or in the tool.
-UNSUPPORTED = frozenset({"db1"})
+# A host of the loader's rows that the tool does not seed. None now: db1 is seeded by typed inputs
+# only. A new host in the loader's rows fails until it is named here or in the tool.
+UNSUPPORTED: frozenset[str] = frozenset()
+
+# db1's three typed inputs. Placeholders only: a documentation address and a made-up password.
+DB1_TYPED_VALUE = "db1-placeholder-not-a-secret"
+DB1_TENANTS = "alpha-shop beta-shop"
+DB1_OPS1_HOST = "192.0.2.10"
 
 PEM = "-----BEGIN CERTIFICATE-----\nMIIBsentinelcertbody\n-----END CERTIFICATE-----\n"
 RECIPIENT_A = "age1" + "q" * 58
@@ -123,6 +128,8 @@ TENANTS = [
 EDGE1_KEYS = (*EDGE1_LIVE, MX1_KEY, JUMP_KEY)
 # The one typed ops1 key: no live file holds it, so the tool asks for it hidden, once.
 PORTAL_SMTP_KEY = "control_plane_portal_support_smtp_password"
+# The alpha owner sign-in subject: set alone with --set, never filled from a live file.
+ALPHA_SUBJECT_KEY = "control_plane_portal_alpha_owner_subject"
 OPS1_KEYS = (*OPS1_LIVE, CA_KEY, TENANTS_KEY, PORTAL_SMTP_KEY)
 
 
@@ -706,6 +713,20 @@ class FillTests(unittest.TestCase):
         self.assertEqual(PEM, document[CA_KEY])
         self.assertEqual(1, len(rig.prompts))
         self.assertIn(PORTAL_SMTP_KEY, rig.prompts[0])
+
+    def test_ops1_alpha_owner_subject_is_set_alone_and_hidden(self) -> None:
+        # The alpha owner's sign-in subject is set once with --set on an ops1 file already written.
+        rig = Rig(self, answers=[value_for(PORTAL_SMTP_KEY), value_for(ALPHA_SUBJECT_KEY)])
+        rig.seed_ops1()
+        self.assertEqual(0, rig.run("--host", "ops1"))
+        before = rig.document()
+        self.assertNotIn(ALPHA_SUBJECT_KEY, before)
+        rig.answers = [value_for(ALPHA_SUBJECT_KEY)]
+        self.assertEqual(0, rig.run("--host", "ops1", "--set", ALPHA_SUBJECT_KEY))
+        after = {**before, ALPHA_SUBJECT_KEY: value_for(ALPHA_SUBJECT_KEY)}
+        self.assertEqual(after, rig.document())
+        self.assertEqual(f"{ALPHA_SUBJECT_KEY}: ", rig.prompts[-1])
+        self.assertNotIn(value_for(ALPHA_SUBJECT_KEY), rig.everything)
 
     def test_every_value_but_the_tenants_is_a_string(self) -> None:
         rig = Rig(self, answers=[value_for(PORTAL_SMTP_KEY)])
@@ -1401,7 +1422,7 @@ class WriteTests(unittest.TestCase):
         self.assertFalse(rig.dest.exists())
 
     def test_an_unknown_host_is_refused(self) -> None:
-        for host in ("db1",):
+        for host in ("db9",):
             rig = Rig(self)
             self.assertEqual(1, rig.run("--host", host), host)
             self.assertFalse(rig.dest.exists())
@@ -1411,6 +1432,53 @@ class WriteTests(unittest.TestCase):
             rig = Rig(self)
             with self.assertRaises(SystemExit):
                 rig.run("--host", "edge1", *extra)
+
+
+class Db1Tests(unittest.TestCase):
+    """db1 has no live file: its three inputs are typed, checked, and written by one fill."""
+
+    def test_db1_is_filled_by_three_typed_inputs_in_row_order(self) -> None:
+        rig = Rig(self, answers=[DB1_TYPED_VALUE, DB1_TENANTS, DB1_OPS1_HOST])
+        self.assertEqual(0, rig.run("--host", "db1"))
+        self.assertEqual(
+            {
+                "db1_stack_exporter_password": DB1_TYPED_VALUE,
+                "db1_grants_tenants": ["alpha-shop", "beta-shop"],
+                "db1_grants_ops1_host": DB1_OPS1_HOST,
+            },
+            rig.document(),
+        )
+        self.assertEqual(3, len(rig.prompts))
+        self.assertIn("typed (3)", rig.stdout)
+        self.assertNotIn(DB1_TYPED_VALUE, rig.everything)
+        self.assertNotIn(DB1_OPS1_HOST, rig.everything)
+
+    def test_a_duplicate_tenant_slug_refuses_and_writes_nothing(self) -> None:
+        rig = Rig(self, answers=[DB1_TYPED_VALUE, "alpha-shop alpha-shop", DB1_OPS1_HOST])
+        self.assertEqual(1, rig.run("--host", "db1"))
+        self.assertFalse(rig.dest.exists())
+        self.assertIn("still missing (1): db1_grants_tenants", rig.stdout)
+
+    def test_a_tenant_slug_outside_the_rule_refuses_and_is_never_printed(self) -> None:
+        rig = Rig(self, answers=[DB1_TYPED_VALUE, "Bad_Slug", DB1_OPS1_HOST])
+        self.assertEqual(1, rig.run("--host", "db1"))
+        self.assertFalse(rig.dest.exists())
+        self.assertNotIn("Bad_Slug", rig.everything)
+
+    def test_an_ops1_address_that_is_not_one_ipv4_address_refuses(self) -> None:
+        rig = Rig(self, answers=[DB1_TYPED_VALUE, DB1_TENANTS, "192.0.2.0/24"])
+        self.assertEqual(1, rig.run("--host", "db1"))
+        self.assertFalse(rig.dest.exists())
+        self.assertIn("still missing (1): db1_grants_ops1_host", rig.stdout)
+
+    def test_db1_rotation_with_set_changes_only_the_password(self) -> None:
+        rig = Rig(self, answers=[DB1_TYPED_VALUE, DB1_TENANTS, DB1_OPS1_HOST])
+        self.assertEqual(0, rig.run("--host", "db1"))
+        rig.answers = ["rotated-placeholder"]
+        self.assertEqual(0, rig.run("--host", "db1", "--set", "db1_stack_exporter_password"))
+        document = rig.document()
+        self.assertEqual("rotated-placeholder", document["db1_stack_exporter_password"])
+        self.assertEqual(["alpha-shop", "beta-shop"], document["db1_grants_tenants"])
 
 
 class SetTests(unittest.TestCase):
@@ -2029,6 +2097,64 @@ class Ops1DemoTenantOwnerEmailTests(unittest.TestCase):
         self.assertEqual(1, rig.run("--host", "edge1", "--set", self.KEY))
         self.assertNotIn(self.KEY, rig.document())
         self.assertNotIn(self.ADDRESS, rig.everything)
+
+
+INVITEES_KEY = "control_plane_trial_invitees"
+INVITEES_FIRST = "rehearsal-invitee-one@example.test,rehearsal-invitee-two@example.test"
+INVITEES_SECOND = "rehearsal-invitee-three@example.test"
+
+
+class InviteesSetTests(unittest.TestCase):
+    """The owner step of the trial-invitees rehearsal: `--set control_plane_trial_invitees`
+    on ops1. The typed line is read with a hidden prompt, never printed, and replaces the
+    whole list; the command cannot add to a list it does not print, so the owner types
+    every address each time."""
+
+    def ops1_with_fill(self) -> Rig:
+        rig = Rig(self, answers=[value_for(PORTAL_SMTP_KEY)])
+        rig.seed_ops1()
+        self.assertEqual(0, rig.run("--host", "ops1"))
+        rig.answers = []
+        rig.prompts.clear()
+        rig.out.truncate(0)
+        rig.out.seek(0)
+        rig.err.truncate(0)
+        rig.err.seek(0)
+        return rig
+
+    def test_the_typed_invitees_are_read_hidden_set_alone_and_never_printed(self) -> None:
+        rig = self.ops1_with_fill()
+        before = rig.document()
+        rig.answers = [INVITEES_FIRST]
+        self.assertEqual(0, rig.run("--host", "ops1", "--set", INVITEES_KEY))
+        self.assertEqual([f"{INVITEES_KEY}: "], rig.prompts)
+        document = rig.document()
+        self.assertEqual(INVITEES_FIRST, document[INVITEES_KEY])
+        self.assertEqual(
+            {k: v for k, v in before.items() if k != INVITEES_KEY},
+            {k: v for k, v in document.items() if k != INVITEES_KEY},
+        )
+        self.assertNotIn(INVITEES_FIRST, rig.everything)
+        self.assertIn(f"set {INVITEES_KEY} (", rig.stdout)
+
+    def test_the_command_replaces_the_list_it_held_and_keeps_no_earlier_address(self) -> None:
+        rig = self.ops1_with_fill()
+        rig.answers = [INVITEES_FIRST]
+        self.assertEqual(0, rig.run("--host", "ops1", "--set", INVITEES_KEY))
+        rig.answers = [INVITEES_SECOND]
+        self.assertEqual(0, rig.run("--host", "ops1", "--set", INVITEES_KEY))
+        document = rig.document()
+        self.assertEqual(INVITEES_SECOND, document[INVITEES_KEY])
+        self.assertNotIn(INVITEES_FIRST, json.dumps(document))
+        self.assertNotIn(INVITEES_FIRST, rig.everything)
+        self.assertNotIn(INVITEES_SECOND, rig.everything)
+
+    def test_an_empty_answer_writes_nothing_and_leaves_the_list_as_it_was(self) -> None:
+        rig = self.ops1_with_fill()
+        before = rig.document()
+        rig.answers = ["   "]
+        self.assertNotEqual(0, rig.run("--host", "ops1", "--set", INVITEES_KEY))
+        self.assertEqual(before, rig.document())
 
 
 if __name__ == "__main__":

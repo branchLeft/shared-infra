@@ -269,6 +269,9 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   // The provisioning controller's stopped-run sample: one textfile gauge the pass writes on ops1 on every run.
   provisioning_controller_run_stopped:
     'the provisioning_controller_host role, its pass program (files/provisioning_controller_pass.py), a textfile gauge on ops1, rewritten on every pass',
+  // The customers' server's count of sites without a mail key: a textfile the site key program writes.
+  branchleft_site_mail_keys_not_registered:
+    'branchleft_mail_key.py register-all, a textfile gauge on an app host, written on every apply',
   // See metricCrosscheck.comments.md, block 11.
   // The content-safety service's hash-source gauge, written by the service on ops1 as a node_exporter textfile.
   safety_hash_source_up:
@@ -290,6 +293,8 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   branchleft_storage_gateway_outside_reachable:
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
   branchleft_storage_gateway_picture_reader_up:
+    'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
+  branchleft_storage_gateway_picture_check:
     'the storage_gateway Ansible role probe, a textfile gauge on the gateway host',
   // db1's own dump and binlog shipper, written by the two scripts named
   // here to the textfile directory db1's node_exporter reads. The source

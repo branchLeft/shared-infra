@@ -22,8 +22,8 @@ import sealed_files as sf
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "seal_look"
 RUNVIEW = (FIXTURES / "ops1-host-age-key.runview.txt").read_text(encoding="utf-8")
 API = (FIXTURES / "ops1-host-age-key.api.txt").read_text(encoding="utf-8")
-FIXTURE_KEY = "age1qpzry9x8gf2tvdw0s3jn54khce6muqpzry9x8gf2tvdw0s3jn54khce6mu"
-OTHER_KEY = "age1" + "z" * 58
+FIXTURE_KEY = "age1pq1" + "q" * 1952
+OTHER_KEY = "age1pq1" + "z" * 1952
 ARMOR = "-----BEGIN AGE ENCRYPTED FILE-----\nQ0lQSEVS\n-----END AGE ENCRYPTED FILE-----\n"
 T1 = "2026-12-20T03:00:00Z"
 T2 = "2026-12-20T02:00:00Z"
@@ -343,6 +343,39 @@ class PlaceTests(unittest.TestCase):
     def test_recipient_is_not_read_or_written_by_place(self) -> None:
         self.place(self.block())
         self.assertEqual([p.name for p in self.folder.iterdir()], ["db-pass.age"])
+
+
+class Micros1PlaceTests(unittest.TestCase):
+    """micros1 takes the same pasted blocks as any host; the controller group stays ops1's alone."""
+
+    def setUp(self) -> None:
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.folder = self.tmp / "sealed" / "micros1"
+
+    def test_root_blocks_for_micros1_are_written_byte_for_byte(self) -> None:
+        names = ["storage-gateway-master-secret", "storage-gateway-upstream-key-id"]
+        sealed = [seal.Sealed(seal.Item(name, "root"), ARMOR.encode("ascii")) for name in names]
+        sf.place_blocks(
+            "micros1", seal.render("micros1", sealed), replace=False, folder=self.folder
+        )
+        for name in names:
+            self.assertEqual((self.folder / f"{name}.age").read_bytes(), ARMOR.encode("ascii"))
+
+    def test_a_block_sealed_for_micros1_is_refused_when_placed_as_ops1(self) -> None:
+        text = seal.render("micros1", [seal.Sealed(seal.Item("gw", "root"), ARMOR.encode("ascii"))])
+        with self.assertRaises(seal.RefusalError):
+            sf.place_blocks("ops1", text, replace=False, folder=self.tmp / "sealed" / "ops1")
+        self.assertFalse((self.tmp / "sealed" / "ops1").exists())
+
+    def test_the_controller_access_is_refused_for_micros1(self) -> None:
+        text = seal.render(
+            "micros1",
+            [seal.Sealed(seal.Item("gw", "provisioning-controller"), ARMOR.encode("ascii"))],
+        )
+        with self.assertRaises(seal.RefusalError):
+            sf.place_blocks("micros1", text, replace=False, folder=self.folder)
+        self.assertFalse(self.folder.exists())
 
 
 if __name__ == "__main__":

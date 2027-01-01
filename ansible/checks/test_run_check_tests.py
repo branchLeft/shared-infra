@@ -21,10 +21,44 @@ from test_ci_durations import prints_durations
 ROOT = Path(__file__).resolve().parents[2]
 WORKFLOW = ROOT / ".github" / "workflows" / "ansible.yml"
 RUN_LINE = re.compile(
-    r"- name: (?P<name>Test the (?:slow )?checks)\n"
+    r"- name: (?P<name>Test the (?:slow checks|rest of the checks|checks))\n"
     r"\s+if: matrix\.part == '(?P<leg>[a-z]+)'\n"
     r"\s+run: (?P<command>.+)"
 )
+
+
+class SharesCoverEveryTestOnce(unittest.TestCase):
+    IDS = [f"test_{m}.C{c}.test_{n}" for m in "abc" for c in range(20) for n in range(3)]
+
+    def test_every_test_is_in_exactly_one_share(self) -> None:
+        shares = [[i for i in self.IDS if rct.share_of(i, 3) == k] for k in (1, 2, 3)]
+        self.assertEqual(sorted(self.IDS), sorted(sum(shares, [])))
+        self.assertTrue(all(shares))
+
+    def test_a_class_stays_in_one_share(self) -> None:
+        self.assertEqual(1, len({rct.share_of(f"test_a.C.test_{n}", 3) for n in range(20)}))
+
+    def test_a_share_outside_the_count_or_misspelt_is_refused(self) -> None:
+        for spec in ("0/3", "4/3", "1", "1/0", "a/3", "1,/3"):
+            with self.subTest(spec=spec), self.assertRaises(ValueError):
+                rct.shard_from(spec)
+
+    def test_the_shares_of_one_run_add_up_to_the_part(self) -> None:
+        body = "".join(
+            f"class T{n}(unittest.TestCase):\n    def test_one(self) -> None:\n        pass\n"
+            for n in range(12)
+        )
+        ran = 0
+        for spec in ("1,2/3", "3/3"):
+            output = io.StringIO()
+            with (
+                contextlib.redirect_stdout(output),
+                mock.patch.dict(os.environ, {rct.JOBS_VARIABLE: "2"}),
+            ):
+                status = _run_main_on({"test_share_a7.py": "import unittest\n" + body}, spec)
+            self.assertEqual(0, status)
+            ran += int(re.findall(r"Ran ([0-9]+) tests in", output.getvalue())[-1])
+        self.assertEqual(12, ran)
 
 
 class PartsCoverEveryModuleOnce(unittest.TestCase):
@@ -191,7 +225,7 @@ def _run_main_on_empty() -> int:
     return _run_main_on({})
 
 
-def _run_main_on(modules: dict[str, str]) -> int:
+def _run_main_on(modules: dict[str, str], shard: str = "1/1") -> int:
     """The exit status of `main(["main"])` over a directory holding `modules`."""
     with tempfile.TemporaryDirectory() as tmp:
         for name, body in modules.items():
@@ -200,7 +234,7 @@ def _run_main_on(modules: dict[str, str]) -> int:
         rct.CHECKS = Path(tmp)
         try:
             with contextlib.redirect_stderr(io.StringIO()):
-                return rct.main(["main"])
+                return rct.main(["main", shard])
         finally:
             rct.CHECKS = original
             sys.path[:] = [p for p in sys.path if p != tmp]
@@ -209,17 +243,26 @@ def _run_main_on(modules: dict[str, str]) -> int:
 
 
 class WorkflowRunsBothParts(unittest.TestCase):
-    def test_each_part_is_run_by_one_step_in_its_own_leg(self) -> None:
+    def test_each_part_and_share_is_run_by_one_step_in_its_own_leg(self) -> None:
         found = {
-            m.group("name"): (m.group("leg"), m.group("command"))
+            m.group("name"): (m.group("leg"), m.group("command").rstrip("'"))
             for m in RUN_LINE.finditer(WORKFLOW.read_text(encoding="utf-8"))
         }
-        self.assertEqual({"Test the checks", "Test the slow checks"}, set(found))
-        main_leg, main_cmd = found["Test the checks"]
-        slow_leg, slow_cmd = found["Test the slow checks"]
-        self.assertNotEqual(main_leg, slow_leg)
-        self.assertRegex(main_cmd, r"ansible/checks/run_check_tests\.py main'?$")
-        self.assertRegex(slow_cmd, r"ansible/checks/run_check_tests\.py slow'?$")
+        self.assertEqual(
+            {"Test the checks", "Test the rest of the checks", "Test the slow checks"}, set(found)
+        )
+        self.assertEqual(3, len({leg for leg, _ in found.values()}))
+        self.assertRegex(found["Test the slow checks"][1], r"run_check_tests\.py slow$")
+        shares: list[int] = []
+        counts: set[int] = set()
+        for name in ("Test the checks", "Test the rest of the checks"):
+            command = found[name][1]
+            self.assertRegex(command, r"ansible/checks/run_check_tests\.py main [0-9,]+/[0-9]+$")
+            named, count = rct.shard_from(command.split()[-1])
+            shares.extend(named)
+            counts.add(count)
+        self.assertEqual(1, len(counts))
+        self.assertEqual(list(range(1, counts.pop() + 1)), sorted(shares))
 
     def test_the_runner_prints_the_slowest_tests(self) -> None:
         source = Path(rct.__file__).read_text(encoding="utf-8")

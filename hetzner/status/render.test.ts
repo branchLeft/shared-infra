@@ -4,8 +4,8 @@ import path from 'node:path';
 import prettier from 'prettier';
 import { describe, expect, it } from 'vitest';
 
-import { sites } from '../../sites';
-import type { EdgeSite } from '../../siteTypes';
+import { sites } from '../../sites/sites';
+import type { EdgeSite } from '../../sites/siteTypes';
 import { blackboxTargets } from '../monitoring/render';
 import { STATUS_TEST_COMPONENT } from '../monitoring/statusIncidents';
 import {

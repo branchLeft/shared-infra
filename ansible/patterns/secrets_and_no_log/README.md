@@ -421,13 +421,16 @@ wrong source. To add a secret option, add its row here.
 | `backup_worker`                | `backup_worker_db_password`                            | host_inputs: ops1         |
 | `backup_worker`                | `backup_worker_s3_access_key_id`                       | host_inputs: ops1         |
 | `backup_worker`                | `backup_worker_s3_secret_access_key`                   | host_inputs: ops1         |
-| `binlog_pull`                  | `binlog_pull_db_ca_pem`                                | none                      |
+| `binlog_pull`                  | `binlog_pull_db_ca_pem`                                | host_inputs: ops1         |
 | `broker_deploy`                | `broker_deploy_owner_due_diligence_email`              | host_inputs: demo1        |
 | `ci_jump`                      | `ci_jump_spool_user`                                   | host_inputs: edget        |
 | `ci_jump`                      | `ci_jump_user`                                         | host_inputs: edge1, edget |
 | `control_plane`                | `control_plane_env_content`                            | none                      |
 | `control_plane`                | `control_plane_masterkey`                              | none                      |
+| `control_plane`                | `control_plane_identity_owner_login`                   | host_inputs: ops1         |
+| `control_plane`                | `control_plane_portal_alpha_owner_subject`             | host_inputs: ops1         |
 | `control_plane`                | `control_plane_portal_support_smtp_password`           | host_inputs: ops1         |
+| `control_plane`                | `control_plane_trial_invitees`                         | host_inputs: ops1         |
 | `control_plane`                | `demo_lifecycle_owner_email`                           | none                      |
 | `db1_stack`                    | `db1_stack_exporter_password`                          | host_inputs: db1          |
 | `db_t1_tenant_depart_entry`    | `db_t1_tenant_depart_entry_key`                        | none                      |
@@ -455,6 +458,10 @@ wrong source. To add a secret option, add its row here.
 | `tenant_depart_entry`          | `tenant_depart_entry_key`                              | none                      |
 | `typed_module`                 | `typed_module_token`                                   | none                      |
 | `website_app1`                 | `website_app1_smtp_password`                           | host_inputs: app1         |
+| `wedding_website_app1`         | `wedding_website_app1_smtp_password`                   | host_inputs: app1         |
+| `wedding_website_app1`         | `wedding_website_app1_s3_secret_access_key`            | host_inputs: app1         |
+| `wedding_website_app1`         | `wedding_website_app1_gate_secret`                     | host_inputs: app1         |
+| `wedding_website_app1`         | `wedding_website_app1_legacy_auth_secret`              | host_inputs: app1         |
 
 ## The secret names the services will need
 

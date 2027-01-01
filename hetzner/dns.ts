@@ -67,7 +67,13 @@ function buildZone(zoneFile: (typeof ZONE_FILES)[number]) {
           ttl: rrset.ttl,
           records: rrset.values.map((value) => ({ value })),
         },
-        { provider, import: zoneFile.adopt ? rrsetImportId(spec.zone, rrset) : undefined }
+        {
+          provider,
+          // Listed as new: created, and protected so it is never replaced or deleted. Otherwise imported
+          // from the Console, where a record that does not exist stops the apply.
+          import: zoneFile.adopt && !rrset.new ? rrsetImportId(spec.zone, rrset) : undefined,
+          protect: rrset.new === true,
+        }
       )
   );
 

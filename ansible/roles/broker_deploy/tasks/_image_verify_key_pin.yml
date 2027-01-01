@@ -1,0 +1,13 @@
+---
+# Internal to the role: included from main.yml before anything is written. ops1's image-only
+# public key is held to its pinned sha256 as the request-signing key is (_verify_key_pin.yml).
+- name: Refuse an image push key that is not 64 hex digits with the pinned sha256
+  ansible.builtin.assert:
+    that:
+      - broker_deploy_image_verify_key_sha256 is match('^[0-9a-f]{64}\Z')
+      - broker_deploy_image_verify_key_text is match('^[0-9a-f]{64}\n?\Z')
+      - broker_deploy_image_verify_key_bytes | hash('sha256') == broker_deploy_image_verify_key_sha256
+    quiet: true
+    fail_msg: >-
+      The image push key file must hold 64 lower-case hex digits whose 32 bytes have the pinned
+      sha256. Nothing has been written to the host.

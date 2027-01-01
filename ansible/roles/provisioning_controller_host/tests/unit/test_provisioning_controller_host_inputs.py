@@ -173,6 +173,12 @@ class StackFile(unittest.TestCase):
         self.assertTrue(named)
         self.assertTrue(named <= keys, sorted(named - keys))
 
+    def test_it_turns_off_ghosts_own_welcome_email(self) -> None:
+        # Ghost's set-up route sends its own welcome email unless this is false, and the file
+        # path copies the environment verbatim (no fixed block is merged in), so it must be here.
+        environment = cast(dict[str, object], stack_entry()["environment"])
+        self.assertIs(False, environment.get("sendWelcomeEmail"))
+
     def test_it_holds_no_address_of_a_person(self) -> None:
         # The one address it holds is the tenant's sending address, a role address on its own
         # domain that Ghost's mail setting needs: it names no person.

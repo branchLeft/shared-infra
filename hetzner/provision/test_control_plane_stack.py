@@ -26,7 +26,7 @@ import stack_keys_check  # noqa: E402  (needs the path above when run by file)
 HETZNER = pathlib.Path(__file__).resolve().parent.parent
 REPOSITORY = HETZNER.parent
 COMPOSE = HETZNER / "control-plane" / "stack" / "compose.yml"
-SITES = REPOSITORY / "sites.ts"
+SITES = REPOSITORY / "sites" / "sites.ts"
 PG_HBA = HETZNER / "control-plane" / "stack" / "postgres" / "pg_hba.conf"
 INIT_OVERLAY = HETZNER / "control-plane" / "stack" / "compose.init.yml"
 PLACEMENT = COMPOSE.parent / "placement" / "estate.json"
@@ -494,7 +494,8 @@ class ControlPlaneStackTests(unittest.TestCase):
                 self.assertNotIn("frontdoor-accounts", "\n".join(blocks[name]))
         services = yaml.safe_load(compose_text())["services"]
         self.assertEqual(
-            services["frontdoor"]["secrets"], ["identity-outputs", "prospect-database-url", "frontdoor-accounts"]
+            services["frontdoor"]["secrets"],
+            ["identity-outputs", "prospect-database-url", "frontdoor-accounts", "frontdoor-trial-sign-in-key"],
         )
         self.assertNotIn("volumes", services["frontdoor"])
         environment = services["frontdoor"]["environment"]
@@ -584,6 +585,7 @@ class ControlPlaneStackTests(unittest.TestCase):
         self.assertIn("ZITADEL_EXTERNALDOMAIN: id.publicpress.co.uk", text)
         self.assertIn("PORTAL_PUBLIC_ORIGIN: https://portal.publicpress.co.uk", text)
         self.assertIn("CONSOLE_PUBLIC_ORIGIN: https://console.branchleft.co.uk", text)
+        self.assertIn("CONSOLE_CUSTOMER_PORTAL_ORIGIN: https://portal.publicpress.co.uk", text)
         self.assertIn("FRONTDOOR_PUBLIC_ORIGIN: https://start.publicpress.co.uk", text)
         self.assertIn("FRONTDOOR_ISSUER_URL: https://id.publicpress.co.uk", text)
 

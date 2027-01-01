@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { TENANTS_HOST_IPS } from '@branchleft/hetzner-host';
 import { describe, expect, it } from 'vitest';
 
-import { sites } from '../../sites';
+import { sites } from '../../sites/sites';
 import * as renderModule from './render';
 import {
   MONITORED_NODE_HOSTS,

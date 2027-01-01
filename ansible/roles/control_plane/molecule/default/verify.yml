@@ -1180,7 +1180,7 @@
             label: '{{ item.name }}'
           no_log: true
 
-        # The three compose secret files the role does not write are absent on the instance, as on
+        # The compose secret files the role does not write are absent on the instance, as on
         # a host whose database steps have not run. The stand-in answers the portal container's
         # id, so the stack is deployed: 8 Dec's case (the login existed, its file did not). The
         # run must stop before it delivers anything, name those paths and leave the compose file
@@ -1224,6 +1224,7 @@
               - "control_plane_verify_message.startswith('control_plane[secret-file-missing]: ')"
               - "'/etc/branchleft/control-plane/portal-database-url' in control_plane_verify_message"
               - "'/etc/branchleft/control-plane/console-database-url' in control_plane_verify_message"
+              - "'/etc/branchleft/control-plane/documents-reader-database-url' in control_plane_verify_message"
               - "'zitadel-masterkey' not in control_plane_verify_message"
               - (control_plane_verify_refused_files.results[0].content | ansible.builtin.b64decode) == verify_old_rules
               - (control_plane_verify_refused_files.results[1].content | ansible.builtin.b64decode) == verify_sentinel_compose
@@ -1300,6 +1301,7 @@
             - /etc/branchleft/control-plane/identity-outputs.json
             - /etc/branchleft/control-plane/portal-database-url
             - /etc/branchleft/control-plane/console-database-url
+            - /etc/branchleft/control-plane/documents-reader-database-url
 
         - name: Remove the front door's inputs, so the run below finds them absent
           ansible.builtin.file:

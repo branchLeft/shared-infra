@@ -67,7 +67,12 @@
     control_plane_identity_state_dir: /var/lib/branchleft/control-plane
     control_plane_identity_pat_dir: '{{ control_plane_identity_state_dir }}/zitadel-state'
     control_plane_identity_pat_file: '{{ control_plane_identity_pat_dir }}/reconciler.pat'
+    # The owner's login, as one environment line, root-only. Both docker runs read it with --env-file, so the
+    # login is on no command line and in no log.
+    control_plane_identity_owner_env_file: '{{ control_plane_identity_state_dir }}/identity-owner.env'
     control_plane_identity_work_dir: '{{ control_plane_identity_state_dir }}/identity-work'
+    control_plane_identity_config_dir: /etc/branchleft/control-plane/identity
+    control_plane_identity_config_file: '{{ control_plane_identity_config_dir }}/config.json'
     control_plane_identity_outputs_file: /etc/branchleft/control-plane/identity-outputs.json
     control_plane_identity_port: 8300
     control_plane_identity_image_user: '1000:1000'
@@ -245,6 +250,31 @@
     # directory is not made. The image user and the token mount are those of the apply. The check's reason
     # for check_mode false: it must run in a plan, and it is read-only (--check writes no identifiers file,
     # no password file and changes nothing in the instance).
+    # The login is refused when it spans lines (it would inject a variable), without showing it. Then one
+    # no_log task writes it; it runs in check mode too, because the check reads it from the same file.
+    - name: Check the owner login is one line, without showing it
+      ansible.builtin.assert:
+        that:
+          - (control_plane_identity_owner_login | default('')) is not search('[\r\n]')
+        quiet: true
+        fail_msg: 'control_plane[identity-owner-login]: the owner login has a line break. Nothing was run.'
+      no_log: true
+
+    # Written only where a run reads it: an apply, or a plan whose check runs. A plan on a host without the
+    # check writes nothing, so it cannot fail on a host whose state directory does not exist yet.
+    - name: Write the owner login for the reconciler's runs, root-only
+      ansible.builtin.copy:
+        content: "ZITADEL_OWNER_LOGIN={{ control_plane_identity_owner_login | default('') }}\n"
+        dest: '{{ control_plane_identity_owner_env_file }}'
+        owner: root
+        group: root
+        mode: '0600'
+      when: not ansible_check_mode or control_plane_identity_check_supported | ansible.builtin.bool
+      no_log: true
+      diff: false
+      check_mode: false
+      changed_when: false
+
     - name: Check the identity configuration against the sign-in service, read-only, on a supported image
       when: >-
         control_plane_identity_check_supported | ansible.builtin.bool
@@ -277,7 +307,7 @@
               ansible.builtin.command:
                 argv: >-
                   {{ ['docker', 'run', '--rm', '-i', '--pull', 'never', '--label', 'branchleft.task=identity-reconciler-check',
-                      '--network', 'host',
+                      '--network', 'host', '--env-file', control_plane_identity_owner_env_file,
                       '--user', control_plane_identity_image_user, '--memory', '256m',
                       '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                       '-w', '/app/services/identity',
@@ -380,27 +410,37 @@
             follow: false
           changed_when: false
 
-        - name: Write the reconciler's configuration
+        # The configuration is root's, in a folder of root's, and the image user reads it through its
+        # group. Root writes nothing into the scratch directory, which the image user owns.
+        - name: Make the folder of the reconciler's configuration, root's
+          ansible.builtin.file:
+            path: '{{ control_plane_identity_config_dir }}'
+            state: directory
+            owner: root
+            group: root
+            mode: '0755'
+
+        - name: Write the reconciler's configuration, root's and readable by the image user
           ansible.builtin.copy:
             content: '{{ control_plane_identity_config | ansible.builtin.to_json(sort_keys=True) }}'
-            dest: '{{ control_plane_identity_work_dir }}/config.json'
-            owner: '{{ control_plane_identity_image_user.split(":")[0] }}'
+            dest: '{{ control_plane_identity_config_file }}'
+            owner: root
             group: '{{ control_plane_identity_image_user.split(":")[1] }}'
-            mode: '0600'
+            mode: '0640'
           changed_when: false
 
         # Invitations: nobody unless the owner sets `listed` and the list comes from a file. With no list
-        # file of the host's own, the list is the sealed owner address alone, written root-only into the
-        # scratch directory for the image user. A missing or malformed sealed value writes nothing.
+        # file of the host's own, the list is control_plane_trial_addresses, written root-only into the
+        # scratch directory for the image user. With no address, nothing is written.
         - name: Remove the front-door account list an earlier run left
           ansible.builtin.file:
             path: '{{ control_plane_identity_work_dir }}/frontdoor-accounts.txt'
             state: absent
           when: control_plane_identity_account_list_file | length == 0
 
-        - name: Write the front-door account list from the sealed owner address
+        - name: Write the front-door account list from the trial addresses
           ansible.builtin.copy:
-            content: "{{ control_plane_lifecycle_sealed_owner_email }}\n"
+            content: "{% for address in control_plane_trial_addresses %}{{ address }}\n{% endfor %}"
             dest: '{{ control_plane_identity_work_dir }}/frontdoor-accounts.txt'
             owner: '{{ control_plane_identity_image_user.split(":")[0] }}'
             group: '{{ control_plane_identity_image_user.split(":")[1] }}'
@@ -408,11 +448,19 @@
           when:
             - control_plane_identity_accounts == 'listed'
             - control_plane_identity_account_list_file | length == 0
-            - control_plane_lifecycle_sealed_owner_email | length > 0
-            - control_plane_lifecycle_sealed_owner_email is match(control_plane_lifecycle_owner_email_pattern)
+            - control_plane_trial_addresses | length > 0
           no_log: true
           diff: false
           changed_when: false
+
+        # Looked at on the host, not worked out from the addresses, so the path the run is given carries
+        # nothing of them.
+        - name: Look for the front-door account list this run wrote
+          ansible.builtin.stat:
+            path: '{{ control_plane_identity_work_dir }}/frontdoor-accounts.txt'
+            follow: false
+            get_checksum: false
+          register: control_plane_identity_frontdoor_list_stat
 
         - name: Name the front-door account list the reconciler reads
           ansible.builtin.set_fact:
@@ -420,9 +468,7 @@
               {{ control_plane_identity_account_list_file
                  if control_plane_identity_account_list_file | length > 0
                  else (control_plane_identity_work_dir ~ '/frontdoor-accounts.txt'
-                       if (control_plane_identity_accounts == 'listed'
-                           and control_plane_lifecycle_sealed_owner_email | length > 0
-                           and control_plane_lifecycle_sealed_owner_email is match(control_plane_lifecycle_owner_email_pattern))
+                       if control_plane_identity_frontdoor_list_stat.stat.exists | default(false)
                  else '') }}
           no_log: true
           diff: false
@@ -435,7 +481,7 @@
               - control_plane_identity_accounts != 'listed' or control_plane_identity_frontdoor_list_path | length > 0
             fail_msg: >-
               control_plane_identity_accounts must be empty or 'listed', and 'listed' needs a list: a list
-              file of the host's own, or a sealed owner address that is one plain address. Nothing was run.
+              file of the host's own, or at least one trial address. Nothing was run.
           no_log: true
 
         # The token is a mounted file the reconciler reads itself: the argument names the path and the
@@ -447,20 +493,21 @@
           ansible.builtin.command:
             argv: >-
               {{ ['docker', 'run', '--rm', '--pull', 'never', '--label', 'branchleft.task=identity-reconciler',
-                  '--network', 'host',
+                  '--network', 'host', '--env-file', control_plane_identity_owner_env_file,
                   '--user', control_plane_identity_image_user, '--memory', '256m',
                   '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true',
                   '-w', '/app/services/identity',
                   '--add-host', control_plane_identity_hostnames.identity ~ ':127.0.0.1',
                   '-v', control_plane_identity_pat_file ~ ':/state/reconciler.pat:ro',
                   '-v', control_plane_identity_work_dir ~ ':/work',
+                  '-v', control_plane_identity_config_file ~ ':/config/config.json:ro',
                   '-e', 'ZITADEL_URL=http://' ~ control_plane_identity_hostnames.identity ~ ':' ~ control_plane_identity_port,
                   '-e', 'ZITADEL_TOKEN_FILE=/state/reconciler.pat',
                   '-e', 'FRONTDOOR_ACCOUNTS=' ~ control_plane_identity_accounts]
                  + (['-v', control_plane_identity_frontdoor_list_path ~ ':/state/frontdoor-accounts.txt:ro',
                      '-e', 'FRONTDOOR_ACCOUNT_LIST_FILE=/state/frontdoor-accounts.txt']
                     if control_plane_identity_frontdoor_list_path | length > 0 else [])
-                 + [control_plane_effective_image, 'node', 'dist/cli.js', '/work/config.json', '/work/outputs.json'] }}
+                 + [control_plane_effective_image, 'node', 'dist/cli.js', '/config/config.json', '/work/outputs.json'] }}
           register: control_plane_identity_run
           environment:
             DOCKER_CONFIG: '{{ control_plane_registry_docker_config }}'
@@ -754,3 +801,14 @@
       when: control_plane_identity_enabled | ansible.builtin.bool and not ansible_check_mode
       changed_when: false
       failed_when: false
+
+  # Removed on every run, the check and the rescue included, so the login file never outlives the step.
+  always:
+    - name: Remove the owner login file once the runs are over
+      ansible.builtin.file:
+        path: '{{ control_plane_identity_owner_env_file }}'
+        state: absent
+      check_mode: false
+      changed_when: false
+      diff: false
+      no_log: true

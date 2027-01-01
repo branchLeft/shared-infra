@@ -77,6 +77,17 @@ export interface HostRedirect {
   from: string;
   /** The hostname to redirect to. */
   to: string;
+  /**
+   * Serve the redirect as a 302 rather than a 301. Browsers keep a 301, so a
+   * redirect that will not stay permanent must say so.
+   */
+  temporary?: boolean;
+  /**
+   * The explicit switch. `true` renders the redirect whether or not `to` is a
+   * site this edge serves; `false` keeps it off. Left unset, it renders only
+   * once `to` is a site this edge serves (the default for canonical redirects).
+   */
+  switchedOn?: boolean;
 }
 
 /** See siteTypes.comments.md, block 17. */

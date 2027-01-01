@@ -73,6 +73,11 @@ here, so a cancelled delivery holds no schedule. Runs that delivered nothing do 
 the newest run that delivered decides, so a later delivery that ended well releases the hold. A push and a manual start are not held by this. If the runs or their jobs cannot be read
 whole, the scheduled start delivers nothing.
 
+**Before go-live the failed-delivery hold only warns.** While `go_live.GO_LIVE` is False, the
+scheduled start delivers after such a failure and prints a `::warning::` line naming what would
+have blocked it. Runs or jobs that cannot be read whole still hold it. Once `GO_LIVE` is True the
+hold above blocks.
+
 **The backstop is a likely bound, not a promise.** A merge waits for the next start that lands in the
 day window. `test_release_steps.py` (`BackstopTests`) holds that each start is read on its own, that
 one worked case has a whole day with no delivering start, and that over 10,000 seeded random weeks,
@@ -117,7 +122,9 @@ only when one of them is held. The click covers only those held `ops1` and `edge
 runs are not affected. The expedite is read as any actor other than the bot's token, so a dispatch
 by the agent App is an expedite too; it still applies nothing without the click. The recheck refuses
 an expedite decided before `NIGHT_EXPEDITE_UNTIL` once that instant has passed. A follow-on dispatch
-is never attended.
+is never attended. The gate places a night before 1 March 2027 as a day (release_gate.md,
+`NIGHT_AS_DAY_UNTIL`), so until then the expedite holds no host and every change the day window
+would apply is applied at night, unattended runs included.
 
 A start that the bot's token made (`GITHUB_TRIGGERING_ACTOR` is `github-actions[bot]`) is a
 follow-on. While `NIGHT_DELIVERY` is False it delivers by day only, and never takes the night path a

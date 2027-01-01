@@ -1,0 +1,13 @@
+---
+# Internal to the role: included from main.yml after the pin check (_image_verify_key_pin.yml).
+# The host gets the 32 raw bytes, root-owned and readable by the broker's group. The key is public,
+# and the diff is hidden because the bytes are not text.
+- name: Install ops1's image-only public key as its 32 raw bytes
+  ansible.builtin.copy:
+    content: '{{ broker_deploy_image_verify_key_bytes }}'
+    dest: '{{ broker_deploy_image_verify_key }}'
+    owner: '{{ broker_deploy_verify_key_owner }}'
+    group: '{{ broker_deploy_user }}'
+    mode: '0640'
+  diff: false
+  register: broker_deploy_image_key_result

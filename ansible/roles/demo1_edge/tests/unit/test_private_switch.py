@@ -6,6 +6,7 @@ before any host is touched. Molecule runs the same paths on a container in CI.
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 
@@ -41,17 +42,17 @@ def find(tasks: list[dict], module: str) -> list[dict]:
 
 
 class SwitchDefaultsTests(unittest.TestCase):
-    def test_private_switch_is_off_by_default(self) -> None:
+    def test_private_switch_is_on_and_open_switch_is_off(self) -> None:
         defaults = load(ROLE / "defaults" / "main.yml")
-        self.assertIs(defaults["demo1_edge_private"], False)
+        self.assertIs(defaults["demo1_edge_private"], True)
         self.assertIs(defaults["demo1_edge_open"], False)
-        self.assertIs(defaults["demo1_edge_enabled"], False)
+        self.assertIs(defaults["demo1_edge_enabled"], True)
 
-    def test_argument_spec_declares_the_private_switch_off_by_default(self) -> None:
+    def test_argument_spec_declares_the_private_switch_on_by_default(self) -> None:
         spec = load(ROLE / "meta" / "argument_specs.yml")
         options = spec["argument_specs"]["main"]["options"]
         self.assertEqual(options["demo1_edge_private"]["type"], "bool")
-        self.assertIs(options["demo1_edge_private"]["default"], False)
+        self.assertIs(options["demo1_edge_private"]["default"], True)
 
     def test_the_image_pattern_takes_the_pin_file_name(self) -> None:
         constants = load(ROLE / "vars" / "main.yml")
@@ -64,9 +65,20 @@ class SwitchDefaultsTests(unittest.TestCase):
         constants = load(ROLE / "vars" / "main.yml")
         self.assertEqual(constants["demo1_edge_candidate"], "/var/lib/branchleft/demo-candidates/front-door.Caddyfile")
 
-    def test_the_slot_limit_is_two(self) -> None:
+    def test_the_slot_limit_is_every_slot(self) -> None:
         constants = load(ROLE / "vars" / "main.yml")
-        self.assertEqual(constants["demo1_edge_private_max_slots"], 2)
+        self.assertEqual(constants["demo1_edge_private_max_slots"], 7)
+
+    def test_the_vendored_go_live_takes_every_slot_the_role_names(self) -> None:
+        # The role's slot limit and the go-live program it runs must agree: a cap below seven refuses a list
+        # of seven slots after the role has passed (ghost-platform demo_go_live.py, OWN_TRIAL_MAX_SLOTS).
+        source = (ROLE.parent / "demo1_build" / "files" / "ghost-platform" / "demo-host" / "provision" / "demo_go_live.py").read_text(encoding="utf-8")
+        cap = re.search(r"^OWN_TRIAL_MAX_SLOTS = (\d+)$", source, re.MULTILINE)
+        self.assertIsNotNone(cap)
+        constants = load(ROLE / "vars" / "main.yml")
+        self.assertGreaterEqual(int(cap.group(1)), constants["demo1_edge_private_max_slots"])
+        build = load(ROLE.parent / "demo1_build" / "defaults" / "main.yml")
+        self.assertLessEqual(len(build["demo1_build_edge_slots"]), int(cap.group(1)))
 
 
 class PlanRefusalsTests(unittest.TestCase):
@@ -147,6 +159,58 @@ class OpeningTests(unittest.TestCase):
         self.assertIn("demo1_edge_go_live.rc != 0", refusal[0]["when"])
 
 
+class CheckModeCandidateTests(unittest.TestCase):
+    """The candidate Caddyfile is written only by apply, so the refusal on its absence must not run in check mode."""
+
+    def test_refusing_a_missing_candidate_is_skipped_in_check_mode(self) -> None:
+        # Sabotage check: without the when clause this test is red.
+        tasks = tasks_of("_open.yml")
+        refusals = [t for t in tasks if "ansible.builtin.assert" in t and "demo1_edge_candidate_stat" in str(t["ansible.builtin.assert"].get("that"))]
+        self.assertEqual(len(refusals), 1)
+        self.assertEqual(refusals[0].get("when"), "not ansible_check_mode")
+
+
+class ValidateRunsCaddyTests(unittest.TestCase):
+    """The image's caddy binary carries cap_net_bind_service, so the kernel refuses to start it without that capability."""
+
+    def test_every_caddy_container_keeps_the_capability_its_binary_carries(self) -> None:
+        # Seen with the real image's binary: without it, "exec /usr/bin/caddy: operation not permitted" and exit 255.
+        runs = [
+            t["ansible.builtin.command"]["argv"]
+            for block in tasks_of("_open.yml")
+            for t in block.get("block", [])
+            if "validate" in t.get("ansible.builtin.command", {}).get("argv", [])
+        ]
+        self.assertEqual(len(runs), 1)
+        argv = runs[0]
+        self.assertEqual(argv[argv.index("--cap-drop") + 1], "ALL")
+        self.assertEqual(argv[argv.index("--cap-add") + 1], "NET_BIND_SERVICE")
+
+
+class ImageNotLoadedTests(unittest.TestCase):
+    """An image that is not on the host yet is a wait: the role ends before any write. Another docker error refuses."""
+
+    WHEN = "demo1_edge_image_inspect.rc != 0 and 'No such image' in (demo1_edge_image_inspect.stderr | default(''))"
+
+    def test_the_wait_comes_before_the_refusal_of_a_missing_candidate(self) -> None:
+        # demo1_build stages no candidate without the image, so judged first it refused a host that should wait.
+        tasks = tasks_of("_open.yml")
+        end = next(i for i, t in enumerate(tasks) if t.get("ansible.builtin.meta") == "end_role")
+        refusal = next(i for i, t in enumerate(tasks) if t["name"] == "Refuse a missing candidate Caddyfile")
+        self.assertLess(end, refusal)
+
+    def test_the_role_ends_only_for_no_such_image_and_before_the_refusal_and_any_write(self) -> None:
+        tasks = tasks_of("_open.yml")
+        ends = [i for i, t in enumerate(tasks) if t.get("ansible.builtin.meta") == "end_role"]
+        self.assertEqual(len(ends), 1, "_open.yml does not end the role for an image that is not loaded")
+        end = ends[0]
+        self.assertEqual(tasks[end]["when"], [self.WHEN, "not (demo1_edge_wait_live_stat.stat.exists | default(false))"])
+        refusal = next(i for i, t in enumerate(tasks) if t["name"].startswith("Refuse an image that is not loaded"))
+        write = next(i for i, t in enumerate(tasks) if "ansible.builtin.file" in t)
+        self.assertLess(end, refusal)
+        self.assertLess(refusal, write)
+
+
 class SwitchOffTests(unittest.TestCase):
     """A switch that is off must leave no running edge: a run with it off, or a revert of the enabling change,
     stops and disables the unit, so a later reboot starts nothing."""
@@ -221,6 +285,29 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(len(copies), 1)
         self.assertGreater(copies[0], enable)
         self.assertEqual(self.install[copies[0]]["ansible.builtin.copy"]["src"], "{{ demo1_edge_pin_file }}")
+
+    def test_a_replaced_token_restarts_the_edge(self) -> None:
+        # Sabotage check: removing the token comparison from the restart rule turns this red.
+        rule = next(t for t in self.install if t.get("name", "").startswith("Note whether the edge must restart"))
+        text = rule["ansible.builtin.set_fact"]["demo1_edge_needs_restart"]
+        self.assertIn("demo1_edge_loaded_token_time_raw", text)
+        self.assertIn("demo1_edge_token_time_stat.stat.mtime", text)
+
+    def test_the_token_is_looked_at_by_its_time_alone(self) -> None:
+        token = "{{ demo1_edge_token_file }}"
+        readers = [t for t in self.install if token in str(t)]
+        self.assertEqual(len(readers), 1)
+        stat = readers[0]["ansible.builtin.stat"]
+        self.assertEqual([stat[k] for k in ("get_checksum", "get_mime", "get_attributes", "follow")], [False] * 4)
+
+    def test_the_tokens_time_is_recorded_after_the_edge_starts(self) -> None:
+        enable = next(i for i, t in enumerate(self.install) if "enabled" in t.get("ansible.builtin.systemd_service", {}))
+        dest = "{{ demo1_edge_loaded_token_time }}"
+        copies = [i for i, t in enumerate(self.install) if t.get("ansible.builtin.copy", {}).get("dest") == dest]
+        self.assertEqual(len(copies), 1)
+        self.assertGreater(copies[0], enable)
+        # A plan must show the pending restart, or the release finds no change and never applies to this host.
+        self.assertNotIn("not ansible_check_mode", self.install[copies[0]]["when"])
 
 
 if __name__ == "__main__":

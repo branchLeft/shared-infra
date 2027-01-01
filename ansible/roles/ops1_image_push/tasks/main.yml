@@ -67,6 +67,7 @@
         owner: root
         group: root
         mode: '0644'
+      diff: false
 
 - name: Off until switched on
   when: ops1_image_push_command | default([]) | length > 0
@@ -99,9 +100,22 @@
         - branchleft-listed-image-push.timer
       notify: Reload systemd
 
-    - name: Enable the timer only once a command is set
+    # Queued handlers run here, so the enable below starts the timer with the unit file as it
+    # now is on disk.
+    - name: Load queued unit changes before the timer is enabled
+      ansible.builtin.meta: flush_handlers
+
+    # Check mode writes no unit file, so on a fresh host there is nothing for systemd to enable.
+    # The stat runs in check mode as it does in a real run.
+    - name: Read back the listed-image push timer unit file
+      ansible.builtin.stat:
+        path: /etc/systemd/system/branchleft-listed-image-push.timer
+      register: ops1_image_push_timer_unit
+
+    - name: Enable the timer only once a command is set and its unit is on disk
       ansible.builtin.systemd:
         name: branchleft-listed-image-push.timer
         enabled: '{{ ops1_image_push_command | length > 0 }}'
         state: "{{ 'started' if ops1_image_push_command | length > 0 else 'stopped' }}"
         daemon_reload: true
+      when: ops1_image_push_timer_unit.stat.exists

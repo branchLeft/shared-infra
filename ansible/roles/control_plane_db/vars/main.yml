@@ -154,7 +154,7 @@ control_plane_db_new_logins:
 # It is a constant, not an input: turning it on is a change to this file, and the portal image that
 # carries the controller's tables (the manifest names the login, and the role it joins) must be the one the
 # stack runs first, or the login is not created and the controller cannot connect.
-control_plane_db_controller_enabled: false
+control_plane_db_controller_enabled: true
 control_plane_db_controller_login: portal_controller_login
 # The controller reads a bare password from a file, not a connection URL, and its login has one such
 # file: root:root 0600 here. The controller's unit hands the account a private copy of it for each run
@@ -181,7 +181,7 @@ control_plane_db_controller_logins:
 # owned by the image's user (1000) and readable by it alone (0400): the service mounts it as a secret and
 # refuses a password file that another user owns or can read (its own trusted-file rule); no other service
 # mounts it.
-control_plane_db_api_enabled: false
+control_plane_db_api_enabled: true
 control_plane_db_api_login: portal_provisioning_api_login
 control_plane_db_api_credential_file: '{{ control_plane_db_config_dir }}/provisioning-api-password'
 control_plane_db_api_logins:

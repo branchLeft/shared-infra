@@ -27,7 +27,7 @@ argument_specs:
           together with the files under files/ghost-platform and every checksum
           in demo1_build_release_files. It must be at or after the commit that
           moved the drain flags to /var/lib/branchleft-broker/drain-flags.
-        default: 7a35844e18523c6d964f507d0c06ab8e9d57960e
+        default: f21fec208c6258db671360117b5d5f9d9011770f
       demo1_build_release_files:
         type: list
         elements: dict
@@ -48,9 +48,9 @@ argument_specs:
             description: The 64-character lower-case sha256 of the file under files/ghost-platform, which is the file at the pinned commit.
         default:
           - path: demo-host/provision/branchleft_slot.py
-            sha256: 4df2cf13cceb02fc4d4c4812f1b39ff105adbaa603c31cd9bddb5d1b8679bcbc
+            sha256: 64b9e867d7026c06721b14f1f1f8a2719371f55fdf5c112e6d8d5131721ffaf0
           - path: demo-host/provision/demo_go_live.py
-            sha256: 3ef39eb41b3692455f09458879383bd2ca3f3d121dbd6dac4e13ac3344da0d48
+            sha256: 27c94abc13d58da57c3ee140b9ae8a943e6541df6b38fe39636a37f94b141408
           - path: demo-host/provision/demo_sidecar.py
             sha256: 997e2583c0cce416f31a0bd33458ad8075fc747c40e2162dd063cc3f5b526db3
           - path: demo-host/provision/demo_uid_claims.py
@@ -62,7 +62,7 @@ argument_specs:
           - path: demo-host/provision/render_demo_edge.py
             sha256: cdb92d1f078c6b5ac82ee3700a911767edb8361583d262a82c1a735ca31a1099
           - path: demo-host/provision/render_demo_site.py
-            sha256: 2f5bbb8af6d19b1458b6c54233967d72dc01902fa4b9dce3a948e1645dd201a7
+            sha256: 2c5fc3518b53066934b217b7760d9a9383555812b74ec9e85614f7abb381a030
           - path: demo-host/provision/render_router_unit.py
             sha256: 3a0f71cc61e45e416f983ef86c02f1b419565a6c34511d1a60f35092454dab3a
           - path: demo-host/provision/render_slot_sudoers.py

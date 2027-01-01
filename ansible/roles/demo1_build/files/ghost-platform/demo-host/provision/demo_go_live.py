@@ -40,11 +40,11 @@ class GoLiveRefused(Exception):
 
 # With --own-trial-only the production verdict source is not required; every other
 # check still runs over every slot, and the finished configuration must route no slot
-# but the ones named: one or two different slots of the table, or `none` (a front door
+# but the ones named: one to seven different slots of the table, or `none` (a front door
 # that refuses every trial request).
 OWN_TRIAL_FLAG = "--own-trial-only"
 OWN_TRIAL_NONE = "none"
-OWN_TRIAL_MAX_SLOTS = 2
+OWN_TRIAL_MAX_SLOTS = 7
 # The gate's address, as render_demo_site.GATE_UPSTREAM: the only reverse proxy the
 # configuration may name outside a slot snippet.
 GATE_UPSTREAM = f"{DEMO_EDGE_ADDR}:8080"
@@ -178,10 +178,12 @@ _NO_ROUTE = re.compile(
 # gate's routes, the refusals, the policy, the per-slot host matcher and the front
 # door). A directive named elsewhere is refused by name.
 RENDERED_DIRECTIVES = frozenset({
-    "abort", "admin", "copy_headers", "dns", "forward_auth", "handle", "handle_errors",
-    "header", "import", "max_size", "method", "path", "path_regexp", "redir", "request_body",
-    "request_header", "respond", "reverse_proxy", "route", "tls", "uri",
+    "abort", "admin", "copy_headers", "defer", "dns", "forward_auth", "handle", "handle_errors",
+    "header", "import", "max_size", "method", "not", "path", "path_regexp", "redir", "request_body",
+    "request_header", "respond", "reverse_proxy", "route", "set", "tls", "uri", "vars_regexp",
 })
+# The one `set` the renderer writes: a request's own body, put back after it was read.
+SET_BODY = "set {http.request.body}"
 ENV_PLACEHOLDER = "{$"
 
 
@@ -214,8 +216,10 @@ def _read_outside_snippet(number: int, line: str, routed: set[str]) -> None:
         routed.add(imported.group(1))
         return
     first = line.split()[0]
-    if not (line.startswith((">", "@", "*.")) or first in RENDERED_DIRECTIVES):
+    if not (line.startswith((">", "+", "@", "*.")) or first in RENDERED_DIRECTIVES):
         raise _unplaced(number, f"names directive {first}, which the renderer does not write")
+    if first == "set" and line != SET_BODY:
+        raise _unplaced(number, "sets a request body to something other than itself")
     if first in ("reverse_proxy", "forward_auth"):
         args = line.split()
         target = args[1] if len(args) > 1 else ""
@@ -316,7 +320,7 @@ def go_live(
 
 def own_trial_slots(values: list[str] | None) -> tuple[str, ...] | None:
     """The slots named with --own-trial-only: None when the flag is absent; `()` for
-    `none`; else one or two different known slot numbers. Anything else is a refusal."""
+    `none`; else one to seven different known slot numbers. Anything else is a refusal."""
     if values is None:
         return None
     if values == [OWN_TRIAL_NONE]:
@@ -325,7 +329,7 @@ def own_trial_slots(values: list[str] | None) -> tuple[str, ...] | None:
         raise GoLiveRefused(f"{OWN_TRIAL_FLAG}: {OWN_TRIAL_NONE} stands alone, not with a slot number")
     if not 1 <= len(values) <= OWN_TRIAL_MAX_SLOTS:
         raise GoLiveRefused(
-            f"{OWN_TRIAL_FLAG} takes one or two different slot numbers, or {OWN_TRIAL_NONE}; got {len(values)} values"
+            f"{OWN_TRIAL_FLAG} takes one to seven different slot numbers, or {OWN_TRIAL_NONE}; got {len(values)} values"
         )
     for value in values:
         if value not in SLOT_NAMES:
@@ -361,7 +365,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--install", required=True)
     parser.add_argument(
         OWN_TRIAL_FLAG, nargs="*", default=None, metavar="SLOT",
-        help="open the demo for one or two different slots (our own trials) without the production "
+        help="open the demo for one to seven different slots (our own trials) without the production "
              f"verdict source check, or `{OWN_TRIAL_NONE}` for a front door that refuses every trial",
     )
     args = parser.parse_args(argv)

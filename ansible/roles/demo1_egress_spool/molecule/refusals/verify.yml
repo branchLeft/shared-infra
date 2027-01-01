@@ -22,7 +22,9 @@
       ansible.builtin.assert:
         that:
           - demo1_egress_spool_verify_files.results[0].stat.mode == '0600'
-          - demo1_egress_spool_verify_files.results[0].stat.checksum == ("SHIM_DRAIN_TOKEN=test-sentinel-drain-token-0001\n" | hash('sha256'))
+          - >-
+            demo1_egress_spool_verify_files.results[0].stat.checksum
+            == ("SHIM_DRAIN_TOKEN_SHA256=53366052d98f1af7ae32f8cf8d588d341ac258e85afa6b27b4936e9fea8ef214\n" | hash('sha256'))
           - demo1_egress_spool_verify_files.results[1].stat.mode == '0600'
           - demo1_egress_spool_verify_files.results[2].stat.mode == '0644'
           - demo1_egress_spool_verify_files.results[3].stat.mode == '0755'
@@ -42,10 +44,10 @@
         that:
           - >-
             (demo1_egress_spool_verify_text.results[0].content | b64decode)
-            == "IMAGE=ghcr.io/branchleft/mailgun-shim:a2c3a9b391fddd535c63487c38d1df8b4dde1879"
-            ~ "@sha256:b66568f4d81ddfc902878dbc8512a402d59dce686ec536541b5c555a50e978ec\n"
+            == "IMAGE=ghcr.io/branchleft/mailgun-shim:02f1abd42cee2064d16ceaeb76a45fc719e57775"
+            ~ "@sha256:42220a0003cbe13f5f397ee9948f6bd28b6c72f23edcb81c2c12a2f9b396d689\n"
           - "'127.0.0.1:8095:8081' in (demo1_egress_spool_verify_text.results[1].content | b64decode)"
-          - "'SHIM_DRAIN_TOKEN:?' in (demo1_egress_spool_verify_text.results[1].content | b64decode)"
+          - "'SHIM_DRAIN_TOKEN_SHA256:?' in (demo1_egress_spool_verify_text.results[1].content | b64decode)"
           - "'branchleft-mail-30007' in (demo1_egress_spool_verify_text.results[1].content | b64decode)"
         quiet: true
         fail_msg: A refusal case left the pin file or the Compose file changed.

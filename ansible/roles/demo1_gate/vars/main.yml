@@ -5,7 +5,7 @@
 
 # The ghost-platform commit the pinned copies under files/ghost-platform were taken from, and
 # the sha256 of each. A copy that does not match stops the role before it writes.
-demo1_gate_source_sha: 789dd451b507d147296ced2152a5ed9ab45b20c1
+demo1_gate_source_sha: 8a68a874bf82ec2e04b380e17b3a9857af688462
 demo1_gate_vendored_root: '{{ role_path }}/files/ghost-platform'
 demo1_gate_files:
   - path: demo-host/provision/demo_gate.py
@@ -31,6 +31,14 @@ demo1_gate_config_dir: /etc/branchleft
 demo1_gate_pin_file: /etc/branchleft/demo-gate.image.env
 demo1_gate_image_name: branchleft/demo-gate
 demo1_gate_container_name: branchleft-demo-gate
+
+# Signing in from the portal. The front door's open path, the folder of spent links, and the drop-in
+# that sets the address. It is a drop-in because the slot wrapper takes the pin file only as one line.
+# A launcher that does not know the variable ignores it.
+demo1_gate_sign_in_url: https://start.publicpress.co.uk/trial/open
+demo1_gate_invite_dir: /var/lib/branchleft/demo-gate/invites
+demo1_gate_sign_in_dropin_dir: /etc/systemd/system/branchleft-demo-gate.service.d
+demo1_gate_sign_in_dropin: /etc/systemd/system/branchleft-demo-gate.service.d/sign-in.conf
 
 # The directories the tmpfiles entry makes, declared here too so that a plan shows them.
 demo1_gate_key_dir: /etc/branchleft/demo-gate

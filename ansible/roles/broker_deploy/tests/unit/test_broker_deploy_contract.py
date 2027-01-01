@@ -399,7 +399,7 @@ class Order(unittest.TestCase):
                 self.assertTrue(modules <= READ_ONLY_MODULES, f"{task.get('name')} writes first")
 
     def test_the_pin_checks_read_and_refuse_and_write_nothing(self) -> None:
-        for name in ("_release_pin.yml", "_verify_key_pin.yml"):
+        for name in ("_release_pin.yml", "_verify_key_pin.yml", "_image_verify_key_pin.yml"):
             for task in tasks(ROLE / "tasks" / name):
                 modules = {key for key in task if key.startswith("ansible.builtin.")}
                 with self.subTest(file=name, task=task.get("name")):
@@ -466,7 +466,7 @@ class Order(unittest.TestCase):
         )
         registered = {
             str(task["register"])
-            for name in ("main.yml", "_release.yml", "_verify_key.yml")
+            for name in ("main.yml", "_release.yml", "_verify_key.yml", "_image_verify_key.yml")
             for task in tasks(ROLE / "tasks" / name)
             if "register" in task
         }
@@ -475,6 +475,7 @@ class Order(unittest.TestCase):
             "broker_deploy_release_copy_visible",
             "broker_deploy_link_result",
             "broker_deploy_key_result",
+            "broker_deploy_image_key_result",
             "broker_deploy_env_result",
             "broker_deploy_unit_result",
         ):

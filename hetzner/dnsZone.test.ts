@@ -328,6 +328,8 @@ const PUBLICPRESS_CARRIED: RrsetSpec[] = [
   { name: 'sites', type: 'A', ttl: 3600, values: ['46.225.95.167'] },
   // Declared for Hetzner only (`hetzner_only` in the zone file): IONOS never held them.
   { name: 'start', type: 'A', ttl: 3600, values: ['46.225.95.167'] },
+  // Declared for Hetzner only too: the media name, on edge-t (the tenant edge, 94.130.108.53).
+  { name: 'media', type: 'A', ttl: 3600, values: ['94.130.108.53'] },
   { name: '*.sites', type: 'A', ttl: 3600, values: ['94.130.108.53'] },
   { name: '*.sites', type: 'TXT', ttl: 3600, values: ['"v=DMARC1; p=none; adkim=r; aspf=s"'] },
   { name: 'sites', type: 'MX', ttl: 3600, values: ['10 mx1.branchleft.co.uk.'] },
@@ -504,7 +506,25 @@ describe('the checked-in trypublicpress.co.uk zone', () => {
     expect(find('@', 'TXT')?.values).toEqual(['"v=spf1 mx -all"']);
     expect(find('_dmarc', 'TXT')?.values).toEqual(['"v=DMARC1; p=none; adkim=s; aspf=s"']);
     expect(find('bl._domainkey', 'TXT')?.values[0]).toMatch(/^"v=DKIM1; k=rsa; h=sha256; p=MIIB/);
-    expect(spec.rrsets).toHaveLength(4);
+    // Four records the zone serves live, and the demo edge's wildcard, listed as new: not live yet,
+    // so the program creates it rather than importing it.
+    expect(spec.rrsets.filter((r) => !r.new)).toHaveLength(4);
+    expect(spec.rrsets.filter((r) => r.new)).toEqual([
+      { name: '*', type: 'A', ttl: 60, values: ['2.28.114.186'], new: true },
+    ]);
     for (const rrset of spec.rrsets) expect(rrset.ttl).toBe(60);
+  });
+
+  it('answers every trial slot host with the demo address, through the wildcard and no record of its own', () => {
+    // The demo slots' names under the zone: demo-0 to demo-5, and a site label as the slot host issues.
+    const slotHosts = [0, 1, 2, 3, 4, 5]
+      .map((slot) => `demo-${slot}`)
+      .concat('k7mvalebrightq2w3e4r5');
+    const wildcard = find('*', 'A');
+    expect(wildcard?.values).toEqual(['2.28.114.186']);
+    for (const host of slotHosts) {
+      // A record at the host's own name, or at a name below it, would stop the wildcard answering.
+      expect(spec.rrsets.some((r) => r.name === host || r.name.endsWith(`.${host}`))).toBe(false);
+    }
   });
 });

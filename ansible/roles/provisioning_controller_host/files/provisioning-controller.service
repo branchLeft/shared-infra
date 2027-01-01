@@ -17,6 +17,8 @@ After=network-online.target
 Wants=network-online.target
 # A start with no bundle installed does nothing.
 ConditionPathExists=/opt/branchleft/provisioning-controller/current/bin/provisioning-controller
+# A failed pass starts the unit that records the failure in the journal (files/provisioning-controller-failed.service).
+OnFailure=provisioning-controller-failed.service
 
 [Service]
 Type=oneshot

@@ -1,0 +1,57 @@
+---
+# Read from the instance: the rules the role loaded, the jumps it placed once, and the boot unit.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Read the stand-in's state
+      ansible.builtin.slurp:
+        src: /var/lib/fake-iptables/state.json
+      register: activitypub_firewall_verify_state
+
+    - name: Read the rules file and the apply script's modes
+      ansible.builtin.stat:
+        path: '{{ item }}'
+      loop:
+        - /etc/activitypub-firewall/activitypub.rules
+        - /usr/local/sbin/activitypub-firewall-apply
+      register: activitypub_firewall_verify_files
+
+    - name: Read the boot unit as systemd sees it
+      ansible.builtin.command:
+        argv: [systemctl, is-enabled, activitypub-firewall.service]
+      register: activitypub_firewall_verify_unit
+      changed_when: false
+
+    - name: Assert the jumps are placed once each, below the parent's last DROP, and the chains are loaded
+      ansible.builtin.assert:
+        that:
+          - state['DOCKER-USER'] | select('search', '-j BRANCHLEFT_ACTIVITYPUB$') | list | length == 1
+          - state.INPUT | select('search', '-j BRANCHLEFT_ACTIVITYPUB_IN$') | list | length == 1
+          - state['DOCKER-USER'][-1] == '-A DOCKER-USER -j BRANCHLEFT_ACTIVITYPUB'
+          - state['INPUT'][-1] == '-A INPUT -j BRANCHLEFT_ACTIVITYPUB_IN'
+          - state.BRANCHLEFT_ACTIVITYPUB | length > 0
+          - state.BRANCHLEFT_ACTIVITYPUB_IN | length > 0
+        quiet: true
+        fail_msg: "The parent chains or the own chains do not hold the role's jumps and rules, once each."
+      vars:
+        state: '{{ activitypub_firewall_verify_state.content | b64decode | from_json }}'
+
+    - name: Assert the rules file and the apply script are root-owned with the modes the role sets
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+          - item.stat.pw_name == 'root'
+          - item.stat.mode == ('0600' if 'rules' in item.item else '0700')
+        quiet: true
+        fail_msg: '{{ item.item }} is not root-owned with the mode the role sets.'
+      loop: '{{ activitypub_firewall_verify_files.results }}'
+      loop_control:
+        label: '{{ item.item }}'
+
+    - name: Assert the boot unit is enabled
+      ansible.builtin.assert:
+        that:
+          - activitypub_firewall_verify_unit.stdout == 'enabled'
+        quiet: true
+        fail_msg: 'activitypub-firewall.service is not enabled, so the rules are not re-applied at boot.'

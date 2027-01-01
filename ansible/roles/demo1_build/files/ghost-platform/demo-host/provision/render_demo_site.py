@@ -6,7 +6,7 @@ Usage: render_demo_site.py --base DOMAIN --site SLOT=EDGE_JSON [--site ...]
                            --trial-form URL
                            (--dns-directive DIRECTIVE | --tls DIRECTIVE)
                            [--out FILE] [--gate-env-out FILE]
-       render_demo_site.py --print-upload-guard
+       render_demo_site.py --print-upload-guard   (the theme and upload refusals, alone)
        render_demo_site.py --front-door --base DOMAIN --slots SLOT[,SLOT...] --policy EDGE_JSON
                            --trial-form URL
                            (--dns-directive DIRECTIVE | --tls DIRECTIVE) [--out FILE]
@@ -191,6 +191,49 @@ UPLOAD_ACTIVE_PATH_REGEXP = (
     r"(?i)^/+content/+(?:files|images|media)/.*\.(?:" + "|".join(ACTIVE_CONTENT_EXTENSIONS) + r")/*$"
 )
 
+# A picture typed into a site as a `data:` address never reaches the storage
+# adapter, so nothing checks it. Two controls close that without touching Ghost:
+# a write that carries one is refused here, and a public page's policy forbids
+# the browser to draw one. See render_demo_site.md, "Why a data: picture is
+# refused twice".
+_GAP = r"(?:[\t\n\r]|\\+[tnr]|&(?:tab|newline);|&#0*(?:9|10|13);?|&#x0*(?:9|a|d);?)"
+
+
+def _spelt(character: str, name: str = "") -> str:
+    """`character` as a browser reads it: itself, an HTML reference, or a CSS
+    escape, whose backslash JSON has doubled."""
+    codes = sorted({ord(character.lower()), ord(character.upper())})
+    decimal = "|".join(str(code) for code in codes)
+    hexadecimal = "|".join(f"{code:x}" for code in codes)
+    named = f"|&{name};" if name else ""
+    return (rf"(?:{character}|&#0*(?:{decimal});?|&#x0*(?:{hexadecimal});?"
+            rf"|\\+0*(?:{hexadecimal})[ \t]?{named})")
+
+
+def _data_picture_regexp() -> str:
+    """A `data:` address in a body: the scheme in any spelling, then a media
+    type, or nothing, up to the `;` or `,` that every such address has. The
+    word "data:" in prose has no such ending and passes."""
+    scheme = f"{_GAP}*".join([*(_spelt(letter) for letter in "data"), _spelt(":", "colon")])
+    media = rf"(?:[a-z0-9.+-]|{_GAP})*"
+    end = r"(?:[;,]|&(?:#|semi;|comma;))"
+    return (rf"(?i){scheme}{_GAP}*"
+            rf"(?:{end}|{media}(?:\\*/|&sol;){media}[ ]*{end}|[^\"'<>]{{0,200}};[ ]*base64[ ]*,)")
+
+
+DATA_PICTURE_REGEXP = _data_picture_regexp()
+# A printable character written as a JSON \u escape, at the body's own level or
+# inside the document Ghost stores as text. JSON.stringify never writes one, so
+# only a hand-made body has it. Four backslashes are a typed one, and pass.
+JSON_ESCAPED_ASCII_REGEXP = r"(?i)(?:^|[^\\])(?:\\\\\\\\)*\\{1,3}u00[2-7][0-9a-f]"
+# One upload form and nothing else. Caddy joins repeated headers with a comma and
+# Ghost reads the first, so a value with a comma is not trusted to be an upload.
+MULTIPART_REGEXP = r"(?i)^\s*multipart/form-data\s*;[^,]*$"
+UTF8_CHARSET_REGEXP = r'(?i)^[^;,]+;\s*charset="?utf-8"?\s*$'
+PUBLIC_PICTURE_POLICY = "img-src 'self' https:"
+# The cost of matching grows with the text, and every demo shares this one edge.
+WRITTEN_BODY_LIMIT = "2MiB"
+
 NOINDEX = "noindex, nofollow"
 
 HOSTNAME_PATTERN = re.compile(r"\A[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+\Z")
@@ -303,6 +346,33 @@ def render_upload_guard() -> list[str]:
     ]
 
 
+def render_data_picture_refusal() -> list[str]:
+    """The refusal of a write that carries a `data:` picture, three tabs deep.
+    An upload form is left to the storage adapter, which checks its bytes. Any
+    other body must be readable here as Ghost will read it, so a compressed one
+    and one in another character set are refused before the text is matched."""
+    return [
+        "\t\t\troute @writtenBody {",
+        "\t\t\t\t@compressedBody header Content-Encoding *",
+        "\t\t\t\trespond @compressedBody 415",
+        "\t\t\t\t@otherCharset {",
+        "\t\t\t\t\tvars_regexp {http.request.header.Content-Type} `(?i)charset`",
+        f"\t\t\t\t\tnot vars_regexp {{http.request.header.Content-Type}} `{UTF8_CHARSET_REGEXP}`",
+        "\t\t\t\t}",
+        "\t\t\t\trespond @otherCharset 415",
+        f"\t\t\t\t@escapedText vars_regexp {{http.request.body}} `{JSON_ESCAPED_ASCII_REGEXP}`",
+        "\t\t\t\trespond @escapedText 422",
+        f"\t\t\t\t@dataPicture vars_regexp {{http.request.body}} `{DATA_PICTURE_REGEXP}`",
+        "\t\t\t\trespond @dataPicture 422",
+        "\t\t\t\t# Reading the body used it up: forward_auth passes on a copy of the request,",
+        "\t\t\t\t# so the text just matched is put back for the slot, byte for byte.",
+        "\t\t\t\trequest_body {",
+        "\t\t\t\t\tset {http.request.body}",
+        "\t\t\t\t}",
+        "\t\t\t}",
+    ]
+
+
 def render_federation_refusal() -> list[str]:
     """The refusal of every federation path, indented one tab for the slot's
     body. It answers 404 before the gate, so an anonymous visitor and a
@@ -361,6 +431,13 @@ def render_policy(edge: Mapping[str, Any]) -> list[str]:
     csp_header = "Content-Security-Policy" if mode == "enforcing" else "Content-Security-Policy-Report-Only"
 
     return [
+        "\t# A second policy, enforced whatever the mode of the rendered one: on every",
+        "\t# page but the admin's, the browser draws no data: picture.",
+        "\t@publicPages not path /ghost /ghost/*",
+        "\theader @publicPages {",
+        f'\t\t+Content-Security-Policy "{PUBLIC_PICTURE_POLICY}"',
+        "\t\tdefer",
+        "\t}",
         "\theader {",
         f'\t\t>X-Robots-Tag "{NOINDEX}"',
         '\t\t>X-Content-Type-Options "nosniff"',
@@ -368,6 +445,15 @@ def render_policy(edge: Mapping[str, Any]) -> list[str]:
         "\t}",
         f"\trequest_body {{",
         f"\t\tmax_size {max_size}",
+        "\t}",
+        "\t# Every write that is not an upload form. Its text is matched whole after the",
+        "\t# gate (render_data_picture_refusal), so it has a smaller limit than an upload.",
+        "\t@writtenBody {",
+        "\t\tnot method GET HEAD OPTIONS",
+        f"\t\tnot vars_regexp {{http.request.header.Content-Type}} `{MULTIPART_REGEXP}`",
+        "\t}",
+        "\trequest_body @writtenBody {",
+        f"\t\tmax_size {WRITTEN_BODY_LIMIT}",
         "\t}",
     ]
 
@@ -434,11 +520,25 @@ def render_gate_own() -> list[str]:
     ]
 
 
+def render_theme_install_refusal() -> list[str]:
+    """The refusal of Ghost's admin theme upload and install, indented for the
+    slot's `route`. It is part of the edge's refusals, so the proof imports it
+    with the upload guard: a hostile theme must never reach Ghost by either route."""
+    return [
+        "\t\t\t@themeInstall {",
+        "\t\t\t\tmethod POST",
+        f"\t\t\t\tpath {' '.join(THEME_INSTALL_PATH_GLOBS)}",
+        "\t\t\t}",
+        "\t\t\trespond @themeInstall 403",
+    ]
+
+
 def render_refusals() -> list[str]:
     """The refusals that follow the gate, three tabs deep: the members import,
     theme install and upload, the Admin API addresses the demo never serves,
-    and the uploaded active-content guard. Each answers 403 only after the
-    gate has let the visitor through, so a visitor with no cookie gets 401."""
+    a write that carries a `data:` picture (415 or 422), and the uploaded
+    active-content guard. Each answers only after the gate has let the visitor
+    through, so a visitor with no cookie gets 401."""
     return [
         "\t\t\t@membersImportByPath {",
         "\t\t\t\tmethod POST",
@@ -450,12 +550,9 @@ def render_refusals() -> list[str]:
         "\t\t\t}",
         "\t\t\trespond @membersImportByPath 403",
         "\t\t\trespond @membersImportByPattern 403",
-        "\t\t\t@themeInstall {",
-        "\t\t\t\tmethod POST",
-        f"\t\t\t\tpath {' '.join(THEME_INSTALL_PATH_GLOBS)}",
-        "\t\t\t}",
-        "\t\t\trespond @themeInstall 403",
+        *render_theme_install_refusal(),
         *render_admin_refusals(),
+        *render_data_picture_refusal(),
         *render_upload_guard(),
     ]
 
@@ -707,7 +804,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--site", action="append", type=_parse_site, metavar="SLOT=EDGE_JSON",
                         help="one occupied slot and its edge JSON; repeat for each slot")
     parser.add_argument("--print-upload-guard", action="store_true",
-                        help="print only the uploaded-file refusal block, so a proof imports the rule itself")
+                        help="print only the edge's refusal blocks (theme install, then uploaded files), so a proof imports the rules itself")
     parser.add_argument("--dns-directive", help="the production TLS source: one `dns <provider> {file.<path>}` line")
     parser.add_argument("--tls", help="the local-CA proof's TLS source, e.g. `tls internal`; never for production")
     parser.add_argument("--trial-form", dest="trial_form", metavar="URL",
@@ -721,7 +818,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--policy", help="--front-door: an edge JSON whose policy fields all slots share")
     args = parser.parse_args(argv)
     if args.print_upload_guard:
-        sys.stdout.write("\n".join(render_upload_guard()) + "\n")
+        sys.stdout.write("\n".join([*render_theme_install_refusal(), *render_upload_guard()]) + "\n")
         return 0
     if args.front_door:
         if args.trial_form is None:

@@ -1,11 +1,11 @@
 ---
 argument_specs:
   main:
-    short_description: Make ops1's listed-image signing key and install the push wrapper and timer, off until a command is set
+    short_description: Make ops1's listed-image signing key and install the push wrapper and timer, off while a command is set
     description: >-
       Makes ops1's own request-signing key on the host once, writes its public
       half beside it, copies the carried image list, installs the verify wrapper
-      and an hourly timer. The timer is enabled only when ops1_image_push_command
+      and a ten-minute timer. The timer is enabled only when ops1_image_push_command
       is non-empty. The key never leaves the host.
     author: branchLeft
     options:
@@ -13,12 +13,12 @@ argument_specs:
         type: list
         elements: str
         required: false
-        default: []
+        default: [/usr/local/bin/node, /usr/local/libexec/branchleft/listed-image-push.mjs]
         description: Argv words of the control plane's listed-image CLI. Empty keeps the timer off.
       ops1_image_push_base_url:
         type: str
         required: false
-        default: ''
+        default: 'http://127.0.0.1:18090'
         description: Base URL of the demo host's broker, reached through the tunnel ops1 already dials.
       ops1_image_push_host:
         type: str
@@ -48,12 +48,12 @@ argument_specs:
       ops1_image_push_program_src:
         type: str
         required: false
-        default: ''
+        default: '{{ role_path }}/../broker_deploy/files/releases/0.2.6/listedImagePush.mjs'
         description: Control-node path of listedImagePush.mjs from a CI-built broker release. Empty keeps the program off.
       ops1_image_push_program_sha256:
         type: str
         required: false
-        default: ''
+        default: 'f128dc9854abf96bfba71e57f1c2439284b933aa75fde472a3ee3bb9d5218297'
         description: Lower-case sha256 the installed program must hold; the run stops on any other byte.
       ops1_image_push_program_dest:
         type: str

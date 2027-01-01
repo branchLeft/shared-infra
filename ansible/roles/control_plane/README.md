@@ -334,6 +334,16 @@ absent (404) until a later change mounts it. The token is gated on `control_plan
 which is being removed from `owner_vars/ops1.yml`; once it is unset no new token is made, and an
 installed token stays until a follow-up removes it.
 
+### The test tenant's register row
+
+With `control_plane_db_controller_enabled` true the provisioning controller reads its tenants from the portal
+database, so the apply puts the estate's test tenant there (`tasks/_register_entry.yml`). It pipes
+`files/register/demo-tenant.json` to the portal image's register entry program inside the console container:
+slot 0 on `app-t1`, under the no-sign-in organisation `none:demo-tenant`. A row already there is left alone, and
+a row that differs, or a slot or name another tenant holds, fails the apply with a fixed code
+(`register: refused CODE`). The row takes one of the host's places. It holds no media or state folder: the
+controller's later steps for this tenant need those, and this does not set them.
+
 ### The identity reconciler
 
 With `control_plane_identity_enabled` set, the apply runs the identity reconciler (`tasks/_identity.yml`,
@@ -527,6 +537,11 @@ secret files and nothing else: the identity outputs file and the prospect login'
   apply, not on its own. The release applies a host twice and refuses a second apply that changes anything, so the
   outputs file must name the prospect application before a change that lets the front door start is delivered. The
   `etc-branchleft` host look says whether it does.
+- **The problem-report address.** The owner's host input `control_plane_frontdoor_problem_email` (ops1, optional) is
+  written to the stack's `.env` as `FRONTDOOR_PROBLEM_EMAIL=` on its own line, and `compose.yml` passes it to the
+  `frontdoor` service as `${FRONTDOOR_PROBLEM_EMAIL:-}`. The role has no default: the value is seeded on the host by the
+  owner (`--set`). Empty writes no line and the service gets an empty value, which the application reads as no address.
+  The copy task has `diff: false`, so a plan never prints the address.
 - **Still refused.** The credential file's group and mode are the one thing the role refuses outright: an apply
   stops before it writes anything, with `control_plane[frontdoor-credential-unsafe]`, when the file exists but is
   not group 1000 mode 0640. A plan only warns, because the database role earlier in the same apply sets the group
@@ -542,6 +557,13 @@ secret files and nothing else: the identity outputs file and the prospect login'
   and a stack is never rolled back over a probe. The pin the apply moves to must be an image that has it.
 - **The portal and the console are untouched by it.** The service adds a container and a secret mount of its own;
   neither the portal's nor the console's configuration changes, so Compose has no reason to recreate them for it.
+
+### Trial sign-in links
+
+`control_plane_break_glass_enabled` (off by default) makes the break-glass key once, root-only, and
+publishes its public half. The front door is then given `FRONTDOOR_TRIAL_ZONE` (the demo zone) and
+`FRONTDOOR_TRIAL_SIGN_IN_KEY_FILE`, a copy of the key that root and group 1000 can read, mounted as a
+compose secret. Off, the copy is empty and neither setting is written, so there is no sign-in button.
 
 ### The demo lifecycle worker
 
@@ -597,15 +619,18 @@ its host side in place; it does not build or pull its image.
   trial mail list (read only), and the sink and its own state directory (writable). It is started with `--pull never`
   and `--no-healthcheck` (the image's baked health check probes a port this process does not serve).
 - **The trial mail switch** (`control_plane_lifecycle_arrival_accounts` in `vars/main.yml`, set to
-  `listed` for release 7b). `''` means nobody; `listed` means the one address the owner seals, and only that. `everyone`
+  `listed` for release 7b). `''` means nobody; `listed` means the address the owner seals and the invitees in `control_plane_trial_invitees`, and only those. `everyone`
   is refused by name, before anything is written: opening trials to the public is the owner's decision.
   With `listed`, the environment file names the program's three settings, and the list file
   (`/etc/branchleft/demo-lifecycle/arrival-accounts`, `demo-lifecycle:root 0400`, always present) holds the
-  owner's sealed address, and never an address given in the host's inputs. A missing or malformed sealed
-  address gives an empty list: nobody is mailed, and the play does not stop. Off, the list is emptied on
+  owner's sealed address and the invitees, one a line, and never `demo_lifecycle_owner_email`. The same
+  addresses are the front door's account list and the reconciler's invitations. `control_plane_trial_invitees` is an optional
+  host input of addresses separated by commas; an entry that is not one plain address stops the play.
+  A missing or malformed sealed address adds nothing: with no invitee the list is empty, nobody is
+  mailed, and the play does not stop. Off, the list is emptied on
   the next run, so the address does not stay in the file. The page address
   (`control_plane_lifecycle_trial_page_url`) is `https://portal.publicpress.co.uk/`, so with `listed` real
-  mail goes to the one sealed address, with that page address in it.
+  mail goes to the listed addresses, with that page address in it.
 - **When the timer runs.** One expression, `control_plane_lifecycle_ready` in `vars/main.yml`: the
   three inputs are set and every file and directory in `control_plane_lifecycle_required_paths`
   exists (the signing key, the two copies, the estate file, the trial mail list and the sink
@@ -650,7 +675,7 @@ which is the safe state:
    sealed: a root-only, one-line file at `/etc/branchleft/sealed/demo-lifecycle-owner-email`, made by
    the `host_age_identity` role earlier in the same play. The sealed file is read whenever it exists as a
    regular file, also when the inputs give an address. The worker's copy uses the input when one is
-   given, else the sealed address. The trial mail list holds only the sealed address, never the input.
+   given, else the sealed address. The trial mail list holds the sealed address and `control_plane_trial_invitees`, never the copy's input.
    A sealed value that is not one plain address does not stop the play: it is not used, a debug line
    says so, and the value is never printed. Where the sealed address is missing or bad and no input
    is given, the worker stays off.
@@ -1227,7 +1252,7 @@ The first apply that turns it on recreates the database container (its command l
 interruption of the portal and the console. The group must exist (the controller role makes the account), or the
 role refuses by name before it changes anything.
 
-## The provisioning API's socket (off until `control_plane_db_api_enabled` is true)
+## The provisioning API's socket (on while `control_plane_db_api_enabled` is true)
 
 With the switch on, the database listens on a second Unix socket in `/var/lib/branchleft/control-plane-db-api-socket`
 (owner uid 70, group 1000, mode 0710), mounted into the `db` service and, read-only, into the `provisioning`
@@ -1244,5 +1269,5 @@ capability, no write to it.
 The directory and the password file are given to the numbers uid 1000 and gid 1000, the image's. While the
 switch is on the role first asks the host who holds those numbers and refuses by name
 (`control_plane[api-id-1000-held]`, nothing made) if an account or group other than those in
-`control_plane_api_host_id_1000_allowed_names` (empty; the owner's to widen in `vars/main.yml`) does,
+`control_plane_api_host_id_1000_allowed_names` (`deploy` on ops1 only, by the owner's decision of 30 Dec 2026, "Allow deploy"; the owner's to widen in `vars/main.yml`) does,
 because that account could open the socket and read the password.

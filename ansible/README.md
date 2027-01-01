@@ -36,7 +36,7 @@ plane installs the DOCKER-USER drop for the page's port), then
 reads). `owner_vars/ops1.yml` holds ops1's step
 allow-list (`pull_trigger_steps`) and the values of its other roles that R10 allows. `playbooks/app1.yml` applies the two pull roles, then
 `roles/host_inputs` (the loader of the host's private inputs, which goes first),
-`roles/host_baseline`, `roles/breakglass_grant_host`, `roles/website_app1`, `roles/publicpress_website_app1`, then
+`roles/host_baseline`, `roles/breakglass_grant_host`, `roles/website_app1`, `roles/publicpress_website_app1`, `roles/wedding_website_app1` (off until it is given its inputs), then
 `roles/deploy_tooling` (as class app, standard variant) and `roles/deploy_slot_keys`, then
 `roles/export_bundler`, last.
 `playbooks/db1.yml` applies the two pull roles, then `roles/host_inputs`, the loader of
@@ -259,14 +259,14 @@ The workflow has these kinds of job:
   limit puts its refusal cases in a second scenario, which is a second shard,
   not in a longer limit.
 
-The `lint` job is a matrix of four legs that run at once: `static` (the
+The `lint` job is a matrix of six legs that run at once: `static` (the
 pins, yamllint, ansible-lint, mypy, ruff and the role program and library
-checks), `checks` (the unit tests of the harness and of most of
-the checks), `slow` (the unit tests of the tools, and the checks' test modules named in
-`checks/run_check_tests.py`) and `units` (every role's unit tests). Run one
+checks), `checks` (the unit tests of the harness and two thirds of most of
+the checks), `rest` (the other third, and the unit tests of the tools), `slow` (the checks' test
+modules named in `checks/run_check_tests.py`), `units` and `heavy` (every role's unit tests). Run one
 after the other these took 15 to 20 minutes and a slow runner reached the job's
 limit; run at once the job takes as long as the longest leg, and the job's limit
-is 15 minutes. The two test legs run their tests over two worker processes
+is 15 minutes. The test legs of the checks run their tests over two worker processes
 (`checks/run_check_tests.py`, `CHECK_TESTS_JOBS` sets the number). A step names its leg in `if: matrix.part == '<leg>'`,
 and `test_ci_gate_order.py` holds each condition to a leg of the matrix so a
 typo cannot skip a step everywhere. The job's result is success only when every

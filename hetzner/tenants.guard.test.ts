@@ -76,7 +76,7 @@ describe('tenants program under a token for another project', () => {
         serverType: 'cx23',
         location: 'nbg1',
         image: 'debian-13',
-        ownerSshKeyNames: ['rob@branchleft.co.uk'],
+        ownerSshKeyNames: ['owner@example.com'],
         networkId: '1',
         privateIp: '10.20.1.21',
         deployPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLE deploy@test',
