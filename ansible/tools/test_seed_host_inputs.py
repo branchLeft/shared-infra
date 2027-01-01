@@ -2037,9 +2037,10 @@ INVITEES_SECOND = "rehearsal-invitee-three@example.test"
 
 
 class InviteesSetTests(unittest.TestCase):
-    """The owner step of the trial-invitees rehearsal: `--set control_plane_trial_invitees` on ops1. The typed
-    line is read with a hidden prompt, never printed, and replaces the whole list; the command
-    cannot add to a list it does not print, so the owner types every address each time."""
+    """The owner step of the trial-invitees rehearsal: `--set control_plane_trial_invitees`
+    on ops1. The typed line is read with a hidden prompt, never printed, and replaces the
+    whole list; the command cannot add to a list it does not print, so the owner types
+    every address each time."""
 
     def ops1_with_fill(self) -> Rig:
         rig = Rig(self, answers=[value_for(PORTAL_SMTP_KEY)])
