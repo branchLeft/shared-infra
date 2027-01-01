@@ -1,0 +1,44 @@
+---
+# Constants, not inputs: role variables outrank every value a caller passes, so the paths, the
+# modes and the pins cannot be moved by an inventory value.
+support_access_collect_host_program_dest: /usr/local/sbin/branchleft-support-access-collect
+support_access_collect_host_unit_dir: /etc/systemd/system
+support_access_collect_host_service_unit: branchleft-support-access-collect.service
+support_access_collect_host_timer_unit: branchleft-support-access-collect.timer
+# The parent the role asserts and never makes: host_inputs makes it, first in the play.
+support_access_collect_host_config_parent: /etc/branchleft
+# The file the service reads (its EnvironmentFile) and the one variable it takes from it.
+support_access_collect_host_env_dest: /etc/branchleft/support-access-collect.env
+support_access_collect_host_env_var: SUPPORT_ACCESS_EXPORTERS
+# The port each app host's node_exporter listens on (the node_exporter role's node_exporter_port).
+# The collector fetches http://<address>:<port>/metrics from each listed app host and nothing else.
+support_access_collect_host_exporter_port: 9100
+# The owner's list of app hosts is the one the health collector already reads (health_collector_host_hosts,
+# set in owner_vars/ops1.yml). This role does not keep a second list: a host listed there is read here too.
+# Each entry's address must be a private IPv4 address in the three ranges the estate uses. The check is
+# anchored with \Z, since $ also matches before a trailing newline.
+support_access_collect_host_octet: '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+support_access_collect_host_address_pattern: "^(10(\\.{{ support_access_collect_host_octet }}){3}\
+  |172\\.(1[6-9]|2[0-9]|3[01])(\\.{{ support_access_collect_host_octet }}){2}\
+  |192\\.168(\\.{{ support_access_collect_host_octet }}){2})\\Z"
+# The one line of the file: each exporter as http://<address>:<port>/metrics, space separated, in the order listed.
+support_access_collect_host_exporter_urls: >-
+  {{ support_access_collect_host_addresses
+     | map('regex_replace', '^', 'http://')
+     | map('regex_replace', '$', ':' ~ support_access_collect_host_exporter_port ~ '/metrics')
+     | join(' ') }}
+support_access_collect_host_addresses: "{{ health_collector_host_hosts | map(attribute='address') | list }}"
+support_access_collect_host_env_line: '{{ support_access_collect_host_env_var }}="{{ support_access_collect_host_exporter_urls }}"'
+# Where the role's copies of the pinned files are, on the machine that runs the role, and each file's
+# path from the ghost-platform root with its sha256 (the bytes at the commit in defaults).
+support_access_collect_host_vendored_root: '{{ role_path }}/files/ghost-platform'
+support_access_collect_host_program_src: portal/host/branchleft-support-access-collect.py
+support_access_collect_host_service_src: portal/host/branchleft-support-access-collect.service
+support_access_collect_host_timer_src: portal/host/branchleft-support-access-collect.timer
+support_access_collect_host_files:
+  - path: portal/host/branchleft-support-access-collect.py
+    sha256: eab2b6006cfff819e8f9b4e0776e8b5a3aec39c5d7d5e2afc0b29556d3f9914a
+  - path: portal/host/branchleft-support-access-collect.service
+    sha256: e7e914c588d07a258dc926c44f3b7fc6b65eac7815168f0d3bb2a472b8bde5be
+  - path: portal/host/branchleft-support-access-collect.timer
+    sha256: 75d02de909d0eb39c3b4c753a3c03b0ecaae9353e6e22a3de3a351297638d0ed
