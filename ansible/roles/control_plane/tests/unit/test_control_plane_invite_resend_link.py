@@ -33,6 +33,8 @@ def _values(resend: object) -> dict[str, object]:
         "control_plane_identity_port": 8080,
         "control_plane_identity_pat_file": "/etc/pat",
         "control_plane_identity_work_dir": "/work",
+        "control_plane_identity_config_file": "/etc/identity.json",
+        "control_plane_identity_owner_env_file": "/etc/owner.env",
         "control_plane_identity_accounts": "owner@example.test",
         "control_plane_identity_frontdoor_list_path": "",
         "control_plane_identity_resend_invites": resend,
