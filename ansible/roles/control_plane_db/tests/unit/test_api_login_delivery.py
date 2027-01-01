@@ -125,6 +125,7 @@ class DeliveryGateTests(unittest.TestCase):
             values["control_plane_db_api_credential_stat"] = (
                 {"stat": {"exists": cred}} if cred is not None else {}
             )
+            values["control_plane_db_controller_login_due"] = False
             values["control_plane_db_api_login_due"] = _templar(values).template(
                 trust_as_template(
                     cast("dict[str, str]", _module(due)[1])["control_plane_db_api_login_due"]

@@ -917,6 +917,8 @@
 
 # With the database switch on, the login's secret file must be in place before the configuration
 # names it: a switch on with no secret is refused here. Only its presence is checked; it is never read.
+# control_plane_db, earlier in the play, makes the file at apply. A plan makes nothing, so it passes
+# when that role noted the file as due; an apply still refuses a file that is not there.
 - name: Look at the database login's secret file
   ansible.builtin.stat:
     path: '{{ provisioning_controller_host_database_password_file }}'
@@ -935,9 +937,11 @@
     quiet: true
     fail_msg: >-
       provisioning_controller_host_database_enabled is on but the database login's secret file is not
-      in place at provisioning_controller_host_database_password_file. The owner places it; the role
-      does not read or make it.
-  when: provisioning_controller_host_database_enabled
+      in place at provisioning_controller_host_database_password_file. The control_plane_db role's
+      delivery makes it earlier in the same apply; this role does not read or make it.
+  when: >-
+    provisioning_controller_host_database_enabled
+    and not (ansible_check_mode and provisioning_controller_host_database_secret_due | bool)
 
 # --- The controller's files. The controller refuses a configuration, ledger or register that
 # another user owns, so each is the account's. The configuration holds the jump accounts' names
