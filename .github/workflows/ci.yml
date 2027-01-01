@@ -74,7 +74,6 @@ concurrency:
 
 jobs:
   typecheck:
-    needs: [changeset-gate]
     name: Type check
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -251,7 +250,6 @@ jobs:
         run: python3 mail/provision/check_shim_image_starts.py --expect-smtp-host-missing
 
   hetzner-typecheck:
-    needs: [changeset-gate]
     name: Type check (hetzner)
     if: github.event_name != 'workflow_dispatch' || inputs.stack == 'hetzner_network' || inputs.stack == 'hetzner_estate' || inputs.stack == 'hetzner_dns' || inputs.stack == 'hetzner_tenants' || inputs.stack == 'hetzner_release_records' || inputs.stack == 'hetzner_media' || inputs.stack == 'hetzner_promotion_ledger'
     runs-on: ubuntu-latest
@@ -320,7 +318,6 @@ jobs:
         run: pnpm run test
 
   hetzner-host-typecheck:
-    needs: [changeset-gate]
     name: Type check + test (hetzner-host)
     if: github.event_name != 'workflow_dispatch' || inputs.stack == 'hetzner_network' || inputs.stack == 'hetzner_estate' || inputs.stack == 'hetzner_tenants'
     runs-on: ubuntu-latest
@@ -475,7 +472,6 @@ jobs:
         run: python3 hetzner/edge/check_widget_pins.py
 
   hetzner-provision-checks:
-    needs: [changeset-gate]
     name: Lint + test (hetzner/provision)
     if: github.event_name != 'workflow_dispatch' || inputs.stack == 'hetzner_network' || inputs.stack == 'hetzner_estate' || inputs.stack == 'hetzner_tenants'
     runs-on: ubuntu-latest
@@ -991,7 +987,15 @@ jobs:
     # delete guard's unit tests, and the backend/secrets inventory audit. The
     # edge validation jobs share nothing with mx1, and
     # coupling them would block a mail fix on an unrelated red.
-    needs: [changeset-gate, changes, mail-typecheck, mail-provision-checks, scripts-tests, pulumi-inventory-audit]
+    needs:
+      [
+        changeset-gate,
+        changes,
+        mail-typecheck,
+        mail-provision-checks,
+        scripts-tests,
+        pulumi-inventory-audit,
+      ]
     if: >-
       contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.mail == 'true'
@@ -2389,7 +2393,7 @@ jobs:
     # StackReference with the network or estate stacks, so it is not serialised
     # behind them, and the host-package and provisioning checks are left out:
     # coupling them would block a DNS fix on an unrelated red.
-    needs: [changeset-gate, changes, hetzner-typecheck, scripts-tests, pulumi-inventory-audit]
+    needs: [changes, hetzner-typecheck, scripts-tests, pulumi-inventory-audit]
     if: >-
       contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_dns == 'true'
