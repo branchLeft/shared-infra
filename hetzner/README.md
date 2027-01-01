@@ -524,7 +524,7 @@ in a `systemctl --failed` sweep. Check `systemctl status <stack>` instead --
 it carries the `AssertPathExists=... was not met` line and the
 `Documentation=` link. Either way the recovery is the same -- re-run the
 deploy job, which rewrites the pin and restarts the unit -- spelled out in
-`branchLeft/ghost-platform`'s `RUNBOOK-tenant-onboarding.md`.
+the onboarding runbook, which is kept privately.
 
 This is the replacement for the website's `imageTag` mechanism, not a port of
 it. The stack's Pulumi config carries no image reference at all, so there is

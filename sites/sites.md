@@ -109,9 +109,8 @@ compares them. Re-read both on any change to either.
 
 `requestBodyMaxSize` is the maximum request body this edge will accept for a
 site, as a Caddy size string. For a Ghost tenant it is the tenant stack's
-`edgeRequestBodyMaxSize` output, copied verbatim. `RUNBOOK-tenant-onboarding.md`
-section 9 in `branchLeft/ghost-platform` is where it comes from: it is derived
-there from the same input as the container's `/tmp` ceiling so the two cannot
+`edgeRequestBodyMaxSize` output, copied verbatim. The operational runbook is
+kept privately. The value is derived from the same input as the container's `/tmp` ceiling so the two cannot
 disagree, and setting a different number here by hand defeats that.
 
 **Binary units only: `MiB`, never `MB`.** Caddy reads `MB` as a power of ten
