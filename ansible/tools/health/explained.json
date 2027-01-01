@@ -460,7 +460,7 @@
       "host": "ops1",
       "kind": "unit",
       "name": "branchleft-enrol-tenant-backup.service",
-      "reason": "a oneshot with no RemainAfterExit: its path unit branchleft-enrol-tenant-backup.path starts it on each change of the requests directory, so it is inactive between runs; off on ops1 until the owner's two spare storage keys are sealed to ops1 and the restore drill's environment is enabled: tenant_backup_enrol_enabled in owner_vars/ops1.yml is true only then",
+      "reason": "a oneshot with no RemainAfterExit: its path unit branchleft-enrol-tenant-backup.path starts it on each change of the requests directory, so it is inactive between runs; off on ops1: tenant_backup_enrol_enabled is false in owner_vars/ops1.yml until a follow-up PR turns it on after the owner's inputs are on the host",
       "file": "ansible/roles/tenant_backup_enrol/templates/enrol-tenant-backup.service.j2"
     },
     {
@@ -502,7 +502,7 @@
       "host": "ops1",
       "kind": "unit",
       "name": "branchleft-enrol-tenant-backup.timer",
-      "reason": "off on ops1 until the owner's two spare storage keys are sealed to ops1 and the restore drill's environment is enabled (tenant_backup_enrol_enabled in owner_vars/ops1.yml is true only then), so the timer is not enabled",
+      "reason": "off on ops1: tenant_backup_enrol_enabled is false in owner_vars/ops1.yml until a follow-up PR turns it on after the owner's inputs are on the host, so the timer is not enabled",
       "file": "ansible/roles/tenant_backup_enrol/defaults/main.yml"
     },
     {
