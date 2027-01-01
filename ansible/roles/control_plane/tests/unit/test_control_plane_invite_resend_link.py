@@ -35,6 +35,7 @@ def _values(resend: object) -> dict[str, object]:
         "control_plane_identity_work_dir": "/work",
         "control_plane_identity_accounts": "owner@example.test",
         "control_plane_identity_frontdoor_list_path": "",
+        "control_plane_identity_owner_env_file": "/var/lib/branchleft/control-plane/identity-owner.env",
         "control_plane_identity_resend_invites": resend,
         "control_plane_effective_image": IMAGE,
     }
