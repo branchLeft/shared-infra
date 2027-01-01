@@ -23,7 +23,7 @@ render.md#monitoredhost--monitored_node_hosts for why, and why the
 membership below is reviewed rather than derived from `HOST_IPS` whole.
 ```
 
-## Block 3 (above `export const DEMO1_PUBLIC_IPV4 = '2.28.114.186';`)
+## Block 3 (above `export const DEMO1_PUBLIC_IPV4 = …;`)
 
 ```text
 demo1, the demo host, is in the separate `demos` Hetzner project: a private
@@ -201,7 +201,7 @@ Probed with `tls_connect` alongside 465 and 993: a completed handshake with
 a verified certificate, not a plain TCP connect.
 ```
 
-## Block 21 (above `const MX1_PUBLIC_IPV4 = '167.233.252.240';`)
+## Block 21 (above `const MX1_PUBLIC_IPV4 = …;`)
 
 ```text
 The Stalwart exporter is reached by **address, not by name**: mx1's IPv6

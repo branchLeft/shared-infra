@@ -7,7 +7,7 @@ the three mitigations that ride with that collocation: cgroup bounds on both
 compose stacks' containers, Grafana bound to the private address only, and a
 heartbeat wired to an external dead-man's switch.
 
-`edge1` is `46.225.95.167` (private `10.20.1.10`), a `cx23` in `nbg1`. Every
+`edge1` is reached at its public address (private `10.20.1.10`), a `cx23` in `nbg1`. Every
 `ssh`/`scp` below uses the platform owner's key, `~/.ssh/id_ed25519_hetzner`.
 Run every workstation command from the root of a `branchLeft/shared-infra`
 checkout, same convention as `RUNBOOK-edge.md`.
@@ -1590,7 +1590,7 @@ same incident seen 35 hours later.
 **Verified live on 2026-09-17, and the reason the collector treats a 404 as a
 normal outcome rather than a fault.** SNDS publishes nothing for an IP that
 sent fewer than roughly a hundred messages on a given day. With one
-registered IP (`167.233.252.240`, mx1) and near-zero outbound mail, the
+registered IP (mx1's) and near-zero outbound mail, the
 portal reported _"No reports found for the selected date"_ for every date in
 the preceding month, and every automated-access URL -- the data report, the
 IP status report, and the data report for each of seven explicit past dates

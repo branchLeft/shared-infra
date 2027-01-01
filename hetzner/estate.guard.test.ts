@@ -24,7 +24,7 @@ beforeAll(() => {
   process.on('unhandledRejection', onRejection);
   process.env.PULUMI_CONFIG = JSON.stringify({
     'branchleft-hetzner-estate:image': 'debian-13',
-    'branchleft-hetzner-estate:ownerSshKeyNames': '["rob@branchleft.co.uk"]',
+    'branchleft-hetzner-estate:ownerSshKeyNames': '["owner@example.com"]',
     'branchleft-hetzner-estate:edge1ServerType': 'cx23',
     'branchleft-hetzner-estate:edge1DeployPublicKey':
       'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLE deploy@test',
@@ -87,7 +87,7 @@ describe('estate program under a token for another project', () => {
         serverType: 'cx23',
         location: 'nbg1',
         image: 'debian-13',
-        ownerSshKeyNames: ['rob@branchleft.co.uk'],
+        ownerSshKeyNames: ['owner@example.com'],
         networkId: '1',
         privateIp: '10.20.1.99',
         deployPublicKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEXAMPLE deploy@test',
