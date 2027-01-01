@@ -13,10 +13,10 @@ import re
 import shutil
 import tempfile
 import unittest
-from unittest import mock
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from unittest import mock
 
 import carry_image as tool
 
@@ -251,7 +251,7 @@ def entry(**changes: str) -> dict[str, str]:
 
 
 class ShippedListToSettleStep(unittest.TestCase):
-    """The whole link: the shipped list's entries, read as the timer reads them, are named by settle-all."""
+    """The whole link: the shipped list, read as the timer reads it, is named by settle-all."""
 
     def test_settle_all_names_every_shipped_entry_with_a_digest(self) -> None:
         host = Loaded()
@@ -268,12 +268,16 @@ class ShippedListToSettleStep(unittest.TestCase):
             code = tool.main(["settle-all"])
         self.assertEqual(code, 0)
         self.assertIn("ghost-tenant: named", out.getvalue())
-        self.assertIn("branchleft/ghost-tenant:sha256-8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d", host.tags)
+        self.assertIn(
+            "branchleft/ghost-tenant:"
+            "sha256-8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d",
+            host.tags,
+        )
 
 
 @dataclass
 class Loaded:
-    """A docker host where every listed digest is loaded unnamed; a tag names its repository at the digest."""
+    """A docker host: each listed digest is loaded unnamed; a tag names it at the digest."""
 
     tags: list[str] = field(default_factory=list)
     pinned: set[str] = field(default_factory=set)
@@ -285,7 +289,9 @@ class Loaded:
         if tuple(argv[:3]) == ("docker", "image", "inspect"):
             ref = argv[3]
             if ref in self.pinned:
-                return Reply(stdout=json.dumps([{"Id": "sha256:" + "c" * 64, "RepoDigests": [ref]}]))
+                return Reply(
+                    stdout=json.dumps([{"Id": "sha256:" + "c" * 64, "RepoDigests": [ref]}])
+                )
             if ref in self.loaded:
                 return Reply(stdout=json.dumps([{"Id": ref, "RepoDigests": []}]))
             return Reply(returncode=1)
