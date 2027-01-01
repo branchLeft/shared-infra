@@ -39,7 +39,7 @@ Every refusal comes before any write.
 6. Checks the candidate: a copy in a root-only scratch directory, run through `caddy validate` in the pinned image with `--network none`. A refusal removes the copy and changes nothing live. Caddy's message is withheld.
 7. With `demo1_edge_open` or `demo1_edge_private` true, runs the pinned go-live program (see "The switches"). A refusal by go-live stops the apply with its own sentence and leaves the live file as it was.
 8. Writes `/etc/systemd/system/branchleft-demo-edge.service`: `docker run --pull never --network host --user 65532:65532 --cap-drop ALL --cap-add NET_BIND_SERVICE`, with read-only mounts of the live Caddyfile and the token and writable `/data` and `/config`.
-9. Starts the edge only when the live Caddyfile exists. It restarts the edge when `loaded.Caddyfile` differs from the live file, or is missing; the copy is written after the edge starts. A changed unit file alone takes effect at the next restart.
+9. Starts the edge only when the live Caddyfile exists. It restarts the edge when `loaded.Caddyfile` differs from the live file, or is missing; the copy is written after the edge starts. A changed image pin (`loaded.image.env`) or a replaced DNS token restarts it too, because Caddy reads the token only at start. The token is compared by the time its file was last written (`loaded.token-time`), never by its content. A changed unit file alone takes effect at the next restart.
 10. With both switches false, closes the door instead: removes the live Caddyfile, stops the edge and disables its unit (see "The switches").
 
 ## Opening the demo: `demo1_edge_open`

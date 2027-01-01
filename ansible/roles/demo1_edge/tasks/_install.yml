@@ -102,13 +102,44 @@
   register: demo1_edge_loaded_pin_stat
   check_mode: false
 
+# The token's file time alone is read, never its content or a checksum of it. The delivery writes the file
+# only when the value differs, so an unchanged token keeps its time and restarts nothing.
+- name: Look for the DNS token file, by the time it was last written
+  ansible.builtin.stat:
+    path: '{{ demo1_edge_token_file }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_edge_token_time_stat
+  check_mode: false
+
+- name: Look for the record of the token's time the edge last started with
+  ansible.builtin.stat:
+    path: '{{ demo1_edge_loaded_token_time }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_edge_loaded_token_time_stat
+  check_mode: false
+
+- name: Read the record of the token's time
+  ansible.builtin.slurp:
+    src: '{{ demo1_edge_loaded_token_time }}'
+  register: demo1_edge_loaded_token_time_raw
+  check_mode: false
+  when: demo1_edge_loaded_token_time_stat.stat.exists | default(false)
+
 - name: Note whether the edge must restart, because what it loaded or runs is not what is now placed
   ansible.builtin.set_fact:
     demo1_edge_needs_restart: >-
       {{ not (demo1_edge_loaded_stat.stat.exists | default(false))
          or (demo1_edge_loaded_stat.stat.checksum | default('')) != (demo1_edge_live_stat.stat.checksum | default(''))
          or not (demo1_edge_loaded_pin_stat.stat.exists | default(false))
-         or (demo1_edge_loaded_pin_stat.stat.checksum | default('')) != (demo1_edge_pin_stat.stat.checksum | default('')) }}
+         or (demo1_edge_loaded_pin_stat.stat.checksum | default('')) != (demo1_edge_pin_stat.stat.checksum | default(''))
+         or (demo1_edge_loaded_token_time_raw.content | default('') | b64decode | trim)
+         != (demo1_edge_token_time_stat.stat.mtime | default(0) | int | string) }}
 
 - name: Say that the edge is NOT started while no live Caddyfile is placed
   ansible.builtin.debug:
@@ -119,9 +150,9 @@
     - demo1_edge_open | bool or demo1_edge_private | bool
     - not (demo1_edge_live_stat.stat.isreg | default(false))
 
-# Restarted only when go-live installed a different live Caddyfile in this run. Otherwise started, which
-# changes nothing on a running edge. A changed unit file alone takes effect at the edge's next restart.
-- name: Enable the edge, restarting it only when its live Caddyfile changed
+# Restarted only when the live Caddyfile, the image pin or the DNS token file is not the one the edge last
+# started with. Otherwise started, which changes nothing on a running edge. A changed unit file alone takes effect at the edge's next restart.
+- name: Enable the edge, restarting it only when its Caddyfile, image or token changed
   ansible.builtin.systemd_service:
     name: '{{ demo1_edge_unit_name }}'
     enabled: true
@@ -157,3 +188,15 @@
     - demo1_edge_open | bool or demo1_edge_private | bool
     - demo1_edge_live_stat.stat.isreg | default(false)
     - not ansible_check_mode
+
+# Left on in a plan, so a plan shows the pending restart and the release applies to this host.
+- name: Record the time of the token file the edge now uses
+  ansible.builtin.copy:
+    content: "{{ demo1_edge_token_time_stat.stat.mtime | default(0) | int }}\n"
+    dest: '{{ demo1_edge_loaded_token_time }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when:
+    - demo1_edge_open | bool or demo1_edge_private | bool
+    - demo1_edge_live_stat.stat.isreg | default(false)
