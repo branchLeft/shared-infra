@@ -111,6 +111,8 @@ and never a value, and the program withholds the whole line if it repeats a secr
 point claimed, so a caller that was not there for the claim reads the host's own numbers. `stack=yes`
 means the compose file is in place; it says nothing about a pin.
 
+`status` also ends with `health=` and `running=`. Each is its value only when exactly one running `ghost-a` or `ghost-b` container of the slug answers: `health=healthy` or `health=unhealthy` from the container's own health check, and `running=sha256:<64 hex>` from the digest its image was started by. Anything else, including a starting container, no container, two, or a slug this entry point never claimed, prints `unknown`. The reader is the controller's site rollout, which takes exactly one of each line and treats any other answer as unknown, never healthy.
+
 `restack` is the one way to change an existing tenant's environment after onboarding. It takes the
 same three parameters as `stack`, builds the file from the same template and the claim, and runs the
 same judge before anything is written, so a judge refusal (`judge-refused`) leaves the file on disk

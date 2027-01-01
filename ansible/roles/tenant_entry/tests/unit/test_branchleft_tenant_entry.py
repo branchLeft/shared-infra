@@ -293,6 +293,9 @@ class FakeHost:
         self.secrets_returncode = 0
         self.slot_returncode = 0
         self.containers = CONTAINER_ID
+        # The health the fake reports for each running container, and the service it is named for.
+        self.health = "healthy"
+        self.service = "ghost-a"
         self.owner_returncode = 0
         # Image references the host's local store holds, and whether a pull succeeds.
         self.images: set[str] = set()
@@ -361,6 +364,10 @@ class FakeHost:
     def docker(self, args: list[str]) -> entry.Outcome:
         if args[:2] == ["image", "inspect"]:
             return entry.Outcome(0 if args[-1] in self.images else 1, "", "")
+        if args[:1] == ["inspect"]:
+            # One line per container id given after the format: service, health, image.
+            rows = f"{self.service}|{self.health}|{IMAGE_REF}\n"
+            return entry.Outcome(0, rows * len(args[3:]), "")
         if args[0] == "pull":
             self.case.assertEqual(args[1:-1], ["--quiet"])
             if self.pull_stopped:
@@ -2552,23 +2559,57 @@ class StatusTests(EntryTestCase):
     def test_status_says_only_that_for_a_slug_this_entry_point_never_claimed(self) -> None:
         self.host.hand_made_tenant()
         code, out, _err = self.host.request(f"status {OTHER}")
-        self.assertEqual((code, out), (entry.EXIT_DONE, "claimed-here=no\n"))
+        self.assertEqual(
+            (code, out), (entry.EXIT_DONE, "claimed-here=no\nhealth=unknown\nrunning=unknown\n")
+        )
 
     def test_status_follows_a_slug_through_the_steps(self) -> None:
         self.host.claim()
+        self.host.containers = ""
         self.assertEqual(
             self.host.request(f"status {SLUG}")[1],
             "claimed-here=yes\nuid=30000\nport_a=40000\nport_b=40001\nport_health=40002\n"
             "port_front=40003\n"
-            "volumes=yes\nsecrets=no\nstack=no\nenabled=no\nslot=no\nunit=inactive\n",
+            "volumes=yes\nsecrets=no\nstack=no\nenabled=no\nslot=no\nunit=inactive\n"
+            "health=unknown\nrunning=unknown\n",
         )
         self.host.get_to("key")
         self.assertEqual(
             self.host.request(f"status {SLUG}")[1],
             "claimed-here=yes\nuid=30000\nport_a=40000\nport_b=40001\nport_health=40002\n"
             "port_front=40003\n"
-            "volumes=yes\nsecrets=yes\nstack=no\nenabled=yes\nslot=yes\nunit=inactive\n",
+            "volumes=yes\nsecrets=yes\nstack=no\nenabled=yes\nslot=yes\nunit=inactive\n"
+            "health=unknown\nrunning=unknown\n",
         )
+
+    def health_and_running(self) -> str:
+        """The last two lines of a claimed slug's status, read after the host's fake is set."""
+        lines = self.host.request(f"status {SLUG}")[1].splitlines()
+        self.assertEqual(sum(line.startswith("health=") for line in lines), 1)
+        return lines[-2] + " " + lines[-1]
+
+    def test_status_reports_health_and_digest_of_the_one_running_ghost(self) -> None:
+        # Guard: a caller reads the host's own word on health, and the digest the site runs.
+        self.host.claim()
+        self.host.health = "healthy"
+        self.assertEqual(self.health_and_running(), f"health=healthy running={IMAGE_DIGEST}")
+        self.host.health = "unhealthy"
+        self.assertEqual(self.health_and_running(), f"health=unhealthy running={IMAGE_DIGEST}")
+
+    def test_status_says_unknown_for_a_starting_container_no_container_or_two(self) -> None:
+        self.host.claim()
+        self.host.health = "starting"
+        self.assertEqual(self.health_and_running(), "health=unknown running=" + IMAGE_DIGEST)
+        self.host.health = "healthy"
+        self.host.containers = ""
+        self.assertEqual(self.health_and_running(), "health=unknown running=unknown")
+        self.host.containers = CONTAINER_ID + "\n" + "b" * 64
+        self.assertEqual(self.health_and_running(), "health=unknown running=unknown")
+
+    def test_status_says_unknown_when_the_running_container_is_not_a_ghost(self) -> None:
+        self.host.claim()
+        self.host.service = "db"
+        self.assertEqual(self.health_and_running(), "health=unknown running=unknown")
 
 
 IMAGE_REF = f"ghcr.io/branchleft/ghost-tenant@{IMAGE_DIGEST}"
@@ -2676,12 +2717,13 @@ class ImageTests(EntryTestCase):
         self.assertEqual(self.host.files(), before)
         self.assertEqual({call.argv[0] for call in self.host.calls}, {"/fake/env"})
 
-    def test_status_without_stdin_is_byte_for_byte_the_old_status(self) -> None:
+    def test_status_without_stdin_adds_only_the_health_and_running_lines(self) -> None:
         self.host.claim()
         before = len(self.host.calls)
         code, out, _err = self.host.request(f"status {SLUG}")
         self.assertEqual(code, entry.EXIT_DONE)
         self.assertNotIn("image=", out)
+        self.assertTrue(out.endswith(f"health=healthy\nrunning={IMAGE_DIGEST}\n"), out)
         self.assertFalse(any("image" in call.argv for call in self.host.calls[before:]))
 
     def test_status_with_a_reference_adds_one_presence_line_from_the_local_store(self) -> None:
@@ -2699,7 +2741,10 @@ class ImageTests(EntryTestCase):
 
     def test_status_reports_an_absent_image_as_no(self) -> None:
         code, out, _err = self.host.request(f"status {OTHER}", raw=(IMAGE_REF + "\n").encode())
-        self.assertEqual((code, out), (entry.EXIT_DONE, "claimed-here=no\nimage=no\n"))
+        self.assertEqual(
+            (code, out),
+            (entry.EXIT_DONE, "claimed-here=no\nhealth=unknown\nrunning=unknown\nimage=no\n"),
+        )
 
     def test_status_refuses_a_bad_reference_on_stdin_by_name(self) -> None:
         self.assert_refused(

@@ -66,6 +66,7 @@ KEY_NAME_PATTERN: Final = re.compile(r"\A[A-Z][A-Z0-9_]{0,63}\Z")
 CLAIM_LINE_PATTERN: Final = re.compile(r"\A([a-z][a-z0-9-]*)=([0-9]{1,6})\Z")
 PUBLIC_KEY_PATTERN: Final = re.compile(r"\Assh-ed25519 [A-Za-z0-9+/]{68}( [ -~]{0,100})?\Z")
 CONTAINER_ID_PATTERN: Final = re.compile(r"\A[0-9a-f]{64}\Z")
+DIGEST_PATTERN: Final = re.compile(r"\Asha256:[0-9a-f]{64}\Z")
 PRINTABLE_PATTERN: Final = re.compile(r"\A[ -~]+\Z")
 # Owner name, site title and tagline go to the platform's script as argv: a value that starts with
 # a dash would be read there as an option, so it is refused here.
@@ -1964,10 +1965,59 @@ def prefetch_with_proof(host: Host) -> list[str]:
     return [f"attestation=pass digest=sha256:{digest}", *pull_image(host, image)]
 
 
+GHOST_SERVICES = ("ghost-a", "ghost-b")
+CONTAINER_HEALTH_FORMAT = (
+    '{{index .Config.Labels "com.docker.compose.service"}}|'
+    "{{with .State.Health}}{{.Status}}{{else}}none{{end}}|{{.Config.Image}}"
+)
+
+
+def ghost_status_lines(host: Host, slug: str) -> list[str]:
+    """`health=` and `running=` for the slug's one running Ghost container.
+
+    Each is its value only when exactly one running ghost-a or ghost-b container of the slug
+    answers for it: health is `healthy` or `unhealthy`, running is the image digest. Anything
+    else, including no container or two, is `unknown`, never a guess.
+    """
+    unknown = ["health=unknown", "running=unknown"]
+    listed = host.runner(
+        [
+            host.paths.docker,
+            "ps",
+            "--quiet",
+            "--no-trunc",
+            "--filter",
+            f"label=com.docker.compose.project={slug}",
+            "--filter",
+            "status=running",
+        ],
+        None,
+    )
+    ids = listed.stdout.split()
+    if listed.returncode != 0 or not ids or not all(CONTAINER_ID_PATTERN.match(i) for i in ids):
+        return unknown
+    inspected = host.runner(
+        [host.paths.docker, "inspect", "--format", CONTAINER_HEALTH_FORMAT, *ids], None
+    )
+    if inspected.returncode != 0:
+        return unknown
+    rows = [line.split("|") for line in inspected.stdout.splitlines() if line.strip()]
+    ghosts = [row for row in rows if len(row) == 3 and row[0] in GHOST_SERVICES]
+    if len(ghosts) != 1:
+        return unknown
+    _service, health, image = ghosts[0]
+    digest = image.partition("@")[2]
+    return [
+        f"health={health if health in ('healthy', 'unhealthy') else 'unknown'}",
+        f"running={digest if DIGEST_PATTERN.match(digest) else 'unknown'}",
+    ]
+
+
 def claim_status_lines(host: Host, slug: str) -> list[str]:
-    """The slug's own status lines, as `status` has always printed them."""
+    """The slug's own status lines, as `status` has always printed them, then the health and the
+    digest of its one running Ghost container."""
     if not os.path.lexists(marker_path(host, slug)):
-        return ["claimed-here=no"]
+        return ["claimed-here=no", "health=unknown", "running=unknown"]
     marker = read_marker(host, marker_path(host, slug))
     port = marker["port"]
     return [
@@ -1983,6 +2033,7 @@ def claim_status_lines(host: Host, slug: str) -> list[str]:
         f"enabled={'yes' if unit_enabled(host, slug) else 'no'}",
         f"slot={'yes' if os.path.lexists(slot_path(host, slug)) else 'no'}",
         f"unit={unit_state(host, slug)}",
+        *ghost_status_lines(host, slug),
     ]
 
 
