@@ -33,7 +33,7 @@
           - state.BRANCHLEFT_ACTIVITYPUB | length > 0
           - state.BRANCHLEFT_ACTIVITYPUB_IN | length > 0
         quiet: true
-        fail_msg: 'The parent chains or the own chains do not hold the role''s jumps and rules, once each.'
+        fail_msg: "The parent chains or the own chains do not hold the role's jumps and rules, once each."
       vars:
         state: '{{ activitypub_firewall_verify_state.content | b64decode | from_json }}'
 
