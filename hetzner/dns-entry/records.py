@@ -1,27 +1,30 @@
 """Pure record builder for the tenant's mail records at Hetzner DNS (Cloud API zones).
 
-Given the hostnames a tenant sends mail from and the mail provider's values (SPF, DKIM selector and
-key, DMARC policy), it returns the TXT record set to publish for each hostname. No I/O.
+Given the hostnames a tenant sends mail from and the mail provider's values (MX host, SPF, DKIM selector
+and one DKIM public key per hostname, DMARC policy), it returns the record set to publish for each hostname.
+No I/O.
 
 Record names are fully qualified and lower case:
-  <host>                              TXT  SPF
-  <selector>._domainkey.<host>        TXT  DKIM
+  <host>                              MX   10 <mx host>.   (the host mx1 receives mail for)
+  <host>                              TXT  SPF             (mx1's `v=spf1 mx -all`, which is the MX above)
+  <selector>._domainkey.<host>        TXT  DKIM            (that hostname's own key, never another's)
   _dmarc.<host>                       TXT  DMARC
 
 A TXT value is sent in zone-file form: one or more double-quoted strings of at most 255 characters
 each, separated by a space (the same rule as hetzner/dnsZone.ts TXT_VALUE). A value longer than 255
 characters, such as a 2048-bit DKIM key, is split into several quoted strings.
 
-The default values are mx1's own (mail/provision/provision_sending_domain.py, owner decision of
-24 Dec on workspace#5996): SPF `v=spf1 mx -all` and DMARC as pinned below. The DKIM public key is
-mx1's per-domain key, read from the mail server, not a fixed value; the caller supplies it.
+The SPF and DMARC values are mx1's own (mail/provision/provision_sending_domain.py, owner decision of
+24 Dec on workspace#5996), pinned below. `mx` in SPF names the MX record, so the MX is always published
+with it. Each hostname's DKIM key is mx1's key for that domain: a key is never shared between hostnames,
+and a hostname with no key of its own is refused.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from typing import Iterable, List, Sequence
+from typing import Iterable, List, Mapping
 
 DEFAULT_TTL = 3600
 MAX_TXT_LENGTH = 4096
@@ -32,6 +35,7 @@ LABEL = re.compile(r"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\Z")
 MAX_FQDN = 253
 
 # mx1's own values, pinned to mail/provision/provision_sending_domain.py by test_records.py.
+MX1_HOST = "mx1.branchleft.co.uk"
 MX1_SPF = "v=spf1 mx -all"
 MX1_DMARC = "v=DMARC1; p=none; rua=mailto:rob@branchleft.co.uk; adkim=s; aspf=s"
 
@@ -42,11 +46,12 @@ class RecordError(ValueError):
 
 @dataclass(frozen=True)
 class ProviderValues:
-    """What the mail provider publishes. Supplied by the caller; mx1's values by default."""
+    """What the mail provider publishes. Supplied by the caller. `dkim_values` maps each lower-case
+    hostname to its own DKIM public key value (the `p=` record), so no key is shared."""
 
     spf: str
     dkim_selector: str
-    dkim_value: str
+    dkim_values: Mapping[str, str]
     dmarc: str
 
 
@@ -85,17 +90,21 @@ def _check_value(value: str) -> str:
 
 
 def build_records(hostnames: Iterable[str], values: ProviderValues) -> List[RecordSpec]:
-    """The sorted, de-duplicated TXT records for every hostname. Deterministic output."""
+    """The sorted, de-duplicated records for every hostname. Deterministic output."""
     if not SELECTOR.match(values.dkim_selector):
         raise RecordError("DKIM selector is not one DNS label")
     spf = quote_txt(_check_value(values.spf))
-    dkim = quote_txt(_check_value(values.dkim_value))
     dmarc = quote_txt(_check_value(values.dmarc))
+    keys = {k.lower(): v for k, v in values.dkim_values.items()}
     hosts = sorted({_check_hostname(h) for h in hostnames})
     if not hosts:
         raise RecordError("no hostnames")
     out: List[RecordSpec] = []
     for host in hosts:
+        if host not in keys:
+            raise RecordError(f"no DKIM key for {host}; a key is never shared between hostnames")
+        dkim = quote_txt(_check_value(keys[host]))
+        out.append(RecordSpec(name=host, rtype="MX", value=f"10 {MX1_HOST}."))
         out.append(RecordSpec(name=host, rtype="TXT", value=spf))
         out.append(RecordSpec(name=f"{values.dkim_selector}._domainkey.{host}", rtype="TXT", value=dkim))
         out.append(RecordSpec(name=f"_dmarc.{host}", rtype="TXT", value=dmarc))
