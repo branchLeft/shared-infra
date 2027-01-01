@@ -624,6 +624,11 @@ jobs:
         if: steps.proof.outputs.tested != 'true'
         run: python3 -m unittest hetzner.test_passphrase_probe_pattern -v
 
+      # The tenant mail DNS publisher (hetzner/dns-entry): the DMARC name, the root-only
+      # token and values guards, and the Cloud API request shape have red/green tests here.
+      - name: Python unit tests (hetzner/dns-entry)
+        run: python3 -m unittest discover -s hetzner/dns-entry -p 'test_*.py' -v
+
       # zonecheck.py is the gate the DNS cutover runbook stops on: an empty
       # diff from it is what licenses switching the registrar's nameservers.
       # Its tests include the control cases -- an altered record, a server not
