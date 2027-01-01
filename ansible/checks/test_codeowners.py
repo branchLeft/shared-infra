@@ -46,6 +46,7 @@ OWNED_WORKFLOWS = [
         "ansible-drift-check",
         "ansible-step",
         "broker-carry",
+        "changeset-release",
         "ci",
         "copy-secrets-to-environments",
         "crowdsec-hub-pin-check",

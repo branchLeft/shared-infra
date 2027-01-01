@@ -63,6 +63,7 @@ ALWAYS_RUN: frozenset[str] = frozenset(
         "hetzner-host-typecheck",
         "hetzner-provision-checks",
         "edge-widget-pins",
+        "changeset-gate",
     }
 )
 

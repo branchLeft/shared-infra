@@ -140,7 +140,11 @@ class ProvedJobTests(unittest.TestCase):
                 self.assertEqual("proof", steps[at]["id"])
                 self.assertEqual({"workflow": WORKFLOW}, steps[at]["with"])
                 self.assertEqual({GUARD}, {step.get("if") for step in steps[at + 1 :]})
-                self.assertNotIn("needs", job)
+                # The only allowed need is the changeset gate. It has no `if` and is
+                # ALWAYS_RUN in ci_skip, so it runs on every merge-queue entry and
+                # these jobs are never skipped there by a skipped gate; a red gate
+                # fails the queue run anyway.
+                self.assertEqual(["changeset-gate"], job.get("needs"))
                 self.assertEqual("read", job["permissions"]["actions"])
 
 

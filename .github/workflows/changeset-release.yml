@@ -1,0 +1,202 @@
+name: Changeset release
+
+# Keeps one "chore: version packages" pull request open and up to date from the
+# pending changesets on main. Merging that pull request consumes the changesets
+# and bumps the root version in package.json. cut-tag then cuts vX.Y.Z on the
+# merge commit with the release App token. Nothing is published: shared-infra
+# has no registry package.
+#
+# Same shape as components/.github/workflows/release.yml. Two differences: the
+# repo has one root package (no packages/*), and @changesets/cli is run pinned
+# through npx because this repo has no package.json dependency on it, so the
+# lockfile is not touched. The App token comes from the `release-pr` environment
+# (RELEASE_APP_ID variable, RELEASE_APP_PRIVATE_KEY secret), limited to main.
+#
+# The changeset gate (ci.yml, job changeset-gate, scripts/changeset_gate.py) exempts
+# this pull request by head branch changeset-release/main and author
+# branchleft-release[bot], and only while its diff is a version bump, changelog
+# writes and changeset deletes. The release commit is built through the API
+# (scripts/release_commit.py), so GitHub signs it.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-pr-${{ github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  release-pr:
+    name: Open or update the release pull request
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # pnpm fetches @branchleft/* from GitHub Packages, which rejects a token
+      # without this scope (see ci.yml).
+      packages: read
+    timeout-minutes: 10
+    environment: release-pr
+
+    env:
+      RELEASE_BRANCH: changeset-release/main
+      CHANGESETS_CLI: '@changesets/cli@3.0.3'
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check for pending changesets
+        id: pending
+        run: |
+          count=$(find .changeset -maxdepth 1 -name '*.md' ! -name README.md | wc -l | tr -d ' ')
+          echo "count=$count" >> "$GITHUB_OUTPUT"
+
+      - name: Fail visibly when the App is not set up
+        if: steps.pending.outputs.count != '0'
+        env:
+          APP_ID: ${{ vars.RELEASE_APP_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APP_ID" ]; then
+            echo "::error::the release-pr environment has no RELEASE_APP_ID; no release pull request can be opened"
+            exit 1
+          fi
+
+      - name: Setup pnpm
+        if: steps.pending.outputs.count != '0'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - name: Setup Node
+        if: steps.pending.outputs.count != '0'
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+          registry-url: https://npm.pkg.github.com
+
+      - name: Install dependencies
+        if: steps.pending.outputs.count != '0'
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Consume pending changesets into the version
+        if: steps.pending.outputs.count != '0'
+        run: npx --yes "$CHANGESETS_CLI" version
+
+      - name: Mint the release token
+        if: steps.pending.outputs.count != '0'
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Rebuilds the release branch from main on every run, so it carries exactly one
+      # commit on top of main. GitHub signs the commit; the runner holds no signing key.
+      - name: Commit the version bump to the release branch
+        if: steps.pending.outputs.count != '0'
+        id: commit
+        env:
+          APP_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          python3 scripts/release_commit.py --repo "$GITHUB_REPOSITORY" \
+            --branch "$RELEASE_BRANCH" --message "chore: version packages"
+
+      - name: Open or update the release pull request
+        if: steps.pending.outputs.count != '0' && steps.commit.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          body='Opened by the release workflow from the pending changesets on main. Merging it consumes them and bumps the version in package.json. The merge then cuts the vX.Y.Z tag.'
+          existing=$(gh pr list --head "$RELEASE_BRANCH" --base main --state open --json number --jq '.[0].number // empty')
+          if [ -n "$existing" ]; then
+            gh pr edit "$existing" --title 'chore: version packages' --body "$body"
+          else
+            gh pr create --base main --head "$RELEASE_BRANCH" --title 'chore: version packages' --body "$body"
+          fi
+
+  cut-tag:
+    name: Cut the release tag on a merged release pull request
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    timeout-minutes: 10
+    environment: release-pr
+    concurrency:
+      group: release-tag
+      cancel-in-progress: false
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The tag is cut on HEAD, the merge commit: HEAD and its parent are all it reads.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Detect a merged release pull request and its version
+        id: released
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          # Only the merge commit of changeset-release/main into main cuts a tag.
+          # SHA is github.sha, a hex commit id, so interpolating it into the jq filter is safe.
+          is_release=$(gh api "repos/$REPOSITORY/commits/$SHA/pulls" \
+            --jq "[.[] | select(.merged_at != null and .merge_commit_sha == \"$SHA\" and .head.ref == \"changeset-release/main\" and .base.ref == \"main\" and .head.repo.full_name == .base.repo.full_name)] | length")
+          if [ "$is_release" = "0" ]; then
+            echo "cut=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$SHA is not the merge commit of a release pull request; no tag is cut"
+            exit 0
+          fi
+          version=$(git show "$SHA:package.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["version"])')
+          tag="v$version"
+          if git rev-parse -q --verify "refs/tags/$tag" >/dev/null || \
+             [ -n "$(git ls-remote --tags origin "refs/tags/$tag")" ]; then
+            echo "cut=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$tag already exists; no tag is cut"
+            exit 0
+          fi
+          echo "cut=true" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+
+      - name: Mint the release token
+        if: steps.released.outputs.cut == 'true'
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+
+      - name: Cut the release tag (annotated)
+        if: steps.released.outputs.cut == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPOSITORY: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          TAG: ${{ steps.released.outputs.tag }}
+        run: |
+          set -euo pipefail
+          tag_sha=$(gh api --method POST "repos/$REPOSITORY/git/tags" \
+            -f tag="$TAG" -f message="branchLeft release $TAG" -f object="$SHA" -f type=commit \
+            --jq .sha)
+          gh api --method POST "repos/$REPOSITORY/git/refs" \
+            -f ref="refs/tags/$TAG" -f sha="$tag_sha"
+          echo "::notice::cut annotated $TAG on $SHA"
