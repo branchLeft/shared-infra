@@ -9,6 +9,10 @@ ops1_image_push_state_dir: /var/lib/branchleft/image-push
 # The registry read key the owner places (deploy_verifier, "The registry read key"); the pull uses it
 # through DOCKER_CONFIG, as branchleft-compose@ does.
 ops1_image_push_docker_config: /etc/branchleft/registry/docker
+# The ghcr.io read token, sealed to ops1 under this name. Its directory holds only the config written from it.
+ops1_image_push_token_name: ghcr-read-token
+ops1_image_push_token_src: /etc/branchleft/sealed/ghcr-read-token
+ops1_image_push_token_docker_dir: /etc/branchleft/image-push/docker
 ops1_image_push_verifier: /usr/local/sbin/branchleft-listed-image-verify
 # The push program: the listedImagePush.mjs file of a CI-built broker release, copied from the control
 # node and held to its sha256 on the host. Empty keeps the program off; the key is still made.

@@ -35,6 +35,21 @@ argument_specs:
         required: false
         default: /var/lib/branchleft/image-push
         description: State directory of the push.
+      ops1_image_push_token_name:
+        type: str
+        required: false
+        default: ghcr-read-token
+        description: Name the owner seals the ghcr.io read token under; host_age_identity lists it as usable.
+      ops1_image_push_token_src:
+        type: str
+        required: false
+        default: /etc/branchleft/sealed/ghcr-read-token
+        description: Path host_age_identity decrypts the sealed ghcr.io read token to.
+      ops1_image_push_token_docker_dir:
+        type: str
+        required: false
+        default: /etc/branchleft/image-push/docker
+        description: Directory the docker config for ghcr.io alone is written to, root 0700.
       ops1_image_push_docker_config:
         type: str
         required: false

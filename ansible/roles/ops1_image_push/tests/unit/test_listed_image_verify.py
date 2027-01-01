@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import os
+import runpy
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
+from collections.abc import Callable
 from pathlib import Path
+from unittest import mock
 
 import listed_image_verify as tool
 
@@ -60,6 +63,45 @@ class VerifierEnvironment(unittest.TestCase):
                 for one in (unit, env)
             ]
         self.assertEqual(codes, [1, 0])
+
+
+class EntryPoint(unittest.TestCase):
+    """The file run as a program: the verifier is started with the environment it is given.
+
+    Both exec calls are replaced by recorders, so a regression to os.execv is seen as a failed
+    assertion and never replaces the test process.
+    """
+
+    def run_program(self, inherited: dict[str, str]) -> tuple[list[str], str, dict[str, str]]:
+        calls: list[tuple[str, list[str], dict[str, str]]] = []
+
+        def record(name: str) -> Callable[[str, list[str], dict[str, str] | None], None]:
+            def fake(path: str, argv: list[str], env: dict[str, str] | None = None) -> None:
+                calls.append((name, argv, dict(env or {})))
+
+            return fake
+
+        argv = ["listed_image_verify.py", REF, "branchLeft/ghost-platform", SIGNER]
+        with (
+            mock.patch.dict(os.environ, inherited, clear=True),
+            mock.patch.object(sys, "argv", argv),
+            mock.patch("os.execve", side_effect=record("execve")),
+            mock.patch("os.execv", side_effect=record("execv")),
+        ):
+            runpy.run_path(str(Path(tool.__file__)), run_name="__main__")
+        self.assertEqual(len(calls), 1, calls)
+        name, command, env = calls[0]
+        return command, name, env
+
+    def test_the_verifier_is_started_by_execve_with_the_unit_environment(self) -> None:
+        inherited = {"PATH": DEFAULT_PATH, "HOME": "/root", "DOCKER_CONFIG": "/etc/x/docker"}
+        command, name, env = self.run_program(inherited)
+        self.assertEqual(name, "execve")
+        self.assertEqual(command[0], tool.VERIFIER)
+        self.assertEqual(command[-1], tool.BUNDLE_FLAG)
+        self.assertEqual(env["PATH"], f"{tool.GH_DIR}:/usr/bin:/bin")
+        self.assertEqual(env["HOME"], tool.VERIFIER_HOME)
+        self.assertEqual(env["DOCKER_CONFIG"], "/etc/x/docker")
 
 
 if __name__ == "__main__":

@@ -1,16 +1,27 @@
----
-# The role applied on its own. Both roles are off until the owner switches them on
-# (the block's when: is false by default), so the converge checks that the role loads
-# and its gate holds: nothing is installed while the switch is off.
-- name: Converge
+# The role applied with no sealed ghcr.io read token listed: the default directory is used, no docker
+# config is written, and the play does not fail. This scenario is idempotent; the token case is in
+# molecule/token, which asserts the written config and the unit line.
+- name: Converge with no sealed token
   hosts: all
   gather_facts: false
   tasks:
     - name: Apply the role
       ansible.builtin.include_role:
-        # Molecule links the role under its namespace and name, from meta/main.yml.
         name: branchleft.ops1_image_push
-      vars:
-        # The role is linked alone here, so its sibling's release file is not beside it.
-        ops1_image_push_program_src: ''
-        ops1_image_push_command: []
+
+    - name: Use the default directory, with no docker config written
+      ansible.builtin.assert:
+        that:
+          - ops1_image_push_registry_docker_config == '/etc/branchleft/registry/docker'
+        quiet: true
+
+    - name: Stat the docker config file
+      ansible.builtin.stat:
+        path: /etc/branchleft/image-push/docker/config.json
+      register: ops1_image_push_default_config
+
+    - name: No docker config file is there
+      ansible.builtin.assert:
+        that:
+          - not ops1_image_push_default_config.stat.exists
+        quiet: true

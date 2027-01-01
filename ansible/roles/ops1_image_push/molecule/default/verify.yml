@@ -1,10 +1,8 @@
----
-# The role has no state to assert yet while its switch is off. This play runs after converge so
-# the scenario proves the role loads and converges; it checks nothing on the container.
+# The default scenario checks its end state in the converge; there is no managed state to assert here.
 - name: Verify
   hosts: all
   gather_facts: false
   tasks:
-    - name: Report that there is nothing to verify yet
+    - name: Report the default case the converge asserted
       ansible.builtin.debug:
-        msg: ops1_image_push has no managed state while its switch is off; there is nothing to assert.
+        msg: 'ops1_image_push with no sealed token: the default directory is used and no docker config is written.'

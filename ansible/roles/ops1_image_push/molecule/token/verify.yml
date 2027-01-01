@@ -1,0 +1,53 @@
+# The written config and the unit line, read on the host. The token value is never printed: each read
+# and each assertion that touches it is no_log.
+- name: Verify the ghcr.io read token config
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Stat the config directory
+      ansible.builtin.stat:
+        path: /etc/branchleft/image-push/docker
+      register: ops1_image_push_token_dir_stat
+
+    - name: Stat the config file
+      ansible.builtin.stat:
+        path: /etc/branchleft/image-push/docker/config.json
+      register: ops1_image_push_token_file_stat
+
+    - name: The directory is root 0700 and the file is root 0600
+      ansible.builtin.assert:
+        that:
+          - ops1_image_push_token_dir_stat.stat.mode == '0700'
+          - ops1_image_push_token_dir_stat.stat.pw_name == 'root'
+          - ops1_image_push_token_file_stat.stat.mode == '0600'
+          - ops1_image_push_token_file_stat.stat.pw_name == 'root'
+          - ops1_image_push_token_file_stat.stat.gr_name == 'root'
+        quiet: true
+
+    - name: Read the config file (no output)
+      ansible.builtin.slurp:
+        src: /etc/branchleft/image-push/docker/config.json
+      register: ops1_image_push_token_doc_raw
+      no_log: true
+      diff: false
+
+    - name: The config names ghcr.io alone and holds the stripped token
+      ansible.builtin.assert:
+        that:
+          - (ops1_image_push_token_doc_raw.content | b64decode | from_json).auths | length == 1
+          - (ops1_image_push_token_doc_raw.content | b64decode | from_json).auths['ghcr.io'].auth | b64decode == 'x-access-token:branchleft-fake-value-0000'
+        quiet: true
+      no_log: true
+      diff: false
+
+    - name: Read the unit file (no output)
+      ansible.builtin.slurp:
+        src: /etc/systemd/system/branchleft-listed-image-push.service
+      register: ops1_image_push_token_unit_raw
+      no_log: true
+
+    - name: The unit points DOCKER_CONFIG at the directory
+      ansible.builtin.assert:
+        that:
+          - (ops1_image_push_token_unit_raw.content | b64decode).splitlines() is contains('Environment=DOCKER_CONFIG=/etc/branchleft/image-push/docker')
+        quiet: true
