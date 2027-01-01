@@ -31,7 +31,10 @@ class FailureUnitTest(unittest.TestCase):
 
     def test_the_failure_unit_exists_and_only_logs(self) -> None:
         text = (FILES / FAILED_UNIT).read_text(encoding="utf-8")
-        self.assertIn("ExecStart=/usr/bin/logger --priority user.err --tag provisioning-controller-failed ", text)
+        self.assertIn(
+            "ExecStart=/usr/bin/logger --priority user.err --tag provisioning-controller-failed ",
+            text,
+        )
         self.assertFalse(any(line.startswith("OnFailure=") for line in text.splitlines()))
         self.assertNotIn("LoadCredential=", text)
 
