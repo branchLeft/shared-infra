@@ -58,8 +58,9 @@ ADDRESSES: Final = "addresses"
 # options and no comment, and one IPv4 address.
 KEYLINE: Final = "keyline"
 IPV4: Final = "ipv4"
-# Typed only, as a list of tenant slugs on one line, separated by spaces: the tenants whose grants the
-# db1_grants role keeps. Each token must match the slug rule and the length limit; no duplicates.
+# Typed only, as a list of tenant slugs on one line, separated by spaces: the tenants whose grants
+# the db1_grants role keeps. Each token must match the slug rule and the length limit; no
+# duplicates.
 SLUGS: Final = "slugs"
 SLOT_ADOPT: Final = "adopt"
 
@@ -812,16 +813,14 @@ def ask_ipv4(ctx: Context, key: str) -> str | None:
 
 
 def ask_slugs(ctx: Context, key: str) -> list[str] | None:
-    """One line of tenant slugs, separated by spaces. Any token that does not match the slug rule, is
-    too long, or repeats another refuses the whole line; the token is never printed."""
+    """One line of tenant slugs, separated by spaces. Any token that does not match the slug rule,
+    is too long, or repeats another refuses the whole line; the token is never printed."""
     try:
         line = ctx.ask_secret(f"{key}: tenant slugs, separated by spaces: ")
     except (EOFError, OSError):
         return None
     tokens = line.split()
-    valid = all(
-        SLUG_PATTERN.fullmatch(token) and len(token) <= SLUG_MAX_LENGTH for token in tokens
-    )
+    valid = all(SLUG_PATTERN.fullmatch(token) and len(token) <= SLUG_MAX_LENGTH for token in tokens)
     if not tokens or not valid or len(set(tokens)) != len(tokens):
         ctx.flush_input()
         print(

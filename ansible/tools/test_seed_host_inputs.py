@@ -30,7 +30,7 @@ ROLES = ROOT / "ansible" / "roles"
 UNSUPPORTED: frozenset[str] = frozenset()
 
 # db1's three typed inputs. Placeholders only: a documentation address and a made-up password.
-DB1_PASSWORD = "db1-placeholder-not-a-secret"
+DB1_TYPED_VALUE = "db1-placeholder-not-a-secret"
 DB1_TENANTS = "alpha-shop beta-shop"
 DB1_OPS1_HOST = "192.0.2.10"
 
@@ -1438,11 +1438,11 @@ class Db1Tests(unittest.TestCase):
     """db1 has no live file: its three inputs are typed, checked, and written by one fill."""
 
     def test_db1_is_filled_by_three_typed_inputs_in_row_order(self) -> None:
-        rig = Rig(self, answers=[DB1_PASSWORD, DB1_TENANTS, DB1_OPS1_HOST])
+        rig = Rig(self, answers=[DB1_TYPED_VALUE, DB1_TENANTS, DB1_OPS1_HOST])
         self.assertEqual(0, rig.run("--host", "db1"))
         self.assertEqual(
             {
-                "db1_stack_exporter_password": DB1_PASSWORD,
+                "db1_stack_exporter_password": DB1_TYPED_VALUE,
                 "db1_grants_tenants": ["alpha-shop", "beta-shop"],
                 "db1_grants_ops1_host": DB1_OPS1_HOST,
             },
@@ -1450,29 +1450,29 @@ class Db1Tests(unittest.TestCase):
         )
         self.assertEqual(3, len(rig.prompts))
         self.assertIn("typed (3)", rig.stdout)
-        self.assertNotIn(DB1_PASSWORD, rig.everything)
+        self.assertNotIn(DB1_TYPED_VALUE, rig.everything)
         self.assertNotIn(DB1_OPS1_HOST, rig.everything)
 
     def test_a_duplicate_tenant_slug_refuses_and_writes_nothing(self) -> None:
-        rig = Rig(self, answers=[DB1_PASSWORD, "alpha-shop alpha-shop", DB1_OPS1_HOST])
+        rig = Rig(self, answers=[DB1_TYPED_VALUE, "alpha-shop alpha-shop", DB1_OPS1_HOST])
         self.assertEqual(1, rig.run("--host", "db1"))
         self.assertFalse(rig.dest.exists())
         self.assertIn("still missing (1): db1_grants_tenants", rig.stdout)
 
     def test_a_tenant_slug_outside_the_rule_refuses_and_is_never_printed(self) -> None:
-        rig = Rig(self, answers=[DB1_PASSWORD, "Bad_Slug", DB1_OPS1_HOST])
+        rig = Rig(self, answers=[DB1_TYPED_VALUE, "Bad_Slug", DB1_OPS1_HOST])
         self.assertEqual(1, rig.run("--host", "db1"))
         self.assertFalse(rig.dest.exists())
         self.assertNotIn("Bad_Slug", rig.everything)
 
     def test_an_ops1_address_that_is_not_one_ipv4_address_refuses(self) -> None:
-        rig = Rig(self, answers=[DB1_PASSWORD, DB1_TENANTS, "192.0.2.0/24"])
+        rig = Rig(self, answers=[DB1_TYPED_VALUE, DB1_TENANTS, "192.0.2.0/24"])
         self.assertEqual(1, rig.run("--host", "db1"))
         self.assertFalse(rig.dest.exists())
         self.assertIn("still missing (1): db1_grants_ops1_host", rig.stdout)
 
     def test_db1_rotation_with_set_changes_only_the_password(self) -> None:
-        rig = Rig(self, answers=[DB1_PASSWORD, DB1_TENANTS, DB1_OPS1_HOST])
+        rig = Rig(self, answers=[DB1_TYPED_VALUE, DB1_TENANTS, DB1_OPS1_HOST])
         self.assertEqual(0, rig.run("--host", "db1"))
         rig.answers = ["rotated-placeholder"]
         self.assertEqual(0, rig.run("--host", "db1", "--set", "db1_stack_exporter_password"))
