@@ -208,6 +208,8 @@ is not loaded there.
   is not a bool is refused.
   micros1 alone may also hold `safety_service_local_answer_enabled`, a bool, optional, the switch that turns on the
   safety service's local answer (absent is false). Any other host refuses the key, and a value that is not a bool is refused.
+  With it, micros1 alone may hold `safety_service_arachnid_base_url`, text, optional, the hash source's https origin; the
+  role refuses the switch without it and holds its shape.
   The `host_tls_identity` role adds one, `host_tls_identity_peer_cert`, text, allowed on the hosts that
   apply the role (`HOST_TLS_HOSTS`: demo1 and edge1) and required there; it is empty until the owner has read the peer's
   public certificate off its host. The role holds every shape rule for it (one certificate, self-signed, the use,
