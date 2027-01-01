@@ -35,6 +35,8 @@ def _values(resend: object) -> dict[str, object]:
         "control_plane_identity_work_dir": "/work",
         "control_plane_identity_accounts": "owner@example.test",
         "control_plane_identity_frontdoor_list_path": "",
+        # A set_fact in tasks/_identity.yml, not a default: the whole-link test supplies it as that task would.
+        "control_plane_identity_owner_env_file": "/var/lib/branchleft/control-plane/identity-owner.env",
         "control_plane_identity_resend_invites": resend,
         "control_plane_effective_image": IMAGE,
     }
