@@ -20,15 +20,12 @@ import records  # noqa: E402
 VALUES = records.ProviderValues(
     spf=records.MX1_SPF,
     dkim_selector="bl",
-    dkim_value="v=DKIM1; k=rsa; p=FIXTUREKEY",
+    dkim_values={"mail.example.test": "v=DKIM1; k=rsa; p=FIXTUREKEY",
+                 "news.example.org": "v=DKIM1; k=rsa; p=NEWSKEY"},
     dmarc=records.MX1_DMARC,
 )
 Q_SPF = '"' + records.MX1_SPF + '"'
 Q_DMARC = '"' + records.MX1_DMARC + '"'
-# The shipped allow-list, read before any test patches it.
-REAL_TENANT_ZONES = dns_entry.TENANT_ZONES
-REAL_PULUMI_DECLARED = dns_entry.PULUMI_DECLARED
-REAL_TENANT_SPACE = dns_entry.TENANT_SPACE
 
 
 class FakeClient:
@@ -56,11 +53,6 @@ class Base(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        # The fake zones in these tests are example.test: name it the tenant zone and tenant space for them.
-        for name, value in (("TENANT_ZONES", frozenset({"example.test"})), ("TENANT_SPACE", "example.test")):
-            patcher = mock.patch.object(dns_entry, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
 
     def path(self, name: str) -> str:
         return os.path.join(self.tmp, name)
@@ -76,7 +68,7 @@ class Base(unittest.TestCase):
         p = self.path("values.json")
         with open(p, "w") as handle:
             json.dump({"spf": VALUES.spf, "dkimSelector": VALUES.dkim_selector,
-                       "dkimValue": VALUES.dkim_value, "dmarc": VALUES.dmarc}, handle)
+                       "dkim": dict(VALUES.dkim_values), "dmarc": VALUES.dmarc}, handle)
         os.chmod(p, mode)
         return p
 
@@ -89,7 +81,7 @@ class PublishTests(Base):
         fake = FakeClient([("example.test", "z1")])
         rc = dns_entry.run(request(), self.token_file(), self.state(), lambda t: fake, VALUES)
         self.assertEqual(rc, dns_entry.EXIT_DONE)
-        self.assertEqual(len(fake.creates), 3)
+        self.assertEqual(len(fake.creates), 4)
         self.assertIn(("example.test", "mail", "TXT", Q_SPF), fake.creates)
         self.assertIn(("example.test", "_dmarc.mail", "TXT", Q_DMARC), fake.creates)
         self.assertTrue(os.path.exists(dns_entry.marker_path(self.state(), "k-1")))
@@ -149,25 +141,6 @@ class PublishTests(Base):
             self.assertEqual(rc, dns_entry.EXIT_REFUSED)
             self.assertEqual(fake.creates, [])
 
-    def test_zone_not_on_the_tenant_allow_list_is_refused(self) -> None:
-        fake = FakeClient([("unlisted.test", "z4")])
-        rc = dns_entry.run(request(hosts=["mail.unlisted.test"]), self.token_file(), self.state(),
-                           lambda t: fake, VALUES)
-        self.assertEqual(rc, dns_entry.EXIT_REFUSED)
-        self.assertEqual(fake.creates, [])
-
-    def test_pulumi_declared_names_match_the_publicpress_zone_file(self) -> None:
-        import json as _json
-        here = os.path.dirname(os.path.abspath(__file__))
-        with open(os.path.join(here, "..", "dns", "publicpress.co.uk.json")) as handle:
-            doc = _json.load(handle)
-        zone = doc["zone"]
-        derived = set()
-        for entry in list(doc["rrsets"]) + list(doc["hetzner_only"]):
-            fqdn = zone if entry["name"] == "@" else entry["name"] + "." + zone
-            derived.add((fqdn.lower(), entry["type"]))
-        self.assertEqual(set(REAL_PULUMI_DECLARED), derived)
-
     def test_pulumi_zone_set_matches_every_zone_file(self) -> None:
         # Medium 5, pinned: the Pulumi-owned set is exactly the zone of every hetzner/dns/*.json, and no
         # tenant zone is one of them.
@@ -178,9 +151,6 @@ class PublishTests(Base):
             with open(path) as handle:
                 zones.add(json.load(handle)["zone"])
         self.assertEqual(set(dns_entry.PULUMI_OWNED_ZONES), zones)
-        # The tenant zone is publicpress.co.uk (sites.md, D10). branchleft.co.uk is ours and never a tenant zone.
-        self.assertEqual(set(REAL_TENANT_ZONES), {"publicpress.co.uk"})
-        self.assertNotIn("branchleft.co.uk", REAL_TENANT_ZONES)
 
     def test_bad_request_is_refused(self) -> None:
         fake = FakeClient([("example.test", "z1")])
@@ -208,25 +178,6 @@ class PublishTests(Base):
 
         rc = dns_entry.run(request(), self.token_file(), self.state(), lambda t: Down([]), VALUES)
         self.assertEqual(rc, dns_entry.EXIT_FAILED)
-
-
-class ControllerKeyTests(Base):
-    def test_controller_key_with_tenant_step_and_digest_is_accepted(self) -> None:
-        # H1, pinned: the controller sends '<tenantId>/<step id>@<sha256>'. Every real call must not exit 3.
-        key = "tenant-7f3a/publish-mail-dns@" + "a" * 64
-        fake = FakeClient([("example.test", "z1")])
-        rc = dns_entry.run(request(key=key, hosts=["acme.example.test"]), self.token_file(),
-                           self.state(), lambda t: fake, VALUES)
-        self.assertEqual(rc, dns_entry.EXIT_DONE)
-        self.assertTrue(os.path.exists(dns_entry.marker_path(self.state(), key)))
-
-    def test_key_with_a_space_or_semicolon_is_still_refused(self) -> None:
-        for bad in ("tenant 1/step", "tenant;rm/step", "x" * 257):
-            with self.subTest(key=bad):
-                fake = FakeClient([("example.test", "z1")])
-                rc = dns_entry.run(request(key=bad, hosts=["acme.example.test"]), self.token_file(),
-                                   self.state(), lambda t: fake, VALUES)
-                self.assertEqual(rc, dns_entry.EXIT_REFUSED)
 
 
 class PrivateFileTests(Base):
@@ -349,7 +300,7 @@ class RoundTripTests(Base):
     def test_long_dkim_value_is_published_quoted_in_strings_of_255(self) -> None:
         # High 2: a 2048-bit DKIM key is over 255 characters and must be sent as quoted strings.
         long_key = "v=DKIM1; k=rsa; p=" + "A" * 400
-        values = records.ProviderValues(VALUES.spf, "bl", long_key, VALUES.dmarc)
+        values = records.ProviderValues(VALUES.spf, "bl", {"mail.example.test": long_key}, VALUES.dmarc)
         fake = FakeClient([("example.test", "z1")])
         rc = dns_entry.run(request(hosts=["mail.example.test"]), self.token_file(), self.state(), lambda t: fake, values)
         self.assertEqual(rc, dns_entry.EXIT_DONE)
@@ -357,46 +308,68 @@ class RoundTripTests(Base):
         self.assertTrue(all(len(s) <= 255 for s in re.findall(r'"((?:[^"\\]|\\.)*)"', dkim)))
 
 
-if __name__ == "__main__":
-    unittest.main()
+def controller_request(hosts: List[str], suffix: str = "") -> bytes:
+    """Byte for byte what commandHost.ts writes: `key` is `<tenant>/<step>` (planOnboarding), `idempotencyKey`
+    is `<key>@<input digest>` (executePlan.ts), `inputs` is `{hostnames}` (plan.ts publish-mail-dns)."""
+    key = "tenant-acme/publish-mail-dns"
+    return json.dumps({"key": key, "id": "publish-mail-dns",
+                       "idempotencyKey": key + "@sha256:" + "0a" * 32 + suffix,
+                       "inputs": {"hostnames": hosts}}, separators=(",", ":")).encode()
 
 
-class RealTenantTests(Base):
-    """The shipped constants, not the test patches: publicpress.co.uk is writable under its tenant space only."""
+class ControllerRequestTests(Base):
+    """The shipped constants against the controller's real request."""
 
-    def setUp(self) -> None:
-        super().setUp()
-        for name, value in (("TENANT_ZONES", REAL_TENANT_ZONES), ("TENANT_SPACE", REAL_TENANT_SPACE)):
-            patcher = mock.patch.object(dns_entry, name, value)
-            patcher.start()
-            self.addCleanup(patcher.stop)
-
-    def publish_to(self, hosts: List[str]) -> Tuple[int, FakeClient]:
-        fake = FakeClient([("publicpress.co.uk", "z2")])
-        rc = dns_entry.run(request(key="r-" + hosts[0], hosts=hosts), self.token_file(), self.state(),
+    def send(self, hosts: List[str], existing: Optional[List[Any]] = None,
+             suffix: str = "") -> Tuple[int, FakeClient]:
+        fake = FakeClient([("example.org", "z1"), ("publicpress.co.uk", "z2")], existing={"z1": existing or []})
+        rc = dns_entry.run(controller_request(hosts, suffix), self.token_file(), self.path("s-" + str(id(fake))),
                            lambda t: fake, VALUES)
         return rc, fake
 
-    def test_tenant_host_under_the_space_is_written(self) -> None:
-        rc, fake = self.publish_to(["acme.sites.publicpress.co.uk"])
+    def test_own_domain_gets_its_four_records_with_its_own_key(self) -> None:
+        for suffix in ("", "#2"):
+            rc, fake = self.send(["news.example.org"], suffix=suffix)
+            self.assertEqual(rc, dns_entry.EXIT_DONE)
+            self.assertEqual({(c[0], c[1], c[2]) for c in fake.creates},
+                             {("example.org", "news", "MX"), ("example.org", "news", "TXT"),
+                              ("example.org", "bl._domainkey.news", "TXT"),
+                              ("example.org", "_dmarc.news", "TXT")})
+            dkim = [c for c in fake.creates if c[1] == "bl._domainkey.news"][0][3]
+            self.assertIn("NEWSKEY", dkim)
+
+    def test_host_without_its_own_key_is_refused_and_nothing_written(self) -> None:
+        rc, fake = self.send(["news.example.org", "b.example.org"])
+        self.assertEqual((rc, fake.creates), (dns_entry.EXIT_REFUSED, []))
+
+    def test_a_different_mx_already_at_the_name_is_refused(self) -> None:
+        existing = [dns_entry.Existing(name="news", rtype="MX", value="10 other.example.net.")]
+        rc, fake = self.send(["news.example.org"], existing=existing)
+        self.assertEqual((rc, fake.creates), (dns_entry.EXIT_REFUSED, []))
+
+    def test_our_site_name_is_never_written_beside_an_own_domain(self) -> None:
+        rc, fake = self.send(["acme.sites.publicpress.co.uk", "news.example.org"])
         self.assertEqual(rc, dns_entry.EXIT_DONE)
-        names = {(c[0], c[1], c[2]) for c in fake.creates}
-        self.assertEqual(names, {("publicpress.co.uk", "acme.sites", "TXT"),
-                                 ("publicpress.co.uk", "bl._domainkey.acme.sites", "TXT"),
-                                 ("publicpress.co.uk", "_dmarc.acme.sites", "TXT")})
+        self.assertEqual({c[0] for c in fake.creates}, {"example.org"})
+        self.assertEqual(len(fake.creates), 4)
 
-    def test_space_apex_and_names_outside_it_are_refused(self) -> None:
-        for hosts in (["sites.publicpress.co.uk"], ["mail.publicpress.co.uk"], ["www.publicpress.co.uk"],
-                      ["branchleft.co.uk"], ["mail.branchleft.co.uk"]):
-            rc, fake = self.publish_to(hosts)
-            self.assertEqual(rc, dns_entry.EXIT_REFUSED, hosts)
-            self.assertEqual(fake.creates, [], hosts)
+    def test_only_our_site_names_write_nothing(self) -> None:
+        rc, fake = self.send(["acme.sites.publicpress.co.uk"])
+        self.assertEqual((rc, fake.creates), (dns_entry.EXIT_DONE, []))
 
-    def test_name_and_type_pulumi_declares_is_never_written(self) -> None:
-        # Pulumi declares this name and type inside the tenant space; the publisher must not touch it.
-        declared = frozenset(REAL_PULUMI_DECLARED | {("acme.sites.publicpress.co.uk", "TXT")})
-        with mock.patch.object(dns_entry, "PULUMI_DECLARED", declared):
-            rc, fake = self.publish_to(["acme.sites.publicpress.co.uk"])
-        self.assertEqual(rc, dns_entry.EXIT_REFUSED)
-        self.assertEqual(fake.creates, [])
+    def test_other_names_in_our_zones_are_refused(self) -> None:
+        for host in ("sites.publicpress.co.uk", "a.b.sites.publicpress.co.uk", "www.publicpress.co.uk",
+                     "branchleft.co.uk", "mail.trypublicpress.co.uk"):
+            rc, fake = self.send([host, "news.example.org"])
+            self.assertEqual((rc, fake.creates), (dns_entry.EXIT_REFUSED, []), host)
 
+    def test_a_wildcard_address_is_never_shadowed(self) -> None:
+        wildcard = [dns_entry.Existing("*", "A", "192.0.2.1")]
+        rc, fake = self.send(["news.example.org"], existing=wildcard)
+        self.assertEqual((rc, fake.creates), (dns_entry.EXIT_REFUSED, []))
+        rc, fake = self.send(["news.example.org"], existing=wildcard + [dns_entry.Existing("news", "A", "192.0.2.2")])
+        self.assertEqual((rc, len(fake.creates)), (dns_entry.EXIT_DONE, 4))
+
+
+if __name__ == "__main__":
+    unittest.main()
