@@ -54,7 +54,13 @@
 
     - name: Look for the image under its pinned reference
       ansible.builtin.command:
-        argv: ['{{ demo1_egress_spool_docker }}', image, inspect, '{{ demo1_egress_spool_preflight_wanted }}']
+        argv:
+          [
+            '{{ demo1_egress_spool_docker }}',
+            image,
+            inspect,
+            '{{ demo1_egress_spool_preflight_wanted }}',
+          ]
       register: demo1_egress_spool_preflight_named
       changed_when: false
       failed_when: false
@@ -62,7 +68,13 @@
 
     - name: Look for the pinned digest, where the image is on the host unnamed
       ansible.builtin.command:
-        argv: ['{{ demo1_egress_spool_docker }}', image, inspect, '{{ demo1_egress_spool_preflight_digest }}']
+        argv:
+          [
+            '{{ demo1_egress_spool_docker }}',
+            image,
+            inspect,
+            '{{ demo1_egress_spool_preflight_digest }}',
+          ]
       register: demo1_egress_spool_preflight_by_id
       changed_when: false
       failed_when: false

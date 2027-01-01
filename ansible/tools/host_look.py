@@ -712,9 +712,10 @@ DATABASE_VERIFIER_FILE: Final = "/etc/branchleft/database-logins/tenants-db-dump
 # container can write the file, so its text is treated as hostile: one exact path, a regular file
 # only, read up to `FACT_READ_LIMITS` bytes, and never through a link.
 DATABASE_CA_FILE: Final = "/var/lib/docker/volumes/dbt1_mysql-data/_data/ca.pem"
-# demo1's node exporter certificate: the public leaf certificate its exporter presents, which edge1's
-# Prometheus pins (roles/host_tls_identity/README.md, "Owner steps"). Public data, never the key beside
-# it. One exact path, a regular file only, read up to `FACT_READ_LIMITS` bytes, never through a link.
+# demo1's node exporter certificate: the public leaf certificate its exporter presents, which
+# edge1's Prometheus pins (roles/host_tls_identity/README.md, "Owner steps"). Public data, never the
+# key beside it. One exact path, a regular file only, read up to `FACT_READ_LIMITS` bytes, never
+# through a link.
 DEMO1_NODE_EXPORTER_CERT_FILE: Final = "/etc/branchleft/node-exporter-tls/server.crt"
 # The monitoring tunnel's public half, copied by the `tenant_scrape_tunnel` role on edge1 under a
 # plain name: its type and base64, one line, no comment. The role's
@@ -7861,8 +7862,8 @@ def _leaf_certificate_body(text: str) -> str | None:
 
 
 def fmt_demo1_node_exporter_certificate(out: Out, results: Sequence[Raw]) -> None:
-    """demo1's node exporter certificate: its body on one line when the file is one certificate block
-    (`_leaf_certificate_body`); any other text is never printed, only the word `malformed`."""
+    """demo1's node exporter certificate: its body on one line when the file is one certificate
+    block (`_leaf_certificate_body`); any other text is never printed, only the word `malformed`."""
     (raw,) = results
     state = raw.lines[0] if raw.lines else "absent"
     text = raw.lines[1] if len(raw.lines) > 1 else ""

@@ -96,7 +96,7 @@ class TenantHostsRunTheExporter(unittest.TestCase):
         block = source[source.index("export const TENANTS_HOST_IPS") :]
         block = block[: block.index("} as const")]
         addresses = re.findall(r"'(\d+\.\d+\.\d+\.\d+)'", block)
-        self.assertEqual(len(addresses), 3)
+        self.assertEqual(len(addresses), 4)
         for address in addresses:
             self.assertTrue(address.startswith(prefix), address)
 

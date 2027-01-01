@@ -8460,8 +8460,9 @@ def _der(tag: int, body: bytes) -> bytes:
 
 class DemoNodeExporterCertificateTests(unittest.TestCase):
     """The demo1 node exporter certificate check prints the one certificate body when the file is
-    exactly one certificate block, and only the state word otherwise. A second block, text beside the
-    block, or a private key is `malformed` and its text is never printed. The read is named and bounded."""
+    exactly one certificate block, and only the state word otherwise. A second block, text beside
+    the block, or a private key is `malformed` and its text is never printed. The read is named and
+    bounded."""
 
     class Given(look.Files):
         def __init__(self, certificate: tuple[str, str]) -> None:

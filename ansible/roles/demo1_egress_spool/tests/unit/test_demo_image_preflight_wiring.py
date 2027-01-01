@@ -57,11 +57,11 @@ class MainOrderTests(unittest.TestCase):
 
     def test_the_preflight_runs_before_the_drain_token_hash_is_written(self) -> None:
         pre = self.order.index("_image_preflight.yml")
-        self.assertLess(pre, self.order.index("_drain_token_hash.yml"))
+        self.assertLess(pre, self.order.index("_drain_hash_line.yml"))
         self.assertLess(pre, self.order.index("_spool.yml"))
 
     def test_the_hash_is_written_before_the_spool_is_delivered(self) -> None:
-        self.assertLess(self.order.index("_drain_token_hash.yml"), self.order.index("_spool.yml"))
+        self.assertLess(self.order.index("_drain_hash_line.yml"), self.order.index("_spool.yml"))
 
 
 class PreflightTests(unittest.TestCase):
@@ -86,7 +86,7 @@ class PreflightTests(unittest.TestCase):
 class SpoolRestartTests(unittest.TestCase):
     def test_the_hash_write_is_registered_and_restarts_the_spool(self) -> None:
         write = next(
-            t for t in load(TASKS / "_drain_token_hash.yml") if "ansible.builtin.copy" in t
+            t for t in load(TASKS / "_drain_hash_line.yml") if "ansible.builtin.copy" in t
         )
         self.assertEqual(write.get("register"), "demo1_egress_spool_token_write")
         spool = load(TASKS / "_spool.yml")
@@ -101,7 +101,7 @@ class HashWriteTests(unittest.TestCase):
     """The hash line's name, mode and refusal are read from the task itself, not only its register."""
 
     def setUp(self) -> None:
-        self.tasks = load(TASKS / "_drain_token_hash.yml")
+        self.tasks = load(TASKS / "_drain_hash_line.yml")
         self.assert_task = next(t for t in self.tasks if "ansible.builtin.assert" in t)
         self.copy_task = next(t for t in self.tasks if "ansible.builtin.copy" in t)
 
@@ -165,7 +165,7 @@ class RefusalCaseTests(unittest.TestCase):
         expects = [
             p["vars"]["converge_case"]
             for p in self.plays
-            if p.get("vars", {}).get("converge_case", {}).get("tasks_from") == "_drain_token_hash.yml"
+            if p.get("vars", {}).get("converge_case", {}).get("tasks_from") == "_drain_hash_line.yml"
         ]
         refusals = [c for c in expects if c.get("expect") == "must be the SHA-256 of demo1"]
         self.assertGreaterEqual(len(refusals), 2, "the hash write has fewer than two refusal cases")
