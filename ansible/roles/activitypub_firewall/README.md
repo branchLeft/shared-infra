@@ -36,7 +36,9 @@ Defaults that need no caller value: the private ranges (10/8, 172.16/12, 192.168
   two own chains (`iptables-restore --noflush`).
 - Renders `templates/apply.sh.j2` to `/usr/local/sbin/activitypub-firewall-apply` (`0700`).
   The script restores the rules, then ensures `DOCKER-USER` and `INPUT` each jump to their
-  own chain: `iptables -C ... || iptables -I ... 1`. It is idempotent.
+  own chain, placed below the parent's last `DROP` rule, not at the top: a jump found above it
+  is removed and inserted again below. A packet those drops refuse never reaches our chain. It
+  is idempotent.
 - Renders `templates/activitypub-firewall.service.j2` to a systemd unit: `Type=oneshot`,
   `RemainAfterExit=yes`, `After=docker.service`. It runs the same script at boot.
 - **Runs the script on every apply**, whether or not a file changed.
