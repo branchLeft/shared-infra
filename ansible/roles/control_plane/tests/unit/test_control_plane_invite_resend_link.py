@@ -1,4 +1,4 @@
-"""Whole-link test of the invitation resend switch, from the role's variable to the reconciler's argv.
+"""Whole-link test of the invitation resend switch: role variable to reconciler argv.
 
 A deliberate re-run sends invitations again only when the reconciler's container receives
 FRONTDOOR_RESEND_INVITES set to exactly '1'. This test starts where the operator starts, with
@@ -20,6 +20,10 @@ DEFAULTS = ROLE / "defaults" / "main.yml"
 RUN = "Run the identity reconciler against the sign-in service on this host"
 PAIR = ["-e", "FRONTDOOR_RESEND_INVITES=1"]
 IMAGE = "ghost-platform:test"
+
+
+class ArgvNotListError(TypeError):
+    """The reconciler argv did not render to a list."""
 
 
 def _argv_text() -> str:
@@ -45,7 +49,7 @@ def _values(resend: object) -> dict[str, object]:
 def _rendered(resend: object) -> list[str]:
     value = ansible_value(_argv_text(), _values(resend))
     if not isinstance(value, list):
-        raise AssertionError(f"the reconciler argv did not render to a list: {value!r}")
+        raise ArgvNotListError
     return [str(item) for item in value]
 
 

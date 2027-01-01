@@ -42,6 +42,7 @@ from check_enrolment import (
     PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS,
     PROVISIONING_CONTROLLER_TEXT_KEYS,
     PULL_ROLES,
+    RESEND_INVITES_SWITCH_KEY,
     RING_CONTROLLER_OPTIONAL_TEXT_KEYS,
     RING_CONTROLLER_TEXT_KEYS,
     ROOT,
@@ -1825,6 +1826,7 @@ class Sabotage(unittest.TestCase):
                     HOST_AGE_IDENTITY_KEY,
                     IDENTITY_SWITCH_KEY,
                     BREAK_GLASS_SWITCH_KEY,
+                    RESEND_INVITES_SWITCH_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
@@ -1960,6 +1962,31 @@ class Sabotage(unittest.TestCase):
             "control_plane_identity_enabled: 'yes'\n",
         )
         self._assert_one("R10 owner_vars/ops1.yml: control_plane_identity_enabled must be a bool")
+
+    def test_r10_ops1_resend_switch_is_optional_a_bool_and_ops1s_alone(self) -> None:
+        self._edit("owner_vars/ops1.yml", "control_plane_identity_enabled: true\n", "")
+        self.assertEqual(check(self.root), [])
+        self._reset()
+        self._edit(
+            "owner_vars/ops1.yml",
+            "control_plane_identity_enabled: true\n",
+            f"control_plane_identity_enabled: true\n{RESEND_INVITES_SWITCH_KEY}: true\n",
+        )
+        self.assertEqual(check(self.root), [])
+        self._reset()
+        self._edit(
+            "owner_vars/ops1.yml",
+            "control_plane_identity_enabled: true\n",
+            f"control_plane_identity_enabled: true\n{RESEND_INVITES_SWITCH_KEY}: 'yes'\n",
+        )
+        self._assert_one(f"R10 owner_vars/ops1.yml: {RESEND_INVITES_SWITCH_KEY} must be a bool")
+        self._reset()
+        path = self.ansible / "owner_vars" / "edge1.yml"
+        path.write_text(
+            path.read_text(encoding="utf-8") + f"{RESEND_INVITES_SWITCH_KEY}: true\n",
+            encoding="utf-8",
+        )
+        self._assert_one("R10 owner_vars/edge1.yml: must hold")
 
     def test_r10_the_identity_switch_is_ops1s_alone(self) -> None:
         for host in ("edge1", "edget"):
@@ -2102,6 +2129,7 @@ class Sabotage(unittest.TestCase):
                         "broker_tunnel_client_container_bind_address",
                         IDENTITY_SWITCH_KEY,
                         BREAK_GLASS_SWITCH_KEY,
+                        RESEND_INVITES_SWITCH_KEY,
                     )
                 )
                 | HOST_AGE_IDENTITY_KEYS
