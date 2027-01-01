@@ -42,6 +42,7 @@ from check_enrolment import (
     PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS,
     PROVISIONING_CONTROLLER_TEXT_KEYS,
     PULL_ROLES,
+    RESEND_INVITES_SWITCH_KEY,
     RING_CONTROLLER_OPTIONAL_TEXT_KEYS,
     RING_CONTROLLER_TEXT_KEYS,
     ROOT,
@@ -1926,6 +1927,32 @@ class Sabotage(unittest.TestCase):
                 path.write_text(text + f"{IDENTITY_SWITCH_KEY}: true\n", encoding="utf-8")
                 self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
 
+    def test_r10_ops1_may_omit_the_resend_switch_and_it_must_be_a_bool(self) -> None:
+        self._edit(
+            "owner_vars/ops1.yml",
+            "control_plane_identity_enabled: true\n",
+            f"control_plane_identity_enabled: true\n{RESEND_INVITES_SWITCH_KEY}: true\n",
+        )
+        self.assertEqual(check(self.root), [])
+        self._reset()
+        self._edit(
+            "owner_vars/ops1.yml",
+            "control_plane_identity_enabled: true\n",
+            f"control_plane_identity_enabled: true\n{RESEND_INVITES_SWITCH_KEY}: 'yes'\n",
+        )
+        self._assert_one(
+            "R10 owner_vars/ops1.yml: control_plane_identity_resend_invites must be a bool"
+        )
+
+    def test_r10_the_resend_switch_is_ops1s_alone(self) -> None:
+        for host in ("edge1", "edget"):
+            with self.subTest(host=host):
+                self._reset()
+                path = self.ansible / "owner_vars" / f"{host}.yml"
+                text = path.read_text(encoding="utf-8")
+                path.write_text(text + f"{RESEND_INVITES_SWITCH_KEY}: true\n", encoding="utf-8")
+                self._assert_one(f"R10 owner_vars/{host}.yml: must hold")
+
     def test_r10_ops1_identity_hostnames_must_be_four_text_names(self) -> None:
         self._edit(
             "owner_vars/ops1.yml",
@@ -2057,6 +2084,7 @@ class Sabotage(unittest.TestCase):
                         "broker_tunnel_client_container_bind_address",
                         IDENTITY_SWITCH_KEY,
                         BREAK_GLASS_SWITCH_KEY,
+                        RESEND_INVITES_SWITCH_KEY,
                     )
                 )
                 | HOST_AGE_IDENTITY_KEYS
