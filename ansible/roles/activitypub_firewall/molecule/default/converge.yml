@@ -1,0 +1,24 @@
+---
+# The addresses are the scenario's own documentation-range values (RFC 5737), set here and
+# nowhere the role defaults them. The compose address is the same value, as the role requires.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  vars:
+    activitypub_firewall_service_address: 172.18.0.2
+    activitypub_firewall_service_port: 8443
+    activitypub_firewall_compose_service_address: 172.18.0.2
+    activitypub_firewall_edge_address: 198.51.100.10
+    activitypub_firewall_app_t1_address: 198.51.100.20
+    activitypub_firewall_other_tenant_ports: [8080, 9000]
+    activitypub_firewall_db_address: 198.51.100.30
+    activitypub_firewall_db_port: 5432
+    activitypub_firewall_estate_addresses:
+      [198.51.100.10, 198.51.100.20, 198.51.100.30, 198.51.100.40]
+    activitypub_firewall_dns_gateway: 172.18.0.1
+    # The service's environment names, as the compose file sets them. None is a bypass flag here.
+    activitypub_firewall_service_environment: [TZ]
+  tasks:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: branchleft.activitypub_firewall

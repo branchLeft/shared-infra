@@ -1,0 +1,43 @@
+---
+# Test scaffolding, not role tasks. The test image has no netfilter, so this play installs the
+# files/fake_iptables.py stand-in as iptables and iptables-restore, and seeds the two parent
+# chains the apply script jumps from, DOCKER-USER and INPUT, with the rules a host has before
+# the role runs. The role's own rules are not seeded: the apply must write them.
+- name: Prepare
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Install the stand-in for iptables and iptables-restore
+      ansible.builtin.copy:
+        src: fake_iptables.py
+        dest: /usr/local/sbin/fake-iptables
+        owner: root
+        group: root
+        mode: '0755'
+
+    - name: Link the stand-in under the names the role calls
+      ansible.builtin.file:
+        src: /usr/local/sbin/fake-iptables
+        dest: '/usr/sbin/{{ item }}'
+        state: link
+        force: true
+      loop: [iptables, iptables-restore]
+
+    - name: Make the stand-in's state directory
+      ansible.builtin.file:
+        path: /var/lib/fake-iptables
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Seed the parent chains as a host has them before the role
+      ansible.builtin.copy:
+        dest: /var/lib/fake-iptables/state.json
+        owner: root
+        group: root
+        mode: '0600'
+        content: >-
+          {{ {'DOCKER-USER': ['-A DOCKER-USER -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT',
+                              '-A DOCKER-USER -j DROP'],
+              'INPUT': ['-A INPUT -i lo -j ACCEPT', '-A INPUT -j DROP']} | to_json }}
