@@ -967,7 +967,7 @@
     converge_case:
       name: the drain token hash is 63 hex digits
       tasks_from: _drain_token_hash.yml
-      drain_token_sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+      drain_token_sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde'
       expect: 'must be the SHA-256 of demo1'
 
 # The readback of a running spool: the container must carry the hash the owner set. A control carries
