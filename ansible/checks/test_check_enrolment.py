@@ -1440,6 +1440,34 @@ class Sabotage(unittest.TestCase):
         )
         self._assert_one("R10 owner_vars/demo1.yml: host_tls_identity_peer_cert must be text")
 
+    # The drain token hash is the SHA-256 of demo1's drain token: public text, 64 lower-case hex, or empty.
+    # Each refusal below is red with its guard in check_enrolment.py removed (ANS-10 sabotage).
+    _DRAIN_HASH_LINE = (
+        "demo1_egress_spool_drain_token_sha256: "
+        "'8a4a7d4ee3cfa8ea61e0d95e88f352179d66952dfacb67a9672f38a58da10b23'"
+    )
+
+    def test_r10_demo1_drain_token_hash_empty_passes(self) -> None:
+        self._edit("owner_vars/demo1.yml", self._DRAIN_HASH_LINE, "demo1_egress_spool_drain_token_sha256: ''")
+        self.assertEqual(check(self.root), [])
+
+    def test_r10_demo1_drain_token_hash_must_be_64_lower_hex(self) -> None:
+        for bad in ("8A4A" + "7" * 60, "a" * 63, "a" * 65, "g" * 64, "abc"):
+            with self.subTest(value=bad):
+                self._edit(
+                    "owner_vars/demo1.yml",
+                    self._DRAIN_HASH_LINE,
+                    f"demo1_egress_spool_drain_token_sha256: '{bad}'",
+                )
+                self._assert_one(
+                    "R10 owner_vars/demo1.yml: demo1_egress_spool_drain_token_sha256 must be 64 lower-case hex"
+                )
+                self._reset()
+
+    def test_r10_demo1_drain_token_hash_is_not_text(self) -> None:
+        self._edit("owner_vars/demo1.yml", self._DRAIN_HASH_LINE, "demo1_egress_spool_drain_token_sha256: 5")
+        self._assert_one("R10 owner_vars/demo1.yml: demo1_egress_spool_drain_token_sha256 must be text")
+
     def test_r10_demo1_owner_vars_holds_an_extra_key(self) -> None:
         self._write(
             "owner_vars/demo1.yml", "---\nhost_tls_identity_peer_cert: ''\nci_login_keys: []\n"
