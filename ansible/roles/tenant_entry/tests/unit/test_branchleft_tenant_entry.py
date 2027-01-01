@@ -37,13 +37,23 @@ from ruamel.yaml import YAML
 ROLE = Path(__file__).resolve().parents[2]
 ROLES = ROLE.parent
 JUDGE = ROLE / "files" / "tenant_compose_check.py"
+MAIL_KEY = ROLE / "files" / "branchleft_mail_key.py"
+# A made-up site under the public sites domain, and a made-up key in the key's shape.
+DOMAIN = "blog.sites.publicpress.co.uk"
+SITE_URL = "https://" + DOMAIN
+MAIL_KEY_VALUE = "EXAMPLE-key_0123456789abcdefghijklmnopqrstu"
 
+SPOOL_CONTAINER = "mail-spool-for-all-tenant-sites-mail-spool-1"
 SLUG = "example-tenant"
 OTHER = "example-other"
 CANARY = "EXAMPLE_SECRET_CANARY_7f3a"
 OWNER_EMAIL = "owner@example.invalid"
 TEMPLATE = "GHOST_DB_PASSWORD=\nGHOST_OWNER_EMAIL=\n"
-VALUES = {"GHOST_DB_PASSWORD": CANARY, "GHOST_OWNER_EMAIL": OWNER_EMAIL}
+VALUES = {
+    "GHOST_DB_PASSWORD": CANARY,
+    "GHOST_OWNER_EMAIL": OWNER_EMAIL,
+    "GHOST_BULK_EMAIL_API_KEY": MAIL_KEY_VALUE,
+}
 CONTAINER_ID = "a" * 64
 DEFERRED = "deferred: restart queued, the new file is read when the unit starts"
 IMAGE_DIGEST = "sha256:" + "b" * 64
@@ -100,7 +110,9 @@ def stack_parameters(**changes: object) -> dict[str, object]:
         "size": "standard",
         "mail": True,
         "environment": {
-            "url": "https://blog.example.invalid",
+            "url": SITE_URL,
+            "mail__options__auth__user": DOMAIN,
+            "bulkEmail__mailgun__domain": DOMAIN,
             "database__client": "mysql",
             "database__connection__password": {"secret": "GHOST_DB_PASSWORD"},
             "mail__options__port": 587,
@@ -246,6 +258,7 @@ class FakeHost:
             owner_program="/fake/owner.mjs",
             slot_program="/fake/slot",
             judge_module=str(JUDGE),
+            mail_key_module=str(MAIL_KEY),
             systemctl="/fake/systemctl",
             docker="/fake/docker",
             router_env_dir=str(self.etc / "tenant-health"),
@@ -293,6 +306,10 @@ class FakeHost:
         self.secrets_returncode = 0
         self.slot_returncode = 0
         self.containers = CONTAINER_ID
+        # The mail spool's answers to the probe and to `register`, and what it was asked.
+        self.spool_probe = entry.Outcome(2, "", "Refused: standard input must hold one key")
+        self.spool_register = entry.Outcome(0, "Registered ok\n", "")
+        self.spool_calls: list[tuple[list[str], bytes | None]] = []
         self.owner_returncode = 0
         # Image references the host's local store holds, and whether a pull succeeds.
         self.images: set[str] = set()
@@ -320,6 +337,8 @@ class FakeHost:
         self.seen_in_import: dict[str, bytes] = {}
         # Set by the container test: the real docker binary, run as it is.
         self.real_docker: str | None = None
+        # The exit code of `docker network inspect`: 0 when the site's mail network is on the host.
+        self.network_rc = 0
 
     def runner(
         self, argv: Sequence[str], stdin: bytes | None, timeout: float = entry.STEP_TIMEOUT_SECONDS
@@ -359,6 +378,10 @@ class FakeHost:
         self.case.fail(f"an unexpected program ran: {program}")
 
     def docker(self, args: list[str]) -> entry.Outcome:
+        if args[:2] == ["network", "inspect"]:
+            # Answers with the network's name, as `--format={{.Name}}` does, when it is there.
+            stdout = args[-1] + "\n" if self.network_rc == 0 else ""
+            return entry.Outcome(self.network_rc, stdout, "")
         if args[:2] == ["image", "inspect"]:
             return entry.Outcome(0 if args[-1] in self.images else 1, "", "")
         if args[0] == "pull":
@@ -404,6 +427,9 @@ class FakeHost:
             return entry.Outcome(self.stop_rc, "", "")
         # The marker is read by `cat`, and tested by `test -f`. The import's own argv names the
         # marker too (as --marker), so only the last words of the command tell the three apart.
+        if SPOOL_CONTAINER in args:
+            self.spool_calls.append((list(args), stdin))
+            return self.spool_probe if "--sender-domain" not in args else self.spool_register
         if args[-2:] == ["cat", entry.IMPORT_MARKER]:
             return entry.Outcome(0, self.marker_text or "", "")
         if args[-3:] == ["test", "-f", entry.IMPORT_MARKER]:
@@ -561,7 +587,9 @@ MEDIA_BASE = "https://media.example.invalid/bucket/tenant"
 # The rendered environment as the renderer writes a gateway tenant's media feature: the address and
 # the prefix sit under wrappedConfig, and staticFileURLPrefix is a key prefix, not an address.
 RENDERED = {
-    "url": "https://tenant.example.invalid",
+    "url": SITE_URL,
+    "mail__options__auth__user": DOMAIN,
+    "bulkEmail__mailgun__domain": DOMAIN,
     "storage__media__wrappedConfig__cdnUrl": "https://media.example.invalid/bucket",
     "storage__media__wrappedConfig__tenantPrefix": "tenant",
     "storage__media__wrappedConfig__staticFileURLPrefix": "content/media",
@@ -1503,7 +1531,7 @@ class StackTests(EntryTestCase):
             jget(document, *a, "environment", "database__connection__password"),
             "${GHOST_DB_PASSWORD:?set GHOST_DB_PASSWORD in the env file}",
         )
-        self.assertEqual(jget(document, *a, "environment", "url"), "https://blog.example.invalid")
+        self.assertEqual(jget(document, *a, "environment", "url"), SITE_URL)
         self.assertEqual(jget(document, *a, "environment", "mail__options__port"), "587")
         self.assertEqual(jget(document, *a, "environment", "privacy__useGravatar"), "false")
         self.assertEqual(jget(document, *a, "cpus"), "1.0")
@@ -1539,6 +1567,10 @@ class StackTests(EntryTestCase):
     def test_hostile_values_that_pass_the_schema_cannot_change_the_stacks_shape(self) -> None:
         # Guard: build_stack encodes every value; it adds no key from a parameter.
         hostile = {
+            # The site's own address and mail names, so mail can be on: the key is registered first.
+            "url": SITE_URL,
+            "mail__options__auth__user": DOMAIN,
+            "bulkEmail__mailgun__domain": DOMAIN,
             "storage__files__bucket": "/:/host:rw",
             "storage__images__bucket": "0:0",
             "storage__media__bucket": 'a", "user": "0:0", "volumes": ["/:/host',
@@ -2025,7 +2057,7 @@ class StackTests(EntryTestCase):
             self.assertNotIn(CANARY, " ".join(call.argv))
 
 
-SITE_ADDRESS = "https://blog.example.invalid"
+SITE_ADDRESS = SITE_URL
 SCRIPT_ADDRESS = f"{SITE_ADDRESS}/bl-assets/admin-toolbar.min.js"
 
 
@@ -2861,7 +2893,7 @@ class PlatformContractTests(EntryTestCase):
             }
         )
         self.assertEqual(
-            self.host.stack(**stack_parameters(environment=values))[0], entry.EXIT_DONE
+            self.host.stack(**stack_parameters(mail=False, environment=values))[0], entry.EXIT_DONE
         )
         written = jmap(self.document(), "services", "ghost-a", "environment")
         self.assertEqual(sorted(written), sorted(values))
@@ -2869,9 +2901,10 @@ class PlatformContractTests(EntryTestCase):
     def test_a_name_the_renderer_added_is_accepted_and_written_as_its_value(self) -> None:
         # sendWelcomeEmail is in the contract; a false value reaches the compose text as "false".
         self.assertIn("sendWelcomeEmail", contract_names())
-        environment = {"url": "https://blog.example.invalid", "sendWelcomeEmail": False}
+        environment = {"url": SITE_URL, "sendWelcomeEmail": False}
         self.assertEqual(
-            self.host.stack(**stack_parameters(environment=environment))[0], entry.EXIT_DONE
+            self.host.stack(**stack_parameters(mail=False, environment=environment))[0],
+            entry.EXIT_DONE,
         )
         self.assertEqual(
             jget(self.document(), "services", "ghost-a", "environment", "sendWelcomeEmail"),
@@ -2884,9 +2917,9 @@ class PlatformContractTests(EntryTestCase):
             with self.subTest(name=name):
                 self.assertIsNotNone(entry.ENV_KEY_PATTERN.match(name))
                 self.assertNotIn(name, contract_names())
-                environment = {"url": "https://blog.example.invalid", name: "v"}
+                environment = {"url": SITE_URL, name: "v"}
                 self.assert_refused(
-                    self.host.stack(**stack_parameters(environment=environment)),
+                    self.host.stack(**stack_parameters(mail=False, environment=environment)),
                     "field-environment",
                 )
                 self.assert_nothing_written()
@@ -4749,3 +4782,131 @@ class RestackJudgesMergedTests(EntryTestCase):
             ),
         )
         self.assertEqual(self.compose.read_bytes(), before)
+
+
+class MailKeyStackTests(EntryTestCase):
+    """The stack step registers the site's key with the spool, on standard input, first."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.host.get_to("secrets")
+        self.compose = self.host.opt / SLUG / "compose.yml"
+
+    def registered(self) -> list[tuple[list[str], bytes | None]]:
+        return [c for c in self.host.spool_calls if "--sender-domain" in c[0]]
+
+    def test_the_key_goes_on_standard_input_and_in_no_argument_message_or_log(self) -> None:
+        self.host.spool_register = entry.Outcome(0, f"Registered {MAIL_KEY_VALUE}\n", "")
+        code, out, err = self.host.stack()
+        self.assertEqual(code, entry.EXIT_DONE, err)
+        ((argv, stdin),) = self.registered()
+        self.assertEqual(stdin, (MAIL_KEY_VALUE + "\n").encode())
+        self.assertNotIn(MAIL_KEY_VALUE, " ".join(argv), "the key must not be an argument")
+        self.assertIn("--key-stdin", argv)
+        self.assertNotIn("--rotate", " ".join(argv))
+        self.assertNotIn(MAIL_KEY_VALUE, out + err + "".join(self.host.log))
+        self.assertNotIn(MAIL_KEY_VALUE, repr([c.argv for c in self.host.calls]))
+
+    def test_a_spool_output_that_repeats_the_key_is_withheld_from_a_failure(self) -> None:
+        self.host.spool_probe = entry.Outcome(2, "", "")
+        self.host.spool_register = entry.Outcome(3, "", f"Refused: {MAIL_KEY_VALUE} was seen")
+        code, out, err = self.host.stack()
+        self.assertEqual(code, entry.EXIT_REFUSED)
+        self.assertNotIn(MAIL_KEY_VALUE, err, "the withheld sentence, not the spool's text")
+        self.assertEqual(err, "refused: mail-key-refused\n")
+
+    def test_login_or_sender_not_the_site_name_is_refused_and_nothing_is_called(self) -> None:
+        other = environment_of(stack_parameters())
+        other["mail__options__auth__user"] = "other.sites.publicpress.co.uk"
+        self.assert_refused(
+            self.host.stack(**stack_parameters(environment=other)), "mail-key-refused"
+        )
+        self.assertEqual(self.registered(), [], "the spool must not be asked")
+
+    def test_an_address_another_claimed_site_has_is_refused_and_nothing_is_called(self) -> None:
+        # Guard: two sites' address, login and sender can agree and still be one other site's name.
+        (self.host.entry / f"{OTHER}.json").write_text('{"uid": 30040, "port": 40040}')
+        other = self.host.opt / OTHER
+        other.mkdir()
+        service = {"environment": {"url": SITE_URL}}
+        (other / "compose.yml").write_text(json.dumps({"services": {"ghost-a": service}}))
+        self.assertEqual(
+            self.host.stack(),
+            (entry.EXIT_REFUSED, "", "refused: mail-key-refused\naddress-taken\n"),
+        )
+        self.assertEqual(self.registered(), [], "the spool must not be asked")
+        self.assertFalse(self.compose.exists(), "no compose file with another site's address")
+
+    def test_an_old_image_is_named_and_register_is_never_called(self) -> None:
+        self.host.spool_probe = entry.Outcome(1, "", "Usage: register <credential-domain> --sender")
+        code, out, err = self.host.stack()
+        self.assertEqual(
+            (code, err), (entry.EXIT_FAILED, "failed: mail-key\nimage-lacks-key-stdin\n")
+        )
+        self.assertEqual(self.registered(), [], "an old image must never be asked to register")
+        self.assertFalse(self.compose.exists(), "no compose file when the key is not registered")
+
+    def test_a_spool_that_is_down_fails_then_the_next_run_registers_and_places_the_file(
+        self,
+    ) -> None:
+        self.host.spool_probe = entry.Outcome(1, "", "Error: No such container")
+        code, out, err = self.host.stack()
+        self.assertEqual(code, entry.EXIT_FAILED, "a spool that is down must be tried again")
+        self.assertFalse(self.compose.exists(), "no compose file until the key is registered")
+        self.host.spool_probe = entry.Outcome(2, "", "")
+        code, out, err = self.host.stack()
+        self.assertEqual((code, out), (entry.EXIT_DONE, "compose.yml written\n"), err)
+        self.assertTrue(self.compose.exists())
+
+    def test_a_file_already_in_place_still_registers_the_key(self) -> None:
+        self.assertEqual(self.host.stack()[0], entry.EXIT_DONE)
+        self.host.spool_calls.clear()
+        code, out, err = self.host.stack()
+        self.assertEqual((code, out), (entry.EXIT_DONE, "compose.yml already in place\n"), err)
+        self.assertEqual(
+            len(self.registered()), 1, "the key is registered on the in-place answer too"
+        )
+
+    def test_a_missing_mail_network_is_refused_before_anything_is_called(self) -> None:
+        self.host.network_rc = 1
+        self.assert_refused(self.host.stack(), "mail-network-missing")
+        self.assertEqual(self.registered(), [], "the spool must not be asked")
+        self.assertFalse(self.compose.exists(), "no compose file without the network")
+
+    def test_the_mail_network_is_checked_by_name_and_made_by_nothing(self) -> None:
+        self.assertEqual(self.host.stack()[0], entry.EXIT_DONE)
+        inspected = [c.argv for c in self.host.calls if c.argv[1:3] == ["network", "inspect"]]
+        self.assertEqual(len(inspected), 1)
+        self.assertEqual(inspected[0][-1], "branchleft-mail-30000")
+        self.assertFalse(
+            [c for c in self.host.calls if c.argv[1:2] == ["network"] and "create" in c.argv],
+            "tenant_entry must not make the spool's network",
+        )
+
+    def test_mail_off_calls_nothing_on_the_spool(self) -> None:
+        code, out, err = self.host.stack(**stack_parameters(mail=False))
+        self.assertEqual(code, entry.EXIT_DONE, err)
+        self.assertEqual(self.host.spool_calls, [])
+
+    def test_the_claim_refuses_the_site_after_the_last_mail_slot_before_anything_is_made(
+        self,
+    ) -> None:
+        # Every uid from 30000 to 30063 taken (30008 is reserved already), then the claim is asked.
+        for uid in range(entry.UID_MIN, entry.MAIL_SLOT_MAX + 1):
+            self.host.claims[f"example-hand{uid}"] = uid
+        self.host.claims.pop(SLUG, None)
+        self.assert_refused(self.host.request(f"claim {OTHER}"), "no-free-uid")
+        self.assertFalse((self.host.entry / f"{OTHER}.json").exists(), "no marker may be left")
+        self.assertNotIn(OTHER, self.host.claims)
+
+
+class MailSlotTests(unittest.TestCase):
+    def test_the_claim_limit_is_the_spool_slot_networks_range(self) -> None:
+        vars_text = (ROLES / "tenant_mail_spool" / "vars" / "main.yml").read_text(encoding="utf-8")
+        ((first, after_last),) = re.findall(r"range\((\d+), (\d+)\) \| map\('string'\)", vars_text)
+        self.assertEqual((int(first), int(after_last) - 1), (entry.UID_MIN, entry.MAIL_SLOT_MAX))
+
+    def test_the_container_name_is_the_spool_role_container(self) -> None:
+        vars_text = (ROLES / "tenant_mail_spool" / "vars" / "main.yml").read_text(encoding="utf-8")
+        (name,) = re.findall(r"^tenant_mail_spool_container: (\S+)$", vars_text, re.MULTILINE)
+        self.assertEqual(name, SPOOL_CONTAINER)

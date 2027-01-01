@@ -165,6 +165,23 @@
                                            "address_given": given.get("email") == "owner@example.invalid"}) + "\n")
               print(json.dumps({"created": True, "alreadySetUp": False, "linkRequested": True}))
               sys.exit(0)
+          # The mail queue's register call. With no name it answers as the form that knows
+          # --key-stdin does. With one, it writes down the words it was given and only whether the
+          # key came on stdin, never the key.
+          SPOOL = ["exec", "-i", "mail-spool-for-all-tenant-sites-mail-spool-1", "node", "dist/cli.js"]
+          # The mail sites' networks, made by the spool's stack: each name is answered when it is asked for
+          # by name, as the one-line name the inspect format prints. The uids are the markers'.
+          if args[:2] == ["network", "inspect"] and args[-1] in ("branchleft-mail-30000", "branchleft-mail-30001"):
+              print(args[-1])
+              sys.exit(0)
+          if args[:5] == SPOOL and args[5:] == ["register", "--key-stdin"]:
+              sys.exit(2)
+          if args[:6] == [*SPOOL, "register"] and "--sender-domain" in args:
+              given = sys.stdin.read()
+              with open("/var/tmp/stand-in-spool.log", "a", encoding="utf-8") as handle:
+                  handle.write(json.dumps({"argv": args[5:], "key_on_stdin": len(given.strip()) == 43}) + "\n")
+              print("Registered " + args[6])
+              sys.exit(0)
           sys.exit(2)
         dest: /usr/bin/docker
         owner: root
