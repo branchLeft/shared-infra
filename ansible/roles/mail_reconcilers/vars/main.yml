@@ -136,6 +136,10 @@ mail_reconcilers_credential_files:
   - { path: '{{ mail_reconcilers_service_credentials }}', required: false }
   - { path: '{{ mail_reconcilers_mailbox_credentials }}', required: false }
 
+# Delivery status notices on port 587 only: off unless the owner's file switches it on. Only the
+# configure program reads it, and it turns them on or off in Stalwart.
+mail_reconcilers_dsn_submission_enabled: false
+
 # What a program runs with: the paths checked above are the paths used. No bytecode is
 # written next to the programs.
 mail_reconcilers_program_environment:
@@ -144,6 +148,7 @@ mail_reconcilers_program_environment:
   STALWART_CREDENTIALS_PATH: '{{ mail_reconcilers_admin_credentials }}'
   SERVICE_CREDENTIALS_PATH: '{{ mail_reconcilers_service_credentials }}'
   MAILBOX_CREDENTIALS_PATH: '{{ mail_reconcilers_mailbox_credentials }}'
+  STALWART_DSN_ON_SUBMISSION: "{{ 'true' if mail_reconcilers_dsn_submission_enabled else 'false' }}"
 
 # The lines of a program's output a failed step may show: its prefix, then one of its own
 # refusal words. An API failure line (which echoes the error body) matches none of these.

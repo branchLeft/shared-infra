@@ -84,6 +84,7 @@ class RealTree(unittest.TestCase):
                 "mail_reconcilers_sites_key_enabled": True,
                 "mail_reconcilers_collector_enabled": False,
                 "mail_reconcilers_return_path_enabled": True,
+                "mail_reconcilers_dsn_submission_enabled": True,
             },
         )
 
@@ -2212,6 +2213,7 @@ class Sabotage(unittest.TestCase):
     MX1_SITES = "mail_reconcilers_sites_key_enabled"
     MX1_COLLECTOR = "mail_reconcilers_collector_enabled"
     MX1_RETURN_PATH = "mail_reconcilers_return_path_enabled"
+    MX1_DSN = "mail_reconcilers_dsn_submission_enabled"
 
     def _write_mx1(self, text: str) -> None:
         self._write("owner_vars/mx1.yml", text)
@@ -2225,19 +2227,24 @@ class Sabotage(unittest.TestCase):
     def test_r10_mx1_return_path_switch_is_a_bool(self) -> None:
         self._write_mx1(
             f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\n{self.MX1_RETURN_PATH}: 'true'\n"
+            f"{self.MX1_DSN}: true\n"
         )
         self._assert_one(f"R10 owner_vars/mx1.yml: {self.MX1_RETURN_PATH} must be a bool")
 
     def test_r10_mx1_may_not_hold_another_key(self) -> None:
         self._write_mx1(
-            f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\nedge_entry_enabled: false\n"
+            f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\n{self.MX1_RETURN_PATH}: true\n"
+            f"{self.MX1_DSN}: true\nedge_entry_enabled: false\n"
         )
         self._assert_one("R10 owner_vars/mx1.yml: must hold exactly")
 
     def test_r10_mx1_switches_are_bools(self) -> None:
         for value in ("'true'", "1"):
             with self.subTest(value=value):
-                self._write_mx1(f"{self.MX1_SITES}: {value}\n{self.MX1_COLLECTOR}: false\n")
+                self._write_mx1(
+                    f"{self.MX1_SITES}: {value}\n{self.MX1_COLLECTOR}: false\n"
+                    f"{self.MX1_RETURN_PATH}: true\n{self.MX1_DSN}: true\n"
+                )
                 self._assert_one(f"R10 owner_vars/mx1.yml: {self.MX1_SITES} must be a bool")
                 self._reset()
 
