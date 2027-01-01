@@ -11,9 +11,13 @@
 - name: Hold the image check to an apply that turns the spool on
   when: demo1_egress_spool_drain_token_sha256 | length > 0
   block:
+    # The vendored files live where the role runs (files/ghost-platform in the checkout), not on
+    # the managed host, so this reads them on the controller as _vendored.yml and the copy do.
     - name: Read the vendored Compose file for the image the spool would start
       ansible.builtin.slurp:
         src: '{{ demo1_egress_spool_vendored_root }}/{{ demo1_egress_spool_compose_src }}'
+      delegate_to: localhost
+      become: false
       register: demo1_egress_spool_preflight_compose
 
     - name: Look at the image pin file before anything is written

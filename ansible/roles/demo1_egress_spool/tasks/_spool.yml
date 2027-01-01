@@ -151,9 +151,12 @@
     enabled: true
     state: "{{ 'restarted' if demo1_egress_spool_compose_files_changed else 'started' }}"
   vars:
+    # The token line is read once at start: a new hash (a corrected hash, or a re-minted token) needs a
+    # restart, or the running container keeps the old SHIM_DRAIN_TOKEN_SHA256 and refuses every drain.
     demo1_egress_spool_compose_files_changed: >-
       {{ (demo1_egress_spool_compose.changed | default(false))
-      or (demo1_egress_spool_override.changed | default(false)) }}
+      or (demo1_egress_spool_override.changed | default(false))
+      or (demo1_egress_spool_token_write.changed | default(false)) }}
   register: demo1_egress_spool_start
   failed_when: false
   when: demo1_egress_spool_compose_now.stat.exists
@@ -164,6 +167,7 @@
       {{ not demo1_egress_spool_compose_now.stat.exists
       or (demo1_egress_spool_compose.changed | default(false))
       or (demo1_egress_spool_override.changed | default(false))
+      or (demo1_egress_spool_token_write.changed | default(false))
       or not demo1_egress_spool_dropin_dir_stat.stat.exists
       or (demo1_egress_spool_dropin.changed | default(false))
       or (demo1_egress_spool_image_env.changed | default(false))

@@ -49,7 +49,12 @@
 
 - name: Note whether the drain token file holds the SHA-256 line yet
   ansible.builtin.set_fact:
-    demo1_egress_spool_token_line_present: '{{ demo1_egress_spool_token_line.rc | default(1) == 0 }}'
+    # A hash set in owner_vars is written by _drain_token_hash.yml before this runs. In check mode that
+    # write does not happen, so the line is taken as present here: the spool's steps then run their
+    # own check-mode plan instead of being skipped with a message that names a variable already set.
+    demo1_egress_spool_token_line_present: >-
+      {{ (demo1_egress_spool_token_line.rc | default(1) == 0)
+         or (demo1_egress_spool_drain_token_sha256 | length > 0) }}
 
 # Not an assert: until the file holds the hash line the spool is skipped (main.yml) and the apply
 # stays green. The line is written from owner_vars when the hash is set; once it is there the spool is
