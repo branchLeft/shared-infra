@@ -40,6 +40,22 @@ OWNER_TEXT = "# owner values\nhost_tls_identity_peer_cert: ''\n"
 DEFAULTS_TEXT = "---\ndemo1_gate_image_digest: ''\n"
 DIGEST_KEY = "demo1_gate_image_digest:"
 DIGEST_LINE = f"{DIGEST_KEY} 'sha256:{DIGEST_HEX}'"
+CARRIED_TEXT = (
+    "{\n"
+    '  "images": [\n'
+    "    {\n"
+    '      "name": "demo-edge",\n'
+    '      "digest": "sha256:' + "9" * 64 + '"\n'
+    "    },\n"
+    "    {\n"
+    '      "name": "demo-gate",\n'
+    '      "repository": "ghcr.io/branchleft/demo-gate",\n'
+    '      "digest": "sha256:' + OLD_HEX + '",\n'
+    '      "repo": "branchLeft/ghost-platform"\n'
+    "    }\n"
+    "  ]\n"
+    "}\n"
+)
 VARS_TEXT = (
     "---\n"
     "demo1_gate_source_sha: " + "1" * 40 + "\n"
@@ -54,6 +70,7 @@ VARS_TEXT = (
 # The real role and the real owner values, found from this file: ansible/tools/ -> ansible/.
 REAL_ROLE = Path(__file__).resolve().parents[1] / "roles" / "demo1_gate"
 REAL_OWNER = Path(__file__).resolve().parents[1] / "owner_vars" / "demo1.yml"
+REAL_CARRIED = Path(__file__).resolve().parents[1] / "images" / "carried_images.json"
 REAL_REPLACE = tool.replace_file
 
 
@@ -97,6 +114,13 @@ def snapshot(root: Path) -> dict[str, bytes]:
         for path in sorted(root.rglob("*"))
         if path.is_file()
     }
+
+
+def listed_demo_gate_digest(path: Path) -> str:
+    """Return the demo-gate digest hex in a carried list, read as JSON."""
+    images = json.loads(path.read_text(encoding="utf-8"))["images"]
+    digest = next(item["digest"] for item in images if item["name"] == "demo-gate")
+    return digest.removeprefix("sha256:")
 
 
 def without_digest_lines(lines: list[str]) -> list[str]:
@@ -160,6 +184,7 @@ class Fixture:
         self.root = root
         self.role = root / "role"
         self.owner = root / "owner_vars" / "demo1.yml"
+        self.carried = root / "images" / "carried_images.json"
         self.source = root / "source"
         self.verified = root / "verified.json"
         self.git = FakeGit()
@@ -169,6 +194,8 @@ class Fixture:
         (self.role / "defaults" / "main.yml").write_text(DEFAULTS_TEXT, encoding="utf-8")
         (self.role / "vars" / "main.yml").write_text(VARS_TEXT, encoding="utf-8")
         self.owner.write_text(OWNER_TEXT, encoding="utf-8")
+        self.carried.parent.mkdir(parents=True)
+        self.carried.write_text(CARRIED_TEXT, encoding="utf-8")
         for name in PIN_FILES:
             copy = self.role / "files" / "ghost-platform" / name
             copy.parent.mkdir(parents=True, exist_ok=True)
@@ -182,13 +209,16 @@ class Fixture:
     def tree(self) -> dict[str, bytes]:
         """Return every file the carry may write: the owner values and the whole role."""
         files = {f"owner/{name}": content for name, content in snapshot(self.owner.parent).items()}
+        files.update({f"carried/{name}": content for name, content in snapshot(self.carried.parent).items()})
         for relative, content in snapshot(self.role).items():
             files[f"role/{relative}"] = content
         return files
 
     def run(self, *, write: bool = True) -> list[str]:
         """Run the carry on this fixture."""
-        return tool.carry(self.role, self.owner, DIGEST, self.verified, self.source, write=write)
+        return tool.carry(
+            self.role, self.owner, self.carried, DIGEST, self.verified, self.source, write=write
+        )
 
 
 class CarryTests(unittest.TestCase):
@@ -217,6 +247,7 @@ class CarryTests(unittest.TestCase):
             tool.carry(
                 self.fixture.role,
                 self.fixture.owner,
+                self.fixture.carried,
                 "sha256:XYZ",
                 self.fixture.verified,
                 self.fixture.source,
@@ -482,6 +513,21 @@ class CarryTests(unittest.TestCase):
         self.assertIn(COMMIT, lines[0])
         self.assertEqual(before, self.fixture.tree())
 
+    def test_the_carried_list_gains_the_new_demo_gate_digest_and_keeps_every_other_byte(self) -> None:
+        """Only the demo-gate digest in the carried list changes; the rest of the file is kept."""
+        before = self.fixture.carried.read_text(encoding="utf-8")
+        self.fixture.run(write=True)
+        after = self.fixture.carried.read_text(encoding="utf-8")
+        self.assertEqual(DIGEST_HEX, listed_demo_gate_digest(self.fixture.carried))
+        self.assertEqual(before.replace(OLD_HEX, DIGEST_HEX), after)
+
+    def test_refuses_a_carried_list_with_no_demo_gate_digest_line(self) -> None:
+        """A carried list whose demo-gate entry has no digest line in the known shape is refused."""
+        self.fixture.carried.write_text(
+            CARRIED_TEXT.replace(f'"sha256:{OLD_HEX}"', '"sha256:XYZ"'), encoding="utf-8"
+        )
+        self.assert_refused("carried_digest_shape")
+
     def test_write_changes_exactly_the_owner_values_the_vars_and_the_three_copies(self) -> None:
         """Write mode changes four files and no other; the defaults file is kept byte for byte."""
         before = self.fixture.tree()
@@ -492,6 +538,7 @@ class CarryTests(unittest.TestCase):
         self.assertEqual(
             {
                 "owner/demo1.yml",
+                "carried/carried_images.json",
                 "role/vars/main.yml",
                 *(f"role/files/ghost-platform/{name}" for name in PIN_FILES),
             },
@@ -599,6 +646,9 @@ class ScratchRoleTests(unittest.TestCase):
         shutil.copytree(REAL_ROLE, self.role)
         self.owner.parent.mkdir(parents=True)
         shutil.copy(REAL_OWNER, self.owner)
+        self.carried = root / "images" / "carried_images.json"
+        self.carried.parent.mkdir(parents=True)
+        shutil.copy(REAL_CARRIED, self.carried)
         self.verified = root / "verified.json"
         self.verified.write_text(json.dumps(attestation()), encoding="utf-8")
         use_git(self, FakeGit())
@@ -607,7 +657,9 @@ class ScratchRoleTests(unittest.TestCase):
     def carry_and_check(self) -> None:
         """Carry the scratch copies and assert what the role's unit test asserts."""
         before = self.owner.read_text(encoding="utf-8").split("\n")
-        tool.carry(self.role, self.owner, DIGEST, self.verified, self.source, write=True)
+        tool.carry(
+            self.role, self.owner, self.carried, DIGEST, self.verified, self.source, write=True
+        )
         vars_text = (self.role / "vars" / "main.yml").read_text(encoding="utf-8")
         self.assertIn(f"demo1_gate_source_sha: {COMMIT}", vars_text)
         carried = sorted(
@@ -624,6 +676,7 @@ class ScratchRoleTests(unittest.TestCase):
         new_lines = self.owner.read_text(encoding="utf-8").split("\n")
         self.assertEqual(without_digest_lines(before), without_digest_lines(new_lines))
         self.assertEqual([DIGEST_LINE], [line for line in new_lines if line.startswith(DIGEST_KEY)])
+        self.assertEqual(DIGEST_HEX, listed_demo_gate_digest(self.carried))
 
     def test_the_scratch_carry_satisfies_the_role_unit_assertions(self) -> None:
         """The copies match their pins, no other file is carried, and defaults and owner hold."""
