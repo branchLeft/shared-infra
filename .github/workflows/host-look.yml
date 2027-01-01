@@ -55,6 +55,7 @@ on:
           - delivery
           - demo-egress-chain
           - demo-export-manifest
+          - demo1-node-exporter-certificate
           - docker-user-chain
           - drain-token-hash
           - edge-live-colour
