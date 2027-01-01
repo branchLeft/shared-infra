@@ -34,6 +34,7 @@
 /.github/workflows/ci.yml                                    @branchLeft/branchleft-admin
 /.github/workflows/copy-secrets-to-environments.yml          @branchLeft/branchleft-admin
 /.github/workflows/crowdsec-hub-pin-check.yml                @branchLeft/branchleft-admin
+/.github/workflows/demo-gate-carry.yml                       @branchLeft/branchleft-admin
 /.github/workflows/edge-limit-test.yml                       @branchLeft/branchleft-admin
 /.github/workflows/hetzner-host-release.yml                  @branchLeft/branchleft-admin
 /.github/workflows/host-look.yml                             @branchLeft/branchleft-admin
