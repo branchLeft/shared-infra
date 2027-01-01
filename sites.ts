@@ -240,6 +240,12 @@ export const hostRedirects: HostRedirect[] = [
   // gets redirected rather than a hard break. Remove once book's DNS record
   // is retired (see the nextcloud1 entry above).
   { from: 'book.branchleft.co.uk', to: 'cloud.branchleft.co.uk' },
+  // The old blog address, for the blog's move to its sites address (workspace#6254).
+  // Inert until `branchleft.sites.publicpress.co.uk` is itself a site in `sites` above:
+  // renderCaddyfile drops a redirect whose target it does not serve, so the live blog
+  // keeps answering until the move adds that site. The move then switches this on, and
+  // the blog site stops being served on this address. Path is kept by `redir ...{uri}`.
+  { from: 'blog.branchleft.co.uk', to: 'branchleft.sites.publicpress.co.uk' },
 ];
 
 /** Hostnames the edge answers directly instead of proxying: a fixed page, or a fixed set of text files. See sites.comments.md, block 9. */
