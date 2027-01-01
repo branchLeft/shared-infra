@@ -2610,9 +2610,13 @@ describe('the break-glass token in the rendered Caddyfile', () => {
   };
 
   const siteAddresses = servableSites(sites).map((s) => s.hostnames[0]!);
+  // Only redirects that are rendered: an entry switched off leaves its served block alone.
   const redirectAddresses = hostRedirects
     .map((r) => r.from)
-    .filter((from) => rendered.includes(`\n${from} {`));
+    .filter(
+      (from) =>
+        rendered.includes(`\n${from} {`) && topBlock(rendered, from).includes('\n\tredir https://')
+    );
   const staticAddresses = staticSites.map((s) => s.hostname);
 
   const everyLog = [...siteAddresses, ...redirectAddresses, ...staticAddresses, ...PROBES].map(
