@@ -2037,7 +2037,7 @@ INVITEES_SECOND = "rehearsal-invitee-three@example.test"
 
 
 class InviteesSetTests(unittest.TestCase):
-    """The owner step of workspace#3806: `--set control_plane_trial_invitees` on ops1. The typed
+    """The owner step of the trial-invitees rehearsal: `--set control_plane_trial_invitees` on ops1. The typed
     line is read with a hidden prompt, never printed, and replaces the whole list; the command
     cannot add to a list it does not print, so the owner types every address each time."""
 
