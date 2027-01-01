@@ -1,9 +1,9 @@
-"""Whole link for demo1's mail collection on ops1: the owner's demo1 values give the collector one spool path.
+"""Whole link for demo1's mail collection on ops1: one spool path from the owner's demo1 values.
 
-Starts at ops1's owner values (spool_paths_hosts, spool_paths_alias_block, mail_collector_hosts), passes
-through the planning module the spool_paths role runs, and asserts the path it holds: one path, to demo1,
-on the alias the collector's descriptor names. The collector's sending server (mail_collector_smtp_host)
-is not asserted here: the fix leaves it empty by design, so it is outside this link.
+Starts at ops1's owner values (spool_paths_hosts, spool_paths_alias_block, mail_collector_hosts),
+passes through the planning module the spool_paths role runs, and asserts the path it holds: one
+path, to demo1, on the alias the collector's descriptor names. The collector's sending server
+(mail_collector_smtp_host) is outside this link: ops1 leaves it empty by design.
 
 Runs on scratch directories only; touches no host.
 """
@@ -17,17 +17,20 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-
-from check_enrolment import ROOT
+from typing import cast
 
 import yaml  # type: ignore[import-untyped]
+from check_enrolment import ROOT
 
 ROLE = ROOT / "ansible" / "roles" / "spool_paths"
 MARKER = "# Written by the spool_paths role. Change the role inputs, not this file."
 KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeFakeFakeFakeFakeFakeFakeFakeFakeFakeFake"
 
-_spec = importlib.util.spec_from_file_location("spool_paths_plan", ROLE / "library" / "spool_paths_plan.py")
-assert _spec is not None and _spec.loader is not None
+_spec = importlib.util.spec_from_file_location(
+    "spool_paths_plan", ROLE / "library" / "spool_paths_plan.py"
+)
+if _spec is None or _spec.loader is None:
+    raise ImportError(name="spool_paths_plan")
 plan_module = importlib.util.module_from_spec(_spec)
 sys.modules.setdefault("spool_paths_plan", plan_module)
 _spec.loader.exec_module(plan_module)
@@ -71,7 +74,7 @@ class Demo1CollectLink(unittest.TestCase):
             str(self.config),
             MARKER,
         )
-        paths = result["paths"]
+        paths = cast(list[dict[str, object]], result["paths"])
         self.assertEqual([p["slug"] for p in paths], ["demo1"], "exactly one path, to demo1")
         self.assertEqual(paths[0]["alias"], alias, "the path binds the collector's alias")
         self.assertEqual(paths[0]["spool_port"], 8095)
