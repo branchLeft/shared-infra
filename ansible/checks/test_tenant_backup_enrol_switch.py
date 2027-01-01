@@ -1,7 +1,8 @@
 """The tenant backup enrolment switch in owner_vars/ops1.yml is off in the change that adds it.
 
-The role's refusals need the owner's inputs on the host, which a check-mode plan does not write. So the switch
-stays a literal false here; a follow-up PR turns it on after those inputs are applied.
+The role's refusals need the owner's inputs on the host, which a check-mode plan does
+not write. So the switch stays a literal false here; a follow-up PR turns it on after
+those inputs are applied.
 """
 
 from __future__ import annotations
@@ -22,9 +23,13 @@ class TenantBackupEnrolSwitch(unittest.TestCase):
         self.assertIs(doc[TENANT_BACKUP_ENROL_KEY], False)
 
     def test_checker_accepts_a_bool_and_refuses_text(self) -> None:
-        self.assertFalse([p for p in _owner_key_problems({TENANT_BACKUP_ENROL_KEY: False}) if TENANT_BACKUP_ENROL_KEY in p])
-        self.assertFalse([p for p in _owner_key_problems({TENANT_BACKUP_ENROL_KEY: True}) if TENANT_BACKUP_ENROL_KEY in p])
-        self.assertTrue([p for p in _owner_key_problems({TENANT_BACKUP_ENROL_KEY: "{{ true }}"}) if TENANT_BACKUP_ENROL_KEY in p])
+        def problems(value: object) -> list[str]:
+            found = _owner_key_problems({TENANT_BACKUP_ENROL_KEY: value})
+            return [p for p in found if TENANT_BACKUP_ENROL_KEY in p]
+
+        self.assertFalse(problems(False))
+        self.assertFalse(problems(True))
+        self.assertTrue(problems("{{ true }}"))
 
 
 if __name__ == "__main__":

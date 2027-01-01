@@ -115,8 +115,9 @@ CONTROL_PLANE_BACKUP_TIMER_KEY = "control_plane_backup_timer_enabled"
 # The owner's switch for the backup worker's nightly timer on ops1: a bool the backup_worker role
 # reads. Absent keeps the role's default (false, the timer off). Optional, ops1 alone.
 BACKUP_WORKER_TIMER_KEY = "backup_worker_timer_enabled"
-# The owner's switch for tenant backup enrolment on ops1: a bool the tenant_backup_enrol role reads. Off until a
-# follow-up PR turns it on after the owner's inputs are on the host (owner_vars/ops1.yml).
+# The owner's switch for tenant backup enrolment on ops1: a bool the tenant_backup_enrol role
+# reads. Off until a follow-up PR turns it on after the owner's inputs are on the host
+# (owner_vars/ops1.yml).
 TENANT_BACKUP_ENROL_KEY = "tenant_backup_enrol_enabled"
 # The owner's switch for the front door on ops1: a bool the control_plane role reads and turns into
 # the front door's scale. Absent or false keeps it held (scale 0). The role holds its default, so
