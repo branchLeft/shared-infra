@@ -22,5 +22,6 @@
     mode: '0600'
     force: true
   when: demo1_egress_spool_drain_token_sha256 | length > 0
+  register: demo1_egress_spool_token_write
   no_log: true
   diff: false
