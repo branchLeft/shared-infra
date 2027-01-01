@@ -1,0 +1,37 @@
+# The role applied with a made-up ghcr.io read token listed and usable, with whitespace around it. The
+# token is never printed: every task that touches it is no_log. verify.yml checks the written config
+# (root 0700 directory, root 0600 file, ghcr.io alone, the stripped token) and the unit line.
+- name: Converge with a usable ghcr.io read token
+  hosts: all
+  gather_facts: false
+  vars:
+    fake_token: branchleft-fake-value-0000
+  tasks:
+    - name: Make the sealed values folder, as host_age_identity does on a host
+      ansible.builtin.file:
+        path: /etc/branchleft/sealed
+        state: directory
+        owner: root
+        group: root
+        mode: '0711'
+
+    - name: Put a made-up ghcr.io read token where host_age_identity would decrypt it
+      ansible.builtin.copy:
+        content: "  {{ fake_token }}\n\n"
+        dest: /etc/branchleft/sealed/ghcr-read-token
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+      diff: false
+
+    - name: Apply the role with the token listed and usable
+      ansible.builtin.include_role:
+        name: branchleft.ops1_image_push
+      vars:
+        host_age_identity_sealed:
+          - name: ghcr-read-token
+        host_age_identity_sealed_ok:
+          - ghcr-read-token
+        ops1_image_push_command:
+          - /bin/true

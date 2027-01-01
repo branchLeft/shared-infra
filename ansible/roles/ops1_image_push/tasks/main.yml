@@ -69,6 +69,125 @@
         mode: '0644'
       diff: false
 
+# ----- The pull's registry read token (ghcr.io only) -----
+#
+# A private image needs ghcr.io's read token. The owner seals it to ops1 under ops1_image_push_token_name;
+# host_age_identity decrypts it to ops1_image_push_token_src and lists the usable names. Each task that
+# touches the token is no_log and diff-free, and the token facts are emptied in an always section.
+# The pull uses the directory this section writes only while the token is usable this run, or while an
+# earlier run's file stays and the entry is still listed. Otherwise it uses the present default.
+# Check mode judges nothing about a value that is not there yet and changes nothing.
+
+- name: Start the pull from the present registry key directory
+  ansible.builtin.set_fact:
+    ops1_image_push_registry_docker_config: '{{ ops1_image_push_docker_config }}'
+
+- name: Note whether the ghcr.io read token is listed and whether this run can use it
+  ansible.builtin.set_fact:
+    ops1_image_push_token_listed: '{{ ops1_image_push_token_name in (host_age_identity_sealed | default([]) | map(attribute="name") | list) }}'
+    ops1_image_push_token_usable: '{{ ops1_image_push_token_name in (host_age_identity_sealed_ok | default([])) }}'
+
+- name: Say when the host holds no ghcr.io read token
+  ansible.builtin.debug:
+    msg: >-
+      ops1_image_push: no {{ ops1_image_push_token_name }} sealed value is listed. The pull uses
+      {{ ops1_image_push_docker_config }} and pulls public images only.
+  when: not (ops1_image_push_token_listed | bool)
+
+- name: Look at the pull's docker config file
+  ansible.builtin.stat:
+    path: '{{ ops1_image_push_token_docker_dir }}/config.json'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: ops1_image_push_token_config_stat
+  check_mode: false
+
+- name: Say when the listed ghcr.io read token is not usable this run
+  ansible.builtin.debug:
+    msg: >-
+      ops1_image_push: {{ ops1_image_push_token_name }} is listed but is not usable this run.
+      The pull keeps the present file if an earlier run wrote one, else it uses
+      {{ ops1_image_push_docker_config }}.
+  when:
+    - ops1_image_push_token_listed | bool
+    - not (ops1_image_push_token_usable | bool)
+    - not ansible_check_mode
+
+- name: Write the ghcr.io docker config from the usable token
+  when:
+    - ops1_image_push_token_usable | bool
+    - not ansible_check_mode
+  block:
+    - name: Make the pull's docker config directory, root only
+      ansible.builtin.file:
+        path: '{{ ops1_image_push_token_docker_dir }}'
+        state: directory
+        owner: root
+        group: root
+        mode: '0700'
+
+    - name: Read the sealed ghcr.io read token
+      ansible.builtin.slurp:
+        src: '{{ ops1_image_push_token_src }}'
+      register: ops1_image_push_token_slurp
+      no_log: true
+      diff: false
+
+    - name: Hold the token with its surrounding whitespace stripped, for the config only
+      ansible.builtin.set_fact:
+        ops1_image_push_token: '{{ ops1_image_push_token_slurp.content | b64decode | trim }}'
+      no_log: true
+      diff: false
+
+    - name: Refuse a blank ghcr.io read token
+      ansible.builtin.assert:
+        that:
+          - ops1_image_push_token | length > 0
+        fail_msg: The sealed ghcr.io read token is blank; nothing is written.
+        quiet: true
+      no_log: true
+      diff: false
+
+    - name: Write the docker config for ghcr.io alone, root 0600
+      ansible.builtin.template:
+        src: ghcr-docker-config.json.j2
+        dest: '{{ ops1_image_push_token_docker_dir }}/config.json'
+        owner: root
+        group: root
+        mode: '0600'
+      no_log: true
+      diff: false
+
+    - name: Point the pull at the directory the token was written to
+      ansible.builtin.set_fact:
+        ops1_image_push_registry_docker_config: '{{ ops1_image_push_token_docker_dir }}'
+  always:
+    - name: Empty what the token read left behind
+      ansible.builtin.set_fact:
+        ops1_image_push_token: ''
+        ops1_image_push_token_slurp: {}
+      no_log: true
+      diff: false
+
+- name: Keep the pull on the directory only while its file is there for this entry
+  ansible.builtin.set_fact:
+    ops1_image_push_registry_docker_config: >-
+      {{ ops1_image_push_token_docker_dir
+         if (ops1_image_push_token_usable | bool
+             or (ops1_image_push_token_listed | bool and ops1_image_push_token_config_stat.stat.exists))
+         else ops1_image_push_docker_config }}
+
+- name: Remove the pull's docker config once its entry is no longer listed
+  ansible.builtin.file:
+    path: '{{ ops1_image_push_token_docker_dir }}/config.json'
+    state: absent
+  when:
+    - not (ops1_image_push_token_listed | bool)
+    - ops1_image_push_token_config_stat.stat.exists
+    - not ansible_check_mode
+
 - name: Off until switched on
   when: ops1_image_push_command | default([]) | length > 0
   block:
