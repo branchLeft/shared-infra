@@ -28,6 +28,8 @@ The ghcr.io read token is the exception the role does place, and only from a sea
   `DOCKER_CONFIG` then points at that directory.
 - When the entry is still listed but not usable this run, a file an earlier run wrote stays and the unit keeps
   pointing at it. When the entry is no longer listed, the file is removed and the default is used again.
+- Docker sends the token for every ghcr.io pull, the public images included. An expired or revoked token
+  therefore stops all of them: renew it before it expires, or take the entry off the list.
 - With no sealed value the role says so in one line and does not fail. In check mode it judges nothing and
   changes nothing.
 - Every task that touches the token is `no_log` and `diff: false`, and its facts are emptied in an `always`

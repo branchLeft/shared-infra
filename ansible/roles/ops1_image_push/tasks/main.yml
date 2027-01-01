@@ -78,10 +78,6 @@
 # earlier run's file stays and the entry is still listed. Otherwise it uses the present default.
 # Check mode judges nothing about a value that is not there yet and changes nothing.
 
-- name: Start the pull from the present registry key directory
-  ansible.builtin.set_fact:
-    ops1_image_push_registry_docker_config: '{{ ops1_image_push_docker_config }}'
-
 - name: Note whether the ghcr.io read token is listed and whether this run can use it
   ansible.builtin.set_fact:
     ops1_image_push_token_listed: '{{ ops1_image_push_token_name in (host_age_identity_sealed | default([]) | map(attribute="name") | list) }}'

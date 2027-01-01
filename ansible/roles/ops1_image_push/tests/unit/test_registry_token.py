@@ -14,6 +14,7 @@ from pathlib import Path
 
 import yaml  # type: ignore[import-untyped]
 from jinja2 import Environment
+from jinja2.nativetypes import NativeEnvironment
 
 ROLE = Path(__file__).resolve().parents[2]
 TASKS = ROLE / "tasks" / "main.yml"
@@ -134,6 +135,64 @@ class ConfigShape(unittest.TestCase):
         document = self.render(FAKE_VALUE)
         self.assertNotIn("credsStore", document)
         self.assertNotIn("credHelpers", document)
+
+
+class WhichDirectoryThePullUses(unittest.TestCase):
+    """The choice and the removal, evaluated as the tasks write them, in every state."""
+
+    DEFAULT = "/default"
+    OWN = "/own"
+
+    def evaluate(self, text: str, *, listed: bool, usable: bool, written: bool) -> object:
+        env = NativeEnvironment(autoescape=False)  # noqa: S701 - an Ansible expression, not HTML
+        env.filters["bool"] = bool
+        return env.from_string(text).render(
+            ops1_image_push_token_listed=listed,
+            ops1_image_push_token_usable=usable,
+            ops1_image_push_token_config_stat={"stat": {"exists": written}},
+            ops1_image_push_token_docker_dir=self.OWN,
+            ops1_image_push_docker_config=self.DEFAULT,
+            ansible_check_mode=False,
+        )
+
+    def chosen(self, *, listed: bool, usable: bool, written: bool) -> str:
+        task = _by_name()[
+            "Keep the pull on the directory only while its file is there for this entry"
+        ]
+        fact = _mapping(task["ansible.builtin.set_fact"])["ops1_image_push_registry_docker_config"]
+        return str(self.evaluate(str(fact), listed=listed, usable=usable, written=written)).strip()
+
+    def removed(self, *, listed: bool, usable: bool, written: bool) -> bool:
+        task = _by_name()["Remove the pull's docker config once its entry is no longer listed"]
+        removal = _mapping(task["ansible.builtin.file"])
+        self.assertEqual(removal["state"], "absent")
+        self.assertEqual(removal["path"], "{{ ops1_image_push_token_docker_dir }}/config.json")
+        return all(
+            self.evaluate("{{ " + str(when) + " }}", listed=listed, usable=usable, written=written)
+            for when in _list(task["when"])
+        )
+
+    def test_a_usable_token_uses_the_written_config(self) -> None:
+        for written in (False, True):
+            self.assertEqual(self.chosen(listed=True, usable=True, written=written), self.OWN)
+
+    def test_a_listed_but_unusable_token_keeps_an_earlier_file_and_only_then(self) -> None:
+        self.assertEqual(self.chosen(listed=True, usable=False, written=True), self.OWN)
+        self.assertEqual(self.chosen(listed=True, usable=False, written=False), self.DEFAULT)
+
+    def test_an_entry_no_longer_listed_goes_back_to_the_default(self) -> None:
+        for written in (False, True):
+            self.assertEqual(self.chosen(listed=False, usable=False, written=written), self.DEFAULT)
+
+    def test_the_file_is_removed_only_when_the_entry_is_no_longer_listed(self) -> None:
+        self.assertTrue(self.removed(listed=False, usable=False, written=True))
+        self.assertFalse(self.removed(listed=True, usable=False, written=True))
+        self.assertFalse(self.removed(listed=True, usable=True, written=True))
+
+    def test_the_unit_reads_the_chosen_directory(self) -> None:
+        unit = (ROLE / "templates" / "branchleft-listed-image-push.service.j2").read_text("utf-8")
+        line = "Environment=DOCKER_CONFIG={{ ops1_image_push_registry_docker_config }}"
+        self.assertIn(line, unit.splitlines())
 
 
 if __name__ == "__main__":

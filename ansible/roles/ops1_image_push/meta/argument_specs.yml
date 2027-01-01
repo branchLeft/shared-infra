@@ -50,6 +50,17 @@ argument_specs:
         required: false
         default: /etc/branchleft/image-push/docker
         description: Directory the docker config for ghcr.io alone is written to, root 0700.
+      ops1_image_push_registry_docker_config:
+        type: str
+        required: false
+        default: /etc/branchleft/registry/docker
+        description: Working value. The directory the unit's DOCKER_CONFIG names; the tasks set it.
+      ops1_image_push_token:
+        type: str
+        required: false
+        default: ''
+        no_log: true
+        description: Working value. The token while its config is written; the tasks set it and empty it.
       ops1_image_push_docker_config:
         type: str
         required: false

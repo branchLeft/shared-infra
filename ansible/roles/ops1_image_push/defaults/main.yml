@@ -13,6 +13,10 @@ ops1_image_push_docker_config: /etc/branchleft/registry/docker
 ops1_image_push_token_name: ghcr-read-token
 ops1_image_push_token_src: /etc/branchleft/sealed/ghcr-read-token
 ops1_image_push_token_docker_dir: /etc/branchleft/image-push/docker
+# Working values, set by the tasks and not by a host: the directory the unit's DOCKER_CONFIG names, and
+# the token while its config is written. Empty is what the role leaves behind.
+ops1_image_push_registry_docker_config: '{{ ops1_image_push_docker_config }}'
+ops1_image_push_token: ''
 ops1_image_push_verifier: /usr/local/sbin/branchleft-listed-image-verify
 # The push program: the listedImagePush.mjs file of a CI-built broker release, copied from the control
 # node and held to its sha256 on the host. Empty keeps the program off; the key is still made.
