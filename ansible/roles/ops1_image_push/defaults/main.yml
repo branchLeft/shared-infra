@@ -13,6 +13,9 @@ ops1_image_push_docker_config: /etc/branchleft/registry/docker
 ops1_image_push_token_name: ghcr-read-token
 ops1_image_push_token_src: /etc/branchleft/sealed/ghcr-read-token
 ops1_image_push_token_docker_dir: /etc/branchleft/image-push/docker
+# Both are set again by the tasks for a run that has a usable token; these are the run with none.
+ops1_image_push_token: ''
+ops1_image_push_registry_docker_config: '{{ ops1_image_push_docker_config }}'
 ops1_image_push_verifier: /usr/local/sbin/branchleft-listed-image-verify
 # The push program: the listedImagePush.mjs file of a CI-built broker release, copied from the control
 # node and held to its sha256 on the host. Empty keeps the program off; the key is still made.

@@ -57,4 +57,4 @@ route only (`broker_deploy`, `files/ops1-image-push-key.hex`). A new key on ops1
 
 ## The owner's steps
 
-1. Place the registry read key at `/etc/branchleft/registry/docker` on ops1. Until then the pull fails.
+1. Place the registry read key at `/etc/branchleft/registry/docker` on ops1. Until then, and with no usable sealed token, the pull fails.
