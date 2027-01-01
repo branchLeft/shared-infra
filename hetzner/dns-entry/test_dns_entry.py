@@ -27,6 +27,8 @@ Q_SPF = '"' + records.MX1_SPF + '"'
 Q_DMARC = '"' + records.MX1_DMARC + '"'
 # The shipped allow-list, read before any test patches it.
 REAL_TENANT_ZONES = dns_entry.TENANT_ZONES
+REAL_PULUMI_DECLARED = dns_entry.PULUMI_DECLARED
+REAL_TENANT_SPACE = dns_entry.TENANT_SPACE
 
 
 class FakeClient:
@@ -54,10 +56,11 @@ class Base(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
-        # The fake zones in these tests are example.test: name it a tenant zone for them.
-        patcher = mock.patch.object(dns_entry, "TENANT_ZONES", frozenset({"example.test"}))
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # The fake zones in these tests are example.test: name it the tenant zone and tenant space for them.
+        for name, value in (("TENANT_ZONES", frozenset({"example.test"})), ("TENANT_SPACE", "example.test")):
+            patcher = mock.patch.object(dns_entry, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
     def path(self, name: str) -> str:
         return os.path.join(self.tmp, name)
@@ -103,15 +106,15 @@ class PublishTests(Base):
     def test_existing_identical_record_is_not_rewritten(self) -> None:
         existing = {"z1": [dns_entry.Existing("@", "TXT", Q_SPF)]}
         fake = FakeClient([("example.test", "z1")], existing=existing)
-        rc = dns_entry.run(request(hosts=["example.test"]), self.token_file(), self.state(), lambda t: fake, VALUES)
+        rc = dns_entry.run(request(hosts=["mail.example.test"]), self.token_file(), self.state(), lambda t: fake, VALUES)
         self.assertEqual(rc, dns_entry.EXIT_DONE)
         self.assertNotIn(("example.test", "@", "TXT", Q_SPF), fake.creates)
 
     def test_different_spf_already_at_name_is_refused_and_nothing_written(self) -> None:
         # Medium 4: a second SPF record makes receivers fail; refuse rather than add beside.
-        existing = {"z1": [dns_entry.Existing("@", "TXT", '"v=spf1 include:other.test ~all"')]}
+        existing = {"z1": [dns_entry.Existing("mail", "TXT", '"v=spf1 include:other.test ~all"')]}
         fake = FakeClient([("example.test", "z1")], existing=existing)
-        rc = dns_entry.run(request(hosts=["example.test"]), self.token_file(), self.state(), lambda t: fake, VALUES)
+        rc = dns_entry.run(request(hosts=["mail.example.test"]), self.token_file(), self.state(), lambda t: fake, VALUES)
         self.assertEqual(rc, dns_entry.EXIT_REFUSED)
         self.assertEqual(fake.creates, [])
 
@@ -129,7 +132,7 @@ class PublishTests(Base):
         self.assertEqual(fake.creates, [])
 
     def test_pulumi_owned_zone_is_refused(self) -> None:
-        # Medium 5: a host in a zone Pulumi owns is never written.
+        # Medium 5: a host outside the tenant space, in a zone Pulumi declares names in, is never written.
         fake = FakeClient([("publicpress.co.uk", "z2")])
         rc = dns_entry.run(request(hosts=["mail.publicpress.co.uk"]), self.token_file(), self.state(),
                            lambda t: fake, VALUES)
@@ -152,6 +155,18 @@ class PublishTests(Base):
                            lambda t: fake, VALUES)
         self.assertEqual(rc, dns_entry.EXIT_REFUSED)
         self.assertEqual(fake.creates, [])
+
+    def test_pulumi_declared_names_match_the_publicpress_zone_file(self) -> None:
+        import json as _json
+        here = os.path.dirname(os.path.abspath(__file__))
+        with open(os.path.join(here, "..", "dns", "publicpress.co.uk.json")) as handle:
+            doc = _json.load(handle)
+        zone = doc["zone"]
+        derived = set()
+        for entry in list(doc["rrsets"]) + list(doc["hetzner_only"]):
+            fqdn = zone if entry["name"] == "@" else entry["name"] + "." + zone
+            derived.add((fqdn.lower(), entry["type"]))
+        self.assertEqual(set(REAL_PULUMI_DECLARED), derived)
 
     def test_pulumi_zone_set_matches_every_zone_file(self) -> None:
         # Medium 5, pinned: the Pulumi-owned set is exactly the zone of every hetzner/dns/*.json, and no
@@ -317,11 +332,52 @@ class RoundTripTests(Base):
         long_key = "v=DKIM1; k=rsa; p=" + "A" * 400
         values = records.ProviderValues(VALUES.spf, "bl", long_key, VALUES.dmarc)
         fake = FakeClient([("example.test", "z1")])
-        rc = dns_entry.run(request(hosts=["example.test"]), self.token_file(), self.state(), lambda t: fake, values)
+        rc = dns_entry.run(request(hosts=["mail.example.test"]), self.token_file(), self.state(), lambda t: fake, values)
         self.assertEqual(rc, dns_entry.EXIT_DONE)
-        dkim = [c for c in fake.creates if c[1] == "bl._domainkey"][0][3]
+        dkim = [c for c in fake.creates if c[1] == "bl._domainkey.mail"][0][3]
         self.assertTrue(all(len(s) <= 255 for s in re.findall(r'"((?:[^"\\]|\\.)*)"', dkim)))
 
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RealTenantTests(Base):
+    """The shipped constants, not the test patches: publicpress.co.uk is writable under its tenant space only."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        for name, value in (("TENANT_ZONES", REAL_TENANT_ZONES), ("TENANT_SPACE", REAL_TENANT_SPACE)):
+            patcher = mock.patch.object(dns_entry, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def publish_to(self, hosts: List[str]) -> Tuple[int, FakeClient]:
+        fake = FakeClient([("publicpress.co.uk", "z2")])
+        rc = dns_entry.run(request(key="r-" + hosts[0], hosts=hosts), self.token_file(), self.state(),
+                           lambda t: fake, VALUES)
+        return rc, fake
+
+    def test_tenant_host_under_the_space_is_written(self) -> None:
+        rc, fake = self.publish_to(["acme.sites.publicpress.co.uk"])
+        self.assertEqual(rc, dns_entry.EXIT_DONE)
+        names = {(c[0], c[1], c[2]) for c in fake.creates}
+        self.assertEqual(names, {("publicpress.co.uk", "acme.sites", "TXT"),
+                                 ("publicpress.co.uk", "bl._domainkey.acme.sites", "TXT"),
+                                 ("publicpress.co.uk", "_dmarc.acme.sites", "TXT")})
+
+    def test_space_apex_and_names_outside_it_are_refused(self) -> None:
+        for hosts in (["sites.publicpress.co.uk"], ["mail.publicpress.co.uk"], ["www.publicpress.co.uk"],
+                      ["branchleft.co.uk"], ["mail.branchleft.co.uk"]):
+            rc, fake = self.publish_to(hosts)
+            self.assertEqual(rc, dns_entry.EXIT_REFUSED, hosts)
+            self.assertEqual(fake.creates, [], hosts)
+
+    def test_name_and_type_pulumi_declares_is_never_written(self) -> None:
+        # Pulumi declares this name and type inside the tenant space; the publisher must not touch it.
+        declared = frozenset(REAL_PULUMI_DECLARED | {("acme.sites.publicpress.co.uk", "TXT")})
+        with mock.patch.object(dns_entry, "PULUMI_DECLARED", declared):
+            rc, fake = self.publish_to(["acme.sites.publicpress.co.uk"])
+        self.assertEqual(rc, dns_entry.EXIT_REFUSED)
+        self.assertEqual(fake.creates, [])
+
