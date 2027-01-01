@@ -20,6 +20,11 @@
 - name: Check the host and what the role relies on and does not own
   ansible.builtin.include_tasks: _preconditions.yml
 
+# Before the first change on the host: when this apply would turn the spool on, the image it starts
+# must already be on the host, or the run stops here with nothing written (_image_preflight.yml).
+- name: Check the spool's image is on the host before anything is changed
+  ansible.builtin.include_tasks: _image_preflight.yml
+
 - name: Install the egress program and its unit
   ansible.builtin.include_tasks: _egress.yml
 
