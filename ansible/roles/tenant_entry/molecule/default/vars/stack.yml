@@ -4,17 +4,23 @@
 # All placeholders. Kept out of molecule.yml, where Molecule reads a dollar sign as one of its own
 # placeholders.
 tenant_entry_stack_slug: example-tenant
-tenant_entry_stack_secrets_template: "GHOST_DB_PASSWORD=\nGHOST_OWNER_EMAIL=\n"
+tenant_entry_stack_secrets_template: "GHOST_DB_PASSWORD=\nGHOST_OWNER_EMAIL=\nGHOST_BULK_EMAIL_API_KEY=\n"
 tenant_entry_stack_secrets_values:
   GHOST_DB_PASSWORD: PLACEHOLDER_db_secret_value
   GHOST_OWNER_EMAIL: owner@example.invalid
+  # Made up, in the shape the mail queue takes: 43 URL-safe characters.
+  GHOST_BULK_EMAIL_API_KEY: EXAMPLE-key_0123456789abcdefghijklmnopqrstu
 tenant_entry_stack_pin: "IMAGE=ghcr.io/branchleft/ghost-tenant@sha256:1111111111111111111111111111111111111111111111111111111111111111\n"
 
+# The one name the site's address, mail login and mail sender must share.
+tenant_entry_stack_domain: example-site.sites.publicpress.co.uk
 tenant_entry_stack_parameters:
   size: standard
   mail: true
   environment:
-    url: https://blog.example.invalid
+    url: 'https://{{ tenant_entry_stack_domain }}'
+    mail__options__auth__user: '{{ tenant_entry_stack_domain }}'
+    bulkEmail__mailgun__domain: '{{ tenant_entry_stack_domain }}'
     database__client: mysql
     database__connection__password:
       secret: GHOST_DB_PASSWORD
@@ -32,6 +38,11 @@ tenant_entry_stack_with_reference: "{{ tenant_entry_stack_parameters | combine({
 tenant_entry_stack_with_key_injection: "{{ tenant_entry_stack_parameters | combine({'environment': {'user: 0:0': 'x'}}) | to_json }}"
 tenant_entry_stack_with_unknown_name: "{{ tenant_entry_stack_parameters | combine({'environment': {'NODE_OPTIONS': 'x'}}) | to_json }}"
 tenant_entry_stack_with_unknown_secret: "{{ tenant_entry_stack_parameters | combine({'environment': {'url': {'secret': 'GHOST_NOT_IN_THE_FILE'}}}) | to_json }}"
+# Another site's name as the login: the address and the login no longer name one site.
+tenant_entry_stack_with_other_login: >-
+  {{ tenant_entry_stack_parameters
+  | combine({'environment': {'mail__options__auth__user': 'example-other.sites.publicpress.co.uk'}}, recursive=true)
+  | to_json }}
 tenant_entry_stack_larger: "{{ tenant_entry_stack_parameters | combine({'size': 'large'}) | to_json }}"
 
 # The owner verb's request: its fields, the optional tagline among them, and no more. The address
@@ -39,7 +50,7 @@ tenant_entry_stack_larger: "{{ tenant_entry_stack_parameters | combine({'size': 
 tenant_entry_owner_fields:
   colour: a
   name: EXAMPLE Owner
-  site_url: https://blog.example.invalid
+  site_url: 'https://{{ tenant_entry_stack_domain }}'
   site_title: EXAMPLE Sïte
   tagline: EXAMPLE “tagline”
 tenant_entry_owner_request: '{{ tenant_entry_owner_fields | to_json }}'
