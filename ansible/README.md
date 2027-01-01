@@ -259,7 +259,9 @@ The workflow has these kinds of job:
   limit puts its refusal cases in a second scenario, which is a second shard,
   not in a longer limit.
 
-The `lint` job is a matrix of six legs that run at once: `static` (the
+The `lint` job is a matrix of up to six legs that run at once (a pull request that changes no
+file a role test reads leaves out `units` and `heavy`; `checks/lint_select.md` has the rule and
+the switch that turns it off): `static` (the
 pins, yamllint, ansible-lint, mypy, ruff and the role program and library
 checks), `checks` (the unit tests of the harness and two thirds of most of
 the checks), `rest` (the other third, and the unit tests of the tools), `slow` (the checks' test

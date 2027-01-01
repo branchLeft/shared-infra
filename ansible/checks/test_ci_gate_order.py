@@ -14,6 +14,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+import lint_select
 from ruamel.yaml import YAML
 from shard_results import BLOCKING_PREFIX
 
@@ -364,8 +365,10 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
         # has, or the step is skipped in every leg while the job stays green. Each leg holds a step,
         # and a step with no condition (the environment steps) runs in every leg.
         lint = self.job("lint")
-        legs = get(lint, "strategy", "matrix", "part")
-        self.assertEqual(LINT_LEGS, [str(leg) for leg in items(legs)])
+        self.assertEqual(
+            "${{ fromJSON(needs.discover.outputs.parts) }}", get(lint, "strategy", "matrix", "part")
+        )
+        self.assertEqual(LINT_LEGS, list(lint_select.PARTS))
         self.assertEqual(False, get(lint, "strategy", "fail-fast"))
         named: dict[str, list[str]] = {leg: [] for leg in LINT_LEGS}
         for step in items(get(lint, "steps")):
@@ -408,7 +411,8 @@ class AnsibleWorkflowOrderTest(unittest.TestCase):
     def test_discover_publishes_the_choice(self) -> None:
         outputs = keys(get(self.job("discover"), "outputs"))
         self.assertEqual(
-            {"ansible", "matrix", "shards", "blocking", "blocking_matrix", "slots"}, set(outputs)
+            {"ansible", "matrix", "shards", "blocking", "blocking_matrix", "slots", "parts"},
+            set(outputs),
         )
 
     def test_each_shard_takes_its_runner_slot_from_the_slots_discover_printed(self) -> None:

@@ -27,7 +27,7 @@ name: Ansible
 # waited for. `report` lists every red shard in the step summary. Scheduled and manual runs run
 # every shard, and a red scheduled run writes what failed to its step summary (`daily-summary`).
 #
-# What runs, by event:
+# What runs, by event (the lint's role unit test legs: ansible/checks/lint_select.md):
 #   - a pull request, diffed against the commit its test merge was made on, not the event's
 #     base sha, which goes stale as main moves: lint, and the lock-out shards
 #     (blocking_shards.json) among those of the roles and patterns it changed (and of those
@@ -105,6 +105,7 @@ jobs:
       blocking: ${{ steps.split.outputs.blocking }}
       blocking_matrix: ${{ steps.split.outputs.blocking_matrix }}
       slots: ${{ steps.slots.outputs.slots }}
+      parts: ${{ steps.parts.outputs.parts }}
     steps:
       # Full history, so the base commit of the diff below exists on the runner.
       - name: Checkout
@@ -276,6 +277,21 @@ jobs:
         id: slots
         run: python3 scripts/molecule_slots.py >> "$GITHUB_OUTPUT"
 
+      # Which legs of the lint run (ansible/checks/lint_select.md). A pull request that changes
+      # only files no role test reads leaves out `units` and `heavy`; every other run has all
+      # six. LINT_BY_PATH is the switch: 'false' runs all six everywhere.
+      - name: Choose the lint legs
+        id: parts
+        env:
+          LINT_BY_PATH: 'true'
+          EVENT_NAME: ${{ github.event_name }}
+          CHANGED_FILES: ${{ steps.changes.outputs.changed }}
+        run: >-
+          python3 ansible/checks/lint_select.py
+          --event "$EVENT_NAME"
+          --changed-file "$CHANGED_FILES"
+          --by-path "$LINT_BY_PATH" >> "$GITHUB_OUTPUT"
+
   # The quick gate: the two checks that are cheap and that a malformed change breaks first,
   # yamllint over ansible/ and the tests of the shard selection. The shards wait for this job
   # and not for the full lint below, so they start in a minute or two and not after the whole
@@ -335,7 +351,7 @@ jobs:
       - name: Test the shard selection
         run: '"$RUNNER_TEMP/ansible-venv/bin/python" -m unittest discover -b -s ansible/checks -p "test_ci_select.py"'
 
-  # The full lint runs as six legs at once, each on its own runner, so it takes as long as
+  # The full lint runs as up to six legs at once, each on its own runner, so it takes as long as
   # the longest leg and not the sum. The role unit tests are split over `units` (ROLE_UNIT_PART
   # light) and `heavy` (ROLE_UNIT_PART heavy, the roles in run_role_unit_tests.py's HEAVY_ROLES). In one job its steps ran one after the other for 15 to 20
   # minutes (ansible-lint about 4, the checks' tests 6 to 9, the role unit tests about 4) and a
@@ -356,7 +372,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [static, checks, rest, slow, units, heavy]
+        part: ${{ fromJSON(needs.discover.outputs.parts) }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
