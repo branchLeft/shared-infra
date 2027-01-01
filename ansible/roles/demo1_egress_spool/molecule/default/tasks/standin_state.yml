@@ -15,6 +15,7 @@
 #             the golden Compose file's image held by its digest alone, which is how the signed
 #             image push leaves it, and the bumped pin the converge step writes, which has a name)
 #   image_id  the Id docker lists for any image it is asked about (default: the asked digest)
+#   env       the environment the container reports (default: none)
 - name: Write the images the stand-in docker holds
   ansible.builtin.copy:
     # The header line keeps the content from ever rendering empty, which ansible.builtin.copy
@@ -88,7 +89,7 @@
     content: |
       [{"Name": "/mail-spool-mail-spool-1",
         "State": {"Status": "running", "Health": {"Status": "{{ standin_health }}"}},
-        "Config": {"Image": "{{ standin_image }}"},
+        "Config": {"Image": "{{ standin_image }}", "Env": {{ standin_env | to_json }}},
         "HostConfig": {"ReadonlyRootfs": {{ standin_readonly | bool | to_json }}},
         "NetworkSettings": {"Networks": { {% for network in standin_networks %}"{{ network }}": {}{{ "," if not loop.last else "" }}{% endfor %} }}}]
     dest: /var/lib/standin-docker/inspect.json
@@ -99,6 +100,7 @@
     standin_health: "{{ (standin_override | default({})).health | default('healthy') }}"
     standin_image: "{{ (standin_override | default({})).image | default('@@IMAGE@@') }}"
     standin_readonly: '{{ (standin_override | default({})).readonly | default(true) }}'
+    standin_env: '{{ (standin_override | default({})).env | default([]) }}'
     standin_default_networks:
       - branchleft-mail-spool-drain
       - branchleft-mail-30001
