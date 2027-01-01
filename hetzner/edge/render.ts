@@ -1476,6 +1476,18 @@ export function renderCaddyfile(
   // retry loop for a name whose DNS still points at GCP.
   // An entry with an explicit `switchedOn` is the owner's switch: it does not
   // need its target served here (the target may be another edge's site).
+  // But a switched-on entry whose source is not a served site would vanish
+  // from the Caddyfile with no error, so the render refuses instead. Removing
+  // the source's site entry (or its upstream) must fail loudly.
+  for (const redirect of hostRedirects) {
+    if (redirect.switchedOn === true && !servableHostnames.has(redirect.from)) {
+      throw new Error(
+        `redirect ${redirect.from} -> ${redirect.to} is switched on, but ${redirect.from} is ` +
+          'not a served site in sites.ts (no site entry, or no upstream). It would disappear ' +
+          'silently: keep the old site until the redirect is switched off.'
+      );
+    }
+  }
   const redirects = hostRedirects.filter(
     (redirect) =>
       servableHostnames.has(redirect.from) &&
