@@ -52,6 +52,10 @@ class Base(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, self.tmp, True)
+        # The fake zones in these tests are example.test: name it a tenant zone for them.
+        patcher = mock.patch.object(dns_entry, "TENANT_ZONES", frozenset({"example.test"}))
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def path(self, name: str) -> str:
         return os.path.join(self.tmp, name)
@@ -129,6 +133,35 @@ class PublishTests(Base):
                            lambda t: fake, VALUES)
         self.assertEqual(rc, dns_entry.EXIT_REFUSED)
         self.assertEqual(fake.creates, [])
+
+    def test_branchleft_zone_is_refused(self) -> None:
+        # High 1: branchleft.co.uk is ours (hetzner/dns/zone.json). A request for it, or any name under it, is
+        # refused, and nothing is written.
+        for hosts in (["branchleft.co.uk"], ["mail.branchleft.co.uk"]):
+            fake = FakeClient([("branchleft.co.uk", "z3")])
+            rc = dns_entry.run(request(key="k-" + hosts[0], hosts=hosts), self.token_file(), self.state(),
+                               lambda t: fake, VALUES)
+            self.assertEqual(rc, dns_entry.EXIT_REFUSED)
+            self.assertEqual(fake.creates, [])
+
+    def test_zone_not_on_the_tenant_allow_list_is_refused(self) -> None:
+        fake = FakeClient([("unlisted.test", "z4")])
+        rc = dns_entry.run(request(hosts=["mail.unlisted.test"]), self.token_file(), self.state(),
+                           lambda t: fake, VALUES)
+        self.assertEqual(rc, dns_entry.EXIT_REFUSED)
+        self.assertEqual(fake.creates, [])
+
+    def test_pulumi_zone_set_matches_every_zone_file(self) -> None:
+        # Medium 5, pinned: the Pulumi-owned set is exactly the zone of every hetzner/dns/*.json, and no
+        # tenant zone is one of them.
+        import glob
+        here = os.path.dirname(os.path.abspath(__file__))
+        zones = set()
+        for path in glob.glob(os.path.join(here, "..", "dns", "*.json")):
+            with open(path) as handle:
+                zones.add(json.load(handle)["zone"])
+        self.assertEqual(set(dns_entry.PULUMI_OWNED_ZONES), zones)
+        self.assertEqual(set(dns_entry.TENANT_ZONES) & zones, set())
 
     def test_bad_request_is_refused(self) -> None:
         fake = FakeClient([("example.test", "z1")])
@@ -254,7 +287,24 @@ class HetznerClientTests(Base):
         self.assertEqual(json.loads(sent[0]["body"]),
                          {"name": "mail", "type": "TXT", "ttl": 3600, "records": [{"value": Q_SPF}]})
         self.assertEqual(sent[1]["path"], "/v1/zones/7/rrsets/mail/TXT/actions/add_records")
-        self.assertEqual(json.loads(sent[1]["body"]), {"records": [{"value": Q_SPF}], "ttl": 3600})
+        # Medium 3: add_records sends no ttl; the API takes the existing RRSet's TTL.
+        self.assertEqual(json.loads(sent[1]["body"]), {"records": [{"value": Q_SPF}]})
+
+    def test_get_409_is_a_failure_not_an_empty_zone(self) -> None:
+        # Medium 2: only the create POST may answer 409 as a conflict. A GET answering 409 is a failure.
+        sent: List[Dict[str, Any]] = []
+        script = [(409, None)]
+        with mock.patch.object(dns_entry.http.client, "HTTPSConnection", self.fake_connection(script, sent)):
+            with self.assertRaises(dns_entry.Failed):
+                dns_entry.HetznerClient("tok").existing(dns_entry.Zone("7", "example.test"))
+
+    def test_add_records_409_is_a_failure_not_success(self) -> None:
+        # Medium 2: an add_records answering 409 is not written; it must not be ignored.
+        sent: List[Dict[str, Any]] = []
+        script = [(409, None), (409, None)]
+        with mock.patch.object(dns_entry.http.client, "HTTPSConnection", self.fake_connection(script, sent)):
+            with self.assertRaises(dns_entry.Failed):
+                dns_entry.HetznerClient("tok").create(dns_entry.Zone("7", "example.test"), "mail", "TXT", Q_SPF, 3600)
 
 
 class RoundTripTests(Base):
