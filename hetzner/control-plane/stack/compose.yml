@@ -194,6 +194,7 @@ services:
     environment:
       PORT: '8301'
       PORTAL_ALPHA_OWNER_SUBJECT: ${PORTAL_ALPHA_OWNER_SUBJECT:-}
+      PORTAL_ALPHA_OWNER_ADDRESS: ${PORTAL_ALPHA_OWNER_ADDRESS:-}
       PORTAL_ISSUER_URL: https://id.publicpress.co.uk
       PORTAL_PUBLIC_ORIGIN: https://portal.publicpress.co.uk
       PORTAL_OUTPUTS_FILE: /run/secrets/identity-outputs
@@ -350,6 +351,7 @@ services:
     environment:
       PORT: '8304'
       PORTAL_ALPHA_OWNER_SUBJECT: ${PORTAL_ALPHA_OWNER_SUBJECT:-}
+      PORTAL_ALPHA_OWNER_ADDRESS: ${PORTAL_ALPHA_OWNER_ADDRESS:-}
       FRONTDOOR_ISSUER_URL: https://id.publicpress.co.uk
       FRONTDOOR_PUBLIC_ORIGIN: https://start.publicpress.co.uk
       FRONTDOOR_OUTPUTS_FILE: /run/secrets/identity-outputs

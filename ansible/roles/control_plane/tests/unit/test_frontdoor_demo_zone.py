@@ -49,6 +49,9 @@ def _render(zone: str, problem_email: str = "") -> str:
         "control_plane_project_env_disabled": _vars()["control_plane_project_env_disabled"],
         "control_plane_provisioning_enabled": False,
         "control_plane_portal_alpha_owner_subject": "",
+        "control_plane_lifecycle_owner_email_pattern": _vars()[
+            "control_plane_lifecycle_owner_email_pattern"
+        ],
         "control_plane_frontdoor_problem_email": problem_email,
         "control_plane_lifecycle_estate": {"zones": {"demoZone": zone}},
     }

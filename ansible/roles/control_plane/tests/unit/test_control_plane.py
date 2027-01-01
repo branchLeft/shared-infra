@@ -1654,6 +1654,7 @@ def _frontdoor_environment() -> Environment:
     environment.tests["ansible.builtin.search"] = lambda value, pattern: bool(
         re.search(pattern, str(value))
     )
+    environment.tests["match"] = lambda value, pattern: bool(re.match(pattern, str(value)))
     return environment
 
 
@@ -1908,6 +1909,8 @@ class FrontDoorInputTests(unittest.TestCase):
                 # An empty demo zone writes no FRONTDOOR_DEMO_ZONE line
                 # (see test_frontdoor_demo_zone.py).
                 control_plane_lifecycle_estate={"zones": {"demoZone": ""}},
+                # Matches nothing: the owner address line is tested in test_alpha_owner_subject.py.
+                control_plane_lifecycle_owner_email_pattern=r"(?!)",
             )
         )
         self.assertEqual(rendered, disabled)

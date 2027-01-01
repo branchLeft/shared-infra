@@ -6,6 +6,7 @@ reads as no address. Set, the line is written to the stack's .env, and the copy 
 its diff, because the address must not appear in a plan's output.
 """
 
+import re
 import unittest
 from collections.abc import Mapping
 from pathlib import Path
@@ -51,12 +52,16 @@ def _render(content: str, email: str | None, subject: str = "") -> str:
         undefined=StrictUndefined, keep_trailing_newline=True, trim_blocks=True
     )
     environment.filters["ansible.builtin.bool"] = bool
+    # Ansible's `match` test: the pattern from the start of the value.
+    environment.tests["match"] = lambda value, pattern: re.match(pattern, value) is not None
     variables: dict[str, object] = {
         "control_plane_provisioning_enabled": False,
         # The role's own values are block scalars, so each ends in a line break.
         "control_plane_project_env_enabled": "PROVISIONING_SCALE=1\n",
         "control_plane_project_env_disabled": "PROVISIONING_SCALE=0\n",
         "control_plane_portal_alpha_owner_subject": subject,
+        # Matches nothing: the owner address line has its own tests.
+        "control_plane_lifecycle_owner_email_pattern": r"(?!)",
     }
     if email is not None:
         variables["control_plane_frontdoor_problem_email"] = email

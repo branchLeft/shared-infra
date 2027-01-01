@@ -965,12 +965,17 @@
 # The two switch values end in a line break (they are block scalars), so each added line follows
 # with no break of its own. The content has no backslash-n: a backslash and an n, written in the
 # content, reach the file as two characters, so the address line's name was not the variable.
+# The alpha owner's address line (PORTAL_ALPHA_OWNER_ADDRESS, read by the same two services) comes from
+# the sealed address alone, set above from the sealed file, and only when it matches the address
+# pattern: the pattern has no dollar sign, quote or space, so compose reads the value as written.
 - name: Write the stack's interpolation file from whether the provisioning API is enabled
   ansible.builtin.copy:
     content: |-
       {{ control_plane_project_env_enabled if (control_plane_provisioning_enabled | ansible.builtin.bool)
          else control_plane_project_env_disabled }}{% set subject =
          control_plane_portal_alpha_owner_subject | default('', true) | string %}{% if subject | length > 0 %}PORTAL_ALPHA_OWNER_SUBJECT={{ subject }}
+      {% endif %}{% set owner_address = control_plane_lifecycle_sealed_owner_email | default('', true)
+        | string %}{% if owner_address is match(control_plane_lifecycle_owner_email_pattern) %}PORTAL_ALPHA_OWNER_ADDRESS={{ owner_address }}
       {% endif %}{% set demo_zone = ((control_plane_lifecycle_estate | default({}, true)).zones | default({}, true)).demoZone | default('', true) | string
         | trim %}{% if demo_zone | length > 0 %}FRONTDOOR_DEMO_ZONE={{ demo_zone }}
       {% endif %}{% if control_plane_frontdoor_problem_email | default('') | trim %}FRONTDOOR_PROBLEM_EMAIL={{
