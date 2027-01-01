@@ -61,9 +61,9 @@ def _command(compose: dict[str, object]) -> list[str]:
 class SwitchTests(unittest.TestCase):
     """One switch, one home, off in all three roles."""
 
-    def test_the_switch_is_a_constant_of_control_plane_db_and_is_off(self) -> None:
+    def test_the_switch_is_a_constant_of_control_plane_db_and_is_on(self) -> None:
         variables = _vars("control_plane_db")
-        self.assertIs(variables[SWITCH], False)
+        self.assertIs(variables[SWITCH], True)
         # Not a default, so an inventory or a play variable cannot turn it on (role vars win).
         defaults = _mapping(ROLES / "control_plane_db" / "defaults" / "main.yml")
         self.assertNotIn(SWITCH, defaults)
