@@ -1766,6 +1766,14 @@
 - name: Put the demo lifecycle worker on the host
   ansible.builtin.import_tasks: _demo_lifecycle_worker.yml
 
+# The test tenant's register row, with the stack up and the database delivered. Only where the controller
+# reads the database: off, it reads its own file and needs no row.
+- name: Keep the test tenant in the portal register
+  ansible.builtin.import_tasks: _register_entry.yml
+  when:
+    - control_plane_db_controller_enabled | default(false) | ansible.builtin.bool
+    - control_plane_start_units | ansible.builtin.bool
+
 # The identity reconciler (its own file holds every rule) runs with the stack up, only where enabled.
 - name: Run the identity reconciler
   ansible.builtin.import_tasks: _identity.yml

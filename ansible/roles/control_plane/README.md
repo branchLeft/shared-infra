@@ -334,6 +334,16 @@ absent (404) until a later change mounts it. The token is gated on `control_plan
 which is being removed from `owner_vars/ops1.yml`; once it is unset no new token is made, and an
 installed token stays until a follow-up removes it.
 
+### The test tenant's register row
+
+With `control_plane_db_controller_enabled` true the provisioning controller reads its tenants from the portal
+database, so the apply puts the estate's test tenant there (`tasks/_register_entry.yml`). It pipes
+`files/register/demo-tenant.json` to the portal image's register entry program inside the console container:
+slot 0 on `app-t1`, under the no-sign-in organisation `none:demo-tenant`. A row already there is left alone, and
+a row that differs, or a slot or name another tenant holds, fails the apply with a fixed code
+(`register: refused CODE`). The row takes one of the host's places. It holds no media or state folder: the
+controller's later steps for this tenant need those, and this does not set them.
+
 ### The identity reconciler
 
 With `control_plane_identity_enabled` set, the apply runs the identity reconciler (`tasks/_identity.yml`,
