@@ -2615,7 +2615,8 @@ describe('the break-glass token in the rendered Caddyfile', () => {
     .map((r) => r.from)
     .filter(
       (from) =>
-        rendered.includes(`\n${from} {`) && topBlock(rendered, from).includes('\n\tredir https://')
+        rendered.includes(`\n${from} {`) &&
+        topBlock(rendered, from).includes('\n\t\tredir https://')
     );
   const staticAddresses = staticSites.map((s) => s.hostname);
 

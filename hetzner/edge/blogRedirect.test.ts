@@ -57,4 +57,28 @@ describe('the old blog address on the move', () => {
     expect(block).not.toContain('permanent');
     expect(block).not.toContain('reverse_proxy');
   });
+
+  // Why: step 5 of workspace#6254 removes the old set-up. A switched-on redirect
+  // renders only while its source is a served site, so removing the site would
+  // drop the redirect with no error. The render refuses instead, naming the address.
+  it('refuses to render when switched on and its old address is no longer a served site', () => {
+    const withoutBlog = sites.filter((site) => !site.hostnames.includes(OLD_BLOG));
+    expect(() => renderCaddyfile(withoutBlog, switchedOn, ENFORCING, staticSites)).toThrow(
+      OLD_BLOG
+    );
+  });
+
+  it('refuses to render when switched on and its old address has lost its upstream', () => {
+    const withoutUpstream = sites.map((site) =>
+      site.hostnames.includes(OLD_BLOG) ? { ...site, privateUpstream: undefined } : site
+    );
+    expect(() => renderCaddyfile(withoutUpstream, switchedOn, ENFORCING, staticSites)).toThrow(
+      OLD_BLOG
+    );
+  });
+
+  it('renders without error when switched off and the old site is removed', () => {
+    const withoutBlog = sites.filter((site) => !site.hostnames.includes(OLD_BLOG));
+    expect(() => renderCaddyfile(withoutBlog, hostRedirects, ENFORCING, staticSites)).not.toThrow();
+  });
 });
