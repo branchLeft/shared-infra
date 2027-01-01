@@ -1782,7 +1782,6 @@ class Sabotage(unittest.TestCase):
                     HOST_AGE_IDENTITY_KEY,
                     IDENTITY_SWITCH_KEY,
                     BREAK_GLASS_SWITCH_KEY,
-                    RESEND_INVITES_SWITCH_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
