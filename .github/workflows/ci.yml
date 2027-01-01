@@ -1075,7 +1075,15 @@ jobs:
     # delete guard's unit tests, and the backend/secrets inventory audit. The
     # edge validation jobs share nothing with mx1, and
     # coupling them would block a mail fix on an unrelated red.
-    needs: [changeset-gate, changes, mail-typecheck, mail-provision-checks, scripts-tests, pulumi-inventory-audit]
+    needs:
+      [
+        changeset-gate,
+        changes,
+        mail-typecheck,
+        mail-provision-checks,
+        scripts-tests,
+        pulumi-inventory-audit,
+      ]
     if: >-
       contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.mail == 'true'
