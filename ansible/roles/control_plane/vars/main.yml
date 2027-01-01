@@ -593,8 +593,9 @@ control_plane_lifecycle_estate:
 # The environment file. No secret: the paths are where the unit mounts each file inside the container,
 # and the values are the inputs. One of them is the owner's own address, so the file is root's alone.
 # Slot 0 is left alone: a demo started by hand runs there, the portal does not know it, and the broker would answer 409.
-# So the worker has five places, while the portal admits six trials at once (SLOT_COUNT): a sixth waits,
-# claimed, until a place is free. The worker's program takes only the numbers 0 to 5.
+# So the worker has five places, and the portal admits five trials at once (ADMITTED_DEMOS, ruled at five):
+# the worker's places must equal that number, and the unit test pins it. Raising ADMITTED_DEMOS needs a
+# sixth place first: slot 0 freed, or a slot 7 the host's slot program does not yet name.
 control_plane_lifecycle_env_text: |
   # Written by the control_plane role. Public values only; nothing here is a secret.
   LIFECYCLE_DATABASE_URL_FILE=/run/lifecycle/database-url
