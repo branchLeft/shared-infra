@@ -58,7 +58,9 @@
 - name: Say that the nftables drop-in would be written
   ansible.builtin.debug:
     msg: The nftables drop-in {{ broker_tunnel_client_nftables_dropin_file }} would be written.
-  changed_when: (broker_tunnel_client_nftables_dropin_now.stat.checksum | default('')) != (lookup('ansible.builtin.file', role_path ~ '/files/branchleft-never-runs.conf', rstrip=False) | hash('sha256'))
+  changed_when: >-
+    (broker_tunnel_client_nftables_dropin_now.stat.checksum | default(''))
+    != (lookup('ansible.builtin.file', role_path ~ '/files/branchleft-never-runs.conf', rstrip=False) | hash('sha256'))
   when: ansible_check_mode
 
 - name: Make systemd read the nftables drop-in before the package is installed
@@ -232,7 +234,9 @@
 - name: Say that the drop-in would be written
   ansible.builtin.debug:
     msg: The tunnel's drop-in {{ broker_tunnel_client_trial_dropin_file }} would be written.
-  changed_when: (broker_tunnel_client_trial_dropin_now.stat.checksum | default('')) != (lookup('ansible.builtin.file', role_path ~ '/files/trial-broker.conf', rstrip=False) | hash('sha256'))
+  changed_when: >-
+    (broker_tunnel_client_trial_dropin_now.stat.checksum | default(''))
+    != (lookup('ansible.builtin.file', role_path ~ '/files/trial-broker.conf', rstrip=False) | hash('sha256'))
   when: ansible_check_mode
 
 # systemd reads the new and changed units before any of them is started (a reload is not a handler
