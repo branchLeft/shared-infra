@@ -23,6 +23,8 @@ ROLE = Path(__file__).resolve().parents[2]
 DEFAULTS = ROLE / "defaults" / "main.yml"
 RESEND_ENV = "'-e', 'FRONTDOOR_RESEND_INVITES=1'"
 SWITCH = "control_plane_identity_resend_invites | ansible.builtin.bool"
+# The run reads the once-only decision: the switch AND no marker yet.
+DECIDE_VAR = "control_plane_identity_resend_now | ansible.builtin.bool"
 
 
 def _argv() -> str:
@@ -40,9 +42,9 @@ class ResendSwitchTests(unittest.TestCase):
     def test_the_run_passes_the_resend_variable_only_when_the_switch_is_on(self) -> None:
         argv = _argv()
         self.assertIn(RESEND_ENV, argv)
-        self.assertIn(SWITCH, argv)
-        # The variable sits in a conditional list, so an off switch adds nothing to the argv.
-        self.assertIn("if " + SWITCH + " else []", argv)
+        self.assertIn(DECIDE_VAR, argv)
+        # The variable sits in a conditional list, so an off decision adds nothing to the argv.
+        self.assertIn("if " + DECIDE_VAR + " else []", argv)
 
     def test_the_resend_value_is_the_literal_the_front_door_reads(self) -> None:
         # The front door tests process.env['FRONTDOOR_RESEND_INVITES'] === '1'; any other value
@@ -50,5 +52,6 @@ class ResendSwitchTests(unittest.TestCase):
         self.assertEqual(_argv().count("FRONTDOOR_RESEND_INVITES="), 1)
         self.assertNotIn("FRONTDOOR_RESEND_INVITES=true", _argv())
 
-    def test_the_identity_file_names_the_switch_in_one_place(self) -> None:
-        self.assertEqual(IDENTITY.read_text(encoding="utf-8").count(SWITCH), 1)
+    def test_the_identity_file_names_the_switch_in_two_places_only(self) -> None:
+        # Once: the clear task (switch off) and the decision (switch on and no marker).
+        self.assertEqual(IDENTITY.read_text(encoding="utf-8").count(SWITCH), 2)

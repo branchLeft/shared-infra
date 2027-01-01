@@ -1,9 +1,9 @@
 """Run-once for the deliberate invitation resend of the identity reconciler.
 
-The resend runs at most once per switch-on period: the marker is written only after a clean run that
-sent it, and the switch off clears it. These tests read tasks/_identity.yml as text and fail when the
-marker is not cleared, the run does not read the once-only decision, or the marker is written before
-the run's outcome is known.
+The resend runs at most once per switch-on period: the marker is written only after a clean run
+that sent it, and the switch off clears it. These tests read tasks/_identity.yml as text and fail
+when the marker is not cleared, the run does not read the once-only decision, or the marker is
+written before the run's outcome is known.
 """
 
 import unittest
@@ -37,13 +37,16 @@ class ResendRunOnceTests(unittest.TestCase):
         decide = self.text.split(DECIDE, 1)[1].split("- name:", 1)[0]
         self.assertIn("control_plane_identity_resend_marker_stat.stat.exists", decide)
         argv_start = self.text.index(RUN_NAME)
-        argv = self.text[argv_start : self.text.index("register: control_plane_identity_run", argv_start)]
+        argv_end = self.text.index("register: control_plane_identity_run", argv_start)
+        argv = self.text[argv_start:argv_end]
         self.assertIn("if control_plane_identity_resend_now | ansible.builtin.bool else []", argv)
 
     def test_the_marker_is_written_only_after_a_clean_run(self) -> None:
         failed = self.text.index(FAILED_NAME)
         record = self.text.index(RECORD_NAME)
-        self.assertGreater(record, failed, "the marker must be written after the run's outcome check")
+        self.assertGreater(
+            record, failed, "the marker must be written after the run's outcome check"
+        )
         body = self.text[record : self.text.index("# An identifiers file without a tenant", record)]
         self.assertIn("state: touch", body)
         self.assertIn("when: control_plane_identity_resend_now | ansible.builtin.bool", body)
