@@ -1,0 +1,10 @@
+---
+# The role holds the ActivityPub compose file and installs nothing on the host: its tasks/main.yml is empty.
+# The converge applies it so that the role's own argument spec and metadata load in the run.
+- name: Converge
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Apply the role
+      ansible.builtin.include_role:
+        name: branchleft.activitypub_app

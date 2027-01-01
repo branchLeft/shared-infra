@@ -1,0 +1,10 @@
+---
+argument_specs:
+  main:
+    short_description: Holds the ActivityPub compose file the host runs, pinned to its fixed service address
+    description: >-
+      The role carries files/compose.yml, the compose file for the ActivityPub service. It takes
+      no input: the service address it pins is read by the activitypub_firewall role, which must
+      be set to the same value.
+    author: branchLeft
+    options: {}

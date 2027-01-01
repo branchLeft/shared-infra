@@ -20,7 +20,10 @@ order (`tasks/_install.yml`):
    `DEMO_GATE_IMAGE=branchleft/demo-gate@<digest>` (root, `0644`). It goes first: the slot
    wrapper names a pushed gate only when this file already pins the digest.
 4. Installs the launcher (`/usr/local/lib/branchleft/demo_gate.py`, `0755`), the tmpfiles entry
-   and the unit, and declares the directories the entry makes, so a plan shows them.
+   and the unit, and declares the directories the entry makes, so a plan shows them. It sets
+   `GATE_PORTAL_SIGN_IN_URL` by a unit drop-in (`sign-in.conf`, so the pin file stays one line) and
+   makes the folder of spent sign-in links, `0700` and the gate user's. A launcher that does not
+   know the variable ignores it.
 5. Makes the signing key (`_key.yml`): `openssl rand` writes 48 bytes into a root-only scratch
    directory, and `copy` moves them to `/etc/branchleft/demo-gate/signing.key` owned by uid 1000,
    `0400`, with `force: false`. The key is made on this host once and never leaves it. No task

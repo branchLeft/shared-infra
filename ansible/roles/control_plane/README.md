@@ -334,6 +334,16 @@ absent (404) until a later change mounts it. The token is gated on `control_plan
 which is being removed from `owner_vars/ops1.yml`; once it is unset no new token is made, and an
 installed token stays until a follow-up removes it.
 
+### The test tenant's register row
+
+With `control_plane_db_controller_enabled` true the provisioning controller reads its tenants from the portal
+database, so the apply puts the estate's test tenant there (`tasks/_register_entry.yml`). It pipes
+`files/register/demo-tenant.json` to the portal image's register entry program inside the console container:
+slot 0 on `app-t1`, under the no-sign-in organisation `none:demo-tenant`. A row already there is left alone, and
+a row that differs, or a slot or name another tenant holds, fails the apply with a fixed code
+(`register: refused CODE`). The row takes one of the host's places. It holds no media or state folder: the
+controller's later steps for this tenant need those, and this does not set them.
+
 ### The identity reconciler
 
 With `control_plane_identity_enabled` set, the apply runs the identity reconciler (`tasks/_identity.yml`,
@@ -547,6 +557,13 @@ secret files and nothing else: the identity outputs file and the prospect login'
   and a stack is never rolled back over a probe. The pin the apply moves to must be an image that has it.
 - **The portal and the console are untouched by it.** The service adds a container and a secret mount of its own;
   neither the portal's nor the console's configuration changes, so Compose has no reason to recreate them for it.
+
+### Trial sign-in links
+
+`control_plane_break_glass_enabled` (off by default) makes the break-glass key once, root-only, and
+publishes its public half. The front door is then given `FRONTDOOR_TRIAL_ZONE` (the demo zone) and
+`FRONTDOOR_TRIAL_SIGN_IN_KEY_FILE`, a copy of the key that root and group 1000 can read, mounted as a
+compose secret. Off, the copy is empty and neither setting is written, so there is no sign-in button.
 
 ### The demo lifecycle worker
 

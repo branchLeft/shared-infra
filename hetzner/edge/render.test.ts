@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
-import { hostRedirects, sites, staticSites } from '../../sites';
-import type { EdgeSite, HostRedirect, StaticSite } from '../../siteTypes';
+import { hostRedirects, sites, staticSites } from '../../sites/sites';
+import type { EdgeSite, HostRedirect, StaticSite } from '../../sites/siteTypes';
 import {
   BAN_LADDER_MINUTES,
   MEMBERS_MAGIC_LINK_HOURLY_RATE_LIMIT_EVENTS,
@@ -1332,14 +1332,21 @@ describe('the publicpress.co.uk website', () => {
   const block = () => blockIn(rendered);
   const lines = (text: string) => text.split('\n').map((line) => line.trim());
 
-  it('serves exactly the apex hostname -- no www, no sites.* subdomain, no wildcard', () => {
-    expect(publicpress.hostnames).toEqual(['publicpress.co.uk']);
+  it('serves the apex hostname as its site -- no www site block, no sites.* subdomain, no wildcard', () => {
+    expect(publicpress.hostnames).toEqual(['publicpress.co.uk', 'www.publicpress.co.uk']);
     expect(rendered).toContain('\npublicpress.co.uk {');
-    expect(rendered).not.toContain('www.publicpress.co.uk');
     // The apex block itself; `sites.publicpress.co.uk` is its own static block
     // (see the shared tenant domain files describe), checked there.
+    expect(block()).not.toContain('www.publicpress.co.uk');
     expect(block()).not.toContain('sites.publicpress.co.uk');
     expect(rendered).not.toContain('*.publicpress.co.uk');
+  });
+
+  it('redirects www.publicpress.co.uk to the apex, permanently, and proxies nothing', () => {
+    const wwwBlock = rendered.split('\nwww.publicpress.co.uk {')[1]?.split('\n}')[0] ?? '';
+    expect(wwwBlock).toContain('redir https://publicpress.co.uk{uri} permanent');
+    expect(wwwBlock).not.toContain('reverse_proxy');
+    expect(rendered.match(/\nwww\.publicpress\.co\.uk \{/g)).toHaveLength(1);
   });
 
   it('proxies to the app on app1 port 8081, its own port, and answers nothing itself', () => {
@@ -2603,9 +2610,14 @@ describe('the break-glass token in the rendered Caddyfile', () => {
   };
 
   const siteAddresses = servableSites(sites).map((s) => s.hostnames[0]!);
+  // Only redirects that are rendered: an entry switched off leaves its served block alone.
   const redirectAddresses = hostRedirects
     .map((r) => r.from)
-    .filter((from) => rendered.includes(`\n${from} {`));
+    .filter(
+      (from) =>
+        rendered.includes(`\n${from} {`) &&
+        topBlock(rendered, from).includes('\n\t\tredir https://')
+    );
   const staticAddresses = staticSites.map((s) => s.hostname);
 
   const everyLog = [...siteAddresses, ...redirectAddresses, ...staticAddresses, ...PROBES].map(

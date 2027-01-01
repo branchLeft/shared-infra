@@ -14,7 +14,7 @@ The images come through the broker's existing `POST /image` route; the list is
 - With `ops1_image_push_program_src` and `ops1_image_push_program_sha256` set, copies the push program
   (`listedImagePush.mjs` from a CI-built broker release) to `ops1_image_push_program_dest` and stops the run
   unless the installed bytes hash to the pinned sha256.
-- Installs a service and an hourly timer. The timer is enabled only when `ops1_image_push_command` is
+- Installs a service and a ten-minute timer. The timer is enabled only when `ops1_image_push_command` is
   set. With the image list empty the command prints `{"listed":0}` and does nothing else.
 
 The pull uses the registry read key the owner places at `/etc/branchleft/registry/docker`, through
@@ -23,8 +23,9 @@ The pull uses the registry read key the owner places at `/etc/branchleft/registr
 ## What the role does not do
 
 - The key, its directories and the push program are not gated: they are made on every run, so the
-  public half can be pinned before anything is sent. The list, the verify wrapper and the timer stay behind
-  `ops1_image_push_command`. Its name is on `checks/host_roles/ops1.yml`, which is owner-owned and merges first.
+  owner can pin the public half with the command still empty. The list, the verify wrapper and the timer stay behind
+  `ops1_image_push_command`.
+- The command and base URL are set in `defaults/main.yml`; the owner places the registry key below.
 - Its Molecule scenario is under `molecule/default`. The Python tools are tested under `files/` with unittest.
 
 ## The two ends
@@ -32,3 +33,7 @@ The pull uses the registry read key the owner places at `/etc/branchleft/registr
 The defaults run the installed program with the host's Node against `http://127.0.0.1:18090`, the
 local end of `broker_tunnel_client`. demo1's broker trusts this host's `push.pub.hex` for the image
 route only (`broker_deploy`, `files/ops1-image-push-key.hex`). A new key on ops1 needs a new pin there.
+
+## The owner's steps
+
+1. Place the registry read key at `/etc/branchleft/registry/docker` on ops1. Until then the pull fails.

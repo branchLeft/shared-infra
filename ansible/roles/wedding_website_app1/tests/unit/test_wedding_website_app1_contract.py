@@ -96,7 +96,7 @@ def ports_used_on_app1() -> set[int]:
         used.update(int(port) for port in bound.findall(compose.read_text(encoding="utf-8")))
     prometheus = REPO / "hetzner" / "monitoring" / "stack" / "prometheus" / "prometheus.yml"
     used.update(int(port) for port in bound.findall(prometheus.read_text(encoding="utf-8")))
-    sites = (REPO / "sites.ts").read_text(encoding="utf-8")
+    sites = (REPO / "sites" / "sites.ts").read_text(encoding="utf-8")
     used.update(edge_site_app1_ports(sites, STACK))
     return used
 

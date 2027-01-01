@@ -2,7 +2,7 @@
 
 `edge-t`, `db-t1` and `app-t1` were made by hand in the Hetzner Console, in the
 `tenants` project, as CX23, in `nbg1`, on Debian 13, with the SSH key registered
-as `rob@branchleft.co.uk`. This runbook brings them under the tenants stack
+under the name in `ownerSshKeyNames`. This runbook brings them under the tenants stack
 (`hetzner/tenants.ts`) without creating, replacing or rebuilding any of them.
 Everything here is the platform owner's: it reads and changes production, and
 nothing in it is run by an agent. `micros1` is a fourth hand-made server, made later, with its
@@ -277,7 +277,7 @@ ssh -i ~/.ssh/id_ed25519_hetzner root@"${EDGET_IPV4}" 'hostname; id -un'
 ```
 
 Expect `edge-t` and `root`. The key is `~/.ssh/id_ed25519_hetzner`, the one the other
-runbooks here use for the key registered as `rob@branchleft.co.uk`. If SSH is
+runbooks here use for the key registered under the name in `ownerSshKeyNames`. If SSH is
 refused, the Console's server page lists the firewalls it carries: the temporary
 one must be there.
 

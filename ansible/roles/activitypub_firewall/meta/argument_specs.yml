@@ -1,0 +1,86 @@
+---
+argument_specs:
+  main:
+    short_description: Confine the ActivityPub service's traffic with its own iptables chains, placed below the parent drops, and re-apply them at boot
+    description: >-
+      Renders the own-chain rules and an idempotent apply script, places jumps to them in DOCKER-USER
+      and INPUT below the parent's last DROP, and enables a boot unit that runs the script again. Every
+      address and port is a caller value; the apply refuses while any required one is empty.
+    author: branchLeft
+    options:
+      activitypub_firewall_service_address:
+        type: str
+        default: ''
+        description: The ActivityPub container's fixed address, the same value as the host's ACTIVITYPUB_IPV4_ADDRESS.
+      activitypub_firewall_service_port:
+        type: int
+        default: 0
+        description: The container port edge-t reaches the service on (the DNAT target port).
+      activitypub_firewall_edge_address:
+        type: str
+        default: ''
+        description: The edge-t host, the only host admitted to the service.
+      activitypub_firewall_app_t1_address:
+        type: str
+        default: ''
+        description: The app-t1 host whose other tenants' ports are refused.
+      activitypub_firewall_other_tenant_ports:
+        type: list
+        elements: int
+        default: []
+        description: app-t1's published ports that belong to other tenants.
+      activitypub_firewall_db_address:
+        type: str
+        default: ''
+        description: The db-t1 host, refused on every port but the database's.
+      activitypub_firewall_db_port:
+        type: int
+        default: 0
+        description: The database's own port on db-t1.
+      activitypub_firewall_estate_addresses:
+        type: list
+        elements: str
+        default: []
+        description: Every other estate host, refused as destinations.
+      activitypub_firewall_compose_service_address:
+        type: str
+        default: ''
+        description: Optional. The address the activitypub compose file pins; empty skips the check.
+      activitypub_firewall_dns_gateway:
+        type: str
+        default: ''
+        description: Optional. The Docker bridge gateway, set only when the service resolves names through this host.
+      activitypub_firewall_metadata_address:
+        type: str
+        default: 169.254.169.254
+        description: The metadata address, refused as a destination from the service.
+      activitypub_firewall_private_networks:
+        type: list
+        elements: str
+        default:
+          - 10.0.0.0/8
+          - 172.16.0.0/12
+          - 192.168.0.0/16
+          - 169.254.0.0/16
+          - 100.64.0.0/10
+        description: Private ranges, refused as destinations from the service.
+      activitypub_firewall_chain:
+        type: str
+        default: BRANCHLEFT_ACTIVITYPUB
+        description: The own chain that DOCKER-USER jumps to.
+      activitypub_firewall_input_chain:
+        type: str
+        default: BRANCHLEFT_ACTIVITYPUB_IN
+        description: The own chain that INPUT jumps to.
+      activitypub_firewall_rules_file:
+        type: path
+        default: /etc/activitypub-firewall/activitypub.rules
+        description: Where the rendered own-chain rules are written.
+      activitypub_firewall_apply_script:
+        type: path
+        default: /usr/local/sbin/activitypub-firewall-apply
+        description: Where the idempotent apply script is written.
+      activitypub_firewall_unit_file:
+        type: path
+        default: /etc/systemd/system/activitypub-firewall.service
+        description: Where the boot unit is written.

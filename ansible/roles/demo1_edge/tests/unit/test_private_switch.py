@@ -170,10 +170,34 @@ class CheckModeCandidateTests(unittest.TestCase):
         self.assertEqual(refusals[0].get("when"), "not ansible_check_mode")
 
 
+class ValidateRunsCaddyTests(unittest.TestCase):
+    """The image's caddy binary carries cap_net_bind_service, so the kernel refuses to start it without that capability."""
+
+    def test_every_caddy_container_keeps_the_capability_its_binary_carries(self) -> None:
+        # Seen with the real image's binary: without it, "exec /usr/bin/caddy: operation not permitted" and exit 255.
+        runs = [
+            t["ansible.builtin.command"]["argv"]
+            for block in tasks_of("_open.yml")
+            for t in block.get("block", [])
+            if "validate" in t.get("ansible.builtin.command", {}).get("argv", [])
+        ]
+        self.assertEqual(len(runs), 1)
+        argv = runs[0]
+        self.assertEqual(argv[argv.index("--cap-drop") + 1], "ALL")
+        self.assertEqual(argv[argv.index("--cap-add") + 1], "NET_BIND_SERVICE")
+
+
 class ImageNotLoadedTests(unittest.TestCase):
     """An image that is not on the host yet is a wait: the role ends before any write. Another docker error refuses."""
 
     WHEN = "demo1_edge_image_inspect.rc != 0 and 'No such image' in (demo1_edge_image_inspect.stderr | default(''))"
+
+    def test_the_wait_comes_before_the_refusal_of_a_missing_candidate(self) -> None:
+        # demo1_build stages no candidate without the image, so judged first it refused a host that should wait.
+        tasks = tasks_of("_open.yml")
+        end = next(i for i, t in enumerate(tasks) if t.get("ansible.builtin.meta") == "end_role")
+        refusal = next(i for i, t in enumerate(tasks) if t["name"] == "Refuse a missing candidate Caddyfile")
+        self.assertLess(end, refusal)
 
     def test_the_role_ends_only_for_no_such_image_and_before_the_refusal_and_any_write(self) -> None:
         tasks = tasks_of("_open.yml")
@@ -261,6 +285,29 @@ class RestartTests(unittest.TestCase):
         self.assertEqual(len(copies), 1)
         self.assertGreater(copies[0], enable)
         self.assertEqual(self.install[copies[0]]["ansible.builtin.copy"]["src"], "{{ demo1_edge_pin_file }}")
+
+    def test_a_replaced_token_restarts_the_edge(self) -> None:
+        # Sabotage check: removing the token comparison from the restart rule turns this red.
+        rule = next(t for t in self.install if t.get("name", "").startswith("Note whether the edge must restart"))
+        text = rule["ansible.builtin.set_fact"]["demo1_edge_needs_restart"]
+        self.assertIn("demo1_edge_loaded_token_time_raw", text)
+        self.assertIn("demo1_edge_token_time_stat.stat.mtime", text)
+
+    def test_the_token_is_looked_at_by_its_time_alone(self) -> None:
+        token = "{{ demo1_edge_token_file }}"
+        readers = [t for t in self.install if token in str(t)]
+        self.assertEqual(len(readers), 1)
+        stat = readers[0]["ansible.builtin.stat"]
+        self.assertEqual([stat[k] for k in ("get_checksum", "get_mime", "get_attributes", "follow")], [False] * 4)
+
+    def test_the_tokens_time_is_recorded_after_the_edge_starts(self) -> None:
+        enable = next(i for i, t in enumerate(self.install) if "enabled" in t.get("ansible.builtin.systemd_service", {}))
+        dest = "{{ demo1_edge_loaded_token_time }}"
+        copies = [i for i, t in enumerate(self.install) if t.get("ansible.builtin.copy", {}).get("dest") == dest]
+        self.assertEqual(len(copies), 1)
+        self.assertGreater(copies[0], enable)
+        # A plan must show the pending restart, or the release finds no change and never applies to this host.
+        self.assertNotIn("not ansible_check_mode", self.install[copies[0]]["when"])
 
 
 if __name__ == "__main__":

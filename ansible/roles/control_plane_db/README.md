@@ -551,9 +551,9 @@ and refuses calls until the `provisioning` container is made anew. Restarting th
 settings have not changed, so Compose leaves the container alone. The next image pin does it, or the switch turned off,
 applied, turned on and applied again.
 
-## The provisioning controller's login (off until its switch is on)
+## The provisioning controller's login (kept while its switch is on)
 
-`control_plane_db_controller_enabled` (vars/main.yml, `false`) is the one switch for the controller's reach
+`control_plane_db_controller_enabled` (vars/main.yml, `true`) is the one switch for the controller's reach
 into the portal database. It is read by three roles in this order on ops1: this one, `control_plane`, then
 `provisioning_controller_host`; the later two read this name with `default(false)` and define no switch of
 their own. Off, none of the three renders a byte of what follows.
@@ -566,6 +566,11 @@ root:root 0600, `controller-password` in the configuration directory), because t
 and not a URL. The controller's unit hands its account a private copy for each run (systemd `LoadCredential`);
 the account never reads the file itself. A login that exists with no such file is given a new password and the
 file (`reissue_without_file`), as the prospect login is.
+
+With the switch on and the file absent, a plain apply runs the principals step even when the image is already
+migrated, without migrating again. The image must name the login, the server must hold it afterwards, and a
+failed run takes off the file it made. A plan makes nothing, so `provisioning_controller_host` lets a plan pass
+while the file is due and refuses an apply that ends without it.
 
 The controller reaches the database over a Unix socket in a directory only its own group can open
 (`control_plane`'s README, "The controller's socket"), not over the network.

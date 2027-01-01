@@ -133,12 +133,12 @@
         - '{{ scenario_ledger_writer_file }}'
       register: ring_controller_host_v_ledger_stats
 
-    - name: Require the directory to be the account's and 0700, and the file the account's, 0400 and one link
+    - name: Require the directory to be root's, 0750, the account's group, and the file the account's, 0400 and one link
       ansible.builtin.assert:
         that:
           - ring_controller_host_v_ledger_stats.results[0].stat.isdir
-          - ring_controller_host_v_ledger_stats.results[0].stat.mode == '0700'
-          - ring_controller_host_v_ledger_stats.results[0].stat.pw_name == scenario_account
+          - ring_controller_host_v_ledger_stats.results[0].stat.mode == '0750'
+          - ring_controller_host_v_ledger_stats.results[0].stat.pw_name == 'root'
           - ring_controller_host_v_ledger_stats.results[0].stat.gr_name == scenario_account
           - ring_controller_host_v_ledger_stats.results[1].stat.isreg
           - ring_controller_host_v_ledger_stats.results[1].stat.mode == '0400'

@@ -1,0 +1,4 @@
+---
+# Empty on purpose: the role installs nothing on the host. The harness needs a tasks/ directory to
+# accept the role, and meta/argument_specs.yml documents this file as the main entry point.
+[]

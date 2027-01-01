@@ -22,4 +22,4 @@ One line saying what changes for the edge host.
 
 A pull request that changes a listed surface path adds one valid fragment. The gate also refuses a malformed fragment in any pull request. It counts only a fragment the pull request adds; editing one already on `main` does not satisfy it.
 
-The gate is `scripts/release_changeset_gate.py`, run in CI by the `release-changeset-gate` job. See `RELEASING.md`.
+The gate is `scripts/release_changeset_gate.py`, run in CI by the `release-changeset-gate` job. See `docs/RELEASING.md`.

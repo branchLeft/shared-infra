@@ -29,7 +29,7 @@ because mx1 publishes an AAAA record and curl duly preferred it -- and the
 rule did not match. Measured against the live server: the same host, same
 credential and same path returns 200 over IPv4 and 421 over IPv6, so
 `remote_ip` does not compare equal to the compressed literal
-`2a01:4f8:1c19:a1a8::1` that this file would naturally spell.
+mx1's compressed IPv6 address that this file would naturally spell.
 
 The form Stalwart actually renders was not established, and a rule written
 against a guess is worse than no rule -- it never fires while reading as
@@ -62,7 +62,7 @@ listener reachable from 0.0.0.0/0 with only a password in front of it is
 the weaker posture, and the endpoint serves queue and delivery telemetry.
 `useXForwarded` is managed here, not merely left alone, because the metrics
 allowances above match on `remote_ip`. With it enabled and no trusted-proxy
-allowlist, `X-Forwarded-For: 46.225.95.167` makes any client on the internet
+allowlist, an `X-Forwarded-For` naming the monitoring host makes any client on the internet
 match the pin -- the same bypass RUNBOOK-mx1-provision.md already records for
 the 421 webadmin rule. Nothing fronts mx1, so the correct value is False and
 the reconciler now holds it there rather than assuming nobody flips it in the

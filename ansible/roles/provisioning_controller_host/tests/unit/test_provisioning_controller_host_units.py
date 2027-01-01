@@ -98,6 +98,8 @@ ALLOWED_PREFIXES = (
     "/etc/systemd/system/provisioning-controller.",
     # The site rollout's periodic service and timer (RolloutTimerTests).
     "/etc/systemd/system/provisioning-controller-rollout.",
+    # The failure unit that OnFailure= starts (test_provisioning_controller_failure_unit.py).
+    "/etc/systemd/system/provisioning-controller-failed.",
     # The approvals relay's own units (test_provisioning_controller_relay_units.py).
     "/etc/systemd/system/provisioning-controller-relay.",
     # The placement recorder's program, installed where its own header documents it (see
@@ -1155,6 +1157,7 @@ class OneSwitchTests(unittest.TestCase):
             "provisioning_controller_host_database_secret_stat": {
                 "stat": {"exists": True, "isreg": True}
             },
+            "ansible_check_mode": False,
         }
         refusing = [task for task in database_refusals() if refuses(task, scope)]
         self.assertEqual(2, len(refusing))
@@ -1253,6 +1256,7 @@ class DatabaseSwitchTests(unittest.TestCase):
             **self.base,
             **DATABASE_ON,
             "provisioning_controller_host_database_secret_stat": stat,
+            "ansible_check_mode": False,
             **(overrides or {}),
         }
 

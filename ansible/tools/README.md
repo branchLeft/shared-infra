@@ -49,8 +49,10 @@ seeds edge1, edget (edge-t), ops1, app1, appt1 (app-t1), dbt1 (db-t1) and mx1. a
 only typed inputs: the tenant entry controller's key, and for appt1 its source addresses (one line,
 space-separated) and for dbt1 its address. edget has two inputs, `ci_jump_user` and
 `ci_jump_spool_user` (the names of its two jump accounts), each typed because it exists nowhere on
-the host; the second is added later with `--set ci_jump_spool_user` when the spool tunnels are wanted. mx1 has one input, `mx1_abuse_page_token`, typed for the same reason. db1 already has its file and no live file to read; a test names it, so
-a new host row in the loader fails until it is classified.
+the host; the second is added later with `--set ci_jump_spool_user` when the spool tunnels are wanted. mx1 has one input, `mx1_abuse_page_token`, typed for the same reason. db1 has no live file to read either: its three inputs are typed with `--host db1`
+(`db1_stack_exporter_password` hidden, `db1_grants_tenants` as slugs separated by spaces,
+`db1_grants_ops1_host` as one IPv4 address), and the fill creates the file. A rotation is `--set KEY`.
+A test names the hosts the tool seeds, so a new host row in the loader fails until it is classified.
 
 What it does, in this order:
 
@@ -538,7 +540,7 @@ Four more portal reads run as `portal-settings` runs (the database container, a 
 - **`portal-accounts`**: counts of Professional enquiries, accounts, tenants with no account, tenants whose `zitadel_org_id` is not their account's `identity_org_id` (erased tenants aside), support-access readings by state and open support requests.
 - **`ghost-services`**: compose stacks with a running `ghost-a` or `ghost-b`, those with both and those with one. A stack with neither running is not counted, and no project name is printed.
 - **`warmup-ledger`**: day rows, last day, stage, last action, the real sends of the day before it and the `event` rows of the ledger's last seven days. The ledger has no deferred count. No reason, alert, gate or receiver is printed.
-- **`prometheus-series`** (`edge1`): constant GETs of Prometheus on its loopback port: whether the last config reload worked, the number of scrape jobs, mx1's deferral, bounce and rejection counts over 6 hours, the SNDS reputation series and how many are red, the slot image series, the number of loaded alert rules and one SHA-256 of their sorted names (compare with `grep -h 'alert:' alerts.yml rules.d/* | awk '{print $NF}' | LC_ALL=C sort | shasum -a 256`). A missing series prints `absent`, never zero.
+- **`prometheus-series`** (`edge1`): constant GETs of Prometheus on its loopback port: whether the last config reload worked, the number of scrape jobs, mx1's deferral, bounce and rejection counts over 6 hours, the SNDS reputation series and how many are red, the slot image series, how many scanner pages are firing and the two things its rule reads (sites with no verdict source, and gateway picture-check readings), the number of loaded alert rules and one SHA-256 of their sorted names (compare with `grep -h 'alert:' alerts.yml rules.d/* | awk '{print $NF}' | LC_ALL=C sort | shasum -a 256`). A missing series prints `absent`, never zero.
 - **`edge-nat-counter`** (`edge1`): the number of masquerade rules of the table `ip branchleft_edge_nat` and the sum of their packet and byte counters. No rule text.
 - **`grafana-health`** (`edge1`): the word Grafana's `/api/health` gives for its database. No credential is sent.
 - **`journal-egress-revert`** (`demo1`): the journal of the dead-man revert's unit, as the other `journal-*` checks print one.

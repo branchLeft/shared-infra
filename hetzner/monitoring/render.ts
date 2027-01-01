@@ -1,6 +1,6 @@
 import { APP_HOST_IPS, HOST_IPS, TENANTS_HOST_IPS } from '@branchleft/hetzner-host';
 
-import type { EdgeSite } from '../../siteTypes';
+import type { EdgeSite } from '../../sites/siteTypes';
 import {
   PAGE_NO_RESOLVE_RECEIVER_NAME,
   PAGE_RECEIVER_NAME,
@@ -160,11 +160,17 @@ const SCANNER_SELECTOR = 'job="node", expected_up="true"';
 const STORAGE_GATEWAY_HOST = 'micros1';
 const STORAGE_GATEWAY_SELECTOR = `job="node", expected_up="true", host="${STORAGE_GATEWAY_HOST}"`;
 const STORAGE_GATEWAY_SPOOL_MOUNTPOINT = '/';
-// Off only on a fresh reading of off: no reading leaves the scanner alerts firing.
-const PICTURE_CHECK_OFF_CLAUSE: readonly string[] = [
+/** See render.comments.md, block 15a. */
+export const PICTURE_CHECK_ENABLED = false;
+const PICTURE_CHECK_OFF_CLAUSE = (enabled: boolean): readonly string[] => [
   '          unless on() (',
   `            branchleft_storage_gateway_picture_check{${STORAGE_GATEWAY_SELECTOR}} == 0`,
   `            and on(instance) (time() - branchleft_storage_gateway_probe_timestamp_seconds{${STORAGE_GATEWAY_SELECTOR}} < 600)`,
+  ...(enabled
+    ? []
+    : [
+        `            or absent(branchleft_storage_gateway_picture_check{${STORAGE_GATEWAY_SELECTOR}})`,
+      ]),
   '          )',
 ];
 /** The content-safety service runs on ops1; its hash-source gauge is a textfile on that host's node target. */
@@ -519,7 +525,10 @@ export function renderAlertRules(): string {
   return renderAlertRulesWithDeadline(REPLICA_TUNNEL_DEADLINE);
 }
 
-export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
+export function renderAlertRulesWithDeadline(
+  replicaDeadline: unknown,
+  pictureCheckEnabled: boolean = PICTURE_CHECK_ENABLED
+): string {
   const deadlineEpoch = replicaDeadlineEpoch(replicaDeadline);
   return `${[
     ...GENERATED_BANNER,
@@ -1467,7 +1476,7 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '        expr: >-',
     `          scanning_storage_unconfigured_instances{${SCANNER_SELECTOR}} > 0`,
     `          and on(instance, tenant) (time() - scanning_storage_metrics_written_timestamp_seconds{${SCANNER_SELECTOR}} < 600)`,
-    ...PICTURE_CHECK_OFF_CLAUSE,
+    ...PICTURE_CHECK_OFF_CLAUSE(pictureCheckEnabled),
     '        for: 10m',
     '        labels:',
     '          severity: warning',
@@ -1482,14 +1491,15 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            freshness clause drops a series whose file has stopped',
     '            being rewritten, so a tenant that was torn down cannot hold',
     '            it open. Silent while the storage gateway reports its picture',
-    '            check switched off. A warning, never a page: it goes to the',
+    '            check switched off, or sends no reading while the release holds',
+    '            the check off. A warning, never a page: it goes to the',
     '            owner_action route, which reaches the off-host mailbox.',
     '',
     '      - alert: ScannerNotConfiguredPage',
     '        expr: >-',
     `          scanning_storage_unconfigured_instances{${SCANNER_SELECTOR}} > 0`,
     `          and on(instance, tenant) (time() - scanning_storage_metrics_written_timestamp_seconds{${SCANNER_SELECTOR}} < 600)`,
-    ...PICTURE_CHECK_OFF_CLAUSE,
+    ...PICTURE_CHECK_OFF_CLAUSE(pictureCheckEnabled),
     '        for: 10m',
     '        labels:',
     '          severity: page',
@@ -1499,7 +1509,8 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            The same condition as ScannerNotConfigured, paged to the owner',
     '            as well as emailed. The adapter has no verdict source, so every',
     '            new upload is refused. Silent while the storage gateway reports',
-    '            its picture check switched off.',
+    '            its picture check switched off, or sends no reading while the',
+    '            release holds the check off.',
     '',
     '      - alert: TenantMetricsReaderStopped',
     '        expr: >-',
@@ -2116,6 +2127,19 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            Only the owner can raise the cap or accept the loss, so this pages now. Check the cap',
     '            reset date and the waiting count (mail_collector_sweego_newsletters_waiting) first, then',
     '            decide on the Desk.',
+    '',
+    '      - alert: SiteMailKeysNotRegistered',
+    '        expr: branchleft_site_mail_keys_not_registered > 0',
+    '        for: 10m',
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "{{ $value }} site(s) on {{ $labels.host }} cannot send mail: the mail queue did not take their key."',
+    '          description: >-',
+    '            Sign-in mails and newsletters of these sites are refused by the queue on their own',
+    "            server. That server's log names each site and the reason: lines of",
+    '            branchleft-tenant-entry with verb=register-all. Correct the site and deliver again;',
+    '            the count is written at each delivery only. Warning, never page.',
     '  - name: alerting-pipeline',
     // See render.comments.md, block 44.
     '    rules:',

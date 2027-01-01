@@ -63,9 +63,15 @@ ring_controller_host_hold_app_key_file: /etc/branchleft/ring-controller/hold-app
 # The file sits in a directory of its own, the account's and mode 0700, made before the file: the copy
 # module makes a new file at the umask mode and only then sets 0400, and no other account can enter this
 # directory to reach it in between. The controller reads the path from the environment file.
-ring_controller_host_ledger_writer_key_directory: /etc/branchleft/ring-controller/ledger-writer
-ring_controller_host_ledger_writer_key_directory_mode: '0700'
+# A directory of root's, the account's group only: the account enters it to read the key, no other account can, and
+# no one but root makes an entry in it.
+ring_controller_host_ledger_writer_key_directory: /etc/branchleft/ring-controller/ledger-key
+ring_controller_host_ledger_writer_key_directory_mode: '0750'
+# The key is the account's, mode 0400, as the controller's loader requires, in its own root-owned directory
+# that only the account's group can enter: root writes nothing into the account's folder. The copy the controller read before the move is in
+# the account's folder and is removed once the controller has run on the new path.
 ring_controller_host_ledger_writer_key_file: '{{ ring_controller_host_ledger_writer_key_directory }}/ledger-writer.key'
+ring_controller_host_ledger_writer_key_old_file: /etc/branchleft/ring-controller/ledger-writer/ledger-writer.key
 # The hold sink's GitHub App ids: public numbers, set by the owner once the App exists, with the key
 # placement. Empty means the sink cannot file and each hold stays unfiled. Digits only (tasks/main.yml).
 ring_controller_host_hold_app_id: ''

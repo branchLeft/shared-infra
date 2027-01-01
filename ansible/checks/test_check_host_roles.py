@@ -206,6 +206,7 @@ APPLIED_ON_MAIN = {
         "host_inputs",
         "broker_deploy",
         "verdict_hop",
+        "demo1_image_settle",
         "demo1_build",
         "demo1_egress_spool",
         "demo1_gate",
@@ -215,7 +216,6 @@ APPLIED_ON_MAIN = {
         "owner_login_keys",
         "host_tls_identity",
         "node_exporter_public",
-        "demo1_image_settle",
         "export_bundler",
     ],
 }
@@ -854,6 +854,7 @@ class HostRoleLists(unittest.TestCase):
                 "host_inputs",
                 "broker_deploy",
                 "verdict_hop",
+                "demo1_image_settle",
                 "demo1_build",
                 "demo1_egress_spool",
                 "demo1_gate",
@@ -863,7 +864,6 @@ class HostRoleLists(unittest.TestCase):
                 "owner_login_keys",
                 "host_tls_identity",
                 "node_exporter_public",
-                "demo1_image_settle",
                 "export_bundler",
             ],
         )
