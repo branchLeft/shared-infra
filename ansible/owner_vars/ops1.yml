@@ -58,8 +58,8 @@ pull_trigger_steps:
   - id: provision
     tag: control_plane_db_provision
     word: PROVISION-OPS1
-control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:9919ea27821ba41f0a3e3e057ad9ec9d40ebf1679ae154af8b58bda2085a513c'
-control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:9919ea27821ba41f0a3e3e057ad9ec9d40ebf1679ae154af8b58bda2085a513c'
+control_plane_db_apps_image: 'ghcr.io/branchleft/portal-apps@sha256:0f2e0b9f9292b2f78df6e8b93a0665de4ec8cc7f06df5e85b9bce83b807d4cca'
+control_plane_app_image: 'ghcr.io/branchleft/portal-apps@sha256:0f2e0b9f9292b2f78df6e8b93a0665de4ec8cc7f06df5e85b9bce83b807d4cca'
 #
 # The provisioning API's switch (ws#4526). true runs the API on the pinned image above (PROVISIONING_SCALE=1);
 # the apply makes the two provisioning credentials on the host when their files are absent. Absent or false keeps the API off.
@@ -92,6 +92,11 @@ control_plane_identity_accounts: listed
 # (one replica) once its two inputs are present; the front door is listed-only (FRONTDOOR_ACCOUNTS=listed,
 # FRONTDOOR_AUDIENCE unset).
 control_plane_frontdoor_switch_on: true
+#
+# The break-glass key that signs trial sign-in links (control_plane role). false: no key is made, the front
+# door offers no sign-in button. Turn on only once the demo host runs a gate that reads arrivalPublicKey: an
+# older gate skips a demo whose description carries one.
+control_plane_break_glass_enabled: false
 host_age_identity_sealed:
   - name: collector-smtp-password
     src: sealed/ops1/collector-smtp-password.age
@@ -183,28 +188,48 @@ broker_tunnel_client_demo1_address: '2.28.114.186'
 broker_tunnel_client_demo1_host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYvp0Y4zUS8B8npr/KbVmhiC0DGziZt3NK0CsKyhx'
 #
 # The mail collector's image (the mail_collector role), pinned by digest: built, scanned and attested by
-# mail-collector-image.yml from ghost-platform main ccf50b19. The pin and the host listed below start
-# nothing by themselves: the collector also needs a sending server (mail_collector_smtp_host), which is
-# not set here.
-mail_collector_image: 'ghcr.io/branchleft/mail-collector@sha256:fe5d8ae03a36463810dbccbed288a3301d46522d75a76ce52993502c90c46de1'
+# mail-collector-image.yml from ghost-platform main 52497caca. The pin
+# and the host listed below start nothing by themselves: the collector also needs a sending server
+# (mail_collector_smtp_host), which is not set here.
+mail_collector_image: 'ghcr.io/branchleft/mail-collector@sha256:20b6174fae6303d2b1c704362cb7da2e072a8e089d344022e3173fe73b149a0b'
+#
+# The mail collector's sending server (mx1's authenticated submission host, 587, STARTTLS) stays empty:
+# shared-infra#2076 owns it. Set 'mx1.branchleft.co.uk' only with the appt1 row and this demo1 path live.
+mail_collector_smtp_host: ''
+#
+# The IPv4 block every spool path's alias address sits in (the spool_paths role; outside 10.20.0.0/16).
+# Chosen from ops1's host look spool-alias-block: 10.21.0.0/24 read clear of the main-table routes.
+spool_paths_alias_block: '10.21.0.0/24'
 #
 # The demo host, in the mail collector's drain list. It is also what the demo lifecycle worker reads for
-# the address in a demo's descriptor, and the worker starts no demo without it. The address is a stand-in
-# on this host, not the demo host's own: a demo binds to loopback there. No path to the demo host's mail
-# spool is built yet (spool_paths_hosts is unset), so its site mail is not collected. Set the sending
-# server only together with that path, or the collector dials an address nothing answers on.
+# the address in a demo's descriptor, and the worker starts no demo without it. The address is the
+# spool path's alias on this host (spool_paths_alias_block above): the spool_paths role binds it on ops1
+# and forwards it to demo1's drain port, so the collector reaches demo1's mail spool through it.
 mail_collector_hosts:
   - slug: demo1
     kind: demo
-    app_host_ip: '10.233.0.1'
+    app_host_ip: '10.21.0.10'
 mail_collector_demo_mail_domain: 'trypublicpress.co.uk'
-# The collector's sending server: mx1's submission host, the transactional identity (the owner's ruling on mail
-# identities). Port and secure keep the role's defaults: 587, STARTTLS.
-# Held until the spool path above is built (see the comment on mail_collector_hosts): this line on its own
-# would make the collector dial an address nothing answers on. Public text, not a secret.
-mail_collector_smtp_host: 'mx1.branchleft.co.uk'
-#
+# The owner's table of far hosts whose mail spool ops1 drains (the spool_paths role, README "The
+# derived list"). demo1 has a row: ops1 dials demo1's public address and pins its sshd host key, and
+# the forward lands on demo1's drain port (demo1_egress_spool_drain_port, 8095) on its loopback. The
+# address and key are the same public values as the broker tunnel's above; the host key is the delivery
+# look demo1-ssh-host-key. The alias is the descriptor's appHostIp of mail_collector_hosts.
+spool_paths_hosts:
+  - slug: demo1
+    ssh_host: '2.28.114.186'
+    spool_port: 8095
+    host_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJDCYvp0Y4zUS8B8npr/KbVmhiC0DGziZt3NK0CsKyhx'
 # The container forward's bind address: the trial broker network's gateway, one private address. Set, the
 # broker_tunnel_client role makes that network (internal, its own bridge) and the rule that holds it to the
 # demo lifecycle worker. It must equal the role's gateway; the role asserts it.
 broker_tunnel_client_container_bind_address: '172.31.250.1'
+#
+# The backup worker's nightly timer on ops1 (backup_worker role, README "Turning the timer on is a production apply"):
+# on, so the nightly pull-encrypt-store run starts on the host. A production apply: the owner's merge of this line starts nightly production database dumps.
+backup_worker_timer_enabled: true
+
+# The erasure waiting-count reader (erasure_late_textfile role, README "Switch"). Switch on only after
+# the console image that carries dist/erasure/waitingMain.js is the one the stack runs. A warning
+# delivered before its number exists goes off at once.
+erasure_late_textfile_enabled: true
