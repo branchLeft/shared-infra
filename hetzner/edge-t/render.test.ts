@@ -4,7 +4,7 @@ import path from 'node:path';
 import { HOST_IPS, TENANTS_HOST_IPS } from '@branchleft/hetzner-host';
 import { describe, expect, it } from 'vitest';
 
-import { hostRedirects, sites, staticSites } from '../../sites';
+import { hostRedirects, sites, staticSites } from '../../sites/sites';
 import { POSTURE } from '../edge/posture';
 import {
   renderAdminProbingScenario,

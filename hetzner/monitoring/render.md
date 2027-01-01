@@ -455,8 +455,11 @@ forever. The counter rules need no such clause: a frozen counter has no
 Both `ScannerNotConfigured` alerts are also silent while the storage gateway's
 probe reports, on a run under ten minutes old, that the picture check is switched
 off (`branchleft_storage_gateway_picture_check` at 0): until it is switched on, a
-site with no verdict source is expected. No reading, or a stopped probe, leaves
-them firing. The refused-upload alerts are not gated, so a person who is told no
+site with no verdict source is expected. While the release itself holds the check
+off (`PICTURE_CHECK_ENABLED`, which a test holds equal to the gateway role's
+switch), no reading at all counts as off too: Prometheus has no target for the
+gateway's host yet, so it has none. A reading of on, or a stopped probe, leaves
+them firing; so does no reading once the switch is on. The refused-upload alerts are not gated, so a person who is told no
 is still reported.
 
 Routing is the default for a warning (the on-host mailbox) and none of these

@@ -5,8 +5,8 @@ import { join } from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { hostRedirects, sites, staticSites } from '../../sites';
-import type { EdgeSite } from '../../siteTypes';
+import { hostRedirects, sites, staticSites } from '../../sites/sites';
+import type { EdgeSite } from '../../sites/siteTypes';
 import {
   CONTAINER_LIMITS,
   IMAGE_LIMITS,

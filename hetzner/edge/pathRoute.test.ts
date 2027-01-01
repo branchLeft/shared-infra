@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { hostRedirects, sites, staticSites } from '../../sites';
-import type { EdgeSite, PathRoute, PrivateUpstream } from '../../siteTypes';
+import { hostRedirects, sites, staticSites } from '../../sites/sites';
+import type { EdgeSite, PathRoute, PrivateUpstream } from '../../sites/siteTypes';
 import { blackboxTargets, renderPrometheusConfig } from '../monitoring/render';
 import { renderStatusConfig } from '../status/render';
 import type { EdgePosture } from './posture';

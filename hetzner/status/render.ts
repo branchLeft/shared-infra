@@ -1,4 +1,4 @@
-import type { EdgeSite } from '../../siteTypes';
+import type { EdgeSite } from '../../sites/siteTypes';
 import { blackboxTargets } from '../monitoring/render';
 import { STATUS_TEST_COMPONENT, type StatusComponent } from '../monitoring/statusIncidents';
 import { type Postmortem, renderAnnouncements } from './postmortems';

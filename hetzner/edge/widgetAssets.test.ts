@@ -3,7 +3,7 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import type { EdgeSite } from '../../siteTypes';
+import type { EdgeSite } from '../../sites/siteTypes';
 import { POSTURE } from './posture';
 import { WIDGET_ASSET_PATH, WIDGET_ASSET_ROOT, renderCaddyfile } from './render';
 

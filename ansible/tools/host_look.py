@@ -756,6 +756,15 @@ PROMETHEUS_QUERIES: Final[tuple[tuple[str, str], ...]] = (
     ("snds_reputation_series", "count(snds_reputation_status)"),
     ("snds_reputation_red", 'sum(snds_reputation_status{status="red"})'),
     ("slot_image_series", "count(branchleft_slot_image_info)"),
+    # The scanner page: how many are firing (`absent` for none), and how many sites' adapters with
+    # no verdict source (0 when all have one, `absent` when no site reports) and how many gateway
+    # readings of the picture check its rule can see.
+    (
+        "scanner_page_firing",
+        'count(ALERTS{alertname="ScannerNotConfiguredPage",alertstate="firing"})',
+    ),
+    ("scanner_unconfigured_series", "sum(scanning_storage_unconfigured_instances > bool 0)"),
+    ("gateway_picture_check_series", "count(branchleft_storage_gateway_picture_check)"),
 )
 # The loaded alert rules: their number, and one SHA-256 of their sorted names, to compare with the
 # `alert:` lines of the rule files on main. No name or expression is printed.

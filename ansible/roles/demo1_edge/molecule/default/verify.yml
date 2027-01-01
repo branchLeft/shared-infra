@@ -60,6 +60,75 @@
         demo1_edge_private: true
         demo1_edge_image: '{{ pin }}'
 
+    # Each start of the edge is one `run ... --name branchleft-demo-edge` call of the stand-in docker.
+    - name: Read how often the edge has been started, before a run that changes nothing
+      ansible.builtin.slurp:
+        src: /var/lib/fake-docker/calls
+      register: demo1_edge_calls_first
+      no_log: true
+
+    - name: Apply the private run again with the same token
+      ansible.builtin.include_role:
+        name: branchleft.demo1_edge
+      vars:
+        demo1_edge_enabled: true
+        demo1_edge_open: false
+        demo1_edge_private: true
+        demo1_edge_image: '{{ pin }}'
+
+    - name: Read how often the edge has been started, after the same token
+      ansible.builtin.slurp:
+        src: /var/lib/fake-docker/calls
+      register: demo1_edge_calls_same
+      no_log: true
+
+    - name: Replace the DNS token, as a delivery of a new value does
+      ansible.builtin.copy:
+        content: 'another-marker-not-a-token'
+        dest: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
+        owner: root
+        group: '65532'
+        mode: '0640'
+
+    - name: Apply the private run again with the replaced token
+      ansible.builtin.include_role:
+        name: branchleft.demo1_edge
+      vars:
+        demo1_edge_enabled: true
+        demo1_edge_open: false
+        demo1_edge_private: true
+        demo1_edge_image: '{{ pin }}'
+
+    - name: Read how often the edge has been started, after the replaced token
+      ansible.builtin.slurp:
+        src: /var/lib/fake-docker/calls
+      register: demo1_edge_calls_replaced
+      no_log: true
+
+    - name: Put back the token the scenario's converge places, so the check run after this one finds no change
+      ansible.builtin.copy:
+        content: 'test-marker-not-a-token'
+        dest: /etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard
+        owner: root
+        group: '65532'
+        mode: '0640'
+
+    - name: Assert the same token restarts nothing and a replaced token restarts the edge once
+      ansible.builtin.assert:
+        that:
+          - starts_first | int > 0
+          - starts_same | int == starts_first | int
+          - starts_replaced | int == starts_first | int + 1
+        quiet: true
+        fail_msg: >-
+          The edge was started {{ starts_first }}, then {{ starts_same }} times after a run with the same token,
+          then {{ starts_replaced }} times after a run with a replaced one. Caddy reads the token only at start.
+      vars:
+        start_call: '(?m)^run .*--name branchleft-demo-edge'
+        starts_first: '{{ demo1_edge_calls_first.content | b64decode | regex_findall(start_call) | length }}'
+        starts_same: '{{ demo1_edge_calls_same.content | b64decode | regex_findall(start_call) | length }}'
+        starts_replaced: '{{ demo1_edge_calls_replaced.content | b64decode | regex_findall(start_call) | length }}'
+
     - name: Apply the role closed, the edge enabled and both switches off, which removes the live file
       ansible.builtin.include_role:
         name: branchleft.demo1_edge

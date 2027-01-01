@@ -8,7 +8,7 @@ registry they share:
 - **`hetzner/`** — the estate's network and host modules, and the edge VM
   (`edge1`) running Caddy and CrowdSec. See
   [`hetzner/README.md`](hetzner/README.md).
-- **`sites.ts`** / **`siteTypes.ts`** at the repository root — the hostname
+- **`sites/sites.ts`** / **`sites/siteTypes.ts`** — the hostname
   registry `hetzner/edge/render.ts` and `hetzner/monitoring/render.ts` read.
   Adding a site is one entry here; see that file's own docstring.
 

@@ -286,6 +286,29 @@ class RestartTests(unittest.TestCase):
         self.assertGreater(copies[0], enable)
         self.assertEqual(self.install[copies[0]]["ansible.builtin.copy"]["src"], "{{ demo1_edge_pin_file }}")
 
+    def test_a_replaced_token_restarts_the_edge(self) -> None:
+        # Sabotage check: removing the token comparison from the restart rule turns this red.
+        rule = next(t for t in self.install if t.get("name", "").startswith("Note whether the edge must restart"))
+        text = rule["ansible.builtin.set_fact"]["demo1_edge_needs_restart"]
+        self.assertIn("demo1_edge_loaded_token_time_raw", text)
+        self.assertIn("demo1_edge_token_time_stat.stat.mtime", text)
+
+    def test_the_token_is_looked_at_by_its_time_alone(self) -> None:
+        token = "{{ demo1_edge_token_file }}"
+        readers = [t for t in self.install if token in str(t)]
+        self.assertEqual(len(readers), 1)
+        stat = readers[0]["ansible.builtin.stat"]
+        self.assertEqual([stat[k] for k in ("get_checksum", "get_mime", "get_attributes", "follow")], [False] * 4)
+
+    def test_the_tokens_time_is_recorded_after_the_edge_starts(self) -> None:
+        enable = next(i for i, t in enumerate(self.install) if "enabled" in t.get("ansible.builtin.systemd_service", {}))
+        dest = "{{ demo1_edge_loaded_token_time }}"
+        copies = [i for i, t in enumerate(self.install) if t.get("ansible.builtin.copy", {}).get("dest") == dest]
+        self.assertEqual(len(copies), 1)
+        self.assertGreater(copies[0], enable)
+        # A plan must show the pending restart, or the release finds no change and never applies to this host.
+        self.assertNotIn("not ansible_check_mode", self.install[copies[0]]["when"])
+
 
 if __name__ == "__main__":
     unittest.main()
