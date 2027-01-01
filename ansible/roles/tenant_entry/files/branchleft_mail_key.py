@@ -41,6 +41,8 @@ EXIT_REFUSED: Final = 3
 OLD_IMAGE_USAGE: Final = "Usage: register"
 DETAIL_LIMIT: Final = 1000
 SECRETS_LIMIT: Final = 64 * 1024
+# The size branchleft_tenant_entry.py allows for a stack file (STACK_FILE_LIMIT).
+STACK_LIMIT: Final = 256 * 1024
 LOCK_NAME: Final = ".lock"
 # Every reason a register can end with. `register-all` prints one count for each, in this order.
 REASONS: Final = (
@@ -52,6 +54,8 @@ REASONS: Final = (
     "refused-settings",
     "refused-key",
     "refused-spool",
+    "failed-stack-unreadable",
+    "failed-secrets-unreadable",
     "failed-spool-unreachable",
     "failed-probe-failed",
     "failed-image-lacks-key-stdin",
@@ -172,55 +176,65 @@ def register_key(run: Runner, domain: str, key: str, docker: str = DOCKER) -> Se
     return Settled("failed-spool-failed", withheld(registered.stderr or registered.stdout, key))
 
 
-def _stack_environment(layout: Layout, slug: str) -> tuple[dict[str, str], bool] | None:
-    """The environment and mail flag of the site's one Ghost service, or None without one."""
-    path = os.path.join(layout.opt_dir, slug, "compose.yml")
+def _read_file(path: str, limit: int) -> str | None:
+    """A file's text, read without following a link, or None when there is no file.
+
+    A site whose file is damaged is a failure to report, never a site that is not there.
+
+    Raises:
+        ValueError: when something is there that is a link, too long, not text or not readable.
+    """
     if not os.path.lexists(path):
         return None
     try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, "rb") as handle:
-            parsed: object = json.loads(handle.read(SECRETS_LIMIT).decode("utf-8"))
-    except (OSError, ValueError):
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as handle:
+            raw = handle.read(limit + 1)
+    except OSError as error:
+        raise ValueError("unreadable") from error
+    if len(raw) > limit:
+        raise ValueError("too-long")
+    return raw.decode("utf-8")
+
+
+def _stack_environment(layout: Layout, slug: str) -> tuple[dict[str, str], bool] | None:
+    """The environment and mail flag of the site's one Ghost service, or None without a stack.
+
+    Raises:
+        ValueError: when the stack file is there and is not one the entry point wrote.
+    """
+    text = _read_file(os.path.join(layout.opt_dir, slug, "compose.yml"), STACK_LIMIT)
+    if text is None:
         return None
+    parsed: object = json.loads(text)
     services = parsed.get("services") if isinstance(parsed, dict) else None
     ghost = services.get("ghost-a") if isinstance(services, dict) else None
     environment = ghost.get("environment") if isinstance(ghost, dict) else None
     if not isinstance(ghost, dict) or not isinstance(environment, dict):
-        return None
+        raise ValueError("no-ghost-service")  # noqa: TRY004  # one error for every damaged file.
     if not all(isinstance(n, str) and isinstance(v, str) for n, v in environment.items()):
-        return None
+        raise ValueError("environment-not-text")
     return dict(environment), "networks" in ghost
-
-
-def _secrets_text(layout: Layout, slug: str) -> str | None:
-    """The site's closed secrets file as text, read without following a link, or None."""
-    try:
-        fd = os.open(os.path.join(layout.etc_dir, f"{slug}.env"), os.O_RDONLY | os.O_NOFOLLOW)
-    except OSError:
-        return None
-    with os.fdopen(fd, "rb") as handle:
-        raw = handle.read(SECRETS_LIMIT + 1)
-    if len(raw) > SECRETS_LIMIT:
-        return None
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return None
 
 
 def register_site(layout: Layout, slug: str, run: Runner) -> Settled:
     """Register one claimed site's key when its stack has mail on. Used by `register-all` only.
 
-    A site with no compose file, no mail or no secrets file is skipped. Its name is never returned.
+    A site with no compose file, no mail or no secrets file is skipped; one whose file is there and
+    cannot be read is a failure. Its name is never returned.
     """
-    stack = _stack_environment(layout, slug)
+    try:
+        stack = _stack_environment(layout, slug)
+    except ValueError:
+        return Settled("failed-stack-unreadable")
     if stack is None:
         return Settled("skipped-no-stack")
     environment, mail_on = stack
     if not mail_on:
         return Settled("skipped-no-mail")
-    secrets = _secrets_text(layout, slug)
+    try:
+        secrets = _read_file(os.path.join(layout.etc_dir, f"{slug}.env"), SECRETS_LIMIT)
+    except ValueError:
+        return Settled("failed-secrets-unreadable")
     if secrets is None:
         return Settled("skipped-no-secrets")
     domain = domain_of(environment)
