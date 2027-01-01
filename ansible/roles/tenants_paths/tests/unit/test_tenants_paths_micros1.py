@@ -27,9 +27,7 @@ NOLOGIN = "/usr/sbin/nologin"
 AUTH_KEYS = "/etc/ssh/branchleft-tenants-path/authorized_keys"
 MADE_UP_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHRGw3jEXAMPLEonlyTESTdataXXXXXXXXXXXXXXX"
 ADDRESS_PLAN = ROOT / "hetzner-host" / "addressPlan.ts"
-RESERVED_BLOCK = re.compile(
-    r"export const TENANTS_RESERVED_HOST_IPS = \{(?P<body>.*?)\} as const;", re.S
-)
+TENANTS_BLOCK = re.compile(r"export const TENANTS_HOST_IPS = \{(?P<body>.*?)\} as const;", re.S)
 ADDRESS_ENTRY = re.compile(r"(?P<name>\w+):\s*'(?P<ip>\d{1,3}(?:\.\d{1,3}){3})'")
 
 
@@ -94,10 +92,10 @@ def _drop_in(rows: list[dict[str, object]], host: str) -> str:
     )
 
 
-def _reserved_addresses() -> dict[str, str]:
-    block = RESERVED_BLOCK.search(ADDRESS_PLAN.read_text(encoding="utf-8"))
+def _tenants_addresses() -> dict[str, str]:
+    block = TENANTS_BLOCK.search(ADDRESS_PLAN.read_text(encoding="utf-8"))
     if block is None:
-        raise ValueError("reserved-addresses-unreadable")
+        raise ValueError("tenants-addresses-unreadable")
     return {entry["name"]: entry["ip"] for entry in ADDRESS_ENTRY.finditer(block["body"])}
 
 
@@ -123,7 +121,7 @@ class GatewayKey(unittest.TestCase):
 
 class GatewayAddress(unittest.TestCase):
     def test_the_row_address_is_micros1s_in_the_address_plan(self) -> None:
-        self.assertEqual(_reserved_addresses()["micros1"], _row(GATEWAY)["address"])
+        self.assertEqual(_tenants_addresses()["micros1"], _row(GATEWAY)["address"])
 
     def test_the_row_forwards_only_its_port_on_its_address(self) -> None:
         row = _row(GATEWAY)
