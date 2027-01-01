@@ -9,7 +9,7 @@ import type {
   PrivateUpstream,
   SiteMedia,
   StaticSite,
-} from '../../siteTypes';
+} from '../../sites/siteTypes';
 import {
   BAN_LADDER_MINUTES,
   BAN_LADDER_WINDOW,

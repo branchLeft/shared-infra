@@ -26,7 +26,7 @@ import stack_keys_check  # noqa: E402  (needs the path above when run by file)
 HETZNER = pathlib.Path(__file__).resolve().parent.parent
 REPOSITORY = HETZNER.parent
 COMPOSE = HETZNER / "control-plane" / "stack" / "compose.yml"
-SITES = REPOSITORY / "sites.ts"
+SITES = REPOSITORY / "sites" / "sites.ts"
 PG_HBA = HETZNER / "control-plane" / "stack" / "postgres" / "pg_hba.conf"
 INIT_OVERLAY = HETZNER / "control-plane" / "stack" / "compose.init.yml"
 PLACEMENT = COMPOSE.parent / "placement" / "estate.json"

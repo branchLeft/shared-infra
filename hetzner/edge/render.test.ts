@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 
 import { describe, expect, it } from 'vitest';
 
-import { hostRedirects, sites, staticSites } from '../../sites';
-import type { EdgeSite, HostRedirect, StaticSite } from '../../siteTypes';
+import { hostRedirects, sites, staticSites } from '../../sites/sites';
+import type { EdgeSite, HostRedirect, StaticSite } from '../../sites/siteTypes';
 import {
   BAN_LADDER_MINUTES,
   MEMBERS_MAGIC_LINK_HOURLY_RATE_LIMIT_EVENTS,

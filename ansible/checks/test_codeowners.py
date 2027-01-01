@@ -220,7 +220,7 @@ RELEASED_PATHS = [
     "ovh/copy2/configGuard.ts",
     "ansible/roles/status_page/tests/unit/test_status_page_drop_guard.py",
     "ansible/tools/host_look.py",
-    "sites.ts",
+    "sites/sites.ts",
     "hetzner/edge/render.ts",
     "hetzner/edge/render.test.ts",
     "hetzner/edge/stack/caddy/Caddyfile",

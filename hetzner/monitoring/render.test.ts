@@ -3,8 +3,8 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { sites } from '../../sites';
-import type { EdgeSite } from '../../siteTypes';
+import { sites } from '../../sites/sites';
+import type { EdgeSite } from '../../sites/siteTypes';
 import {
   blackboxTargets,
   BINLOG_PULL_GAP_FOR,

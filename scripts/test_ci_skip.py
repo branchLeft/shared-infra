@@ -44,6 +44,7 @@ RULED_ALWAYS_RUN = {"scripts-tests", "pulumi-inventory-audit"}
 READERS = {
     "mail/index.ts": {"mail-typecheck", "mail-provision-checks"},
     "mail/provision/check_shim_image_starts.py": {"mail-typecheck", "mail-provision-checks", "shim-image-starts"},
+    "scripts/pulumi-typescript5.pnpmfile.ts": {"mail-typecheck"},
     "hetzner/dns/zone.json": {"mail-provision-checks", "monitoring-config-validate"},
     "hetzner/dns/publicpress.co.uk.json": {"mail-provision-checks", "monitoring-config-validate"},
     "hetzner/dns/trypublicpress.co.uk.json": {"monitoring-config-validate"},
@@ -80,7 +81,7 @@ UNIVERSAL_PATHS = [
     "scripts/trace_reads.py",
 ]
 # Outside every zone: the map has never heard of them, so every job runs.
-UNMAPPED = ["README.md", "package.json", "sites.ts", ".nvmrc", "newdir/x.txt", "ansible"]
+UNMAPPED = ["README.md", "package.json", "sites/sites.ts", ".nvmrc", "newdir/x.txt", "ansible"]
 SHA_A = "a" * 40
 SHA_B = "b" * 40
 
@@ -326,7 +327,7 @@ class MutantTests(unittest.TestCase):
         self.assert_decisions_catch('("hetzner/monitoring/", "hetzner/RUNBOOK-monitoring.md")', '("hetzner/RUNBOOK-monitoring.md",)')
 
     def test_e_an_always_run_job_appears_in_the_map(self):
-        self.assert_decisions_catch('"mail-typecheck": ("mail/",),', '"mail-typecheck": ("mail/",),\n    "scripts-tests": ("scripts/",),')
+        self.assert_decisions_catch('"mail-typecheck": ("mail/", "scripts/pulumi-typescript5.pnpmfile.ts"),', '"mail-typecheck": ("mail/", "scripts/pulumi-typescript5.pnpmfile.ts"),\n    "scripts-tests": ("scripts/",),')
 
     def test_f_a_step_guard_is_written_equals_true(self):
         text = ci_jobs_text()
@@ -400,7 +401,7 @@ class MutantTests(unittest.TestCase):
 
     def test_p_a_step_reads_a_root_level_file(self):
         text = ci_jobs_text()
-        mutated = mutate_workflow(text, "edge-config-validate", "docker build --tag edge-caddy-ci:validate hetzner/edge", "cat sites.ts && docker build --tag edge-caddy-ci:validate hetzner/edge")
+        mutated = mutate_workflow(text, "edge-config-validate", "docker build --tag edge-caddy-ci:validate hetzner/edge", "cat sites/sites.ts && docker build --tag edge-caddy-ci:validate hetzner/edge")
         with self.assertRaises(AssertionError):
             check_reads_named(mutated, ci_skip)
 
