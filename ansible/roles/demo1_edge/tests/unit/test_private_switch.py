@@ -170,10 +170,34 @@ class CheckModeCandidateTests(unittest.TestCase):
         self.assertEqual(refusals[0].get("when"), "not ansible_check_mode")
 
 
+class ValidateRunsCaddyTests(unittest.TestCase):
+    """The image's caddy binary carries cap_net_bind_service, so the kernel refuses to start it without that capability."""
+
+    def test_every_caddy_container_keeps_the_capability_its_binary_carries(self) -> None:
+        # Seen with the real image's binary: without it, "exec /usr/bin/caddy: operation not permitted" and exit 255.
+        runs = [
+            t["ansible.builtin.command"]["argv"]
+            for block in tasks_of("_open.yml")
+            for t in block.get("block", [])
+            if "validate" in t.get("ansible.builtin.command", {}).get("argv", [])
+        ]
+        self.assertEqual(len(runs), 1)
+        argv = runs[0]
+        self.assertEqual(argv[argv.index("--cap-drop") + 1], "ALL")
+        self.assertEqual(argv[argv.index("--cap-add") + 1], "NET_BIND_SERVICE")
+
+
 class ImageNotLoadedTests(unittest.TestCase):
     """An image that is not on the host yet is a wait: the role ends before any write. Another docker error refuses."""
 
     WHEN = "demo1_edge_image_inspect.rc != 0 and 'No such image' in (demo1_edge_image_inspect.stderr | default(''))"
+
+    def test_the_wait_comes_before_the_refusal_of_a_missing_candidate(self) -> None:
+        # demo1_build stages no candidate without the image, so judged first it refused a host that should wait.
+        tasks = tasks_of("_open.yml")
+        end = next(i for i, t in enumerate(tasks) if t.get("ansible.builtin.meta") == "end_role")
+        refusal = next(i for i, t in enumerate(tasks) if t["name"] == "Refuse a missing candidate Caddyfile")
+        self.assertLess(end, refusal)
 
     def test_the_role_ends_only_for_no_such_image_and_before_the_refusal_and_any_write(self) -> None:
         tasks = tasks_of("_open.yml")

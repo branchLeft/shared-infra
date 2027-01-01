@@ -31,6 +31,26 @@
         group: root
         mode: '0644'
 
+    # The roles after this one use the images by name, so what is loaded already is named now and not at the
+    # timer's next tick. A refusal is said here and does not stop the apply: the timer's unit shows it as
+    # failed, and the roles that need the image wait for it or refuse by name.
+    - name: Name the images that are loaded already
+      ansible.builtin.command:
+        argv:
+          - /usr/bin/python3
+          - -I
+          - '{{ demo1_image_settle_dir }}/settle/carry_image.py'
+          - settle-all
+      register: demo1_image_settle_run
+      changed_when: "': named' in demo1_image_settle_run.stdout"
+      failed_when: false
+      when: not ansible_check_mode
+
+    - name: Say what each listed image came to
+      ansible.builtin.debug:
+        msg: "{{ demo1_image_settle_run.stdout_lines | default([]) or ['the settle tool gave no answer'] }}"
+      when: not ansible_check_mode
+
     - name: Install the service and the timer
       ansible.builtin.template:
         src: '{{ item }}.j2'
