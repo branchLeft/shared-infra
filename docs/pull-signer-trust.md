@@ -6,7 +6,7 @@ This document is the design. It changes no trust file, role, check or workflow. 
 
 ## Summary
 
-Eight hosts apply a commit of `main` as root when that commit carries a signature from a key in their trust file (`ansible/trust/HOST.yml`). Every one of the eight lists the same key: GitHub's `web-flow` key, which signs every squash merge, web edit and merge-queue commit GitHub makes.
+Nine hosts apply a commit of `main` as root when that commit carries a signature from a key in their trust file (`ansible/trust/HOST.yml`), and demo1 takes its commit by push instead. Every one of the ten trust files lists the same key: GitHub's `web-flow` key, which signs every squash merge, web edit and merge-queue commit GitHub makes.
 
 That signature proves "GitHub made this commit". It does not prove who asked for it, who reviewed it, or that a person released it. In practice the trust is "whatever reaches `main`", and the protection of `main` is the protection of every host.
 
@@ -41,9 +41,11 @@ The program has three modes: `apply`, `check` and `step` (a routine step of a ro
 | `dbt1`     | pull                   | The tenants project's database host. Not named in the ruling; its file says it follows every other host.                      |
 | `appt1`    | pull                   | The tenants project's app host. Not named in the ruling; its file says it follows every other host.                           |
 | `edget`    | pull                   | The tenants project's base host, reached from edge1 only. Not named in the ruling; its file says it follows every other host. |
+| `micros1`  | pull                   | The private storage gateway host. Not named in the ruling; its file says it follows every other host.                         |
+| `mx1`      | pull                   | The mail host. Not named in the ruling; its file says it follows every other host.                                            |
 | `demo1`    | push (bundle on stdin) | Has no `main` to compare with, so step 2 does not exist there. Its limit is named in the role README ("Push receiver").       |
 
-The design treats all eight as one estate. The ruling names four. That the other four follow is recommended and needs the owner's confirmation (D3).
+The design treats all ten as one estate. The ruling names four. That the other six follow is recommended and needs the owner's confirmation (D3).
 
 ### The signature key
 
@@ -55,11 +57,11 @@ The design treats all eight as one estate. The ruling names four. That the other
 
 The ruleset on the default branch is active, with no bypass actors. It requires: deletion and non-fast-forward blocked, linear history, signed commits, a pull request with one approval, code-owner review, last-push approval and dismissal of stale reviews, squash merges only, the listed status checks, and a merge queue. Not read: organisation-level rulesets and the membership of the owner team.
 
-`.github/CODEOWNERS` gives the owner these paths: `ansible/trust/`, the signer include `ansible/playbooks/includes/require_signers.yml`, the image verifier and its trusted root, `mail/`, `hetzner/dns/` and the workflows and actions under `.github/`. It does not give the owner any role, although every role runs as root, nor `ansible/checks/` or `ansible/harness/`, nor the version pins in `ansible/requirements.*`. The gated apply is the control on a role edit, and its gate is the reviewer App's deployment protection rule on the `ansible-hosts` environment, which refuses the owner's classes of change.
+`.github/CODEOWNERS` gives the owner these paths: `ansible/trust/`, the signer include `ansible/playbooks/includes/require_signers.yml`, the image verifier and its trusted root, `mail/`, `hetzner/dns/` and the workflows and actions under `.github/`. It gives the owner some roles, such as `ansible/roles/pull_trigger/`, `breakglass_mint_host` and `ci_jump`, although every role runs as root; it also gives `ansible/checks/` (except its released Markdown and bookkeeping scripts), but not `ansible/harness/`, nor the version pins in `ansible/requirements.*`. The gated apply is the control on a role edit, and its gate is the reviewer App's deployment protection rule on the `ansible-hosts` environment, which refuses the owner's classes of change.
 
 ### The delivery
 
-`release.yml` starts on a push to `main` (a release in the day window, 08:00 to 20:00 UTC), on four backstop schedules (00:30, 06:30, 12:30 and 18:30 UTC) and on request. Its plan job asks every host for a check-mode run of that commit with a check key, then the apply job waits on the `ansible-hosts` environment (deployment branches: `main` only) and asks every host to apply the same commit with an apply key. The check keys are repository secrets. The apply keys are environment secrets, released only to the job that has passed the environment.
+`release.yml` starts on a push to `main` (a release in the day window, 08:00 to 20:00 UTC), on four backstop schedules (00:30, 06:30, 12:30 and 18:30 UTC) and on request. Its plan job asks every host for a check-mode run of that commit with a check key, then the apply job waits on the `ansible-hosts` environment (deployment branches: `main` only) and asks every host to apply the same commit with an apply key. The check keys are secrets of the `ansible-plan` environment, which the plan job runs in. The apply keys are environment secrets, released only to the job that has passed the environment.
 
 Who answers the environment is a setting that changes. The workspace registry records that an automated reviewer account answers it inside stated conditions and that the required-reviewers rule was taken off. A read-only API read of the environment while revising this document listed a required-reviewers rule naming the owner team, and a custom branch policy. The two disagree and the live setting is what counts; the workflow header also says the reviewer is one user, no team, and `check_delivery.py` should be asked why it passes. This design assumes the weaker case, an automated answer inside stated conditions with no person asked on each run.
 
@@ -96,7 +98,7 @@ GitHub signs with this key every commit it creates: squash and rebase merges, me
 
 What stops a `web-flow`-signed commit from running as root today is steps 2 and 3 of the host's decision, which are not signature checks:
 
-- On the six pulled hosts a commit that is not an ancestor of `main` is refused, so a signed commit on a branch or a fork pull request's merge ref is refused. The signature adds nothing there.
+- On the nine pulled hosts a commit that is not an ancestor of `main` is refused, so a signed commit on a branch or a fork pull request's merge ref is refused. The signature adds nothing there.
 - On demo1 there is no ancestor test. A commit made in the web editor on a branch that descends from the floor is accepted by the host if the CI job sends it. What stops that is the CI key, not the signature.
 - Everything that is on `main` and newer than the floor is accepted, whoever merged it and whether or not a person has seen it.
 
@@ -198,7 +200,7 @@ All are separate pull requests and several are owner-only settings.
 
 ### Interim for T6
 
-Moving the check keys out of the repository secrets is not a settings change. The plan job lives in the reusable workflow in `branchLeft/github-workflows`, and the caller `delivery` job is a reusable-workflow call, which cannot declare an environment. The interim needs a change and a new input in `branchLeft/github-workflows` so that the plan job runs in an environment limited to `main`, a new environment that holds the check keys, and the same change in the drift caller, which also passes the check keys. T6 adds only repeat runs and timing, so this is a build item to schedule, not an urgent fix, and the tag requirement closes it without it.
+Moving the check keys out of the repository secrets is not a settings change. The plan job lives in the reusable workflow in `branchLeft/github-workflows`, and the caller `delivery` job is a reusable-workflow call, which cannot declare an environment. The plan job already runs in the `plan-environment` input that `branchLeft/github-workflows` takes (v2.9.0), which `release.yml` passes as `ansible-plan`, so the interim needs only that environment limited to `main` and the check keys held in it. T6 adds only repeat runs and timing, so this is a build item to schedule, not an urgent fix, and the tag requirement closes it without it.
 
 ### Who answers the environment
 
@@ -252,7 +254,7 @@ Both keys are on every host from stage 3. No key is ever the only one.
 
 Public keys only. A trust file holds exactly the keys below (check C2); the names are fixed here so the checks can pin them.
 
-### Before (today, all seven files)
+### Before (today, all ten files)
 
 One key, `pull_trigger_signers`, holding the `web-flow` public key, with a comment that says any GitHub-signed commit on `main` is applied as root and that the protection of `main` is the protection of the host. That comment is true and stays true until stage 6.
 
