@@ -16,6 +16,7 @@ from changeset_gate import decide  # noqa: E402
 
 PR = {"EVENT_NAME": "pull_request", "HEAD_REF": "feature/x", "PR_AUTHOR": "someone"}
 RELEASE = {"EVENT_NAME": "pull_request", "HEAD_REF": "changeset-release/main", "PR_AUTHOR": "branchleft-release[bot]"}
+HETZNER_RELEASE = {"EVENT_NAME": "pull_request", "HEAD_REF": "changeset-release/hetzner-host", "PR_AUTHOR": "branchleft-release[bot]"}
 
 
 class DecideTest(unittest.TestCase):
@@ -45,6 +46,20 @@ class DecideTest(unittest.TestCase):
 
     def test_release_pull_request_with_other_shipped_path_is_red(self) -> None:
         self.assertFalse(decide(RELEASE, ["package.json", "scripts/x.py"], []).ok)
+
+    def test_hetzner_host_release_pull_request_with_version_bump_passes(self) -> None:
+        changed = ["hetzner-host/package.json", "hetzner-host/CHANGELOG.md", "hetzner-host/.changeset/gone.md"]
+        self.assertTrue(decide(HETZNER_RELEASE, changed, []).ok)
+
+    def test_hetzner_host_release_pull_request_with_other_path_is_red(self) -> None:
+        self.assertFalse(decide(HETZNER_RELEASE, ["hetzner-host/package.json", "scripts/x.py"], []).ok)
+
+    def test_hetzner_host_release_pull_request_with_readme_change_is_red(self) -> None:
+        self.assertFalse(decide(HETZNER_RELEASE, ["hetzner-host/package.json", "hetzner-host/.changeset/README.md"], []).ok)
+
+    def test_hetzner_host_release_head_from_another_author_is_not_exempt(self) -> None:
+        spoof = dict(HETZNER_RELEASE, PR_AUTHOR="someone")
+        self.assertFalse(decide(spoof, ["hetzner-host/package.json", "hetzner-host/CHANGELOG.md"], []).ok)
 
     def test_same_branch_from_another_author_is_not_exempt(self) -> None:
         spoof = dict(RELEASE, PR_AUTHOR="someone")
