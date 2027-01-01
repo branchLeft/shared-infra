@@ -82,7 +82,7 @@
     },
     {
       "path": "infra/provisioning/scripts/restore_drill.py",
-      "sha256": "4d8a31e09313ccd57b72507c9dbdd1d5abd30338021daf8374287fe28e99b9a0"
+      "sha256": "143ec40d15909c1ac957c740b18b6a85ab4198cbaa7c15d6617d399b20220378"
     },
     {
       "path": "infra/provisioning/scripts/state_copy.py",
