@@ -45,7 +45,7 @@ class FakeClient:
 
 
 def request(key: str = "k-1", hosts: Any = None) -> bytes:
-    return json.dumps({"key": "publish", "id": "t1", "idempotencyKey": key,
+    return json.dumps({"key": "publish", "id": "publish-mail-dns", "idempotencyKey": key,
                        "inputs": {"hostnames": hosts if hosts is not None else ["mail.example.test"]}}).encode()
 
 
@@ -151,6 +151,14 @@ class PublishTests(Base):
             with open(path) as handle:
                 zones.add(json.load(handle)["zone"])
         self.assertEqual(set(dns_entry.PULUMI_OWNED_ZONES), zones)
+
+    def test_withdraw_request_never_publishes_and_is_refused(self) -> None:
+        fake = FakeClient([("example.org", "z1"), ("publicpress.co.uk", "z2")])
+        body = json.loads(controller_request(["news.example.org"]))
+        body["id"] = "withdraw-mail-dns"
+        rc = dns_entry.run(json.dumps(body).encode(), self.token_file(), self.state(), lambda t: fake, VALUES)
+        self.assertEqual(rc, dns_entry.EXIT_REFUSED)
+        self.assertEqual(fake.creates, [])
 
     def test_bad_request_is_refused(self) -> None:
         fake = FakeClient([("example.test", "z1")])
