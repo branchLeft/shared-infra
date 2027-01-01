@@ -230,6 +230,10 @@ IDENTITY_SWITCH_KEY = "control_plane_identity_enabled"
 # The switch for the break-glass key that signs trial sign-in links, a bool the control_plane
 # role reads. Absent keeps it off (the role's default). Optional.
 BREAK_GLASS_SWITCH_KEY = "control_plane_break_glass_enabled"
+# The owner's switch for a deliberate re-run of the front door's invitations on ops1: a bool the
+# control_plane role passes to the identity reconciler. Off by default; the owner sets it for one
+# apply and back. Optional, ops1 alone.
+RESEND_INVITES_SWITCH_KEY = "control_plane_identity_resend_invites"
 # The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
 # forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
 # type is read here.
@@ -255,6 +259,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             HEALTH_COLLECTOR_HOSTS_KEY,
             IDENTITY_SWITCH_KEY,
             BREAK_GLASS_SWITCH_KEY,
+            RESEND_INVITES_SWITCH_KEY,
         )
     )
     | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
@@ -357,6 +362,7 @@ _BASE_OWNER_KEYS = {
             DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
             IDENTITY_HOSTNAMES_KEY,
             IDENTITY_SWITCH_KEY,
+            RESEND_INVITES_SWITCH_KEY,
         )
     ),
 }
@@ -1422,6 +1428,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{IDENTITY_SWITCH_KEY} must be a bool")
     if BREAK_GLASS_SWITCH_KEY in doc and not isinstance(doc[BREAK_GLASS_SWITCH_KEY], bool):
         problems.append(f"{BREAK_GLASS_SWITCH_KEY} must be a bool")
+    if RESEND_INVITES_SWITCH_KEY in doc and not isinstance(doc[RESEND_INVITES_SWITCH_KEY], bool):
+        problems.append(f"{RESEND_INVITES_SWITCH_KEY} must be a bool")
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
     if TENANTS_PATHS_ENABLED_KEY in doc:
