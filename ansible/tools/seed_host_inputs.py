@@ -879,7 +879,7 @@ def collect(ctx: Context, host: str) -> Collected:
         if key in SET_ONLY:
             continue
         for source in SOURCES[key]:
-            if source.kind in (SLOTS, TYPED, ADDRESSES, KEYLINE, IPV4):
+            if source.kind in (SLOTS, TYPED, SLUGS, ADDRESSES, KEYLINE, IPV4):
                 break
             state, value = live.lookup(source)
             if state == "found" and value is not None:
