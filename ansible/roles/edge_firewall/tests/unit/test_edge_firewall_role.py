@@ -477,16 +477,18 @@ class RenderedRulesTests(unittest.TestCase):
                 self.assertIn(line, rules)
 
     def test_the_tenant_tunnel_ports_are_accepted_from_the_bridges_only(self) -> None:
-        # Prometheus scrapes 10.20.1.10:19100-19102 (tenant_scrape_tunnel) from the
+        # Prometheus scrapes 10.20.1.10:19100-19103 (tenant_scrape_tunnel) from the
         # monitoring bridge. Without this accept, enforce mode drops those scrapes.
-        # Sabotage: delete the `iifname "br-*" tcp dport { 19100, 19101, 19102 } accept`
+        # Sabotage: delete the `iifname "br-*" tcp dport { 19100, 19101, 19102, 19103 } accept`
         # line from the template; this test goes red.
         for enforce in (True, False):
             rules = rules_of(rendered(enforce=enforce), "table inet branchleft_edge {")
             with self.subTest(enforce=enforce):
-                self.assertIn('iifname "br-*" tcp dport { 19100, 19101, 19102 } accept', rules)
+                self.assertIn(
+                    'iifname "br-*" tcp dport { 19100, 19101, 19102, 19103 } accept', rules
+                )
                 self.assertNotIn(
-                    'iifname "docker0" tcp dport { 19100, 19101, 19102 } accept', rules
+                    'iifname "docker0" tcp dport { 19100, 19101, 19102, 19103 } accept', rules
                 )
 
     def test_one_masquerade_scoped_to_the_estate_source_and_the_derived_uplink(self) -> None:

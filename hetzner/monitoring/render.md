@@ -757,7 +757,7 @@ functions themselves, not a retyped copy of either.
 `tenantTunnel.ts` lists the tenant hosts whose node_exporter `edge1` reads
 through an SSH tunnel to `edge-t`, rather than directly on the tenants
 network. Each tunnel is a fixed local port on `edge1`'s private address
-(`TENANT_TUNNEL_TARGETS`: `db-t1` 19100, `app-t1` 19101, `edge-t` 19102).
+(`TENANT_TUNNEL_TARGETS`: `db-t1` 19100, `app-t1` 19101, `edge-t` 19102, `micros1` 19103).
 They are listed in the `node` job as targets with `expectedUp: false`, and
 one `relabel_configs` rule per tunnel sets `instance` back to the tenant's
 own `address:9100`, so an alert sees the same series a direct scrape would.

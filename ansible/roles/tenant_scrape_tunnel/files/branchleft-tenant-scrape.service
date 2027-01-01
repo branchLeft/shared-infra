@@ -27,6 +27,7 @@ ExecStart=/usr/bin/ssh -F none -N -T \
     -L 10.20.1.10:19100:10.20.1.200:9100 \
     -L 10.20.1.10:19101:10.20.1.201:9100 \
     -L 10.20.1.10:19102:10.20.1.210:9100 \
+    -L 10.20.1.10:19103:10.20.1.202:9100 \
     scrapetunnel@${TENANT_SCRAPE_EDGET_ENDPOINT}
 Restart=always
 RestartSec=5

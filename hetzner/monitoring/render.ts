@@ -72,6 +72,8 @@ export const MONITORED_NODE_HOSTS: readonly MonitoredHost[] = [
   { name: 'db-t1', address: TENANTS_HOST_IPS.dbT1, expectedUp: true },
   { name: 'app-t1', address: TENANTS_HOST_IPS.appT1, expectedUp: true },
   { name: 'edge-t', address: TENANTS_HOST_IPS.edgeT, expectedUp: true },
+  // The storage gateway's host, read through the tunnel. Held at false until its exporter is seen.
+  { name: 'micros1', address: TENANTS_HOST_IPS.micros1, expectedUp: false },
   // Quiet until its exporter has been delivered and read back answering over
   // TLS; the flip to true is its own reviewed change (render.md).
   { name: 'demo1', address: DEMO1_PUBLIC_IPV4, expectedUp: false, publicTls: true },
