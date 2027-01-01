@@ -2107,7 +2107,14 @@ class Sabotage(unittest.TestCase):
                 | SPOOL_OPS1_KEYS
                 | MAIL_COLLECTOR_KEYS,
                 **{host: HOST_AGE_IDENTITY_KEYS for host in ("app1", "db1", "edge1")},
-                "micros1": HOST_AGE_IDENTITY_KEYS | frozenset((STORAGE_GATEWAY_REPLACE_KEY,)),
+                "micros1": HOST_AGE_IDENTITY_KEYS
+                | frozenset(
+                    (
+                        STORAGE_GATEWAY_REPLACE_KEY,
+                        "safety_service_local_answer_enabled",
+                        "safety_service_arachnid_base_url",
+                    )
+                ),
                 "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
                 "appt1": SPOOL_APPT1_KEYS,
                 "demo1": frozenset(
@@ -2704,6 +2711,25 @@ class Sabotage(unittest.TestCase):
                 self.assertIn(problem[0], _owner_key_problems(doc))
         self.assertNotIn(problem[0], _owner_key_problems({STORAGE_GATEWAY_REPLACE_KEY: True}))
         self.assertNotIn(problem[0], _owner_key_problems({STORAGE_GATEWAY_REPLACE_KEY: False}))
+
+    # The local answer's switch and the hash source's origin are micros1's. The role refuses the
+    # switch without the origin, so the committed file must hold both or neither.
+    def test_r10_the_local_answer_keys_are_micros1s_alone(self) -> None:
+        for key in ("safety_service_local_answer_enabled", "safety_service_arachnid_base_url"):
+            for host, keys in OWNER_VARS_KEYS.items():
+                with self.subTest(key=key, host=host):
+                    self.assertEqual(key in keys, host == "micros1")
+        problem = "safety_service_arachnid_base_url must be text"
+        self.assertIn(problem, _owner_key_problems({"safety_service_arachnid_base_url": 1}))
+
+    def test_r10_micros1_with_the_local_answer_on_names_the_hash_source(self) -> None:
+        path = ROOT / "ansible" / "owner_vars" / "micros1.yml"
+        values = yaml.safe_load(path.read_text(encoding="utf-8"))
+        self.assertIs(values.get("safety_service_local_answer_enabled"), True)
+        self.assertEqual(
+            values.get("safety_service_arachnid_base_url"), "https://shield.projectarachnid.com"
+        )
+        self.assertEqual(check(self.root), [])
 
     def test_r10_micros1_lists_the_age_identity_role(self) -> None:
         self.assertIn("micros1", HOST_AGE_IDENTITY_HOSTS)
