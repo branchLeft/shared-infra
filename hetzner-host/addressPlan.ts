@@ -54,7 +54,7 @@ export const TENANTS_HOST_IPS = {
  * held back now. The block stays so a future declared-but-unenrolled host has one home, and the
  * address register below still reads it.
  */
-export const TENANTS_RESERVED_HOST_IPS = {} as const;
+export const TENANTS_RESERVED_HOST_IPS: Readonly<Record<string, string>> = {};
 
 export type AddressProject = 'org' | 'tenants';
 
