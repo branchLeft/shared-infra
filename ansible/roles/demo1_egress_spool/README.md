@@ -578,7 +578,7 @@ the broker_deploy precondition and for the spool image to be on the host (the fi
 signed commit and the allowlist stays at the package mirrors; the image's route is the section
 above). What the owner provides before a run, once:
 the token file `/etc/branchleft/mail-spool.env` (root, mode 0600, with a `SHIM_DRAIN_TOKEN_SHA256=` line
-holding the SHA-256 of the drain token), if the host holds none. Without that line the spool is skipped. The role asserts it and never writes it.
+holding the SHA-256 of the drain token), if the host holds none. Without that line the spool is skipped. The role writes that line from `demo1_egress_spool_drain_token_sha256` in `owner_vars/demo1.yml` when the value is set; it never writes the token itself.
 
 ## How to change it safely
 

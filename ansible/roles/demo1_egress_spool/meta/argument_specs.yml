@@ -14,8 +14,8 @@ argument_specs:
       orders the spool's unit after the egress unit with a drop-in, creates the queue volume and gives
       it to the spool's account, enables and starts the spool's unit, and reads
       the running spool back (healthy, read-only, running the image the pin file names, the port on 127.0.0.1 only,
-      the networks, the unauthenticated drain refused). It never writes the
-      drain token file, which is a root-only file the owner places once; it
+      the networks, the unauthenticated drain refused). It writes only the
+      drain token file's one hash line, from owner_vars (never the token); it
       never writes the shared Compose template unit; it opens no inbound port,
       adds no firewall rule beyond the pinned egress program, and does not
       reboot the host. It never pulls an image: the override sets pull_policy
