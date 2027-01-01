@@ -25,18 +25,18 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@pulumi/pulumi": "^3.278.0"
+    "@pulumi/pulumi": "^3.283.0"
   },
   "peerDependencies": {
-    "@pulumi/hcloud": "1.43.4"
+    "@pulumi/hcloud": "1.45.0"
   },
   "devDependencies": {
-    "@branchleft/tsconfig": "^0.9.0",
-    "@branchleft/vitest-config": "^0.9.0",
-    "@pulumi/hcloud": "1.43.4",
+    "@branchleft/tsconfig": "^0.10.1",
+    "@branchleft/vitest-config": "^0.10.1",
+    "@pulumi/hcloud": "1.45.0",
     "@types/node": "^26",
     "@vitest/coverage-v8": "^5.1.2",
-    "typescript": "^7.0.2",
+    "typescript": "^7.1.2",
     "vitest": "^5.1.2"
   }
 }
