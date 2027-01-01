@@ -44,8 +44,8 @@ class FakeClient:
         self.creates.append((zone.name, relative, rtype, value))
 
 
-def request(key: str = "k-1", hosts: Any = None) -> bytes:
-    return json.dumps({"key": "publish", "id": "t1", "idempotencyKey": key,
+def request(key: str = "k-1", hosts: Any = None, step_id: str = "publish-mail-dns") -> bytes:
+    return json.dumps({"key": "publish", "id": step_id, "idempotencyKey": key,
                        "inputs": {"hostnames": hosts if hosts is not None else ["mail.example.test"]}}).encode()
 
 
@@ -156,6 +156,21 @@ class PublishTests(Base):
         fake = FakeClient([("example.test", "z1")])
         rc = dns_entry.run(b"not json", self.token_file(), self.state(), lambda t: fake, VALUES)
         self.assertEqual(rc, dns_entry.EXIT_REFUSED)
+
+    def test_withdraw_mail_dns_writes_nothing_and_is_refused(self) -> None:
+        # The controller sends withdraw-mail-dns to this entry point with the same hostnames as publish.
+        # Removal is not implemented, so the request must exit 3 with no provider write and no marker.
+        fake = FakeClient([("example.test", "z1")])
+        rc = dns_entry.run(request(hosts=["mail.example.test"], step_id="withdraw-mail-dns"),
+                           self.token_file(), self.state(), lambda t: fake, VALUES)
+        self.assertEqual((rc, fake.creates), (dns_entry.EXIT_REFUSED, []))
+        self.assertFalse(os.path.exists(dns_entry.marker_path(self.state(), "k-1")))
+
+    def test_request_with_no_id_is_refused_and_writes_nothing(self) -> None:
+        fake = FakeClient([("example.test", "z1")])
+        raw = json.dumps({"idempotencyKey": "k-1", "inputs": {"hostnames": ["mail.example.test"]}}).encode()
+        rc = dns_entry.run(raw, self.token_file(), self.state(), lambda t: fake, VALUES)
+        self.assertEqual((rc, fake.creates), (dns_entry.EXIT_REFUSED, []))
 
     def test_missing_token_is_retried_not_refused(self) -> None:
         fake = FakeClient([("example.test", "z1")])
