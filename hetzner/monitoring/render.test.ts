@@ -15,6 +15,7 @@ import {
   DB_DUMP_ABSENT_FOR,
   DB_DUMP_STALE_SECONDS,
   EDGE_BAN_OWNER_ENABLED,
+  PICTURE_CHECK_ENABLED,
   ALERTMANAGER_PORT,
   BLACKBOX_EXPORTER_PORT,
   CADDY_METRICS_PORT,
@@ -1300,6 +1301,30 @@ describe('the edge ban classifier toggle', () => {
   it('changes the template: the discard route and receiver exist only while the classifier is off', () => {
     expect(renderAlertmanagerTemplate(PAGE_REGISTER, false)).toContain('receiver: discard');
     expect(renderAlertmanagerTemplate(PAGE_REGISTER, true)).not.toContain('discard');
+  });
+});
+
+describe('the picture check toggle', () => {
+  const ansible = join(__dirname, '..', '..', 'ansible');
+  const setting = /^\s*storage_gateway_picture_check:[ \t]*(\S+)/gm;
+  const settingsIn = (...path: string[]): string[] =>
+    [...readFileSync(join(ansible, ...path), 'utf8').matchAll(setting)].map((match) => match[1]);
+  const noReading = 'or absent(branchleft_storage_gateway_picture_check{';
+
+  it('equals the switch in the gateway role defaults, which no micros1 file overrides', () => {
+    expect(settingsIn('roles', 'storage_gateway', 'defaults', 'main.yml')).toEqual([
+      String(PICTURE_CHECK_ENABLED),
+    ]);
+    expect(settingsIn('owner_vars', 'micros1.yml')).toEqual([]);
+    expect(settingsIn('trust', 'micros1.yml')).toEqual([]);
+    expect(settingsIn('playbooks', 'micros1.yml')).toEqual([]);
+  });
+
+  it('counts a missing reading as off in both scanner rules only while the check is off', () => {
+    const rules = (enabled: boolean): string =>
+      renderAlertRulesWithDeadline(REPLICA_TUNNEL_DEADLINE, enabled);
+    expect(rules(false).split(noReading)).toHaveLength(3);
+    expect(rules(true)).not.toContain(noReading);
   });
 });
 

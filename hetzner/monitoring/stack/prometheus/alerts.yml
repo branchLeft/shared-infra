@@ -887,6 +887,7 @@ groups:
           unless on() (
             branchleft_storage_gateway_picture_check{job="node", expected_up="true", host="micros1"} == 0
             and on(instance) (time() - branchleft_storage_gateway_probe_timestamp_seconds{job="node", expected_up="true", host="micros1"} < 600)
+            or absent(branchleft_storage_gateway_picture_check{job="node", expected_up="true", host="micros1"})
           )
         for: 10m
         labels:
@@ -902,7 +903,8 @@ groups:
             freshness clause drops a series whose file has stopped
             being rewritten, so a tenant that was torn down cannot hold
             it open. Silent while the storage gateway reports its picture
-            check switched off. A warning, never a page: it goes to the
+            check switched off, or sends no reading while the release holds
+            the check off. A warning, never a page: it goes to the
             owner_action route, which reaches the off-host mailbox.
 
       - alert: ScannerNotConfiguredPage
@@ -912,6 +914,7 @@ groups:
           unless on() (
             branchleft_storage_gateway_picture_check{job="node", expected_up="true", host="micros1"} == 0
             and on(instance) (time() - branchleft_storage_gateway_probe_timestamp_seconds{job="node", expected_up="true", host="micros1"} < 600)
+            or absent(branchleft_storage_gateway_picture_check{job="node", expected_up="true", host="micros1"})
           )
         for: 10m
         labels:
@@ -922,7 +925,8 @@ groups:
             The same condition as ScannerNotConfigured, paged to the owner
             as well as emailed. The adapter has no verdict source, so every
             new upload is refused. Silent while the storage gateway reports
-            its picture check switched off.
+            its picture check switched off, or sends no reading while the
+            release holds the check off.
 
       - alert: TenantMetricsReaderStopped
         expr: >-
