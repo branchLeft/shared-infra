@@ -237,15 +237,15 @@
 # file, the controller finds none, and it refuses to publish (its tick names the missing file and runs
 # nothing). The file is two lines, the access key id then the secret key, mode 0400, the account's.
 # The copy module makes a new file at the umask mode (0644) and only then sets the mode and owner, so the
-# key is not made in the world-readable config directory. It is made in a directory of its own, the
-# account's and mode 0700, made first: no other account can enter that directory, so none can reach the
+# key is not made in a directory other accounts can enter. It is made in a directory of its own, root's,
+# readable by the account's group only, made first: no other account can enter that directory, so none can reach the
 # file at any moment, whatever mode it has while it is made. Every task that names the key is hidden
 # (no_log) with its diff off (ANS-16); the role never reads the file back.
-- name: Make the ledger writer key directory, the account's alone, before the key is written
+- name: Make the ledger writer key directory, root's, readable only by the account, before the key is written
   ansible.builtin.file:
     path: '{{ ring_controller_host_ledger_writer_key_directory }}'
     state: directory
-    owner: '{{ ring_controller_host_account }}'
+    owner: root
     group: '{{ ring_controller_host_account }}'
     mode: '{{ ring_controller_host_ledger_writer_key_directory_mode }}'
     follow: false
@@ -263,6 +263,7 @@
     group: '{{ ring_controller_host_account }}'
     mode: '0400'
   register: ring_controller_host_ledger_writer_key_write
+  notify: Restart the ring controller once
   no_log: true
   diff: false
   when:
@@ -310,12 +311,61 @@
   diff: false
   when: ring_controller_host_ledger_writer_key | default('', true) | length > 0
 
+# The environment file names the key path the controller reads, so it is written before the restart.
+# Without this, an existing host's restart would run on the old path.
+- name: Write the environment file of public values
+  ansible.builtin.template:
+    src: ring-controller.env.j2
+    dest: '{{ ring_controller_host_env_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  register: ring_controller_host_env_write
+  notify: Restart the ring controller once
+
+# The restart runs the controller once on the new path. The old copy of the key goes only after the
+# last run of the controller was not skipped and exited 0 or 69 (69 is the controller accepting the
+# key; 78 is a refusal). systemd reports such a run's Result as exit-code, not success, so the exit
+# status is read instead. The environment file always names the new path, so any accepted run has
+# read the new path, and the removal is not tied to this apply's changes: a refused run is retried
+# by a later apply.
+- name: Flush the restart of the ring controller before its exit status is read
+  ansible.builtin.meta: flush_handlers
+
+- name: Read the exit status of the last ring controller run
+  ansible.builtin.systemd_service:
+    name: '{{ ring_controller_host_service_unit }}'
+  register: ring_controller_host_exit_status
+  check_mode: false
+  no_log: true
+  diff: false
+  when: ring_controller_host_ledger_writer_key | default('', true) | length > 0
+
+- name: Remove the copy of the ledger writer key the controller read before the move
+  ansible.builtin.file:
+    path: '{{ ring_controller_host_ledger_writer_key_old_file }}'
+    state: absent
+    follow: false
+  no_log: true
+  diff: false
+  when:
+    - ring_controller_host_exit_status is defined
+    - ring_controller_host_exit_status.status is defined
+    - ring_controller_host_ledger_writer_key | default('', true) | length > 0
+    - not ansible_check_mode
+    - ring_controller_host_exit_status.status.ConditionResult | default('') == 'yes'
+    - ring_controller_host_exit_status.status.ExecMainStatus | default('') in ['0', '69']
+
 # The file is the role's own, and the owner unsetting the input means no key. A file left behind would
 # keep the controller publishing with a key the owner has withdrawn.
 - name: Remove the ledger writer key file when the owner has not set the key
   ansible.builtin.file:
-    path: '{{ ring_controller_host_ledger_writer_key_file }}'
+    path: '{{ item }}'
     state: absent
+    follow: false
+  loop:
+    - '{{ ring_controller_host_ledger_writer_key_file }}'
+    - '{{ ring_controller_host_ledger_writer_key_old_file }}'
   no_log: true
   diff: false
   when: ring_controller_host_ledger_writer_key | default('', true) | length == 0
@@ -406,14 +456,6 @@
     - ring_controller_host_binary_stat.stat.exists
 
 # --- The units and the environment file. The units are static files, never templated.
-- name: Write the environment file of public values
-  ansible.builtin.template:
-    src: ring-controller.env.j2
-    dest: '{{ ring_controller_host_env_file }}'
-    owner: root
-    group: root
-    mode: '0644'
-
 # The service unit's diff is not shown: it names the record-signing key to systemd with a
 # directive whose name the plan's secret scan would read as a credential assignment, and the
 # directive cannot be reworded (ANS-16, owner ruling: choice A). The timer is

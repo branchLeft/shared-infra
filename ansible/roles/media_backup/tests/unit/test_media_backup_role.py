@@ -81,9 +81,10 @@ class UnitTests(unittest.TestCase):
             ["MEDIA_BACKUP_MANIFEST_SIGNING_KEY_FILE", "MEDIA_BACKUP_MAX_REQUESTS_PER_SECOND"],
         )
 
-    def test_the_timer_is_weekly_and_catches_up(self) -> None:
+    def test_the_timer_is_nightly_and_catches_up(self) -> None:
+        # Owner's floor: "at worst nightly backups".
         self.assertIn("Persistent=true", TIMER)
-        self.assertTrue(str(DEFAULTS["media_backup_calendar"]).startswith("Sun "))
+        self.assertEqual(DEFAULTS["media_backup_calendar"], "*-*-* 05:00:00")
 
 
 class CeilingTests(unittest.TestCase):

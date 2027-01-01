@@ -2,3 +2,12 @@
 - name: Reload systemd manager
   ansible.builtin.systemd_service:
     daemon_reload: true
+
+- name: Restart the ring controller once
+  ansible.builtin.systemd_service:
+    name: '{{ ring_controller_host_service_unit }}'
+    state: restarted
+  # The controller is a one-shot run on a timer: a restart is one run on the new key path. It exits
+  # non-zero by design when it has nothing to run, so its result is read from its exit status instead.
+  failed_when: false
+  when: not ansible_check_mode
