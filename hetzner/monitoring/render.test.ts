@@ -133,6 +133,7 @@ describe('the rendered Prometheus config', () => {
       'db-t1',
       'app-t1',
       'edge-t',
+      'micros1',
       'demo1',
     ]);
     expect(MONITORED_NODE_HOSTS.find((host) => host.name === 'edge1')?.address).toBe('10.20.1.10');
@@ -1326,6 +1327,7 @@ describe('the tenant hosts', () => {
     { name: 'db-t1', address: TENANTS_HOST_IPS.dbT1 },
     { name: 'app-t1', address: TENANTS_HOST_IPS.appT1 },
     { name: 'edge-t', address: TENANTS_HOST_IPS.edgeT },
+    { name: 'micros1', address: TENANTS_HOST_IPS.micros1 },
   ];
   const promConfig = renderPrometheusConfig(sites);
   const rules = renderAlertRules();
@@ -1558,7 +1560,7 @@ describe("the config Prometheus loads before the owner has supplied demo1's cert
   });
 
   it('keeps every other node target, the tenant tunnel rows included', () => {
-    for (const name of ['edge1', 'app1', 'db1', 'ops1', 'db-t1', 'app-t1', 'edge-t']) {
+    for (const name of ['edge1', 'app1', 'db1', 'ops1', 'db-t1', 'app-t1', 'edge-t', 'micros1']) {
       expect(withoutDemo1, name).toContain(`host: ${name},`);
     }
   });
