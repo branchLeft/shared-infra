@@ -93,6 +93,11 @@ class BreakGlassPublishTests(unittest.TestCase):
         self.assertIn("control_plane_break_glass_enabled", when)
         self.assertIn("control_plane_lifecycle_account_present", when)
 
+    def test_the_copy_is_skipped_in_check_mode(self) -> None:
+        # The file is absent in check mode (its tasks are skipped), so copying it there fails the plan.
+        when = self.task.get("when", [])
+        self.assertIn("not ansible_check_mode", str(when))
+
     def test_the_copy_reads_the_public_file_and_writes_the_worker_copy_owned_by_its_account(
         self,
     ) -> None:
