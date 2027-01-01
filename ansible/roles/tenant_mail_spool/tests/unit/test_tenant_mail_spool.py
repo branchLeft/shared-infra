@@ -8,7 +8,9 @@ the switch's gate, or edits the golden by one byte is red here, and the test nam
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import re
+import sys
 import unittest
 from pathlib import Path
 from typing import Any
@@ -398,6 +400,31 @@ class SiteKeyGaugeTests(unittest.TestCase):
         directory, name = path.rsplit("/", 1)
         self.assertIn(f'metrics_dir: str = "{directory}"', program)
         self.assertIn(f'METRICS_FILE: Final = "{name}"', program)
+
+    def test_a_site_without_a_key_keeps_the_second_run_from_being_clean(self) -> None:
+        # Guard: with the alarm unread, a refused site must still turn its server's delivery red.
+        source = ROLE.parent / "tenant_entry/files/branchleft_mail_key.py"
+        spec = importlib.util.spec_from_file_location("branchleft_mail_key", source)
+        if spec is None or spec.loader is None:
+            self.fail("the mail key module cannot be loaded")
+        program = importlib.util.module_from_spec(spec)
+        sys.modules["branchleft_mail_key"] = program
+        spec.loader.exec_module(program)
+        step = next(
+            task
+            for task in _tasks(yaml.safe_load(APPLY.read_text()))
+            if task.get("register") == "tenant_mail_spool_keys"
+        )
+        match = re.fullmatch(
+            r"tenant_mail_spool_keys\.stdout is search\('(.+)'\)", step["changed_when"]
+        )
+        if match is None:
+            self.fail("the step no longer reads its counts from the program's output")
+        for reason in program.REASONS:
+            with self.subTest(reason=reason):
+                line = " ".join(f"{name}={int(name == reason)}" for name in program.REASONS)
+                wanted = reason == "written" or reason.startswith(("refused-", "failed-"))
+                self.assertEqual(re.search(match.group(1), line) is not None, wanted)
 
     def test_a_spool_switched_off_takes_only_its_gauge_away(self) -> None:
         files = [t for t in yaml.safe_load(RETIRE.read_text()) if "ansible.builtin.file" in t]
