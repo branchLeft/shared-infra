@@ -32,6 +32,14 @@ case $1 in
     ;;
   port) cat "$state/port.txt" ;;
   stop) echo false > "$state/running" ;;
+  exec)
+    # The spool's register: with no name the probe answers exit 2, as the form that knows --key-stdin
+    # does; with a sender domain, register answers as the spool does, and never prints a key.
+    case " $* " in
+      *" --sender-domain "*) echo "Registered stand-in.sites.publicpress.co.uk (sender: any local part at stand-in.sites.publicpress.co.uk)."; exit 0 ;;
+      *) echo "Usage: register <credential-domain> --sender-domain <domain> --key-stdin" >&2; exit 2 ;;
+    esac
+    ;;
   compose)
     case $2 in
       up) echo true > "$state/running" ;;

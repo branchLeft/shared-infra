@@ -535,5 +535,22 @@ class EntryPoint(unittest.TestCase):
         self.assertIsNone(entry.map_exit(0, "", "x").recipient)
 
 
+class ChildPath(unittest.TestCase):
+    def test_the_post_quantum_age_in_usr_local_bin_is_found_before_the_distro_one(self) -> None:
+        # host_age_identity installs age 1.3.2 in /usr/local/bin; the distro's /usr/bin/age
+        # cannot wrap to a post-quantum recipient. The enrolment's children must find the former
+        # first.
+        dirs = entry.CHILD_ENVIRONMENT["PATH"].split(":")
+        self.assertIn("/usr/local/bin", dirs)
+        self.assertLess(dirs.index("/usr/local/bin"), dirs.index("/usr/bin"))
+
+    def test_the_child_environment_keeps_its_exact_path_and_locale(self) -> None:
+        # Pins the value the reflow of CHILD_ENVIRONMENT must not change.
+        self.assertEqual(
+            dict(entry.CHILD_ENVIRONMENT),
+            {"PATH": "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"},
+        )
+
+
 if __name__ == "__main__":
     unittest.main()

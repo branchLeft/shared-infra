@@ -402,6 +402,15 @@ new one is sealed again and delivered, so the first alert says so in its descrip
 clear after a delivery that accepts both values. `alert_rules_test.yml` holds a promtool case
 for each rule and one showing that neither raises the other.
 
+## The site mail key rule
+
+`SiteMailKeysNotRegistered` is a warning in the `mail-delivery` group. It reads the gauge
+`branchleft_site_mail_keys_not_registered`, which `branchleft_mail_key.py register-all` writes as a
+textfile on the customers' server at every delivery: how many sites with mail on have no key in the
+mail queue. Such a site can send no mail. The gauge names no site; the server's own log does. It
+fires when the gauge is above 0 for 10 minutes, and clears after a delivery that registers every
+site.
+
 ## The `scanner` rule group
 
 Watches the upload scanner inside each tenant's Ghost process. The series are
