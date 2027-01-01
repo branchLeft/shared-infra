@@ -236,6 +236,7 @@ backup_worker_timer_enabled: true
 # the ops1 apply. Step 4's ghost-platform release and pin bump are still the owner's to make before this merges.
 # The wrapping key's public line (tenant_backup_enrol_wrapping_recipient, README step 1) is not visible here; the
 # role refuses it by name, so this change must not be merged before that line is on main.
+# yamllint disable-line rule:line-length
 tenant_backup_enrol_enabled: "{{ ('/etc/branchleft/sealed/tenant-backup-spare-access-key-id' in (host_age_identity_sealed | default([]) | map(attribute='dest') | list)) and ('/etc/branchleft/sealed/tenant-backup-spare-secret-access-key' in (host_age_identity_sealed | default([]) | map(attribute='dest') | list)) and ((backup_restore_drill_env_enabled | default(false)) is sameas true) }}"
 
 # The erasure waiting-count reader (erasure_late_textfile role, README "Switch"). Switch on only after
