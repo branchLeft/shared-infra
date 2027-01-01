@@ -152,6 +152,17 @@ silent until the host is in `MONITORED_NODE_HOSTS` and confirmed live; see
 render.md#the-storage-gateway-rule-group. The spool is on the host's root filesystem: it has no volume.
 ```
 
+## Block 15a (above `export const PICTURE_CHECK_ENABLED = false;`)
+
+```text
+Whether the release switches the storage gateway's picture check on: it must equal
+`storage_gateway_picture_check` as the storage_gateway role's defaults set it and micros1's
+playbook leaves it, and `render.test.ts` fails when they differ. While false, a gateway that
+sends no reading (Prometheus has no target for its host yet) counts as off, because the release
+holds it off. A reading, when there is one, always wins: on, or off from a stopped probe, leaves
+the scanner alerts firing. Flip both in one commit and run `pnpm run render`.
+```
+
 ## Block 16 (above `export const CADDY_METRICS_PORT = 9091;`)
 
 ```text
