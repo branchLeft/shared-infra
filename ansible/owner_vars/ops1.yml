@@ -229,11 +229,14 @@ broker_tunnel_client_container_bind_address: '172.31.250.1'
 # on, so the nightly pull-encrypt-store run starts on the host. A production apply: the owner's merge of this line starts nightly production database dumps.
 backup_worker_timer_enabled: true
 #
-# Tenant backup enrolment (tenant_backup_enrol role, README "Owner steps" step 4): on, so a customer the controller
-# sets up is enrolled for backups and gets a first dump. One switch turns on both sides. Turning it on is a
-# production apply: the owner's merge of this line starts enrolment on ops1. The role refuses while the owner's
-# wrapping key or the sealed spare keys are absent (fails closed).
-tenant_backup_enrol_enabled: true
+# Tenant backup enrolment (tenant_backup_enrol role, README "Owner steps" step 4). One switch turns on both sides.
+# It is on only once the owner's inputs are on this host's record: both spare storage keys sealed to ops1
+# (README "Owner steps" step 2: their entries in host_age_identity_sealed) and the restore drill's environment
+# enabled (step 3: backup_restore_drill_env_enabled). Until then it is false, so the role's refusals never fail
+# the ops1 apply. Step 4's ghost-platform release and pin bump are still the owner's to make before this merges.
+# The wrapping key's public line (tenant_backup_enrol_wrapping_recipient, README step 1) is not visible here; the
+# role refuses it by name, so this change must not be merged before that line is on main.
+tenant_backup_enrol_enabled: "{{ ('/etc/branchleft/sealed/tenant-backup-spare-access-key-id' in (host_age_identity_sealed | default([]) | map(attribute='dest') | list)) and ('/etc/branchleft/sealed/tenant-backup-spare-secret-access-key' in (host_age_identity_sealed | default([]) | map(attribute='dest') | list)) and ((backup_restore_drill_env_enabled | default(false)) is sameas true) }}"
 
 # The erasure waiting-count reader (erasure_late_textfile role, README "Switch"). Switch on only after
 # the console image that carries dist/erasure/waitingMain.js is the one the stack runs. A warning
