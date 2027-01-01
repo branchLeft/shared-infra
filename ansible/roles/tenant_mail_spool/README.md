@@ -45,6 +45,12 @@ The change that sets `tenant_mail_spool_enabled` to true also removes the stack'
    the unit is active, enabled and ordered after the policy unit; the container runs the golden's
    image; it is healthy; `docker port` shows only `8081/tcp -> 127.0.0.1:8095`; its networks are the
    drain network and the 64 slot networks. Any failure stops the apply, by name.
+8. Runs `register-all` of the shared mail key module (installed by `tenant_entry`) once the read-back and
+   the stamp have passed: every claimed site with mail on has its key registered again, so a spool that
+   lost its queue needs no hand step. It prints counts only. One site without a key raises an alarm and
+   does not stop the apply, but the step then reports a change on every run, so the delivery's second run
+   is not clean and the delivery ends red for this server. A spool that does not answer stops the apply. Not run in check mode. With the
+   switch off, the alarm's metric file is removed.
 
 ## The five firewall checks
 
@@ -104,7 +110,8 @@ the hash is not shown.
 
 ## Not in this role
 
-Registering the sites' keys, the path from ops1, and monitoring. The switch itself is a value in
+The path from ops1, and monitoring. The sites' keys are registered by `tenant_entry`'s stack step and by
+step 8 above, not here. The switch itself is a value in
 `ansible/owner_vars/appt1.yml`, `false` for now.
 
 ## Tests
