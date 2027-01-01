@@ -5290,3 +5290,32 @@ tests:
       - expr: ALERTS{alertname="DemoSlotUnhealthy", alertstate="firing"}
         eval_time: 25m
         exp_samples: []
+
+  # SiteMailKeysNotRegistered. The count is written once at each delivery. Cases: two sites without a
+  # key fire at 15 minutes; a count of 0 never fires; a count that clears after 5 minutes is silent.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_site_mail_keys_not_registered{job="node", instance="10.20.1.201:9100", host="appt1"}'
+        values: '2x20'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SiteMailKeysNotRegistered", alertstate="firing"}
+        eval_time: 15m
+        exp_samples:
+          - labels: 'ALERTS{alertname="SiteMailKeysNotRegistered", alertstate="firing", severity="warning", job="node", instance="10.20.1.201:9100", host="appt1"}'
+            value: 1
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_site_mail_keys_not_registered{job="node", instance="10.20.1.201:9100", host="appt1"}'
+        values: '0x60'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SiteMailKeysNotRegistered", alertstate="firing"}
+        eval_time: 45m
+        exp_samples: []
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_site_mail_keys_not_registered{job="node", instance="10.20.1.201:9100", host="appt1"}'
+        values: '1x5 0x55'
+    promql_expr_test:
+      - expr: ALERTS{alertname="SiteMailKeysNotRegistered", alertstate="firing"}
+        eval_time: 15m
+        exp_samples: []
