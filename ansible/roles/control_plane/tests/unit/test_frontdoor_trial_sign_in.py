@@ -56,6 +56,10 @@ def _render(*, enabled: bool, zone: str = ZONE) -> str:
         "control_plane_project_env_disabled": _vars()["control_plane_project_env_disabled"],
         "control_plane_provisioning_enabled": False,
         "control_plane_portal_alpha_owner_subject": "",
+        "control_plane_lifecycle_sealed_owner_email": "sealed@example.invalid",
+        "control_plane_lifecycle_owner_email_pattern": _vars()[
+            "control_plane_lifecycle_owner_email_pattern"
+        ],
         "control_plane_frontdoor_problem_email": "owner@example.invalid",
         "control_plane_break_glass_enabled": enabled,
         "control_plane_lifecycle_estate": {"zones": {"demoZone": zone}},
@@ -90,6 +94,7 @@ class FrontDoorTrialSignInTests(unittest.TestCase):
         self.assertIn(f"FRONTDOOR_TRIAL_ZONE={ZONE}", lines)
         self.assertIn(f"FRONTDOOR_TRIAL_SIGN_IN_KEY_FILE=/run/secrets/{MOUNT}", lines)
         self.assertIn("FRONTDOOR_PROBLEM_EMAIL=owner@example.invalid", lines)
+        self.assertIn("PORTAL_ALPHA_OWNER_ADDRESS=sealed@example.invalid", lines)
 
     def test_off_or_with_no_zone_neither_setting_is_written(self) -> None:
         for rendered in (_render(enabled=False), _render(enabled=True, zone="")):
