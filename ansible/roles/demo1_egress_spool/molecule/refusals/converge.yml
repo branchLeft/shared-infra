@@ -612,8 +612,19 @@
         - [chmod, '0600', /etc/branchleft/mail-spool.env]
       expect: 'is not mode 0600'
 
-# Without a SHA-256 line the step does not refuse: the spool is skipped until the owner seeds
-# the line (main.yml), so each of these is a control the step must accept.
+# No SHA-256 line is not a refusal: the step only notes it, and the spool is skipped until the owner
+# seeds the line. The controls below must still succeed, so a missing line does not turn the apply red.
+- name: Accept a drain token file with the old raw token line only (the spool is skipped)
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: the file holds the raw token line only
+      tasks_from: _drain_file.yml
+      accepted: true
+      files:
+        - path: /etc/branchleft/mail-spool.env
+          content: "SHIM_DRAIN_TOKEN=test-sentinel-drain-token-0001\n"
+
 - name: Accept a drain token file with a name and no value (the spool is skipped)
   ansible.builtin.import_playbook: refused_case.yml
   vars:
@@ -625,7 +636,7 @@
         - path: /etc/branchleft/mail-spool.env
           content: "SHIM_DRAIN_TOKEN_SHA256=\n"
 
-- name: Accept a drain token file with no SHA-256 line (the spool is skipped)
+- name: Accept a drain token file with another variable only (the spool is skipped)
   ansible.builtin.import_playbook: refused_case.yml
   vars:
     converge_case:
