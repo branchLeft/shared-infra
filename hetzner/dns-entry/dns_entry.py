@@ -48,7 +48,11 @@ EXIT_FAILED = 1
 EXIT_REFUSED = 3
 KEY = re.compile(r"\A[A-Za-z0-9._:-]{1,128}\Z")
 # Zones Pulumi owns (hetzner/dnsZone.ts). This program never writes into them.
-PULUMI_OWNED_ZONES = frozenset({"publicpress.co.uk", "trypublicpress.co.uk"})
+# Pinned by test to the zone of every hetzner/dns/*.json.
+PULUMI_OWNED_ZONES = frozenset({"branchleft.co.uk", "publicpress.co.uk", "trypublicpress.co.uk"})
+# The only zones this program writes into: an allow-list of tenant zones, so a zone that is ours, or one not
+# yet named here, is refused. Empty until the owner names the tenant zones; with it empty every request is refused.
+TENANT_ZONES: frozenset = frozenset()
 # A name may hold one SPF and one DMARC record; a different one is refused, never added beside.
 SINGLE_TXT_TAGS = {"v=spf1": "SPF", "v=DMARC1": "DMARC"}
 
@@ -130,7 +134,8 @@ def parse_request(raw: bytes) -> Tuple[str, List[str]]:
 
 
 def owning_zone(hostname: str, zones: Sequence[Zone]) -> Zone:
-    """The longest zone that is the hostname or one of its parents. None or a Pulumi-owned zone: refused."""
+    """The longest zone that is the hostname or one of its parents. None, a Pulumi-owned zone, or a zone not on
+    TENANT_ZONES: refused."""
     best: Optional[Zone] = None
     for zone in zones:
         if hostname == zone.name or hostname.endswith("." + zone.name):
@@ -140,6 +145,8 @@ def owning_zone(hostname: str, zones: Sequence[Zone]) -> Zone:
         raise Refused("no zone at the provider holds this hostname")
     if best.name in PULUMI_OWNED_ZONES:
         raise Refused("the hostname is in a zone Pulumi owns")
+    if best.name not in TENANT_ZONES:
+        raise Refused("the hostname is in a zone that is not a tenant zone")
     return best
 
 
@@ -230,7 +237,8 @@ class HetznerClient:
     def __init__(self, token: str) -> None:
         self._token = token
 
-    def _request(self, method: str, path: str, body: Optional[Mapping[str, Any]] = None) -> Tuple[int, Any]:
+    def _request(self, method: str, path: str, body: Optional[Mapping[str, Any]] = None,
+                 conflict_ok: bool = False) -> Tuple[int, Any]:
         conn = http.client.HTTPSConnection(API_HOST, timeout=HTTP_SECONDS)
         try:
             payload = json.dumps(body).encode("utf-8") if body is not None else None
@@ -245,7 +253,9 @@ class HetznerClient:
         if len(data) > RESPONSE_LIMIT:
             raise Failed("provider response too large")
         if resp.status == 409:
-            return resp.status, {}
+            if conflict_ok:
+                return resp.status, {}
+            raise Failed("provider answered 409")
         if resp.status in (400, 422):
             raise Refused("provider refused the record")
         if resp.status >= 300:
@@ -283,12 +293,14 @@ class HetznerClient:
             "POST",
             f"/zones/{zone.id}/rrsets",
             {"name": relative, "type": rtype, "ttl": ttl, "records": [{"value": value}]},
+            conflict_ok=True,
         )
         if status == 409:
+            # No ttl: the API takes the existing RRSet's TTL, and a different one is a 422.
             self._request(
                 "POST",
                 f"/zones/{zone.id}/rrsets/{relative}/{rtype}/actions/add_records",
-                {"records": [{"value": value}], "ttl": ttl},
+                {"records": [{"value": value}]},
             )
 
 
