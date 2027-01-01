@@ -1,8 +1,8 @@
 # media_backup
 
 This role installs the media backup on the control host. A systemd timer
-runs `media_backup_weekly.py` once a night (`media_backup_calendar`, nightly by default): for every enrolled tenant it reads
-that tenant's folder on the shared media buckets directly (not through the
+runs `media_backup_weekly.py` once a night (`media_backup_calendar`, nightly by
+default): for every enrolled tenant it reads that tenant's folder on the shared media buckets directly (not through the
 storage gateway), encrypts it to that tenant's own age recipient, and writes a
 dated copy in the backup bucket, where a lifecycle rule expires copies after 28
 days. The program and its tests live in `branchLeft/ghost-platform`

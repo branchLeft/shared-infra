@@ -82,7 +82,6 @@ class UnitTests(unittest.TestCase):
         )
 
     def test_the_timer_is_nightly_and_catches_up(self) -> None:
-        # Owner answer on Q5 (workspace#4285): "at worst nightly backups".
         self.assertIn("Persistent=true", TIMER)
         self.assertEqual(DEFAULTS["media_backup_calendar"], "*-*-* 05:00:00")
 
