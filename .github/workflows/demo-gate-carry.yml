@@ -1,0 +1,199 @@
+name: Demo gate carry
+
+# Carries the newest attested demo gate image from branchLeft/ghost-platform into shared-infra:
+# the image digest in owner_vars/demo1.yml, and the source commit and three file pins in the
+# demo1_gate role, with the three copied files. It runs daily and when someone starts it by hand,
+# and only on main.
+#
+# Fail closed: the image must resolve from the newest successful demo-gate-image run on
+# ghost-platform main, its attestation must verify with the image workflow as signer, the
+# attested subject must be that digest, and the checkout must be the attested commit. The tool
+# (ansible/tools/carry_demo_gate.py) refuses anything else before a byte is written.
+#
+# It opens one ordinary pull request with the carry App's token, so CI runs on it. It never merges,
+# never signs, never applies. Parts of this workflow sit on the owner-merge path (CODEOWNERS).
+#
+# Not per tenant and not per slot: no person copies a digest or a hash.
+
+on:
+  schedule:
+    - cron: '17 4 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A run is never cancelled part way: a cancelled run could leave the carry branch half-written.
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  carry:
+    name: Verify the newest demo gate image and open the carry pull request
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: github.ref == 'refs/heads/main'
+    # Read only until the last step, which mints the App token that may write.
+    permissions:
+      contents: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      IMAGE: ghcr.io/branchleft/demo-gate
+      SIGNER_WORKFLOW: branchLeft/ghost-platform/.github/workflows/demo-gate-image.yml
+      BRANCH: demo-gate-carry
+    steps:
+      - name: Checkout shared-infra main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # One carry pull request at a time: if one is open, this run has nothing to add.
+      - name: Stop if a carry pull request is already open
+        id: open
+        run: |
+          OPEN="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq 'length')"
+          if [ "$OPEN" != "0" ]; then
+            echo "A demo gate carry pull request is already open; nothing to do."
+            echo "carry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "carry=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # The newest successful image run on ghost-platform main. Success means its scan and attest
+      # jobs are green too, since attest needs them.
+      - name: Find the newest successful demo gate image run
+        id: run
+        if: steps.open.outputs.carry == 'true'
+        run: |
+          set -o pipefail
+          SHA="$(gh run list --repo branchLeft/ghost-platform --workflow demo-gate-image.yml \
+            --branch main --status success --limit 1 --json headSha --jq '.[0].headSha')"
+          if ! printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::could not read the newest successful demo gate image run's commit"
+            exit 1
+          fi
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
+
+      # The image is tagged with the commit that built it. The digest is read from the registry
+      # and must be one well-formed sha256 digest; the attestation below then has to verify for it,
+      # so a re-pointed tag cannot stand in for a signed digest.
+      - name: Resolve the image digest for that commit
+        id: digest
+        if: steps.open.outputs.carry == 'true'
+        env:
+          SHA: ${{ steps.run.outputs.sha }}
+        run: |
+          set -o pipefail
+          DIGEST="$(docker buildx imagetools inspect "${IMAGE}:${SHA}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          if ! printf '%s' "$DIGEST" | grep -Eq '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::no well-formed sha256 digest for ${IMAGE}:${SHA}"
+            exit 1
+          fi
+          echo "digest=${DIGEST}" >> "$GITHUB_OUTPUT"
+
+      # The attestation, verified with the image workflow as signer. The output file is what the
+      # carry tool reads; the tool checks its subject is the digest asked for.
+      - name: Verify the attestation
+        if: steps.open.outputs.carry == 'true'
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          set -o pipefail
+          cd "$RUNNER_TEMP"
+          gh attestation trusted-root > trusted_root.jsonl
+          gh attestation verify "oci://${IMAGE}@${DIGEST}" \
+            --repo branchLeft/ghost-platform \
+            --signer-workflow "$SIGNER_WORKFLOW" \
+            --deny-self-hosted-runners \
+            --custom-trusted-root trusted_root.jsonl \
+            --format json > "$RUNNER_TEMP/verified.json"
+
+      # The copies and the source commit come from the attested commit, checked out as objects
+      # only: the carry tool reads its files from git, never from this working tree.
+      - name: Check out ghost-platform at the attested commit
+        if: steps.open.outputs.carry == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: branchLeft/ghost-platform
+          ref: ${{ steps.run.outputs.sha }}
+          path: ghost-platform
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Dry run of the carry
+        if: steps.open.outputs.carry == 'true'
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          /usr/bin/python3 -I ansible/tools/carry_demo_gate.py \
+            --digest "$DIGEST" \
+            --verified "$RUNNER_TEMP/verified.json" \
+            --source-root "$GITHUB_WORKSPACE/ghost-platform"
+
+      - name: Carry the image into the owner values and the demo1_gate role
+        if: steps.open.outputs.carry == 'true'
+        env:
+          DIGEST: ${{ steps.digest.outputs.digest }}
+        run: |
+          /usr/bin/python3 -I ansible/tools/carry_demo_gate.py \
+            --digest "$DIGEST" \
+            --verified "$RUNNER_TEMP/verified.json" \
+            --source-root "$GITHUB_WORKSPACE/ghost-platform" \
+            --write
+
+      # Stop when the pins already say this digest: the carry changed nothing.
+      - name: Stop if the carry changes nothing
+        id: changed
+        if: steps.open.outputs.carry == 'true'
+        run: |
+          if [ -z "$(git status --porcelain -- ansible)" ]; then
+            echo "The pins already match this image; nothing to carry."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Only here does a token that can write exist. It is minted after every check above.
+      - name: Mint the carry App token
+        id: app-token
+        if: steps.changed.outputs.changed == 'true'
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ secrets.BROKER_CARRY_APP_ID }}
+          private-key: ${{ secrets.BROKER_CARRY_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # One commit on main's base, on the carry branch. Its pull request starts CI, which the App
+      # token allows and the run's own token would not.
+      - name: Open the carry pull request
+        if: steps.changed.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          DIGEST: ${{ steps.digest.outputs.digest }}
+          SOURCE: ${{ steps.run.outputs.sha }}
+        run: |
+          set -o pipefail
+          BODY="$RUNNER_TEMP/pr-body.md"
+          cat > "$BODY" <<EOF
+          ## Needs your attention
+
+          - Routine: this workflow carried the attested demo gate image into the pins. Nobody typed the digest or the hashes by hand.
+          - Check: the attestation verified with ${SIGNER_WORKFLOW}; the attested digest is ${DIGEST}; the source commit is ${SOURCE}.
+          - Owner: this workflow uses the carry App's secrets. Merging this pull request approves that use (design: ghost-platform-docs 44-demo-gate-image-digest-to-the-pin.md).
+          - Nothing here is merged or applied: that takes review, the merge and the gated apply.
+
+          Refs branchLeft/workspace#5568
+          EOF
+          git config user.name "demo-gate-carry"
+          git config user.email "demo-gate-carry@users.noreply.github.com"
+          git checkout -B "$BRANCH"
+          git add -A -- ansible/owner_vars/demo1.yml ansible/roles/demo1_gate/vars/main.yml ansible/roles/demo1_gate/files/ghost-platform
+          git commit -m "Demo gate: carry the attested image ${DIGEST} into the pins"
+          git push --force origin "HEAD:refs/heads/${BRANCH}"
+          gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
+            --title "Demo gate: carry the attested image into the pins" --body-file "$BODY"
