@@ -130,6 +130,11 @@ HOST_AGE_IDENTITY_HOSTS = frozenset(("app1", "db1", "edge1", "micros1", "ops1"))
 STORAGE_GATEWAY_REPLACE_KEY = "storage_gateway_master_secret_replace"
 STORAGE_GATEWAY_REPLACE_HOSTS = frozenset(("micros1",))
 STORAGE_GATEWAY_REPLACE_KEYS = frozenset((STORAGE_GATEWAY_REPLACE_KEY,))
+# micros1 only: a bool, optional, that turns on the safety service's local answer (its unit and answer
+# folder). Absent is false, the role's default; the owner sets it in owner_vars/micros1.yml.
+SAFETY_LOCAL_ANSWER_KEY = "safety_service_local_answer_enabled"
+SAFETY_LOCAL_ANSWER_HOSTS = frozenset(("micros1",))
+SAFETY_LOCAL_ANSWER_KEYS = frozenset((SAFETY_LOCAL_ANSWER_KEY,))
 # The two inputs of the ring_controller_host role. Each is public text that is empty until the
 # owner sets it, and an empty digest keeps the controller's timer off. The role holds the shapes
 # (its vars/main.yml patterns), so only the type is read here, as for APPS_IMAGE_KEY.
@@ -274,6 +279,7 @@ OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     host: _BASE_OPTIONAL_OWNER_KEYS.get(host, frozenset())
     | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
     | (STORAGE_GATEWAY_REPLACE_KEYS if host in STORAGE_GATEWAY_REPLACE_HOSTS else frozenset())
+    | (SAFETY_LOCAL_ANSWER_KEYS if host in SAFETY_LOCAL_ANSWER_HOSTS else frozenset())
     for host in (*_BASE_OPTIONAL_OWNER_KEYS, *HOST_AGE_IDENTITY_HOSTS)
 }
 # micros1's public host key, which the tenants_paths role pins for its tenants-gateway row. Public
@@ -363,6 +369,7 @@ OWNER_VARS_KEYS = {
     | (frozenset((HOST_TLS_KEY,)) if host in HOST_TLS_HOSTS else frozenset())
     | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
     | (STORAGE_GATEWAY_REPLACE_KEYS if host in STORAGE_GATEWAY_REPLACE_HOSTS else frozenset())
+    | (SAFETY_LOCAL_ANSWER_KEYS if host in SAFETY_LOCAL_ANSWER_HOSTS else frozenset())
     for host in (*_BASE_OWNER_KEYS, *JUMP_HOSTS, *HOST_TLS_HOSTS, *HOST_AGE_IDENTITY_HOSTS)
 }
 STEPS_KEY = "pull_trigger_steps"
@@ -1335,6 +1342,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     replace = STORAGE_GATEWAY_REPLACE_KEY
     if replace in doc and not isinstance(doc[replace], bool):
         problems.append(f"{replace} must be a bool")
+    if SAFETY_LOCAL_ANSWER_KEY in doc and not isinstance(doc[SAFETY_LOCAL_ANSWER_KEY], bool):
+        problems.append(f"{SAFETY_LOCAL_ANSWER_KEY} must be a bool")
     if STEPS_KEY in doc:
         problems.extend(_step_shape_problems(doc[STEPS_KEY]))
     # Only that it is text. That it is NAME@sha256: and 64 hex digits is the role's pattern
