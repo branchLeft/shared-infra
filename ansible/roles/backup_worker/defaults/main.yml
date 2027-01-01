@@ -19,7 +19,7 @@ backup_worker_install_prereqs: true
 # downloaded from this commit, never copied here, and each file is held to the
 # checksum below. Bump the commit and every checksum together: a checksum that
 # does not match the file at the commit fails the download.
-backup_worker_source_sha: 6634afe7412110657498b8892eef590b1aa25fd4
+backup_worker_source_sha: 61895b9d6bc23872687a71c4660a7f97d21c26d1
 backup_worker_source_base_url: 'https://raw.githubusercontent.com/branchLeft/ghost-platform/{{ backup_worker_source_sha }}'
 
 # Every file of the release, relative to the release root: what the loop
@@ -74,7 +74,7 @@ backup_worker_release_files:
   # the installers' REQUIRED_RELEASE_FILES that the worker's list above does not
   # already hold, the two installers, nextcloud_backup.py, and the four units.
   - path: infra/provisioning/scripts/restore_drill.py
-    sha256: 4d8a31e09313ccd57b72507c9dbdd1d5abd30338021daf8374287fe28e99b9a0
+    sha256: 143ec40d15909c1ac957c740b18b6a85ab4198cbaa7c15d6617d399b20220378
   - path: infra/provisioning/scripts/state_copy.py
     sha256: 0fb1031a373760d0bb81c32f02adbe8be286826f145e14a642a859a1359b8cd7
   - path: db/recovery/restore_drained.py
