@@ -38,7 +38,10 @@ class FailureUnitTest(unittest.TestCase):
     def test_the_role_installs_the_failure_unit(self) -> None:
         values = role_values()
         self.assertEqual(values["provisioning_controller_host_failed_unit"], FAILED_UNIT)
-        self.assertIn("{{ provisioning_controller_host_failed_unit }}", values["provisioning_controller_host_units"])
+        units = values["provisioning_controller_host_units"]
+        if not isinstance(units, list):
+            self.fail("provisioning_controller_host_units is not a list")
+        self.assertIn("{{ provisioning_controller_host_failed_unit }}", units)
 
 
 if __name__ == "__main__":
