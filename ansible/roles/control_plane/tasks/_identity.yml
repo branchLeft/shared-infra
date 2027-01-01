@@ -71,6 +71,8 @@
     # login is on no command line and in no log.
     control_plane_identity_owner_env_file: '{{ control_plane_identity_state_dir }}/identity-owner.env'
     control_plane_identity_work_dir: '{{ control_plane_identity_state_dir }}/identity-work'
+    # Written after a clean run that sent the deliberate second invitation; cleared while the switch is off.
+    control_plane_identity_resend_marker: '{{ control_plane_identity_state_dir }}/identity-resend-invites.done'
     control_plane_identity_outputs_file: /etc/branchleft/control-plane/identity-outputs.json
     control_plane_identity_port: 8300
     control_plane_identity_image_user: '1000:1000'
@@ -472,6 +474,30 @@
               file of the host's own, or at least one trial address. Nothing was run.
           no_log: true
 
+        # Run-once for the deliberate second invitation: a marker in the state directory, written only after a
+        # clean run that sent it. The switch off clears the marker, so the next time the owner sets it on, one
+        # resend runs again. An ordinary apply with the switch left on sends nothing more.
+        - name: Look for the marker of a resend that already ran
+          ansible.builtin.stat:
+            path: '{{ control_plane_identity_resend_marker }}'
+            follow: false
+            get_checksum: false
+          register: control_plane_identity_resend_marker_stat
+
+        - name: Clear the resend marker while the resend switch is off
+          ansible.builtin.file:
+            path: '{{ control_plane_identity_resend_marker }}'
+            state: absent
+          when: not (control_plane_identity_resend_invites | ansible.builtin.bool)
+          diff: false
+
+        - name: Decide whether this run sends the deliberate second invitation
+          ansible.builtin.set_fact:
+            control_plane_identity_resend_now: >-
+              {{ (control_plane_identity_resend_invites | ansible.builtin.bool)
+                 and not (control_plane_identity_resend_marker_stat.stat.exists | default(false)) }}
+          diff: false
+
         # The token is a mounted file the reconciler reads itself: the argument names the path and the
         # environment names the path in the container, never the value. no_log hides the whole result
         # (the reconciler's text may quote a request), the rc is judged below, and only status lines
@@ -495,7 +521,7 @@
                      '-e', 'FRONTDOOR_ACCOUNT_LIST_FILE=/state/frontdoor-accounts.txt']
                     if control_plane_identity_frontdoor_list_path | length > 0 else [])
                  + (['-e', 'FRONTDOOR_RESEND_INVITES=1']
-                    if control_plane_identity_resend_invites | ansible.builtin.bool else [])
+                    if control_plane_identity_resend_now | ansible.builtin.bool else [])
                  + [control_plane_effective_image, 'node', 'dist/cli.js', '/work/config.json', '/work/outputs.json'] }}
           register: control_plane_identity_run
           environment:
@@ -553,6 +579,16 @@
               {{ control_plane_identity_run.rc | default('none') }}. The identifiers file was left as it was.
               Its text is withheld because it may quote a request; the status lines it printed:
               {{ control_plane_identity_status_lines }}
+
+        # Written only now: the run ended clean and, with the switch on and no marker, it sent the resend.
+        - name: Record that the deliberate second invitation was sent
+          ansible.builtin.file:
+            path: '{{ control_plane_identity_resend_marker }}'
+            state: touch
+            owner: root
+            group: root
+            mode: '0600'
+          when: control_plane_identity_resend_now | ansible.builtin.bool
 
         # An identifiers file without a tenant the installed one names would make the portal forget it
         # (a configuration that declares no tenants makes the reconciler write an empty list). Only the
