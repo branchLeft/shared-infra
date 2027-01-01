@@ -280,6 +280,25 @@ class TasksHaveTheRightShape(unittest.TestCase):
         self.assertLess(names.index(DIRECTORY_TASKS["routes"]), targets)
         self.assertLess(targets, names.index("Install the entry program"))
 
+    def test_the_media_site_block_is_root_0644_and_written_only_once_the_origin_is_set(
+        self,
+    ) -> None:
+        task = task_named("Write the media site block Caddy imports, once the owner has set the media origin")
+        arguments = params(task)
+        self.assertEqual(
+            arguments["dest"],
+            "{{ edge_stack_entry_media_dir }}/{{ edge_stack_entry_media_origin }}.caddy",
+        )
+        self.assertEqual(
+            (arguments["owner"], arguments["group"], arguments["mode"]), ("root", "root", "0644")
+        )
+        self.assertEqual(
+            arguments["content"],
+            "{{ edge_stack_entry_media_origin }} {\n\timport tenant_media\n}\n",
+        )
+        self.assertIn("edge_stack_entry_media_origin", task["when"])
+        self.assertNotIn("edge_stack_entry_media_origin", VARS, "the origin is the owner's value")
+
     def test_no_value_is_an_input(self) -> None:
         defaults = mapping(ROLE / "defaults" / "main.yml")
         self.assertEqual([name for name in defaults if name.startswith("edge_stack_entry_")], [])
