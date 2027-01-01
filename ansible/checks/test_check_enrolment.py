@@ -1826,7 +1826,6 @@ class Sabotage(unittest.TestCase):
                     HOST_AGE_IDENTITY_KEY,
                     IDENTITY_SWITCH_KEY,
                     BREAK_GLASS_SWITCH_KEY,
-                    RESEND_INVITES_SWITCH_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
@@ -1842,6 +1841,8 @@ class Sabotage(unittest.TestCase):
                     BROKER_TUNNEL_CONTAINER_BIND_KEY,
                     *PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS,
                     *MAIL_COLLECTOR_KEYS,
+                    # The resend switch: optional, set by the owner for one apply, bool only.
+                    RESEND_INVITES_SWITCH_KEY,
                     # The spool paths' owner table and alias block: optional, set with the path.
                     "spool_paths_hosts",
                     "spool_paths_alias_block",
