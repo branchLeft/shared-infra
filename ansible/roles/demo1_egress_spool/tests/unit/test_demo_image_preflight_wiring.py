@@ -96,6 +96,46 @@ class SpoolRestartTests(unittest.TestCase):
         )
 
 
+class HashWriteTests(unittest.TestCase):
+    """The hash line's name, mode and refusal are read from the task itself, not only its register."""
+
+    def setUp(self) -> None:
+        self.tasks = load(TASKS / "_drain_token_hash.yml")
+        self.assert_task = next(t for t in self.tasks if "ansible.builtin.assert" in t)
+        self.copy_task = next(t for t in self.tasks if "ansible.builtin.copy" in t)
+
+    def test_the_refusal_is_a_64_lower_case_hex_assert(self) -> None:
+        that = " ".join(self.assert_task["ansible.builtin.assert"]["that"])
+        self.assertIn(r"^[0-9a-f]{64}\Z", that)
+
+    def test_the_line_is_named_shim_drain_token_sha256(self) -> None:
+        content = self.copy_task["ansible.builtin.copy"]["content"]
+        self.assertTrue(content.startswith("SHIM_DRAIN_TOKEN_SHA256="), content)
+        self.assertTrue(content.endswith("\n"), content)
+
+    def test_the_file_is_root_0600_and_not_logged(self) -> None:
+        args = self.copy_task["ansible.builtin.copy"]
+        self.assertEqual(args["mode"], "0600")
+        self.assertEqual(args["owner"], "root")
+        self.assertIs(self.copy_task.get("no_log"), True)
+
+
+class ReadbackHashTests(unittest.TestCase):
+    def test_the_readback_asserts_the_container_carries_the_hash(self) -> None:
+        tasks = load(TASKS / "_readback_spool.yml")
+        flat = [t for t in tasks] + [x for t in tasks if "block" in t for x in t["block"]]
+        task = next(t for t in flat if "does not carry the drain token hash" in str(t.get("name", "")))
+        self.assertIn("SHIM_DRAIN_TOKEN_SHA256=", str(task["ansible.builtin.assert"]["that"]))
+        self.assertIn(".Env", str(task["ansible.builtin.assert"]["that"]))
+        self.assertIn("demo1_egress_spool_drain_token_sha256", str(task.get("when", "")))
+
+    def test_the_spool_restarts_when_the_running_hash_is_stale(self) -> None:
+        start = next(
+            t for t in load(TASKS / "_spool.yml") if t.get("name", "").startswith("Enable the spool's unit")
+        )
+        self.assertIn("demo1_egress_spool_env_stale", str(start["vars"]["demo1_egress_spool_compose_files_changed"]))
+
+
 class RefusalCaseTests(unittest.TestCase):
     def setUp(self) -> None:
         self.plays = load(REFUSALS)
@@ -112,6 +152,22 @@ class RefusalCaseTests(unittest.TestCase):
         self.assertTrue(any(c.get("expect") == "is not on this host" for c in cases), "no refusing preflight case")
         for case in cases:
             self.assertRegex(case["drain_token_sha256"], r"^[0-9a-f]{64}$")
+
+    def test_the_hash_write_is_read_back_by_the_scenario(self) -> None:
+        plays = [p for p in self.plays if p.get("name", "").startswith("Write the drain token hash line")]
+        self.assertEqual(len(plays), 1, "the refusals scenario has no read-back of the hash write")
+        names = [str(t.get("name", "")) for t in plays[0]["tasks"][0]["block"]]
+        self.assertTrue(any("Read the drain token file back" in n for n in names))
+        self.assertTrue(any("Assert the file holds the one hash line" in n for n in names))
+
+    def test_the_bad_hashes_are_refused_by_the_write(self) -> None:
+        expects = [
+            p["vars"]["converge_case"]
+            for p in self.plays
+            if p.get("vars", {}).get("converge_case", {}).get("tasks_from") == "_drain_token_hash.yml"
+        ]
+        refusals = [c for c in expects if c.get("expect") == "must be the SHA-256 of demo1"]
+        self.assertGreaterEqual(len(refusals), 2, "the hash write has fewer than two refusal cases")
 
 
 if __name__ == "__main__":

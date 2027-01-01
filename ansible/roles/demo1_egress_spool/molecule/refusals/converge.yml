@@ -641,6 +641,69 @@
       reload_policy: true
       expect: 'Docker is not active'
 
+# The hash write, run for real: the step writes the one line from the hash set, and this play reads the
+# file back. The line's name, its value and its mode 0600 are each asserted, so a wrong name, a wrong
+# mode or a line not written turns this play red. The token file the owner placed is kept and put back.
+- name: Write the drain token hash line and read the file back
+  hosts: all
+  gather_facts: false
+  vars:
+    hash_case_value: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+  tasks:
+    - name: Prove the hash line is written as the owner's file expects it
+      when: not ansible_check_mode
+      block:
+        - name: Keep the drain token file as the owner placed it
+          ansible.builtin.slurp:
+            src: /etc/branchleft/mail-spool.env
+          register: demo1_egress_spool_hash_kept
+          no_log: true
+
+        - name: Keep its mode
+          ansible.builtin.stat:
+            path: /etc/branchleft/mail-spool.env
+            follow: false
+          register: demo1_egress_spool_hash_kept_stat
+
+        - name: Write the hash line with the step the role runs
+          ansible.builtin.include_role:
+            name: branchleft.demo1_egress_spool
+            tasks_from: _drain_token_hash.yml
+          vars:
+            demo1_egress_spool_drain_token_sha256: '{{ hash_case_value }}'
+
+        - name: Read the drain token file back
+          ansible.builtin.slurp:
+            src: /etc/branchleft/mail-spool.env
+          register: demo1_egress_spool_hash_written
+          no_log: true
+
+        - name: Read the mode of the drain token file back
+          ansible.builtin.stat:
+            path: /etc/branchleft/mail-spool.env
+            follow: false
+          register: demo1_egress_spool_hash_written_stat
+
+        - name: Assert the file holds the one hash line, owned by root, mode 0600
+          ansible.builtin.assert:
+            that:
+              - (demo1_egress_spool_hash_written.content | b64decode).splitlines() == ['SHIM_DRAIN_TOKEN_SHA256=' ~ hash_case_value]
+              - demo1_egress_spool_hash_written_stat.stat.mode == '0600'
+              - demo1_egress_spool_hash_written_stat.stat.pw_name == 'root'
+              - demo1_egress_spool_hash_written_stat.stat.gr_name == 'root'
+            quiet: true
+            fail_msg: The drain token hash line was not written as the role must write it (name, value, root:root and mode 0600).
+      always:
+        - name: Put the drain token file back as the owner placed it, with its mode
+          ansible.builtin.copy:
+            content: '{{ demo1_egress_spool_hash_kept.content | b64decode }}'
+            dest: /etc/branchleft/mail-spool.env
+            owner: root
+            group: root
+            mode: '{{ demo1_egress_spool_hash_kept_stat.stat.mode }}'
+          when: not ansible_check_mode
+          no_log: true
+
 # The owner's drain token file. The role asserts it and never reads its value into Ansible.
 - name: Accept the drain token file as the owner placed it
   ansible.builtin.import_playbook: refused_case.yml
@@ -887,3 +950,46 @@
 # (the role's own variables outrank it): refused_overrides.yml passes them to the step.
 - name: Refuse the inputs and the checksums
   ansible.builtin.import_playbook: refused_overrides.yml
+
+# The hash write refuses a value that is not 64 lower-case hex digits, before it writes anything.
+- name: Refuse a drain token hash that is upper-case hex
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: the drain token hash is upper-case hex
+      tasks_from: _drain_token_hash.yml
+      drain_token_sha256: '0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF'
+      expect: 'must be the SHA-256 of demo1'
+
+- name: Refuse a drain token hash that is one digit short
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: the drain token hash is 63 hex digits
+      tasks_from: _drain_token_hash.yml
+      drain_token_sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+      expect: 'must be the SHA-256 of demo1'
+
+# The readback of a running spool: the container must carry the hash the owner set. A control carries
+# it; a refusal carries an older token line, as a container started before a rotation does.
+- name: Accept a running spool that carries the drain token hash the owner set
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: the running spool carries the hash
+      tasks_from: _readback_spool.yml
+      drain_token_sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+      standin:
+        env: ['SHIM_DRAIN_TOKEN_SHA256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef']
+      accepted: true
+
+- name: Refuse a running spool that carries an older drain token hash
+  ansible.builtin.import_playbook: refused_case.yml
+  vars:
+    converge_case:
+      name: the running spool was started with an older hash
+      tasks_from: _readback_spool.yml
+      drain_token_sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+      standin:
+        env: ['SHIM_DRAIN_TOKEN_SHA256=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210']
+      expect: 'does not carry SHIM_DRAIN_TOKEN_SHA256 equal to the hash'
