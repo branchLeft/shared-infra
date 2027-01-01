@@ -126,6 +126,21 @@
         quiet: true
         fail_msg: The container {{ demo1_egress_spool_container }} does not have a read-only root filesystem.
 
+    # The container reads the token line once, at start. A hash the owner set that the running
+    # container does not carry (a rotated hash whose restart never happened) would refuse every
+    # drain while the apply stayed green, so the apply fails here instead.
+    - name: Refuse a container that does not carry the drain token hash the owner set
+      ansible.builtin.assert:
+        that:
+          - >-
+            ('SHIM_DRAIN_TOKEN_SHA256=' ~ demo1_egress_spool_drain_token_sha256)
+            in ((demo1_egress_spool_inspected.Config | default({})).Env | default([]))
+        quiet: true
+        fail_msg: >-
+          The container {{ demo1_egress_spool_container }} does not carry SHIM_DRAIN_TOKEN_SHA256 equal to the
+          hash set in owner_vars. It was started with an older token line; restart {{ demo1_egress_spool_compose_unit }}.
+      when: demo1_egress_spool_drain_token_sha256 | length > 0
+
     - name: Refuse a container that publishes anything but the drain port on 127.0.0.1
       ansible.builtin.assert:
         that:
