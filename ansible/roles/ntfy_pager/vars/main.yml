@@ -39,6 +39,12 @@ ntfy_pager_env_names:
 # pager without a mail host token is still a configured pager.
 ntfy_pager_mx1_env_name: NTFY_MX1_TOKEN
 
+# The mail host's token in the sealed route (host_age_identity). Sealed names take lowercase letters, digits and
+# hyphens only (NAME_PATTERN in ansible/tools/seal_host_value.py), so this one is hyphenated, and its destination
+# is the fixed folder plus the name (host_age_identity checks that pair). Constants, not inputs.
+ntfy_pager_mx1_sealed_name: ntfy-pager-mx1-token
+ntfy_pager_mx1_sealed_dest: /etc/branchleft/sealed/ntfy-pager-mx1-token
+
 # The form of a token the server accepts: tk_ followed by exactly 29 lowercase letters or digits.
 # The renderer (hetzner/monitoring/stack/render_alertmanager_config.py) holds the same form, and
 # refuses a malformed value by dropping that line; this pattern refuses it before anything is
