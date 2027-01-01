@@ -22,7 +22,7 @@ export const BASE_CONFIG: Record<string, string> = {
   'branchleft-hetzner-tenants:appt1ServerType': 'cx23',
   'branchleft-hetzner-tenants:edgetServerType': 'cx23',
   'branchleft-hetzner-tenants:micros1ServerType': 'cx23',
-  'branchleft-hetzner-tenants:ownerSshKeyNames': '["rob@branchleft.co.uk"]',
+  'branchleft-hetzner-tenants:ownerSshKeyNames': '["owner@example.com"]',
   'branchleft-hetzner-tenants:dbt1DeployPublicKey': DEPLOY_KEY,
   'branchleft-hetzner-tenants:appt1DeployPublicKey': DEPLOY_KEY,
   'branchleft-hetzner-tenants:edgetDeployPublicKey': DEPLOY_KEY,

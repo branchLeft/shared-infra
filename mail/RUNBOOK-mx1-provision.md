@@ -321,7 +321,7 @@ exist in Stalwart (`provision_sending_domain.py`). Both flags are required
 together, `DOMAIN` must be in the script's `ALLOWED_DOMAINS` and `LOCALPART`
 must match `[a-z][a-z0-9]{0,31}`, or it exits 2 with `refused, nothing written`
 before it reads any credential. On a domain other than `branchleft.co.uk` the
-mailbox always gets the copy-forward to `rob@branchleft.co.uk`, and its
+mailbox always gets the copy-forward to the owner's mailbox, and its
 generated password is recorded in `/root/.stalwart-mailbox-credentials` under
 the full address, never printed. A second run is a no-op. With neither flag the
 script is unchanged. A new domain is added to `ALLOWED_DOMAINS` in a reviewed
@@ -455,7 +455,7 @@ record, not the current role set in `ROLE_ADDRESSES`): send a real message to ea
 address and confirm it lands both there and in `rob@`. Done via
 authenticated SMTP submission against
 `127.0.0.1:465` on mx1 (the same listener external clients would use — see
-`mail/firewall.ts`), authenticated as `rob@branchleft.co.uk`, one message per
+`mail/firewall.ts`), authenticated as the owner's mailbox, one message per
 role address with a unique per-message nonce in the subject so delivery
 can be attributed unambiguously. Delivery is confirmed by an
 admin-impersonated `Email/query` + `Email/get` against each mailbox (the
@@ -1515,8 +1515,8 @@ The managed posture:
   the period is correct under either reading, and is what guarantees no
   ban from this category is ever permanent regardless of which path
   triggered it.
-- **`AllowedIp` now allow-lists the monitoring host** (edge1,
-  `46.225.95.167`) so its own probes are never auto-banned in the first
+- **`AllowedIp` now allow-lists the monitoring host** (edge1's
+  public address) so its own probes are never auto-banned in the first
   place. This is additive only — `configure_stalwart.py` never destroys
   an `AllowedIp` entry it doesn't recognise, so one added by hand during
   an incident survives future runs. Every other address is still subject

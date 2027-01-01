@@ -18,7 +18,7 @@ banners stripped by `zonecheck.py strip-transcript`, are
 
 | Host                    | Type  | TTL  | Value                   |
 | ----------------------- | ----- | ---- | ----------------------- |
-| @                       | A     | 3600 | 46.225.95.167           |
+| @                       | A     | 3600 | edge1                   |
 | @                       | MX    | 3600 | 10 mx00.ionos.co.uk.    |
 | @                       | MX    | 3600 | 10 mx01.ionos.co.uk.    |
 | @                       | TXT   | 3600 | the SPF record          |
@@ -26,13 +26,13 @@ banners stripped by `zonecheck.py strip-transcript`, are
 | \_domainconnect         | CNAME | 3600 | \_domainconnect.ionos.… |
 | autodiscover            | CNAME | 3600 | adsredir.ionos.info.    |
 | bl.\_domainkey          | TXT   | 3600 | our DKIM public key     |
-| id                      | A     | 3600 | 46.225.95.167           |
-| portal                  | A     | 3600 | 46.225.95.167           |
+| id                      | A     | 3600 | edge1                   |
+| portal                  | A     | 3600 | edge1                   |
 | s1-ionos.\_domainkey    | CNAME | 3600 | s1.dkim.ionos.com.      |
 | s2-ionos.\_domainkey    | CNAME | 3600 | s2.dkim.ionos.com.      |
-| sites                   | A     | 3600 | 46.225.95.167           |
-| start (Hetzner only)    | A     | 3600 | 46.225.95.167           |
-| \*.sites (Hetzner only) | A     | 3600 | 94.130.108.53           |
+| sites                   | A     | 3600 | edge1                   |
+| start (Hetzner only)    | A     | 3600 | edge1                   |
+| \*.sites (Hetzner only) | A     | 3600 | edge-t                  |
 
 `start` is the front door's public name (edge1). The owner chose Hetzner DNS for
 it, so IONOS never held it: it is listed under `hetzner_only` in the zone file.
@@ -239,7 +239,7 @@ dig +short publicpress.co.uk A @1.1.1.1
 dig +short _dmarc.publicpress.co.uk TXT @1.1.1.1
 ```
 
-Expected: `46.225.95.167` and the DMARC record.
+Expected: edge1's address and the DMARC record.
 
 Mail stays on IONOS's mail servers, so the MX answer has to come through
 Hetzner's delegation unchanged:
