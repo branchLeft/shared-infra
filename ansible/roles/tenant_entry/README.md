@@ -442,7 +442,8 @@ mail or no secrets file. A site whose file is there but cannot be read is a fail
 One site without a key does not stop the others, nor the delivery. Its name and the reason go to the
 host's own log (`verb=register-all slug=… result=…`), the printed counts name no site, and the gauge
 `branchleft_site_mail_keys_not_registered` raises the alarm `SiteMailKeysNotRegistered`. The gauge is
-written by `register-all` only, so it clears at the next delivery. A spool that does not work at all
+written by `register-all` only, so it clears at the next delivery. The delivery itself ends red for that
+server, after every role has run (see the `tenant_mail_spool` README). A spool that does not work at all
 (no answer within 30 seconds, an unknown answer, an old image) is asked nothing more and exits 1.
 
 ## Named limits
