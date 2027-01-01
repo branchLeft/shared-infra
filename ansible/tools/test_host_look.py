@@ -7534,6 +7534,57 @@ class SigninRefusalsTests(unittest.TestCase):
                                        "signin_refused_console_bad_signature_last_at", "someone"))
 
 
+class SigninReasonMapTests(unittest.TestCase):
+    """Every refusal reason the services and the portal write maps to its own closed word."""
+
+    SOURCE_REASONS = (
+        # shell/app.ts: the portal's own refusals
+        "login-missing", "login-spent", "login-spent-late", "token-not-exchanged",
+        "token-not-verified", "bind-refused",
+        # services/identity/src/verifier.ts
+        "token is malformed", "signing algorithm is not accepted",
+        "token carries unsupported critical headers", "token names no signing key",
+        "signing key is not published", "signing key is not usable",
+        "token signature is invalid", "organisation is not permitted here",
+        "token could not be verified",
+        # services/identity/src/tokens.ts (verifyClaims)
+        "issuer is not the sign-in service", "audience is missing or malformed",
+        "token was not issued to this application", "token was issued to a different application",
+        "expiry is missing", "token has expired", "token is not yet valid", "subject is missing",
+        "organisation is missing", "roles are missing", "role owner is missing",
+        "role tenant-admin is missing", "role prospect is missing",
+        "role was not granted to the user\u2019s organisation",
+        # services/identity/src/confirmedAddress.ts
+        "address is not confirmed",
+    )  # fmt: skip
+
+    def test_every_source_reason_has_its_own_word_and_none_is_other(self) -> None:
+        for reason in self.SOURCE_REASONS:
+            with self.subTest(reason=reason):
+                self.assertIn(reason, look.SIGNIN_REASON_WORDS)
+                self.assertNotEqual(look.SIGNIN_REASON_WORDS[reason], "other")
+        self.assertEqual(len(set(look.SIGNIN_REASON_WORDS.values())), len(look.SIGNIN_REASON_WORDS))
+
+    def test_a_curly_apostrophe_reason_is_mapped_and_a_straight_one_is_not(self) -> None:
+        curly = "role was not granted to the user\u2019s organisation"
+        self.assertEqual(look.SIGNIN_REASON_WORDS[curly], "role_not_granted")
+        self.assertNotIn(curly.replace("\u2019", "'"), look.SIGNIN_REASON_WORDS)
+
+    def test_an_address_refusal_prints_its_own_count(self) -> None:
+        raw = look.Raw(
+            0,
+            ('2026-12-30T09:00:00Z {"event":"portal.signin_refused",'
+             '"reason":"address is not confirmed"}',),
+        )
+        out = look.Out(look.SCHEMAS["signin-refusals"])
+        look.fmt_signin_refusals(out, [look.Raw(0), raw, look.Raw(0)])
+        self.assertIn("signin_refused_console_address_not_confirmed_count: 1\n", out.text())
+        self.assertIn(
+            "signin_refused_console_address_not_confirmed_last_at: 2026-12-30T09:00:00Z\n",
+            out.text(),
+        )
+
+
 if __name__ == "__main__":
     unittest.main()
 
