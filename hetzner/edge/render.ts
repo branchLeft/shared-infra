@@ -1205,7 +1205,7 @@ function redirectBlock(redirect: HostRedirect, zone: string, posture: EdgePostur
       'route {',
       ...hstsDirective().map((line) => `\t${line}`),
       ...protectionChain(posture, zone, { appsec: 'none' }).map((line) => `\t${line}`),
-      `\tredir https://${assertHostname(redirect.to)}{uri} permanent`,
+      `\tredir https://${assertHostname(redirect.to)}{uri} ${redirect.temporary ? 'temporary' : 'permanent'}`,
       '}',
       ...blockedPageErrorBlock({ nosniff: false }),
     ],
@@ -1474,8 +1474,12 @@ export function renderCaddyfile(
   // anything, so it is only rendered when its target is a hostname this edge
   // actually serves. Rendering it earlier would put the edge into an HTTP-01
   // retry loop for a name whose DNS still points at GCP.
+  // An entry with an explicit `switchedOn` is the owner's switch: it does not
+  // need its target served here (the target may be another edge's site).
   const redirects = hostRedirects.filter(
-    (redirect) => servableHostnames.has(redirect.from) && servableHostnames.has(redirect.to)
+    (redirect) =>
+      servableHostnames.has(redirect.from) &&
+      (redirect.switchedOn ?? servableHostnames.has(redirect.to))
   );
   const redirectSources = new Set(redirects.map((redirect) => redirect.from));
 
