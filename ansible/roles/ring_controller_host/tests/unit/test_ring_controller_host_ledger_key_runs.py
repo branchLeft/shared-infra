@@ -122,7 +122,9 @@ def load(path: Path) -> object:
 def key_tasks() -> list[dict[str, object]]:
     """Return the role's tasks that name the writer key, in order."""
     every = cast("list[dict[str, object]]", load(ROLE / "tasks" / "main.yml"))
-    return [task for task in every if KEY_NAME in str(task)]
+    # The play has no handlers, so a notify would name a handler that is not there; the restart is
+    # the handler file's to test, and the lab checks the file's mode and owner only.
+    return [{k: v for k, v in task.items() if k != "notify"} for task in every if KEY_NAME in str(task)]
 
 
 def group_name() -> str:
@@ -226,7 +228,7 @@ class Lab:
 
     @property
     def directory(self) -> Path:
-        return self.config / "ledger-writer"
+        return self.config / "ledger-key"
 
     @property
     def key_file(self) -> Path:
