@@ -1,6 +1,6 @@
 import { APP_HOST_IPS, HOST_IPS, TENANTS_HOST_IPS } from '@branchleft/hetzner-host';
 
-import type { EdgeSite } from '../../siteTypes';
+import type { EdgeSite } from '../../sites/siteTypes';
 import {
   PAGE_NO_RESOLVE_RECEIVER_NAME,
   PAGE_RECEIVER_NAME,

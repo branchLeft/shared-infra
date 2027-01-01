@@ -71,7 +71,7 @@ job-level `if`, because a required check that is skipped counts as passing.
 (`assert-no-committed-pulumi-secrets.py --scan-tree`, `audit-pulumi-secrets.py`),
 so the owner ruled them always-run. Tracing what the other jobs open found four
 more: `typecheck` runs `prettier --check .` over the whole tree,
-`hetzner-typecheck` and `hetzner-host-typecheck` import the root `sites.ts`, and
+`hetzner-typecheck` and `hetzner-host-typecheck` import `sites/sites.ts`, and
 `hetzner-provision-checks` reads every ansible role and runs `git ls-files`. They
 stay in `ALWAYS_RUN`. The saving that matters is `monitoring-config-validate`
 (promtool) and `edge-config-validate`; an ansible-only pull request skips both.

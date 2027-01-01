@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import type { EdgeSite } from '../../siteTypes';
+import type { EdgeSite } from '../../sites/siteTypes';
 import {
   CONTAINER_LIMITS,
   IMAGE_LIMITS,

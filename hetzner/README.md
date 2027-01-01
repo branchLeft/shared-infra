@@ -630,7 +630,7 @@ CrowdSec. It is not a Pulumi project — nothing in it is a cloud resource. It i
 renderer, its tests, and the directory those tests produce.
 
 - `edge/render.ts` derives the Caddy configuration and the CrowdSec acquisition
-  files from the hostname registry in the repository root's `sites.ts`. The
+  files from the hostname registry in `sites/sites.ts`. The
   registry is the only hostname list; a hostname written directly into a Caddy
   configuration is one the renderer does not know about, which is the class of
   stray record a cutover has to hunt for.
@@ -648,7 +648,7 @@ nvm use && pnpm run test         # from hetzner/, fails if it is stale
 ```
 
 Both need the **repository root's** `pnpm install --frozen-lockfile` to have been run as well as this
-project's. The suite imports the root's `sites.ts`, Vitest loads the tsconfig
+project's. The suite imports `sites/sites.ts`, Vitest loads the tsconfig
 nearest to that file to transform it, and that tsconfig extends a package that
 only resolves from a `node_modules` beside it. Without the root install the
 failure is `Tsconfig not found`, which reads like a missing file rather than a
