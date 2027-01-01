@@ -47,8 +47,9 @@ The change that sets `tenant_mail_spool_enabled` to true also removes the stack'
    drain network and the 64 slot networks. Any failure stops the apply, by name.
 8. Runs `register-all` of the shared mail key module (installed by `tenant_entry`) once the read-back and
    the stamp have passed: every claimed site with mail on has its key registered again, so a spool that
-   lost its queue needs no hand step. It prints counts only; a refused or failed site makes the apply
-   fail after every site was tried. Not run in check mode.
+   lost its queue needs no hand step. It prints counts only. One site without a key raises an alarm and
+   does not stop the apply; a spool that does not answer stops it. Not run in check mode. With the
+   switch off, the alarm's metric file is removed.
 
 ## The five firewall checks
 
