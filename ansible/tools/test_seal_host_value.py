@@ -116,6 +116,10 @@ class RecipientFileTests(unittest.TestCase):
         self.path.write_bytes((FIXTURE_KEY + "\n").encode())
         self.assertEqual(seal.read_recipient(self.path), FIXTURE_KEY)
 
+    def test_a_good_classic_file_gives_its_key(self) -> None:
+        self.path.write_bytes((FIXTURE_KEY + "\n").encode())
+        self.assertEqual(seal.read_recipient(self.path), FIXTURE_KEY)
+
     def test_a_good_post_quantum_file_gives_its_key(self) -> None:
         pq_key = "age1pq1" + "q" * 1952
         self.path.write_bytes((pq_key + "\n").encode())
