@@ -52,4 +52,5 @@ ExecStart=/usr/bin/docker run --rm --pull never --name branchleft-demo-lifecycle
     --mount type=bind,source=/etc/branchleft/demo-lifecycle/estate.json,target=/run/lifecycle/estate.json,readonly \
     --mount type=bind,source=/etc/branchleft/demo-lifecycle/smtp-password,target=/run/lifecycle/smtp-password,readonly \
     --mount type=bind,source=/etc/branchleft/demo-lifecycle/arrival-accounts,target=/run/lifecycle/arrival-accounts,readonly \
+    --mount type=bind,source=/etc/branchleft/demo-lifecycle/break-glass,target=/run/lifecycle/break-glass,readonly \
     ${IMAGE} node dist/lifecycle/main.js
