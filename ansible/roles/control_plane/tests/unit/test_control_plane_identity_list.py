@@ -124,6 +124,7 @@ class ResendInvitesSwitch(unittest.TestCase):
             "control_plane_identity_work_dir": "/var/example/work",
             "control_plane_identity_accounts": "",
             "control_plane_identity_frontdoor_list_path": "",
+            "control_plane_identity_config_file": "/var/example/config.json",
             "control_plane_effective_image": "example.invalid/image@sha256:0",
         }
         for switch, expected in ((False, False), (True, True)):
