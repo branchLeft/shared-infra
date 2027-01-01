@@ -32,7 +32,7 @@ INIT_OVERLAY = HETZNER / "control-plane" / "stack" / "compose.init.yml"
 PLACEMENT = COMPOSE.parent / "placement" / "estate.json"
 # The one image a new site may start on before our own test site runs it. Remove this once the
 # register holds the same image; until then any third image is refused.
-NEW_SITES_FIRST_RUN_IMAGE = "sha256:afbb44891f4168eb67ff4bb2c22b5a15a4100a266cb4f815461f26fa8cb5d224"
+NEW_SITES_FIRST_RUN_IMAGE = "sha256:f5f22a1598062a337a8075413583741e7f4d9a2c6fd6ba69a0339dbc51be584d"
 UNIT = HETZNER / "provision" / "branchleft-compose@.service"
 FIXTURE = HETZNER / "provision" / "fixtures" / "stack-keys-quoted-env-file.yml"
 

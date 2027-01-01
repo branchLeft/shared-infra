@@ -281,7 +281,7 @@ services:
       # bucket and the first image. The console reads the file once, at start. Compose recreates a service only
       # when its configuration changes, so the file's checksum is written here: a changed file changes it.
       CONSOLE_PLACEMENT_FILE: /run/placement/estate.json
-      CONSOLE_PLACEMENT_SHA256: f68aa24b152349886728fa496bdfba8b5375f01a9ca987acd9e25b03db5536db
+      CONSOLE_PLACEMENT_SHA256: e9d0c9da08953ed4159fa6e5ac7db3799b3fa61951b0d5acb89d0db399cd9f74
       NODE_OPTIONS: --max-old-space-size=192
     volumes:
       - /etc/branchleft/control-plane/provisioning/owner:/run/provisioning/owner:ro
