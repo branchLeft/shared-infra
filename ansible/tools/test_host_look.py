@@ -1838,8 +1838,11 @@ class EdgeReadTests(unittest.TestCase):
         self.assertIn('alertname="ScannerNotConfiguredPage"', queries["scanner_page_firing"])
         self.assertIn("- alert: ScannerNotConfiguredPage\n", rules)
         for field in ("scanner_unconfigured_series", "gateway_picture_check_series"):
-            metric = queries[field].removeprefix("count(").split(" ")[0].rstrip(")")
+            metric = queries[field].split("(")[1].split(" ")[0].rstrip(")")
             self.assertIn(f"{metric}{{", rules)
+        # `> bool` keeps a configured site as a 0: a plain `>` would print `absent` for it, the
+        # same word as no site reporting at all.
+        self.assertIn(" > bool 0)", queries["scanner_unconfigured_series"])
 
 
 META = ("169.254.169.254", 80)
