@@ -76,8 +76,8 @@
         group: root
         mode: '{{ item.mode }}'
       loop:
-        - {path: /usr/local/lib/branchleft-tenant-entry, mode: '0755'}
-        - {path: /etc/branchleft/tenant-entry, mode: '0700'}
+        - { path: /usr/local/lib/branchleft-tenant-entry, mode: '0755' }
+        - { path: /etc/branchleft/tenant-entry, mode: '0700' }
 
     - name: Install the shared mail key module from the tenant entry role
       ansible.builtin.copy:
