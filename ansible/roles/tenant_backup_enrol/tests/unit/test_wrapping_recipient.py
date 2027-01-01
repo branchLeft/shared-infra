@@ -23,15 +23,13 @@ def _pattern() -> re.Pattern[str]:
     match = re.search(
         r"^tenant_backup_enrol_wrapping_recipient_pattern: '(.*)'$", _defaults_text(), re.M
     )
-    assert match is not None, "the pattern variable is not in defaults/main.yml"
+    assert match is not None, "the pattern variable is not in defaults/main.yml"  # noqa: S101 - narrows the type for the checker
     return re.compile(match.group(1))
 
 
 def _committed_recipient() -> str:
-    match = re.search(
-        r"^tenant_backup_enrol_wrapping_recipient: '(.*)'$", _defaults_text(), re.M
-    )
-    assert match is not None, "the recipient default is not in defaults/main.yml"
+    match = re.search(r"^tenant_backup_enrol_wrapping_recipient: '(.*)'$", _defaults_text(), re.M)
+    assert match is not None, "the recipient default is not in defaults/main.yml"  # noqa: S101 - narrows the type for the checker
     return match.group(1)
 
 
@@ -59,14 +57,12 @@ class WrappingRecipientShape(unittest.TestCase):
 
     def test_the_molecule_scenario_wraps_to_a_post_quantum_recipient(self) -> None:
         # A classic test key would let the scenario pass on a host whose age cannot wrap to age1pq1.
-        path = os.path.join(
-            ROLE, "molecule", "default", "vars", "test.yml"
-        )
+        path = os.path.join(ROLE, "molecule", "default", "vars", "test.yml")
         with open(path, encoding="utf-8") as handle:
             match = re.search(
                 r"^tenant_backup_enrol_wrapping_recipient: (\S+)$", handle.read(), re.M
             )
-        assert match is not None, "the scenario's wrapping recipient is not in vars/test.yml"
+        assert match is not None, "the scenario's wrapping recipient is not in vars/test.yml"  # noqa: S101 - narrows the type for the checker
         recipient = match.group(1)
         self.assertTrue(recipient.startswith("age1pq1"), recipient[:12])
         self.assertIsNotNone(_pattern().match(recipient))
@@ -75,7 +71,8 @@ class WrappingRecipientShape(unittest.TestCase):
         with open(os.path.join(ROLE, "tasks", "main.yml"), encoding="utf-8") as handle:
             tasks = handle.read()
         self.assertIn(
-            "tenant_backup_enrol_wrapping_recipient is match(tenant_backup_enrol_wrapping_recipient_pattern)",
+            "tenant_backup_enrol_wrapping_recipient "
+            "is match(tenant_backup_enrol_wrapping_recipient_pattern)",
             tasks,
         )
 
