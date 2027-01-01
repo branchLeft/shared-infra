@@ -195,6 +195,9 @@ is not loaded there.
   The `health_collector_host` role adds one, `health_collector_host_hosts` (a list), allowed on ops1 only
   and optional, since an empty list is the role's inert default. Each entry is a host's name and private address
   (the estate's tenant hosts, never a tenant); what they may look like is the role's rule alone.
+  The identity step may also take `control_plane_identity_resend_invites` (`RESEND_INVITES_KEY`), a bool allowed on
+  ops1 only and optional: absent or false keeps the invitations to one send, and true makes one apply send them again
+  to each listed address that has no password yet. The owner sets it for one apply, then back to false.
   The identity step may also take `control_plane_identity_accounts`, allowed on ops1 only and optional
   (`CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY`): absent is off, and the one value it may hold is `'listed'`, which
   passes the sealed owner address to the reconciler as its front-door account list. Any other value, empty

@@ -33,6 +33,7 @@ from check_enrolment import (
     HOST_TLS_HOSTS,
     HOST_TLS_KEY,
     IDENTITY_SWITCH_KEY,
+    RESEND_INVITES_KEY,
     JUMP_HOSTS,
     JUMP_VARS,
     MAIL_COLLECTOR_KEYS,
@@ -1779,6 +1780,7 @@ class Sabotage(unittest.TestCase):
                     HEALTH_COLLECTOR_HOSTS_KEY,
                     HOST_AGE_IDENTITY_KEY,
                     IDENTITY_SWITCH_KEY,
+                    RESEND_INVITES_KEY,
                     "pull_trigger_steps",
                     *RING_CONTROLLER_TEXT_KEYS,
                     *PROVISIONING_CONTROLLER_TEXT_KEYS,
@@ -1911,6 +1913,18 @@ class Sabotage(unittest.TestCase):
             "control_plane_identity_enabled: 'yes'\n",
         )
         self._assert_one("R10 owner_vars/ops1.yml: control_plane_identity_enabled must be a bool")
+
+    def test_r10_ops1_resend_invites_is_an_optional_bool(self) -> None:
+        self._reset()
+        self._edit("owner_vars/ops1.yml", "control_plane_identity_enabled: true\n", "control_plane_identity_enabled: true\n" + f"{RESEND_INVITES_KEY}: true\n")
+        self.assertEqual(check(self.root), [])
+        self._reset()
+        self._edit(
+            "owner_vars/ops1.yml",
+            "control_plane_identity_enabled: true\n",
+            "control_plane_identity_enabled: true\n" + f"{RESEND_INVITES_KEY}: 'yes'\n",
+        )
+        self._assert_one(f"R10 owner_vars/ops1.yml: {RESEND_INVITES_KEY} must be a bool")
 
     def test_r10_the_identity_switch_is_ops1s_alone(self) -> None:
         for host in ("edge1", "edget"):
@@ -2051,6 +2065,7 @@ class Sabotage(unittest.TestCase):
                         "demo_lifecycle_image_digest",
                         "broker_tunnel_client_container_bind_address",
                         IDENTITY_SWITCH_KEY,
+                        RESEND_INVITES_KEY,
                     )
                 )
                 | HOST_AGE_IDENTITY_KEYS
