@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from typing import cast
 
-import yaml
+import yaml  # type: ignore[import-untyped]
 
 ROLE = Path(__file__).resolve().parents[2]
 REPO = ROLE.parents[2]
