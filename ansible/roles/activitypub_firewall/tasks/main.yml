@@ -1,0 +1,86 @@
+---
+- name: Refuse the apply unless every address and port the rules need is set
+  ansible.builtin.assert:
+    that:
+      - activitypub_firewall_service_address | length > 0
+      - activitypub_firewall_service_port | int > 0
+      - activitypub_firewall_edge_address | length > 0
+      - activitypub_firewall_app_t1_address | length > 0
+      - activitypub_firewall_db_address | length > 0
+      - activitypub_firewall_db_port | int > 0
+      - activitypub_firewall_estate_addresses | length > 0
+    fail_msg: 'A required address or port is empty: set it for this host; no value is defaulted.'
+    quiet: true
+
+- name: Refuse the apply when the service address is not the one the compose file pins
+  ansible.builtin.assert:
+    that:
+      - activitypub_firewall_service_address == activitypub_firewall_compose_service_address
+    fail_msg: 'The service address differs from the ACTIVITYPUB_IPV4_ADDRESS the compose file pins. Set both to the same address.'
+    quiet: true
+  when: activitypub_firewall_compose_service_address | default('') | length > 0
+
+- name: Refuse the apply when a bypass flag is set on the service
+  ansible.builtin.assert:
+    that:
+      - "'ALLOW_PRIVATE_ADDRESS' not in activitypub_firewall_service_environment"
+      - "'SKIP_SIGNATURE_VERIFICATION' not in activitypub_firewall_service_environment"
+    fail_msg: 'ALLOW_PRIVATE_ADDRESS or SKIP_SIGNATURE_VERIFICATION is set on the service. Remove it; the apply does not load rules for it.'
+    quiet: true
+
+- name: Create the directory that holds the rules file
+  ansible.builtin.file:
+    path: '{{ activitypub_firewall_rules_file | dirname }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Render the own-chain rules file
+  ansible.builtin.template:
+    src: activitypub.rules.j2
+    dest: '{{ activitypub_firewall_rules_file }}'
+    owner: root
+    group: root
+    mode: '0600'
+
+- name: Render the apply script
+  ansible.builtin.template:
+    src: apply.sh.j2
+    dest: '{{ activitypub_firewall_apply_script }}'
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Render the boot unit
+  ansible.builtin.template:
+    src: activitypub-firewall.service.j2
+    dest: '{{ activitypub_firewall_unit_file }}'
+    owner: root
+    group: root
+    mode: '0644'
+  register: activitypub_firewall_unit
+  notify: Reload systemd for the activitypub firewall
+
+# Runs on every apply, not only when a file changed: the script is idempotent, and the
+# kernel's rules must be present even when the files on disk are already right.
+# Skipped in check mode: the rules file and the script are not written there, so the script
+# does not exist to run.
+- name: Apply the own-chain rules and their jumps
+  ansible.builtin.command:
+    argv:
+      - '{{ activitypub_firewall_apply_script }}'
+  changed_when: true
+  when: not ansible_check_mode
+
+# Flushed before the enable below: the reload must run first, so the enable sees the new unit.
+- name: Flush the reload before the boot unit is enabled
+  ansible.builtin.meta: flush_handlers
+
+# Skipped in check mode: the unit file is not written there (the template task above does not
+# write in check mode), so systemd has no unit to enable and the enable would fail.
+- name: Enable the boot unit so the rules are re-applied after a reboot
+  ansible.builtin.systemd_service:
+    name: activitypub-firewall.service
+    enabled: true
+  when: not ansible_check_mode

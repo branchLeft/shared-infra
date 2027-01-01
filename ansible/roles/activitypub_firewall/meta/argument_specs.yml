@@ -1,0 +1,56 @@
+---
+argument_specs:
+  main:
+    short_description: Install the ActivityPub firewall rules on the host, refusing every path the service must not reach
+    description: >-
+      Renders the rules file and the apply script and the boot unit, then applies the own-chain rules
+      and their jumps. Every address and port is a required value the caller sets for the host; the
+      defaults are empty or zero so the apply refuses until they are set.
+    author: branchLeft
+    options:
+      activitypub_firewall_service_address:
+        type: str
+        required: true
+        description: The ActivityPub container's fixed address.
+      activitypub_firewall_service_port:
+        type: int
+        required: true
+        description: The container port edge-t reaches the service on.
+      activitypub_firewall_edge_address:
+        type: str
+        required: true
+        description: edge-t, the only host admitted to the service.
+      activitypub_firewall_app_t1_address:
+        type: str
+        required: true
+        description: app-t1, whose other tenants' ports are refused.
+      activitypub_firewall_other_tenant_ports:
+        type: list
+        elements: int
+        required: false
+        default: []
+        description: app-t1's published ports that belong to other tenants.
+      activitypub_firewall_db_address:
+        type: str
+        required: true
+        description: db-t1, refused on every port but the database's.
+      activitypub_firewall_db_port:
+        type: int
+        required: true
+        description: The database's own port on db-t1.
+      activitypub_firewall_estate_addresses:
+        type: list
+        elements: str
+        required: false
+        default: []
+        description: Every other estate host, refused as destinations.
+      activitypub_firewall_compose_service_address:
+        type: str
+        required: false
+        default: ''
+        description: The address the activitypub compose file pins; empty skips the check.
+      activitypub_firewall_dns_gateway:
+        type: str
+        required: false
+        default: ''
+        description: The Docker bridge gateway, set only when the service resolves names through this host.

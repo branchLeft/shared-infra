@@ -301,7 +301,7 @@ tests:
             exp_annotations:
               summary: 'https://example.branchleft.co.uk failed its external probe for 5 minutes.'
               description: >-
-                The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, and blackbox_object_storage, which has ObjectStorageProbeFailed.
+                The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, blackbox_object_storage, which has ObjectStorageProbeFailed, and blackbox_federation, which has FederationDown.
 
   # TLSCertificateExpiringSoon: a public HTTPS certificate 13 days from expiry
   # fires the warning; one 15 days out stays silent. Values are seconds from
@@ -542,7 +542,7 @@ tests:
             exp_annotations:
               summary: 'https://other.branchleft.co.uk failed its external probe for 5 minutes.'
               description: >-
-                The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, and blackbox_object_storage, which has ObjectStorageProbeFailed.
+                The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, blackbox_object_storage, which has ObjectStorageProbeFailed, and blackbox_federation, which has FederationDown.
 
   # RateLimitDeclinesSustained: the exact live label schema on edge1
   # (verified 2026-08-30) is a keyless zone-aggregate series and a
@@ -2567,7 +2567,7 @@ tests:
             exp_annotations:
               summary: 'https://other.branchleft.co.uk failed its external probe for 5 minutes.'
               description: >-
-                The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, and blackbox_object_storage, which has ObjectStorageProbeFailed.
+                The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, blackbox_object_storage, which has ObjectStorageProbeFailed, and blackbox_federation, which has FederationDown.
 
   # TargetDownUnmarked: a target with no expected_up mark that reads up == 0
   # for 24 hours fires; the same series marked expected_up="false" does not.
@@ -5290,3 +5290,32 @@ tests:
       - expr: ALERTS{alertname="DemoSlotUnhealthy", alertstate="firing"}
         eval_time: 25m
         exp_samples: []
+
+  # The federation group. Only FederationDown is rendered: its probe job
+  # is not rendered while FEDERATION_HEALTH_PROBE_URL is a placeholder, so these series are
+  # hand-written. The firing case and the control are both here.
+
+  # FederationDown: the health route answers 0 for 10 minutes fires, and a route answering 1 does not.
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox_federation", instance="https://federation.placeholder/health"}'
+        values: '0+0x12'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FederationDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              job: blackbox_federation
+              instance: https://federation.placeholder/health
+            exp_annotations:
+              summary: 'The federation service has not answered its health route for 5 minutes.'
+              description: "The probe asks the federation service's health route every scrape interval. Either the service is down or the route is not answering 200."
+  - interval: 1m
+    input_series:
+      - series: 'probe_success{job="blackbox_federation", instance="https://federation.placeholder/health"}'
+        values: '1+0x12'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: FederationDown
+        exp_alerts: []

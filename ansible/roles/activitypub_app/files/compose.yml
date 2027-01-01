@@ -1,0 +1,81 @@
+# The ActivityPub stack for the tenant app host, deployed as `activitypub`.
+#
+# Two services, both pinned by digest (the images are built and attested by
+# ghost-platform's activitypub-image.yml). `activitypub-migrate` is a one-shot job
+# that applies the schema with the migration account only. `activitypub` depends on
+# it completing successfully, so no service starts when a migration fails.
+#
+# Nothing here is a value. Every address, port and connection string is an
+# environment variable the host supplies, and each one refuses to start the stack
+# when it is unset. The service listens on the host's private address only; the
+# tenants' edge is the one thing that reaches it.
+name: activitypub
+
+services:
+  activitypub-migrate:
+    image: ghcr.io/branchleft/activitypub-migrate@sha256:d2a5f9301897fc49464daeddd8a5eec64dd12c6a04d030570716362d1d58d25a
+    restart: 'no'
+    environment:
+      DATABASE_URL: ${ACTIVITYPUB_MIGRATE_DATABASE_URL:?set ACTIVITYPUB_MIGRATE_DATABASE_URL in the host's activitypub environment file}
+
+  activitypub:
+    image: ghcr.io/branchleft/activitypub@sha256:3065c4abefab786748eaefb0f69b4fbf05be33a218b55fd395157a185a32a1d1
+    restart: unless-stopped
+    depends_on:
+      activitypub-migrate:
+        condition: service_completed_successfully
+    environment:
+      NODE_ENV: production
+      PORT: ${ACTIVITYPUB_PORT:?set ACTIVITYPUB_PORT in the host's activitypub environment file}
+      DATABASE_URL: ${ACTIVITYPUB_SERVICE_DATABASE_URL:?set ACTIVITYPUB_SERVICE_DATABASE_URL in the host's activitypub environment file}
+      # No queue. The key-value store is MySQL, over the same service account's DSN.
+      QUEUE_DRIVER: none
+      KV_STORE: mysql
+      KV_DATABASE_URL: ${ACTIVITYPUB_SERVICE_DATABASE_URL:?set ACTIVITYPUB_SERVICE_DATABASE_URL in the host's activitypub environment file}
+      # Local storage on the named volume below, served at the public URL the contract names.
+      STORAGE_DRIVER: local
+      STORAGE_LOCAL_PATH: /var/lib/activitypub/storage
+      STORAGE_PUBLIC_URL: ${ACTIVITYPUB_STORAGE_PUBLIC_URL:?set ACTIVITYPUB_STORAGE_PUBLIC_URL in the host's activitypub environment file}
+    networks:
+      activitypub-net:
+        # Pinned: the firewall role matches this address (activitypub_firewall_service_address).
+        ipv4_address: ${ACTIVITYPUB_IPV4_ADDRESS:?set ACTIVITYPUB_IPV4_ADDRESS in the activitypub environment file}
+    ports:
+      # Private address only. No other port is published on the host.
+      - '${ACTIVITYPUB_PRIVATE_ADDRESS:?set ACTIVITYPUB_PRIVATE_ADDRESS in the activitypub environment file}:${ACTIVITYPUB_PORT}:${ACTIVITYPUB_PORT}'
+    volumes:
+      # Named volume for local storage. Nothing else is mounted: no container-runtime socket.
+      - activitypub-storage:/var/lib/activitypub
+    # Read-only root filesystem; the only writable paths are the named volume and /tmp.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    # Caps from the contract's measurements, supplied by the host, never guessed here.
+    mem_limit: ${ACTIVITYPUB_MEM_LIMIT:?set ACTIVITYPUB_MEM_LIMIT in the host's activitypub environment file}
+    pids_limit: ${ACTIVITYPUB_PIDS_LIMIT:?set ACTIVITYPUB_PIDS_LIMIT in the host's activitypub environment file}
+    # The probe uses the node program every image of this stack carries, not wget.
+    healthcheck:
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:${ACTIVITYPUB_PORT}/').then(() => process.exit(0)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  activitypub-storage: {}
+
+networks:
+  # Its own bridge network with a fixed subnet, so the service's address does not move.
+  activitypub-net:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: ${ACTIVITYPUB_SUBNET:?set ACTIVITYPUB_SUBNET in the activitypub environment file}

@@ -1,0 +1,36 @@
+# Rendered by the activitypub_firewall role. Edit the role, never the file on the host.
+# Loaded with iptables-restore --noflush. It declares and empties only the two own chains
+# below. DOCKER-USER and INPUT are never flushed: the apply script jumps to these chains
+# from them, once, with a check before each insert. First match decides; no match RETURNs.
+*filter
+:{{ activitypub_firewall_chain }} - [0:0]
+:{{ activitypub_firewall_input_chain }} - [0:0]
+-F {{ activitypub_firewall_chain }}
+-F {{ activitypub_firewall_input_chain }}
+# FORWARD, from DOCKER-USER. After DNAT: -d is the service's address, --dport its container port.
+-A {{ activitypub_firewall_chain }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+-A {{ activitypub_firewall_chain }} -s {{ activitypub_firewall_edge_address }} -d {{ activitypub_firewall_service_address }} -p tcp --dport {{ activitypub_firewall_service_port }} -j ACCEPT
+-A {{ activitypub_firewall_chain }} -d {{ activitypub_firewall_service_address }} -j DROP
+{% for port in activitypub_firewall_other_tenant_ports %}
+-A {{ activitypub_firewall_chain }} -s {{ activitypub_firewall_service_address }} -d {{ activitypub_firewall_app_t1_address }} -p tcp --dport {{ port }} -j REJECT
+{% endfor %}
+-A {{ activitypub_firewall_chain }} -s {{ activitypub_firewall_service_address }} -d {{ activitypub_firewall_db_address }} -p tcp --dport {{ activitypub_firewall_db_port }} -j ACCEPT
+-A {{ activitypub_firewall_chain }} -s {{ activitypub_firewall_service_address }} -d {{ activitypub_firewall_db_address }} -j DROP
+{% for host in activitypub_firewall_estate_addresses %}
+-A {{ activitypub_firewall_chain }} -s {{ activitypub_firewall_service_address }} -d {{ host }} -j DROP
+{% endfor %}
+-A {{ activitypub_firewall_chain }} -s {{ activitypub_firewall_service_address }} -d {{ activitypub_firewall_metadata_address }} -j DROP
+{% for net in activitypub_firewall_private_networks %}
+-A {{ activitypub_firewall_chain }} -s {{ activitypub_firewall_service_address }} -d {{ net }} -j DROP
+{% endfor %}
+-A {{ activitypub_firewall_chain }} -j RETURN
+# INPUT, from INPUT: traffic from the service to this host.
+# Replies to connections this host opened (smoke test, docker-proxy) come back from the service.
+-A {{ activitypub_firewall_input_chain }} -s {{ activitypub_firewall_service_address }} -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
+{% if activitypub_firewall_dns_gateway %}
+-A {{ activitypub_firewall_input_chain }} -s {{ activitypub_firewall_service_address }} -d {{ activitypub_firewall_dns_gateway }} -p udp --dport 53 -j ACCEPT
+-A {{ activitypub_firewall_input_chain }} -s {{ activitypub_firewall_service_address }} -d {{ activitypub_firewall_dns_gateway }} -p tcp --dport 53 -j ACCEPT
+{% endif %}
+-A {{ activitypub_firewall_input_chain }} -s {{ activitypub_firewall_service_address }} -j DROP
+-A {{ activitypub_firewall_input_chain }} -j RETURN
+COMMIT

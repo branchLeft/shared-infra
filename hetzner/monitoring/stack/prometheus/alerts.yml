@@ -1117,6 +1117,19 @@ groups:
             service is stopped after it was set up; or it runs without writing its gauge. On ops1, read
             journalctl -u content-safety for the hash-lookup-failed lines, which carry only the outcome.
 
+  - name: federation
+    rules:
+      - alert: FederationDown
+        expr: probe_success{job="blackbox_federation"} == 0
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The federation service has not answered its health route for 5 minutes."
+          description: >-
+            The probe asks the federation service's health route every scrape interval.
+            Either the service is down or the route is not answering 200.
+
   - name: storage-gateway
     rules:
       - alert: StorageGatewayDown
@@ -1215,13 +1228,13 @@ groups:
   - name: probes
     rules:
       - alert: BlackboxProbeFailed
-        expr: probe_success{job!~"blackbox_mail|blackbox_object_storage"} == 0
+        expr: probe_success{job!~"blackbox_mail|blackbox_object_storage|blackbox_federation"} == 0
         for: 5m
         labels:
           severity: critical
         annotations:
           summary: "{{ $labels.instance }} failed its external probe for 5 minutes."
-          description: "The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, and blackbox_object_storage, which has ObjectStorageProbeFailed."
+          description: "The blackbox_exporter replacement for the GCP uptime check (doc 14 §9.1), probing every hostname in sites.ts over HTTPS. Excludes blackbox_mail, which has its own MailHostDown alert below, blackbox_object_storage, which has ObjectStorageProbeFailed, and blackbox_federation, which has FederationDown."
 
       - alert: TLSCertificateExpiringSoon
         expr: probe_ssl_earliest_cert_expiry{job="blackbox_http"} - time() < 14*86400
