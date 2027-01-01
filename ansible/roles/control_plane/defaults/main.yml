@@ -79,3 +79,9 @@ control_plane_lifecycle_demo_bindings_enabled: false
 # only once that half is merged into broker_deploy and delivered. Off, the role leaves the key's files
 # as they are, also one it made earlier.
 control_plane_lifecycle_own_key_enabled: true
+
+# The reaper's and the owner's stop worker's timers. Off by default: before they run, every open paid
+# request must hold its trial, and requests made before 27 Dec may hold none. The owner sets each switch
+# after checking that. Defined here and nowhere in vars/ (see control_plane_lifecycle_demo_bindings_enabled).
+control_plane_reaper_timer_enabled: false
+control_plane_stop_timer_enabled: false
