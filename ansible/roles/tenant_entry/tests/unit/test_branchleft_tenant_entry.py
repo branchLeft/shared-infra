@@ -4822,6 +4822,20 @@ class MailKeyStackTests(EntryTestCase):
         )
         self.assertEqual(self.registered(), [], "the spool must not be asked")
 
+    def test_an_address_another_claimed_site_has_is_refused_and_nothing_is_called(self) -> None:
+        # Guard: two sites' address, login and sender can agree and still be one other site's name.
+        (self.host.entry / f"{OTHER}.json").write_text('{"uid": 30040, "port": 40040}')
+        other = self.host.opt / OTHER
+        other.mkdir()
+        service = {"environment": {"url": SITE_URL}}
+        (other / "compose.yml").write_text(json.dumps({"services": {"ghost-a": service}}))
+        self.assertEqual(
+            self.host.stack(),
+            (entry.EXIT_REFUSED, "", "refused: mail-key-refused\naddress-taken\n"),
+        )
+        self.assertEqual(self.registered(), [], "the spool must not be asked")
+        self.assertFalse(self.compose.exists(), "no compose file with another site's address")
+
     def test_an_old_image_is_named_and_register_is_never_called(self) -> None:
         self.host.spool_probe = entry.Outcome(1, "", "Usage: register <credential-domain> --sender")
         code, out, err = self.host.stack()

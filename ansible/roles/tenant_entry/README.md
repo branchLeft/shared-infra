@@ -429,6 +429,7 @@ is named as `image-lacks-key-stdin`. The register call never passes `--rotate`.
 |---|---|
 | The spool wrote or already had the key (spool exit 0) | the stack goes on |
 | Settings or key not in the shape, or the spool refused (exit 3) | `refused: mail-key-refused` |
+| Another claimed site's stack already has the address | `refused: mail-key-refused` with `address-taken`; the spool is not called |
 | Spool down, timeout, old image, anything unknown | `failed: mail-key` with a word, exit 4: tried again |
 
 The spool's own message is withheld when it repeats the key. A failed run leaves no compose file, so
@@ -436,9 +437,13 @@ the next run registers the key and places the file.
 
 `register-all`, the root program the spool role runs after the spool's read-back, registers every
 claimed site with mail on, each under the register's lock alone. It skips a site with no stack, no
-mail or no secrets file. A site whose file is there but cannot be read is a failure, not a skip. The
-program goes on after a refusal, prints one count per reason and no site name, and exits 1 when any site
-was refused or failed.
+mail or no secrets file. A site whose file is there but cannot be read is a failure, not a skip.
+
+One site without a key does not stop the others, nor the delivery. Its name and the reason go to the
+host's own log (`verb=register-all slug=… result=…`), the printed counts name no site, and the gauge
+`branchleft_site_mail_keys_not_registered` raises the alarm `SiteMailKeysNotRegistered`. The gauge is
+written by `register-all` only, so it clears at the next delivery. A spool that does not work at all
+(no answer within 30 seconds, an unknown answer, an old image) is asked nothing more and exits 1.
 
 ## Named limits
 
