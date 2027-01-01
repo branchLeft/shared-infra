@@ -19,7 +19,7 @@
     - name: Refuse until the owner has given the wrapping key's public line
       ansible.builtin.assert:
         that:
-          - tenant_backup_enrol_wrapping_recipient is match('^age1[a-z0-9]{58}$')
+          - tenant_backup_enrol_wrapping_recipient is match(tenant_backup_enrol_wrapping_recipient_pattern)
         quiet: true
         fail_msg: >-
           The backup enrolment is switched on but the wrapping key's public line is not committed in
