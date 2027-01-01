@@ -168,8 +168,10 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
 
-      # One commit on main's base, on the carry branch. Its pull request starts CI, which the App
-      # token allows and the run's own token would not.
+      # One commit on main's base, on the carry branch, made through the API with the App token.
+      # The run's checkout has no git credentials to push, and a commit the API makes is signed by
+      # GitHub, which main's required signatures need. Its pull request starts CI, which the App
+      # token allows and the run's own token would not. The same pattern as broker-carry's push job.
       - name: Open the carry pull request
         if: steps.changed.outputs.changed == 'true'
         env:
@@ -186,14 +188,48 @@ jobs:
           - Check: the attestation verified with ${SIGNER_WORKFLOW}; the attested digest is ${DIGEST}; the source commit is ${SOURCE}.
           - Owner: this workflow uses the carry App's secrets. Merging this pull request approves that use (design: ghost-platform-docs 44-demo-gate-image-digest-to-the-pin.md).
           - Nothing here is merged or applied: that takes review, the merge and the gated apply.
+          - Signed: GitHub signed the carry commit, because the App made it through the API.
 
           Refs branchLeft/workspace#5568
           EOF
-          git config user.name "demo-gate-carry"
-          git config user.email "demo-gate-carry@users.noreply.github.com"
-          git checkout -B "$BRANCH"
-          git add -A -- ansible/owner_vars/demo1.yml ansible/roles/demo1_gate/vars/main.yml ansible/roles/demo1_gate/files/ghost-platform
-          git commit -m "Demo gate: carry the attested image ${DIGEST} into the pins"
-          git push --force origin "HEAD:refs/heads/${BRANCH}"
+          BASE="$(git rev-parse HEAD)"
+          # The carry's three paths only. A deleted file is refused: the carry never deletes one.
+          ADDITIONS="$RUNNER_TEMP/additions.jsonl"
+          : > "$ADDITIONS"
+          while IFS= read -r -d '' FILE; do
+            if [ ! -f "$FILE" ]; then
+              echo "::error::the carry changed ${FILE}, which is not a regular file"
+              exit 1
+            fi
+            jq -cn --arg path "$FILE" --arg contents "$(base64 < "$FILE" | tr -d '\n')" \
+              '{path: $path, contents: $contents}' >> "$ADDITIONS"
+          done < <(git ls-files -z -m -o --exclude-standard -- \
+            ansible/owner_vars/demo1.yml ansible/roles/demo1_gate/vars/main.yml ansible/roles/demo1_gate/files/ghost-platform)
+          if [ ! -s "$ADDITIONS" ]; then
+            echo "::error::the carry changed no file under its paths"
+            exit 1
+          fi
+          # Point the carry branch at main's commit, as broker-carry does: a new branch, or a forced move of the old one.
+          if gh api "repos/${GITHUB_REPOSITORY}/git/ref/heads/${BRANCH}" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GITHUB_REPOSITORY}/git/refs/heads/${BRANCH}" -f sha="$BASE" -F force=true >/dev/null
+          else
+            gh api -X POST "repos/${GITHUB_REPOSITORY}/git/refs" -f ref="refs/heads/${BRANCH}" -f sha="$BASE" >/dev/null
+          fi
+          # One signed commit on that branch, with the carry's files.
+          jq -n --arg query 'mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { oid } } }' \
+            --arg repo "$GITHUB_REPOSITORY" --arg branch "$BRANCH" --arg base "$BASE" \
+            --arg headline "Demo gate: carry the attested image ${DIGEST} into the pins" \
+            --argjson additions "$(jq -s '.' "$ADDITIONS")" \
+            '{query: $query, variables: {input: {
+              branch: {repositoryNameWithOwner: $repo, branchName: $branch},
+              message: {headline: $headline},
+              expectedHeadOid: $base,
+              fileChanges: {additions: $additions}
+            }}}' > "$RUNNER_TEMP/commit-request.json"
+          COMMIT="$(gh api graphql --input "$RUNNER_TEMP/commit-request.json" --jq '.data.createCommitOnBranch.commit.oid')"
+          if ! printf '%s' "$COMMIT" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::GitHub did not return the carry commit"
+            exit 1
+          fi
           gh pr create --repo "$GITHUB_REPOSITORY" --base main --head "$BRANCH" \
             --title "Demo gate: carry the attested image into the pins" --body-file "$BODY"
