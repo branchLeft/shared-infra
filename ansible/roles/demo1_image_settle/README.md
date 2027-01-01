@@ -19,4 +19,4 @@ exits 1, so the unit shows failed.
 
 ## Follow-up
 
-- Set `demo1_image_settle_enabled: true` in a follow-up PR, once the list has a digest.
+- On by default (`demo1_image_settle_enabled: true`), so a load by the push is named on the next tick.
