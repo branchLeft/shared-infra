@@ -14,13 +14,13 @@
       loop:
         - path: '{{ scenario_program }}'
           mode: '0700'
-          sha256: 9289201e95ba7dfc9b8ea6ffeaa59615d96721f5cd528ac9b647fa3501bbeba3
+          sha256: eab2b6006cfff819e8f9b4e0776e8b5a3aec39c5d7d5e2afc0b29556d3f9914a
         - path: '{{ scenario_service }}'
           mode: '0644'
-          sha256: 8f190bdfb3255db8592185297dbde445dcbdd078a134823ae41e185b30a0675e
+          sha256: e7e914c588d07a258dc926c44f3b7fc6b65eac7815168f0d3bb2a472b8bde5be
         - path: '{{ scenario_timer }}'
           mode: '0644'
-          sha256: 828901c365ec43c4e4a51a5c5c54edf0dc20a217107cf85de82ca48bb6d21fe8
+          sha256: 75d02de909d0eb39c3b4c753a3c03b0ecaae9353e6e22a3de3a351297638d0ed
       loop_control:
         label: '{{ item.path }}'
       register: support_access_collect_host_stats
