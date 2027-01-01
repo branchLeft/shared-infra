@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml  # type: ignore[import-untyped]
+from check_enrolment import _is_gated_tenant_backup_switch
 from jinja2.nativetypes import NativeEnvironment
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -69,6 +70,22 @@ class TenantBackupEnrolSwitch(unittest.TestCase):
             "backup_restore_drill_env_enabled": True,
         }
         self.assertIs(_render(context), True)
+
+
+class TenantBackupSwitchChecker(unittest.TestCase):
+    """The owner_vars checker accepts the gated template and refuses any other text for the switch."""
+
+    def test_accepts_a_bool_and_the_gated_template(self) -> None:
+        self.assertTrue(_is_gated_tenant_backup_switch(True))
+        self.assertTrue(_is_gated_tenant_backup_switch(False))
+        self.assertTrue(_is_gated_tenant_backup_switch(_switch_expression()))
+
+    def test_refuses_other_text_and_templates_that_skip_the_sealed_keys(self) -> None:
+        self.assertFalse(_is_gated_tenant_backup_switch("true"))
+        self.assertFalse(_is_gated_tenant_backup_switch("{{ true }}"))
+        self.assertFalse(
+            _is_gated_tenant_backup_switch("{{ backup_restore_drill_env_enabled | default(false) }}")
+        )
 
 
 if __name__ == "__main__":
