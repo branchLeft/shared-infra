@@ -26,3 +26,24 @@
     - not ansible_check_mode
     - control_plane_start_units | ansible.builtin.bool
     - control_plane_lifecycle_ready | ansible.builtin.bool
+
+# The reaper's and the stop worker's timers, as the lifecycle timer's handler: only where meant to run.
+- name: Restart the demo reaper timer
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_reaper_timer_name }}'
+    state: restarted
+  when:
+    - not ansible_check_mode
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_reaper_timer_enabled | ansible.builtin.bool
+    - control_plane_lifecycle_ready | ansible.builtin.bool
+
+- name: Restart the demo stop timer
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_stop_timer_name }}'
+    state: restarted
+  when:
+    - not ansible_check_mode
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_stop_timer_enabled | ansible.builtin.bool
+    - control_plane_lifecycle_ready | ansible.builtin.bool
