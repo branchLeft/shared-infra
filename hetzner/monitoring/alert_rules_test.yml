@@ -3431,8 +3431,8 @@ tests:
         eval_time: 20m
         exp_samples: []
 
-  # The tenant hosts' node_exporters: db-t1, app-t1 and edge-t. The
-  # three carry expected_up="false" today (render.ts, MONITORED_NODE_HOSTS), and
+  # The tenant hosts' node_exporters: db-t1, app-t1, edge-t and micros1. The
+  # four carry expected_up="false" today (render.ts, MONITORED_NODE_HOSTS), and
   # these series carry it too, to prove the disk and memory rules do not wait on
   # the flip: neither selects on expected_up or host, so the moment a target
   # answers the rule evaluates. Labels are the ones a node target carries
@@ -3455,6 +3455,10 @@ tests:
         values: '20x40'
       - series: 'node_filesystem_size_bytes{job="node", instance="10.20.1.210:9100", host="edge-t", expected_up="false", fstype="ext4", mountpoint="/", device="/dev/sda1"}'
         values: '100x40'
+      - series: 'node_filesystem_avail_bytes{job="node", instance="10.20.1.202:9100", host="micros1", expected_up="false", fstype="ext4", mountpoint="/", device="/dev/sda1"}'
+        values: '20x40'
+      - series: 'node_filesystem_size_bytes{job="node", instance="10.20.1.202:9100", host="micros1", expected_up="false", fstype="ext4", mountpoint="/", device="/dev/sda1"}'
+        values: '100x40'
     promql_expr_test:
       - expr: ALERTS{alertname="HostDiskSpaceLow", alertstate="firing"}
         eval_time: 10m
@@ -3467,6 +3471,8 @@ tests:
           - labels: 'ALERTS{alertname="HostDiskSpaceLow", alertstate="firing", severity="warning", owner_action="true", job="node", instance="10.20.1.201:9100", host="app-t1", expected_up="false", fstype="ext4", mountpoint="/", device="/dev/sda1"}'
             value: 1
           - labels: 'ALERTS{alertname="HostDiskSpaceLow", alertstate="firing", severity="warning", owner_action="true", job="node", instance="10.20.1.210:9100", host="edge-t", expected_up="false", fstype="ext4", mountpoint="/", device="/dev/sda1"}'
+            value: 1
+          - labels: 'ALERTS{alertname="HostDiskSpaceLow", alertstate="firing", severity="warning", owner_action="true", job="node", instance="10.20.1.202:9100", host="micros1", expected_up="false", fstype="ext4", mountpoint="/", device="/dev/sda1"}'
             value: 1
 
   # Host down, the control case: the exporter on one tenant host
@@ -3508,6 +3514,21 @@ tests:
           - labels: 'ALERTS{alertname="HostOrServiceDown", alertstate="firing", severity="critical", job="node", instance="10.20.1.201:9100", host="app-t1", expected_up="true"}'
             value: 1
           - labels: 'ALERTS{alertname="HostOrServiceDown", alertstate="firing", severity="critical", job="node", instance="10.20.1.210:9100", host="edge-t", expected_up="true"}'
+            value: 1
+
+  # micros1 once its flip sets expected_up="true": its exporter stops and the
+  # alert fires after the same 5m window as the three hosts above. Held apart
+  # because micros1 is expected_up="false" until its exporter is seen read
+  # through the tunnel.
+  - interval: 30s
+    input_series:
+      - series: 'up{job="node", instance="10.20.1.202:9100", host="micros1", expected_up="true"}'
+        values: '1 1 1 1 0x30'
+    promql_expr_test:
+      - expr: ALERTS{alertname="HostOrServiceDown", alertstate="firing"}
+        eval_time: 8m
+        exp_samples:
+          - labels: 'ALERTS{alertname="HostOrServiceDown", alertstate="firing", severity="critical", job="node", instance="10.20.1.202:9100", host="micros1", expected_up="true"}'
             value: 1
 
   # The same outage on each tenant host while it is still expected_up="false"

@@ -92,6 +92,8 @@
             demo1_egress_spool_egress_pending: false
             demo1_egress_spool_spool_pending: false
             demo1_egress_spool_start: {}
+            # Only the image-preflight cases set this; every other case keeps the role's default.
+            demo1_egress_spool_drain_token_sha256: '{{ converge_case.drain_token_sha256 | default("") }}'
 
         # A control that must have done something shows it in the stand-in docker's log of
         # calls (a case empties the log first, through setup). expect_calls are regular

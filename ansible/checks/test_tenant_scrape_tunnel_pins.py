@@ -245,10 +245,10 @@ class RealTree(unittest.TestCase):
 
     def test_the_address_plan_and_the_tunnel_rows_are_read(self) -> None:
         # The control of the control: an empty parse would pass every pin above.
-        self.assertEqual(3, len(tenants_host_ips(ROOT)))
-        self.assertEqual(3, len(tunnel_rows(ROOT)))
+        self.assertEqual(4, len(tenants_host_ips(ROOT)))
+        self.assertEqual(4, len(tunnel_rows(ROOT)))
         self.assertTrue(edge1_address(ROOT))
-        self.assertEqual(3, len(role_destinations(ROOT)))
+        self.assertEqual(4, len(role_destinations(ROOT)))
 
     def test_the_published_ports_are_read_from_every_source(self) -> None:
         taken = published_ports(ROOT)
@@ -307,7 +307,7 @@ class Sabotage(unittest.TestCase):
         self._edit(
             VARS_FILE,
             "  - name: edget\n",
-            "  - name: extra\n    address: 192.0.2.1\n    local_port: 19103\n  - name: edget\n",
+            "  - name: extra\n    address: 192.0.2.1\n    local_port: 19104\n  - name: edget\n",
         )
         self._expect("destinations are")
 

@@ -718,6 +718,11 @@ DATABASE_VERIFIER_FILE: Final = "/etc/branchleft/database-logins/tenants-db-dump
 # container can write the file, so its text is treated as hostile: one exact path, a regular file
 # only, read up to `FACT_READ_LIMITS` bytes, and never through a link.
 DATABASE_CA_FILE: Final = "/var/lib/docker/volumes/dbt1_mysql-data/_data/ca.pem"
+# demo1's node exporter certificate: the public leaf certificate its exporter presents, which
+# edge1's Prometheus pins (roles/host_tls_identity/README.md, "Owner steps"). Public data, never the
+# key beside it. One exact path, a regular file only, read up to `FACT_READ_LIMITS` bytes, never
+# through a link.
+DEMO1_NODE_EXPORTER_CERT_FILE: Final = "/etc/branchleft/node-exporter-tls/server.crt"
 # The monitoring tunnel's public half, copied by the `tenant_scrape_tunnel` role on edge1 under a
 # plain name: its type and base64, one line, no comment. The role's
 # `tenant_scrape_tunnel_public_copy_file` is this path; a test pins the two together.
@@ -897,6 +902,8 @@ FACT_FILES: Final[Mapping[str, tuple[str, ...]]] = {
     # (`_database_certificate`). Read with `FACT_READ_LIMITS`, never through a link.
     "database-login-verifier": (DATABASE_VERIFIER_FILE,),
     "database-ca-certificate": (DATABASE_CA_FILE,),
+    # demo1: the node exporter certificate body (`fmt_demo1_node_exporter_certificate`).
+    "demo1-node-exporter-certificate": (DEMO1_NODE_EXPORTER_CERT_FILE,),
     # edge1: the monitoring tunnel's public half (`TENANT_SCRAPE_PUBLIC_FILE`). Only its type and
     # base64 are printed (`_tenant_scrape_public`), never a comment or any other text.
     "tenant-scrape-public": (TENANT_SCRAPE_PUBLIC_FILE,),
@@ -918,6 +925,7 @@ FACT_PATH_EXEMPTIONS: Final[Mapping[str, str]] = {
 FACT_READ_LIMITS: Final[Mapping[str, int]] = {
     "database-login-verifier": 1024,
     "database-ca-certificate": 8192,
+    "demo1-node-exporter-certificate": 8192,
 }
 FOLLOWED_FACTS: Final[frozenset[str]] = frozenset({"resolver"})
 
@@ -2244,6 +2252,8 @@ CHECKS: Final[Mapping[str, tuple[Step, ...]]] = {
     # A database login's check value and the database's CA certificate body. Each prints one
     # state word, then the value only in its own shape (`fmt_database_login`).
     "database-login": (Fact("database-login-verifier"), Fact("database-ca-certificate")),
+    # demo1: its node exporter certificate's one public body, or the word `malformed`.
+    "demo1-node-exporter-certificate": (Fact("demo1-node-exporter-certificate"),),
     # The app host's DOCKER-USER chain read back against the isolation policy: one verdict word, the
     # variant that matched, and the counts of the policy's rules and of the other rules. No rule and
     # no error text is printed.
@@ -3425,6 +3435,10 @@ _DATABASE_CA_BODY: Final = re.compile(r"MII[A-Za-z0-9+/=]{397,8189}")
 _DATABASE_STATUS: Final = _enum(
     "ok", "absent", "unreadable", "not-regular", "too-large", "malformed"
 )
+_DEMO1_CERTIFICATE_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
+    "demo1_node_exporter_certificate_status": _DATABASE_STATUS,
+    "demo1_node_exporter_certificate": _DATABASE_CA_BODY,
+}
 _DATABASE_LOGIN_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "database_login_verifier_status": _DATABASE_STATUS,
     "database_login_verifier": _DATABASE_VERIFIER,
@@ -4034,6 +4048,7 @@ SCHEMAS: Final[Mapping[str, Schema]] = {
     ),
     "controller-release": _schema(_CONTROLLER_RELEASE_SCHEMA),
     "database-login": _schema(_DATABASE_LOGIN_SCHEMA),
+    "demo1-node-exporter-certificate": _schema(_DEMO1_CERTIFICATE_SCHEMA),
     "secret-file-mode": _schema(_SECRET_STAT_SCHEMA),
     "edge-live-colour": _schema(_EDGE_LIVE_SCHEMA),
     "demo-export-manifest": _schema(_EXPORT_MANIFEST_SCHEMA),
@@ -7843,6 +7858,38 @@ def fmt_database_login(out: Out, results: Sequence[Raw]) -> None:
     _database_certificate(out, certificate_raw)
 
 
+def _leaf_certificate_body(text: str) -> str | None:
+    """The base64 body of a file that is exactly one certificate block, on one line, when it decodes
+    strictly to one DER SEQUENCE spanning the whole value; otherwise None. No certificate shape is
+    checked beyond that, and nothing of the certificate is printed except this body."""
+    found = _CERTIFICATE_FILE.fullmatch(text)
+    if found is None:
+        return None
+    body = found.group("body").replace("\n", "")
+    if _DATABASE_CA_BODY.fullmatch(body) is None:
+        return None
+    try:
+        der = base64.b64decode(body, validate=True)
+        _der_shape(der, (_SEQUENCE,))
+    except ValueError:
+        return None
+    return body
+
+
+def fmt_demo1_node_exporter_certificate(out: Out, results: Sequence[Raw]) -> None:
+    """demo1's node exporter certificate: its body on one line when the file is one certificate
+    block (`_leaf_certificate_body`); any other text is never printed, only the word `malformed`."""
+    (raw,) = results
+    state = raw.lines[0] if raw.lines else "absent"
+    text = raw.lines[1] if len(raw.lines) > 1 else ""
+    body = _leaf_certificate_body(text) if state == "ok" else None
+    if body is not None:
+        out.put("demo1_node_exporter_certificate_status", "ok")
+        out.put("demo1_node_exporter_certificate", body)
+    else:
+        out.put("demo1_node_exporter_certificate_status", "malformed" if state == "ok" else state)
+
+
 def fmt_secret_file_mode(out: Out, results: Sequence[Raw]) -> None:
     """Each listed secret file's state, mode, owner and group ids, and age in whole days, from its
     metadata. No file is opened and no name or text is printed."""
@@ -9064,6 +9111,7 @@ FORMATTERS: Final[Mapping[str, Formatter]] = {
     "spool-alias-block": fmt_spool_alias_block,
     "controller-release": fmt_controller_release,
     "database-login": fmt_database_login,
+    "demo1-node-exporter-certificate": fmt_demo1_node_exporter_certificate,
     "secret-file-mode": fmt_secret_file_mode,
     "edge-live-colour": fmt_edge_live_colour,
     "container-egress": fmt_container_egress,

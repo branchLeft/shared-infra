@@ -186,6 +186,10 @@ DEMO_LIFECYCLE_IMAGE_DIGEST_KEY = "demo_lifecycle_image_digest"
 # check_demo1_gate_pin.py compares a set value with the attestation; the shape is held here.
 DEMO1_GATE_IMAGE_DIGEST_KEY = "demo1_gate_image_digest"
 DEMO1_GATE_DIGEST_PATTERN = re.compile(r"sha256:[0-9a-f]{64}")
+# The SHA-256 of demo1's drain token, public. The role writes it as the one token line; empty skips
+# the spool. The shape is 64 lower-case hex, checked here and by the role.
+DEMO1_DRAIN_TOKEN_SHA256_KEY = "demo1_egress_spool_drain_token_sha256"  # noqa: S105 - a key name
+DEMO1_DRAIN_TOKEN_SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 # The storage gateway's admin origin and the public CA certificate its certificate chains to, for
 # the provisioning_controller_host role. Both are public text, and optional: a file without them
 # leaves the role's empty defaults, which keep the gateway off. The role holds their shapes and
@@ -262,7 +266,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     | MAIL_COLLECTOR_KEYS
     | SPOOL_OPS1_KEYS,
     "appt1": SPOOL_APPT1_KEYS,
-    "demo1": frozenset((DEMO1_GATE_IMAGE_DIGEST_KEY,)),
+    "demo1": frozenset((DEMO1_GATE_IMAGE_DIGEST_KEY, DEMO1_DRAIN_TOKEN_SHA256_KEY)),
     **{
         host: SPOOL_JUMP_VARS
         | (
@@ -315,7 +319,7 @@ _BASE_OWNER_KEYS = {
     "appt1": SPOOL_APPT1_KEYS,
     "demo1": BROKER_TUNNEL_ACCOUNT_KEYS
     | SPOOL_DEMO1_KEYS
-    | frozenset((DEMO1_GATE_IMAGE_DIGEST_KEY,)),
+    | frozenset((DEMO1_GATE_IMAGE_DIGEST_KEY, DEMO1_DRAIN_TOKEN_SHA256_KEY)),
     "edge1": CI_LOGIN_VARS | SWEEGO_RECEIVER_PORT_KEYS | frozenset((EDGE_STACK_ACME_EMAIL_KEY,)),
     "mx1": MX1_SWITCH_KEYS,
     "edget": frozenset(
@@ -1408,6 +1412,12 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
             problems.append(f"{DEMO1_GATE_IMAGE_DIGEST_KEY} must be text")
         elif gate_digest and not DEMO1_GATE_DIGEST_PATTERN.fullmatch(gate_digest):
             problems.append(f"{DEMO1_GATE_IMAGE_DIGEST_KEY} must be sha256:<64 hex>, or empty")
+    if DEMO1_DRAIN_TOKEN_SHA256_KEY in doc:
+        token_hash = doc[DEMO1_DRAIN_TOKEN_SHA256_KEY]
+        if not isinstance(token_hash, str):
+            problems.append(f"{DEMO1_DRAIN_TOKEN_SHA256_KEY} must be text")
+        elif token_hash and not DEMO1_DRAIN_TOKEN_SHA256_PATTERN.fullmatch(token_hash):
+            problems.append(f"{DEMO1_DRAIN_TOKEN_SHA256_KEY} must be 64 lower-case hex, or empty")
     # Only the one value: any other, empty included, is refused, so a typo never reads as a list.
     if CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY in doc and (
         doc[CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY] != CONTROL_PLANE_IDENTITY_ACCOUNTS_VALUE

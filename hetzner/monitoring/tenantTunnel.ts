@@ -13,6 +13,8 @@ export const TENANT_TUNNEL_TARGETS: readonly TunnelledHost[] = [
   { name: 'db-t1', address: TENANTS_HOST_IPS.dbT1, expectedUp: true, localPort: 19100 },
   { name: 'app-t1', address: TENANTS_HOST_IPS.appT1, expectedUp: true, localPort: 19101 },
   { name: 'edge-t', address: TENANTS_HOST_IPS.edgeT, expectedUp: true, localPort: 19102 },
+  // Held at expectedUp false until its exporter is seen read through the tunnel; the flip is its own change.
+  { name: 'micros1', address: TENANTS_HOST_IPS.micros1, expectedUp: false, localPort: 19103 },
 ];
 
 export class TunnelRowMismatchError extends Error {}

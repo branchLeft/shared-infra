@@ -37,7 +37,7 @@ tenant_scrape_tunnel_host_key_pub_file: /etc/ssh/ssh_host_ed25519_key.pub
 # The unit file ships in this role's files/ directory. The pin is a tripwire against an accidental
 # edit of that file, not a control on a deliberate change: a change to the role is reviewed in its
 # diff and lands as a signed commit.
-tenant_scrape_tunnel_unit_sha256: baadad619d282fb8def5ce8505070cd085813b31016e76651aadf3cd9b39186a
+tenant_scrape_tunnel_unit_sha256: d126581fdb441504717a511ac47206b66ce66b6f12e380cad48065c413ce6926
 
 # What the tunnel may reach: the node exporter of each tenant host, by its address on the tenants
 # network, and the local port the scraper host listens on for it. The key, the sshd drop-in and
@@ -51,6 +51,9 @@ tenant_scrape_tunnel_destinations:
   - name: appt1
     address: 10.20.1.201
     local_port: 19101
+  - name: micros1
+    address: 10.20.1.202
+    local_port: 19103
   - name: edget
     address: 10.20.1.210
     local_port: 19102

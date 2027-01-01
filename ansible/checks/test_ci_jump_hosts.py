@@ -482,7 +482,7 @@ class Sabotage(unittest.TestCase):
 
     def test_a_reserved_tenants_address_in_edge1s_list_is_red(self) -> None:
         # micros1 takes two hops like the other tenants hosts: edge1's lock must never name it.
-        micros1 = reserved_host_ips(self.root)["micros1"]
+        micros1 = tenants_host_ips(self.root)["micros1"]
         self._edit(
             f"{OWNER_VARS}/edge1.yml", f"{DESTINATIONS}:\n", f"{DESTINATIONS}:\n  - '{micros1}'\n"
         )
@@ -679,8 +679,8 @@ class Sabotage(unittest.TestCase):
         self._expect("playbooks/dbt1.yml is missing")
 
     def _list_micros1_on_edget(self) -> str:
-        """Put micros1's reserved address in edget's list when the copy lacks it, and return it."""
-        micros1 = reserved_host_ips(self.root)["micros1"]
+        """Put micros1's enrolled address in edget's list when the copy lacks it, and return it."""
+        micros1 = tenants_host_ips(self.root)["micros1"]
         path = self.root / OWNER_VARS / "edget.yml"
         text = path.read_text(encoding="utf-8")
         if f"'{micros1}'" not in text:
@@ -691,11 +691,10 @@ class Sabotage(unittest.TestCase):
             )
         return micros1
 
-    def test_a_reserved_host_is_a_destination_only_with_its_playbook(self) -> None:
-        # micros1 is in TENANTS_RESERVED_HOST_IPS, not TENANTS_HOST_IPS. Green with its playbook,
-        # red when the playbook goes.
+    def test_micros1_is_a_destination_only_with_its_playbook(self) -> None:
+        # micros1 is enrolled in TENANTS_HOST_IPS. Green with its playbook, red without it.
         self._list_micros1_on_edget()
-        self.assertNotIn("micros1", tenants_host_ips(self.root))
+        self.assertIn("micros1", tenants_host_ips(self.root))
         self.assertEqual([], _second_hop_findings(self.root))
         (self.root / PLAYBOOKS / "micros1.yml").unlink()
         self._expect("playbooks/micros1.yml is missing")

@@ -1030,6 +1030,10 @@ class HostileFiles(look.Files):
                 "ok",
                 f"{IP} {TENANT}\n{CERTIFICATE_FILE}extra {SECRET_PATH}",
             ),
+            "demo1-node-exporter-certificate": (
+                "ok",
+                f"{IP} {TENANT}\n{CERTIFICATE_FILE}extra {SECRET_PATH}",
+            ),
             "edge-live-colours": ("ok", f"{TENANT}.sites.example.test b 40000 40001\n"),
             "warmup-ledger": ("ok", f"{TENANT} {IP} {SECRET_PATH}\n"),
             "resources": (
@@ -3570,6 +3574,7 @@ class NamedReadGuardTests(unittest.TestCase):
         "broker-request-public": ("/etc/branchleft/broker-request-key.pub",),
         "database-login-verifier": ("/etc/branchleft/database-logins/tenants-db-dump/verifier",),
         "database-ca-certificate": ("/var/lib/docker/volumes/dbt1_mysql-data/_data/ca.pem",),
+        "demo1-node-exporter-certificate": ("/etc/branchleft/node-exporter-tls/server.crt",),
         "tenant-scrape-public": ("/etc/branchleft/tenant-scrape/tunnel-public-key",),
         "edge-live-colours": ("/etc/branchleft/edge-tenants/live-colours.txt",),
     }
@@ -8463,6 +8468,79 @@ def _der(tag: int, body: bytes) -> bytes:
         count = (len(body).bit_length() + 7) // 8
         head = bytes([0x80 | count]) + len(body).to_bytes(count, "big")
     return bytes([tag]) + head + body
+
+
+class DemoNodeExporterCertificateTests(unittest.TestCase):
+    """The demo1 node exporter certificate check prints the one certificate body when the file is
+    exactly one certificate block, and only the state word otherwise. A second block, text beside
+    the block, or a private key is `malformed` and its text is never printed. The read is named and
+    bounded."""
+
+    class Given(look.Files):
+        def __init__(self, certificate: tuple[str, str]) -> None:
+            self.certificate = certificate
+
+        def fact(self, name: str) -> look.Raw:
+            if name == "demo1-node-exporter-certificate":
+                return look.Raw(0, self.certificate)
+            return look.Raw(0, ("absent", ""))
+
+    absent: Final = ("absent", "")
+
+    def run_with(self, certificate: tuple[str, str]) -> dict[str, str]:
+        text_out = look.run_check(
+            "demo1-node-exporter-certificate", hostile_runner, self.Given(certificate)
+        )
+        return dict(allowed_lines("demo1-node-exporter-certificate", text_out))
+
+    def test_one_certificate_block_prints_its_body_on_one_line(self) -> None:
+        got = self.run_with(("ok", CERTIFICATE_FILE))
+        self.assertEqual(
+            {
+                "demo1_node_exporter_certificate_status": "ok",
+                "demo1_node_exporter_certificate": CERTIFICATE_BODY,
+            },
+            got,
+        )
+
+    def test_a_host_without_the_file_prints_the_absent_word_and_no_value(self) -> None:
+        self.assertEqual(
+            {"demo1_node_exporter_certificate_status": "absent"}, self.run_with(self.absent)
+        )
+
+    def test_text_beside_the_block_a_second_block_or_a_private_key_is_malformed(self) -> None:
+        key_body = base64.b64encode(b"\x30\x82" + PLANTED_PASSWORD.encode()).decode("ascii")
+        planted_key = _pem(key_body, "PRIVATE KEY")
+        for bad in (
+            CERTIFICATE_FILE + "extra\n",
+            "extra\n" + CERTIFICATE_FILE,
+            CERTIFICATE_FILE + CERTIFICATE_FILE,
+            planted_key,
+            PLANTED_PASSWORD + "\n",
+        ):
+            with self.subTest(bad=bad[:12]):
+                text_out = look.run_check(
+                    "demo1-node-exporter-certificate", hostile_runner, self.Given(("ok", bad))
+                )
+                self.assertNotIn(PLANTED_PASSWORD, text_out)
+                got = dict(allowed_lines("demo1-node-exporter-certificate", text_out))
+                self.assertEqual("malformed", got["demo1_node_exporter_certificate_status"])
+                self.assertNotIn("demo1_node_exporter_certificate", got)
+
+    def test_a_block_whose_body_is_not_exactly_one_der_sequence_is_malformed(self) -> None:
+        not_a_sequence = base64.b64encode(b"\x04\x82\x01\x90" + b"A" * 400).decode("ascii")
+        trailing = base64.b64encode(CERTIFICATE_DER + b"\x00").decode("ascii")
+        for body in (not_a_sequence, trailing):
+            with self.subTest(body=body[:12]):
+                got = self.run_with(("ok", _pem(body, "CERTIFICATE")))
+                self.assertEqual("malformed", got["demo1_node_exporter_certificate_status"])
+                self.assertNotIn("demo1_node_exporter_certificate", got)
+
+    def test_the_path_is_the_exporter_certificate_and_passes_the_fact_path_rule(self) -> None:
+        self.assertEqual(
+            "/etc/branchleft/node-exporter-tls/server.crt", look.DEMO1_NODE_EXPORTER_CERT_FILE
+        )
+        look.assert_fact_path(look.DEMO1_NODE_EXPORTER_CERT_FILE, "demo1-node-exporter-certificate")
 
 
 class CertificateShapeTests(unittest.TestCase):
