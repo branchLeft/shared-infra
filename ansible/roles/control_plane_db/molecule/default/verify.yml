@@ -1643,21 +1643,41 @@
             control_plane_db_verify_deliver_url: '{{ (control_plane_db_verify_deliver_credential.content | ansible.builtin.b64decode) | trim }}'
           no_log: true
 
-        - name: Assert the login was made, owns what the administrator owned, and its credential is root-only
+        # One assert per clause, each named: the run's log then says which clause failed, without a value.
+        - name: Assert the delivery request exited 0
           ansible.builtin.assert:
             that:
               - control_plane_db_ask_result.rc == 0
+
+        - name: Assert the migration login's verifier is stored as SCRAM
+          ansible.builtin.assert:
+            that:
               - control_plane_db_verify_pg.verifier is string
               - control_plane_db_verify_pg.verifier.startswith('SCRAM-SHA-256$')
+
+        - name: Assert the portal database is owned by the migration login
+          ansible.builtin.assert:
+            that:
               - control_plane_db_verify_pg.owner == 'portal_migrator_login'
+
+        - name: Assert the administrator's objects are all moved
+          ansible.builtin.assert:
+            that:
               - control_plane_db_verify_pg.left == 0
               - control_plane_db_verify_pg.writes == ['role', 'database', 'objects']
+
+        - name: Assert the credential file exists and is root:root 0600
+          ansible.builtin.assert:
+            that:
               - control_plane_db_verify_deliver_stats.results[0].stat.exists
               - control_plane_db_verify_deliver_stats.results[0].stat.pw_name == 'root'
               - control_plane_db_verify_deliver_stats.results[0].stat.gr_name == 'root'
               - control_plane_db_verify_deliver_stats.results[0].stat.mode == '0600'
+
+        - name: Assert the credential URL has the migration login's shape
+          ansible.builtin.assert:
+            that:
               - control_plane_db_verify_deliver_url is match('^postgres://portal_migrator_login:[A-Za-z0-9._~-]{24,}@db:5432/portal$')
-            quiet: true
             fail_msg: The delivery did not make the migration login with its handover and keep a root-only credential.
           no_log: true
 
