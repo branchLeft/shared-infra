@@ -1,0 +1,26 @@
+---
+# The estate's own test tenant, in the portal's register. The controller reads that register once
+# control_plane_db_controller_enabled is true, so without this row it no longer sees the tenant. The portal
+# image's register entry program writes it, as the console's owner role, from the committed entry on standard
+# input: slot 0 and `none:demo-tenant`, the one tenant no login can reach (portal/data, approvalChecks).
+# It creates or changes nothing when the row is already there, and refuses a row that differs. It prints one
+# line of fixed words and no value.
+
+- name: Say that a plan does not look at the register
+  ansible.builtin.debug:
+    msg: 'check mode: the apply puts the test tenant in the portal register if it is not there'
+  when: ansible_check_mode
+
+- name: Put the test tenant in the portal register
+  ansible.builtin.command:
+    argv:
+      - docker
+      - exec
+      - -i
+      - '{{ control_plane_console_container }}'
+      - node
+      - dist/register/registerMain.js
+    stdin: "{{ lookup('ansible.builtin.file', 'register/demo-tenant.json') }}"
+  register: control_plane_register_entry
+  changed_when: "'register: unchanged' not in control_plane_register_entry.stderr"
+  when: not ansible_check_mode
