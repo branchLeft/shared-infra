@@ -497,6 +497,25 @@ class HealthListsTests(unittest.TestCase):
             self.assertIn(("ops1", name), explained)
             self.assertTrue(explained[("ops1", name)].reason.startswith("off on ops1:"))
 
+    def test_demo_reaper_and_stop_units_are_explained_on_ops1_not_listed(self) -> None:
+        # control_plane delivers both timers and both oneshots to ops1, held off by default
+        # (their switches are false): each is explained as off, and none is listed.
+        manifest = health_lists.load_list(health_lists.ROOT, "ops1")
+        listed = {spec.timer for spec in manifest.timers} | set(manifest.units)
+        explained = {
+            (entry.host, entry.name): entry
+            for entry in health_lists.load_explained(health_lists.ROOT)
+        }
+        for name in (
+            "branchleft-demo-reaper.timer",
+            "branchleft-demo-reaper.service",
+            "branchleft-demo-stop.timer",
+            "branchleft-demo-stop.service",
+        ):
+            self.assertNotIn(name, listed)
+            self.assertIn(("ops1", name), explained)
+            self.assertTrue(explained[("ops1", name)].reason.startswith("off on ops1:"))
+
     def _units_file(self, entry: Mapping[str, str], host: str = HOST) -> Path:
         path = self.fixture.root / "units.json"
         _write(path, json.dumps({"host": host, "units": [dict(entry, load="loaded")]}))
