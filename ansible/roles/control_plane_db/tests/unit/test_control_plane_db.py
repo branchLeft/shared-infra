@@ -1189,6 +1189,7 @@ class DeliveryTests(unittest.TestCase):
             [
                 "(not control_plane_db_delivery_marker_stat.stat.exists)"
                 " or (control_plane_db_api_login_due | ansible.builtin.bool)"
+                " or (control_plane_db_controller_login_due | ansible.builtin.bool)"
             ],
         )
         inside = {str(t["name"]) for t in _flatten(held["block"])}
@@ -1668,7 +1669,7 @@ if __name__ == "__main__":
 
 
 class ControllerSwitchTests(unittest.TestCase):
-    """The controller's login is kept only while its one switch is on, and the switch is off."""
+    """The controller's login is kept only while its one switch is on, and the switch is on."""
 
     def test_the_switch_is_a_constant_and_on(self) -> None:
         self.assertIs(True, _vars()["control_plane_db_controller_enabled"])

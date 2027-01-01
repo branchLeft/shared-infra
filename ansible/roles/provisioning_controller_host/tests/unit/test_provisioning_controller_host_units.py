@@ -1157,6 +1157,7 @@ class OneSwitchTests(unittest.TestCase):
             "provisioning_controller_host_database_secret_stat": {
                 "stat": {"exists": True, "isreg": True}
             },
+            "ansible_check_mode": False,
         }
         refusing = [task for task in database_refusals() if refuses(task, scope)]
         self.assertEqual(2, len(refusing))
@@ -1255,6 +1256,7 @@ class DatabaseSwitchTests(unittest.TestCase):
             **self.base,
             **DATABASE_ON,
             "provisioning_controller_host_database_secret_stat": stat,
+            "ansible_check_mode": False,
             **(overrides or {}),
         }
 

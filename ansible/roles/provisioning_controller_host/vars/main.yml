@@ -89,6 +89,8 @@ provisioning_controller_host_database_user: "{{ 'portal_controller_login' if pro
 # role only checks it exists and never reads it. The unit's drop-in hands the account a private copy for each
 # run (systemd's LoadCredential, as for the ssh key), and the configuration names that copy, below.
 provisioning_controller_host_database_password_file: "{{ control_plane_db_controller_credential_file | default('') }}"
+# True when control_plane_db's delivery, earlier in this play, found the file absent and would make it.
+provisioning_controller_host_database_secret_due: '{{ control_plane_db_controller_login_due | default(false) | ansible.builtin.bool }}'
 provisioning_controller_host_database_credential_id: database-login
 provisioning_controller_host_database_password_runtime_path: /run/credentials/provisioning-controller.service/database-login
 # The drop-in that carries that one line. A drop-in, not the unit file, so a host with the switch off has the

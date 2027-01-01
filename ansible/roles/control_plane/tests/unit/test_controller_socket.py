@@ -59,7 +59,7 @@ def _command(compose: dict[str, object]) -> list[str]:
 
 
 class SwitchTests(unittest.TestCase):
-    """One switch, one home, off in all three roles."""
+    """One switch, one home, read by all three roles."""
 
     def test_the_switch_is_a_constant_of_control_plane_db_and_is_on(self) -> None:
         variables = _vars("control_plane_db")
