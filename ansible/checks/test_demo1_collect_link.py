@@ -53,7 +53,7 @@ class Demo1CollectLink(unittest.TestCase):
         self.config.mkdir()
 
     def _collector_alias(self) -> str:
-        rows = self.ops1.get("mail_collector_hosts")
+        rows = cast(list[object], self.ops1.get("mail_collector_hosts"))
         self.assertIsInstance(rows, list, "mail_collector_hosts must be set on ops1")
         demo1 = [r for r in rows if isinstance(r, dict) and r.get("slug") == "demo1"]
         self.assertEqual(len(demo1), 1, "mail_collector_hosts needs exactly one demo1 row")
