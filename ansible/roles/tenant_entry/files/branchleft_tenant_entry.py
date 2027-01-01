@@ -1110,6 +1110,20 @@ def load_mail_key(host: Host) -> MailKeyLike:
     return cast("MailKeyLike", module)
 
 
+def require_mail_network(host: Host, uid: int) -> None:
+    """Refuse a mail site whose network is not on the host, by name, before anything is written.
+
+    The network `branchleft-mail-<uid>` is made by the mail spool's own stack, which declares all
+    64 slot networks and runs before any site is claimed. This step does not make it: a network of
+    the same name made outside that stack would collide with the spool's own definition when the
+    spool next starts. So a missing network is `mail-network-missing`, and the spool is what fixes it.
+    """
+    network = f"branchleft-mail-{uid}"
+    done = host.runner([host.paths.docker, "network", "inspect", "--format={{.Name}}", network], None)
+    if done.returncode != 0 or done.stdout.strip() != network:
+        refuse("mail-network-missing")
+
+
 def register_stack_key(
     host: Host, slug: str, environment: Mapping[str, str], secrets_text: str
 ) -> None:
@@ -1507,6 +1521,8 @@ def step_stack(host: Host, slug: str) -> list[str]:
     marker = require_secrets(host, slug)
     parameters = read_stack_parameters(host)
     check_widget_addresses(parameters.environment, parameters.environment.get("url"))
+    if parameters.mail:
+        require_mail_network(host, marker["uid"])
     compose = check_slot_targets(host, slug)
     secrets_text = read_secrets_text(host, slug)
     text = build_stack(slug, marker, read_bind_address(host), parameters)

@@ -49,6 +49,19 @@
     group: root
     mode: '0755'
 
+# The media site block Caddy imports (`import /etc/caddy-media/*.caddy`, the Caddyfile's last line), so the
+# media address answers. Its name is the platform's media origin, the owner's value (zones.mediaOrigin, the
+# public name of the media address). Until the owner sets it the block is not written and nothing here
+# fails: the edge then serves no media, as before. The file sits in MEDIA_DIR, not in folders/.
+- name: Write the media site block Caddy imports, once the owner has set the media origin
+  ansible.builtin.copy:
+    content: "{{ edge_stack_entry_media_origin }} {\n\timport tenant_media\n}\n"
+    dest: '{{ edge_stack_entry_media_dir }}/{{ edge_stack_entry_media_origin }}.caddy'
+    owner: root
+    group: root
+    mode: '0644'
+  when: edge_stack_entry_media_origin | default('') | length > 0
+
 # The bucket-to-shard list the program reads when a descriptor names media. Root's and 0644, rendered from
 # media.ts (hetzner/edge-t/media-shards.json). The program refuses (exit 3) while it is absent or writable
 # by anyone but root, and refuses a descriptor for a bucket it does not list.
