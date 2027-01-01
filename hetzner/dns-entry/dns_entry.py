@@ -46,6 +46,8 @@ TOKEN_LIMIT = 512
 EXIT_DONE = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = 3
+# The controller's step id for this program (plan.ts). Any other id is refused: see parse_request.
+PUBLISH_STEP_ID = "publish-mail-dns"
 # `<tenant>/<step>@<input digest>`, with `#<suffix>` on a repeat (executePlan.ts).
 KEY = re.compile(r"\A[A-Za-z0-9._:/@#-]{1,512}\Z")
 # Zones Pulumi owns (hetzner/dnsZone.ts), pinned by test to the zone of every hetzner/dns/*.json.
@@ -123,6 +125,11 @@ def parse_request(raw: bytes) -> Tuple[str, List[str]]:
         raise Refused("request is not JSON") from None
     if not isinstance(body, dict):
         raise Refused("request is not an object")
+    # The controller sends publish-mail-dns and withdraw-mail-dns to this entry point with the same inputs.
+    # Only publish is implemented: a withdraw must never write records (it would publish a departing tenant's
+    # mail records). Removal is not built, so every other id is refused before any provider call.
+    if body.get("id") != PUBLISH_STEP_ID:
+        raise Refused("request id is not publish-mail-dns; only publish is implemented, withdraw is refused")
     key = body.get("idempotencyKey")
     inputs = body.get("inputs")
     if not isinstance(key, str) or not KEY.match(key):
