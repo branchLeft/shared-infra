@@ -15,7 +15,9 @@ shell is used, and before a check runs every step is held to the read-only rules
 
 The job log is world-readable (the repository is public), so a check prints only `name: value`
 fields (counts, booleans, closed words, UTC times, digests), never a name, id, address, path or
-error text. See `ansible/tools/README.md`, "What it prints".
+error text, and the account and group holding uid and gid 1000 only as one of a closed list of names
+already public here (`uid_1000_holder`, `gid_1000_holder`; any other name is `other`). See
+`ansible/tools/README.md`, "What it prints".
 """
 
 from __future__ import annotations
@@ -2883,12 +2885,21 @@ _OWNER_PREFIXES: Final = (
     "sudoers_branchleft_slot",
     "pull_trigger_config",
 )
+HOLDER_ID: Final = 1000
+# The only account or group names the check prints for uid or gid 1000: names already public in
+# this repository. Any other plain name prints as `other`, so no login reaches the log.
+HOLDER_PUBLIC_NAMES: Final = ("root", "ubuntu", "ops", "ops-agent")
+_HOLDER_WORDS: Final = (*HOLDER_PUBLIC_NAMES, "none", "unknown", "other")
 _OWNERS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     **{f"{prefix}_state": _enum(*DIR_STATE) for prefix in _OWNER_PREFIXES},
     **{f"{prefix}_kind": _enum(*PATH_KIND) for prefix in _OWNER_PREFIXES},
     **{f"{prefix}_mode": _MODE_OR_NONE for prefix in _OWNER_PREFIXES},
     **{f"{prefix}_owner_uid": _INT_OR_NONE for prefix in _OWNER_PREFIXES},
     **{f"{prefix}_owner_gid": _INT_OR_NONE for prefix in _OWNER_PREFIXES},
+    # The account and group holding uid and gid 1000 here: a listed public name, `none`, `unknown`
+    # (not a plain name) or `other` (a plain name not listed).
+    "uid_1000_holder": _enum(*_HOLDER_WORDS),
+    "gid_1000_holder": _enum(*_HOLDER_WORDS),
 }
 _TENANT_IDS_SCHEMA: Final[Mapping[str, re.Pattern[str]]] = {
     "tenant_ids_controller_status": _enum(*READ_STATUS),
@@ -4100,6 +4111,19 @@ def _stat_name(name: str) -> str:
     return name if re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", name) else "unknown"
 
 
+def _holder_name(lookup: Callable[[], str]) -> str:
+    """The name the lookup returns for uid or gid `HOLDER_ID`: the name itself only when it is one
+    of `HOLDER_PUBLIC_NAMES`; else `other` (a plain name not listed), `unknown` (not plain), or
+    `none` when no account or group has that id. Only this one id is ever looked up."""
+    try:
+        name = lookup()
+    except KeyError:
+        return "none"
+    if name in HOLDER_PUBLIC_NAMES:
+        return name
+    return "other" if re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", name) else "unknown"
+
+
 def _regular_digest(path: str, size: int) -> str:
     """The SHA-256 of one regular file's content, or the word why it was not read."""
     if size > FILE_LIMIT:
@@ -4605,7 +4629,14 @@ class Files:
         """
         paths = FACT_FILES[name]
         if name == "owners":
-            return Raw(0, tuple(_owner_line(path) for path in paths))
+            return Raw(
+                0,
+                (
+                    *(_owner_line(path) for path in paths),
+                    _holder_name(lambda: pwd.getpwuid(HOLDER_ID).pw_name),
+                    _holder_name(lambda: grp.getgrgid(HOLDER_ID).gr_name),
+                ),
+            )
         if name == "resources":
             state, text = _read_text(paths[0])
             return Raw(0, (state, text, *(_statvfs_line(path) for path in paths[1:])))
@@ -8535,14 +8566,18 @@ def _demo_edge(out: Out, raw: Raw) -> None:
 
 
 def _owners(out: Out, raw: Raw) -> None:
-    """Owner, group and mode of each `FACT_FILES["owners"]` path, by `lstat`; never a digest."""
-    for prefix, line in zip(_OWNER_PREFIXES, raw.lines, strict=True):
+    """Owner, group and mode of each `FACT_FILES["owners"]` path, by `lstat`; never a digest. Then
+    the account name holding uid 1000 and the group name holding gid 1000 (the last two lines)."""
+    *path_lines, uid_holder, gid_holder = raw.lines
+    for prefix, line in zip(_OWNER_PREFIXES, path_lines, strict=True):
         state, kind, mode, uid, gid = line.split()
         out.put(f"{prefix}_state", state)
         out.put(f"{prefix}_kind", kind)
         out.put(f"{prefix}_mode", mode)
         out.put(f"{prefix}_owner_uid", uid)
         out.put(f"{prefix}_owner_gid", gid)
+    out.put("uid_1000_holder", uid_holder)
+    out.put("gid_1000_holder", gid_holder)
 
 
 def _address_kind(text: str) -> str:

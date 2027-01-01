@@ -13,6 +13,7 @@ from __future__ import annotations
 import ast
 import base64
 import functools
+import grp
 import hashlib
 import http.client
 import importlib.util
@@ -20,6 +21,7 @@ import io
 import ipaddress
 import json
 import os
+import pwd
 import re
 import sqlite3
 import tempfile
@@ -958,6 +960,8 @@ OWNER_LINES = (
     "present file 0440 0 0",
     "present file 0440 0 0",
     "present file 0644 0 0",
+    "none",
+    "none",
 )
 
 
@@ -2823,6 +2827,8 @@ NEW_FIELDS: dict[str, tuple[str, ...]] = {
     "containers": ("docker_server_major",),
     "image-digests": ("image_1_revision", "image_2_revision", "demo_edge_image"),
     "etc-branchleft": (
+        "uid_1000_holder",
+        "gid_1000_holder",
         "tenant_scrape_up_db_t1",
         "tenant_scrape_up_app_t1",
         "tenant_scrape_up_edge_t",
@@ -7414,6 +7420,50 @@ class DemoSecretFileTests(unittest.TestCase):
             with self.subTest(path=path):
                 self.assertTrue(any(re.fullmatch(rx, path) for rx in regexes), path)
                 look.assert_read_only(look.SecretStat(path))
+
+
+class HolderOfUidAndGidOneThousandTests(unittest.TestCase):
+    """The owners fact names the account and group holding uid and gid 1000, and nothing else."""
+
+    def _holders(self, user: str | Exception, group: str | Exception) -> tuple[str, str]:
+        def account(_uid: int) -> types.SimpleNamespace:
+            if isinstance(user, Exception):
+                raise user
+            return types.SimpleNamespace(pw_name=user)
+
+        def grouping(_gid: int) -> types.SimpleNamespace:
+            if isinstance(group, Exception):
+                raise group
+            return types.SimpleNamespace(gr_name=group)
+
+        with (
+            mock.patch.dict(look.FACT_FILES, {"owners": ()}),
+            mock.patch.object(pwd, "getpwuid", side_effect=account),
+            mock.patch.object(grp, "getgrgid", side_effect=grouping),
+        ):
+            raw = look.Files().fact("owners")
+        return raw.lines[-2], raw.lines[-1]
+
+    def test_a_listed_public_name_is_printed_for_each_holder(self) -> None:
+        self.assertEqual(self._holders("ops-agent", "ops"), ("ops-agent", "ops"))
+
+    def test_an_outside_name_is_never_printed(self) -> None:
+        # Planted names: a person's login and a group held out of logs must not reach the output.
+        self.assertEqual(self._holders("jsmith", "secretjump"), ("other", "other"))
+        self.assertEqual(self._holders("ops-agent-x", "root"), ("other", "root"))
+
+    def test_no_holder_prints_none_and_a_name_that_is_not_plain_prints_unknown(self) -> None:
+        self.assertEqual(self._holders(KeyError("1000"), KeyError("1000")), ("none", "none"))
+        self.assertEqual(self._holders("Bad Name", "root"), ("unknown", "root"))
+
+    def test_the_fields_are_in_the_output_of_the_check(self) -> None:
+        with (
+            mock.patch.object(pwd, "getpwuid", side_effect=KeyError("1000")),
+            mock.patch.object(grp, "getgrgid", side_effect=KeyError("1000")),
+        ):
+            got = _fields("etc-branchleft")
+        self.assertEqual(got["uid_1000_holder"], "none")
+        self.assertEqual(got["gid_1000_holder"], "none")
 
 
 if __name__ == "__main__":
