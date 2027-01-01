@@ -45,8 +45,8 @@ class ResendSwitchTests(unittest.TestCase):
         self.assertIn("if " + SWITCH + " else []", argv)
 
     def test_the_resend_value_is_the_literal_the_front_door_reads(self) -> None:
-        # The front door tests process.env['FRONTDOOR_RESEND_INVITES'] === '1'; any other value would
-        # silently not resend, so the value is pinned to exactly '1'.
+        # The front door tests process.env['FRONTDOOR_RESEND_INVITES'] === '1'; any other
+        # value would silently not resend, so the value is pinned to exactly '1'.
         self.assertEqual(_argv().count("FRONTDOOR_RESEND_INVITES="), 1)
         self.assertNotIn("FRONTDOOR_RESEND_INVITES=true", _argv())
 
