@@ -43,6 +43,10 @@ control_plane_identity_accounts: ''
 # A host path, owner-supplied, to a file of one address per line, mounted read-only into the reconciler.
 # Empty by default, which invites nobody.
 control_plane_identity_account_list_file: ''
+# A deliberate re-run of the invitations: the reconciler sends the invitation again to every listed login
+# that has no password yet (FRONTDOOR_RESEND_INVITES=1, read by services/identity/src/cli.ts). Off by
+# default, so nobody is sent anything unless the owner sets it true in owner_vars/ops1.yml for one apply.
+control_plane_identity_resend_invites: false
 
 # Approval signing. Off unless the owner sets it for ops1. On, the role makes one
 # ed25519 key on the host, once, mounts it read-only into the provisioning service, and publishes its
