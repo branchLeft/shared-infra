@@ -6,3 +6,19 @@
     - name: Apply the role with its inputs at their defaults
       ansible.builtin.include_role:
         name: branchleft.safety_service
+
+    # Every input is set and the credential is not on the host, so the service must be left as the
+    # defaults leave it. The idempotence step then holds the second run to no change.
+    - name: Apply the role with its inputs set and no hash-source credential on the host
+      ansible.builtin.include_role:
+        name: branchleft.safety_service
+      vars:
+        safety_service_arachnid_base_url: '{{ scenario_origin }}'
+        safety_service_hosts:
+          - id: '{{ scenario_host_id }}'
+            kind: demo
+            endpoint: '{{ scenario_host_endpoint }}'
+            pin: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+            safety:
+              near: true
+              exact: true

@@ -9,5 +9,7 @@ host_age_identity_enabled: true
 # asks. Off by default in the role; the owner turns it on here, and the gated pull delivers it.
 safety_service_local_answer_enabled: true
 # The hash source's origin, from the vendor's published API document. The role refuses the switch
-# above without it. The service also needs the credential's two files in /etc/branchleft/arachnid.
+# above without it. The service also needs the credential's two files in /etc/branchleft/arachnid: until
+# both are there the role holds it off. Listing arachnid-username and arachnid-password under
+# host_age_identity_sealed, sealed to this host's key, delivers them.
 safety_service_arachnid_base_url: https://shield.projectarachnid.com

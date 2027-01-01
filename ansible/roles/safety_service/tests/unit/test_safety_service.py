@@ -644,6 +644,53 @@ class TaskTests(unittest.TestCase):
                 }
                 self.assertEqual(render(run_template, variables), expected)
 
+    def test_the_service_is_held_off_while_either_credential_file_is_absent(self) -> None:
+        # The unit's conditions keep it inactive without both files, and a start asked of a unit
+        # that stays inactive reports a change on every run, which fails the delivery's second run.
+        names = [str(t.get("name")) for t in tasks()]
+        look = named("Look for the hash-source credential's two files")
+        self.assertEqual(module_of(look), "stat")
+        self.assertIs(args_of(look)["get_checksum"], False)
+        self.assertEqual(
+            [render(str(path)) for path in cast("list[str]", look["loop"])],
+            [role_vars()[f"safety_service_{name}_file"] for name in ("username", "password")],
+        )
+        hold = named("Keep the service off while a hash-source credential file is absent")
+        run_template = str(args_of(hold)["safety_service_run"])
+        listed = [{"name": "arachnid-username"}, {"name": "arachnid-password"}]
+        both = ["arachnid-username", "arachnid-password"]
+        for run, there, check, sealed, ok, expected in (
+            (True, (True, True), False, [], [], "True"),
+            (True, (False, False), False, [], [], "False"),
+            (True, (True, False), False, [], [], "False"),
+            (True, (False, True), False, [], [], "False"),
+            (False, (True, True), False, [], [], "False"),
+            # A plan copies nothing, so a listed value the host can open counts as the apply's file.
+            (True, (False, False), True, listed, both, "True"),
+            (True, (False, False), True, listed, [], "False"),
+            (True, (False, False), True, [], both, "False"),
+            (True, (False, False), False, listed, both, "False"),
+        ):
+            with self.subTest(run=run, there=there, check=check, sealed=bool(sealed), ok=bool(ok)):
+                variables = {
+                    "safety_service_run": run,
+                    "safety_service_local_answer_enabled": True,
+                    "safety_service_credential_files": {
+                        "results": [{"stat": {"exists": exists}} for exists in there]
+                    },
+                    "ansible_check_mode": check,
+                    "host_age_identity_sealed": sealed,
+                    "host_age_identity_sealed_ok": ok,
+                }
+                self.assertEqual(render(run_template, variables), expected)
+        # After the copies that can place the files, and before anything reads the answer.
+        order = names.index(str(hold["name"]))
+        copied = str(named("Copy the listed sealed hash-source password")["name"])
+        self.assertGreater(order, names.index(copied))
+        marker = "Write the hash-source expected marker"
+        for later in (marker, "Write the configuration", "Hold the service to"):
+            self.assertLess(order, names.index(str(named(later)["name"])))
+
     def test_the_service_is_held_off_unless_it_is_meant_to_run(self) -> None:
         hold = args_of(named("Hold the service"))
         for run, enabled, state in (("False", "False", "stopped"), ("True", "True", "started")):

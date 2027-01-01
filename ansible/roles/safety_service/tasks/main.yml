@@ -329,6 +329,32 @@
     - "'arachnid-password' in (host_age_identity_sealed | default([]) | map(attribute='name') | list)"
     - "'arachnid-password' in (host_age_identity_sealed_ok | default([]))"
 
+# The unit's conditions keep it inactive while either file is absent, and a start asked of a unit
+# that stays inactive reports a change on every run. So until both are on the host the service is
+# held off, whatever the inputs ask; the run after they arrive starts it. A plan copies nothing, so
+# there a listed value the host can open counts as the file the apply will place.
+- name: Look for the hash-source credential's two files
+  ansible.builtin.stat:
+    path: '{{ item }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  loop:
+    - '{{ safety_service_username_file }}'
+    - '{{ safety_service_password_file }}'
+  register: safety_service_credential_files
+
+- name: Keep the service off while a hash-source credential file is absent
+  ansible.builtin.set_fact:
+    safety_service_run: >-
+      {{ safety_service_run | bool
+         and (safety_service_credential_files.results | map(attribute='stat') | map(attribute='exists') | list == [true, true]
+              or (ansible_check_mode and safety_service_local_answer_enabled | bool
+                  and 'arachnid-username' in (host_age_identity_sealed | default([]) | map(attribute='name') | list)
+                  and 'arachnid-username' in (host_age_identity_sealed_ok | default([]))
+                  and 'arachnid-password' in (host_age_identity_sealed | default([]) | map(attribute='name') | list)
+                  and 'arachnid-password' in (host_age_identity_sealed_ok | default([])))) }}
+
 # The hash-source gauge's folder, owned by the service's account so the service can write its gauge.
 # node_exporter reads it and does not own it. Made only while the gauge is on (either switch).
 - name: Make the gauge folder the service writes, owned by the service account
@@ -466,8 +492,8 @@
   register: safety_service_unit_stat
 
 # The role owns this unit, so it converges it either way: on when both inputs are set, off when
-# either is empty. A unit whose key or credential is not yet on the host stays inactive on a
-# condition, and the next apply starts it once they are. A fresh host in check mode has no unit
+# either is empty or a credential file is absent. A unit whose key is not yet on the host stays
+# inactive on a condition, and the next apply starts it once it is. A fresh host in check mode has no unit
 # file yet and is skipped.
 - name: Hold the service to the state the inputs ask for
   ansible.builtin.systemd_service:

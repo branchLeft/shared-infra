@@ -2719,6 +2719,8 @@ class Sabotage(unittest.TestCase):
             for host, keys in OWNER_VARS_KEYS.items():
                 with self.subTest(key=key, host=host):
                     self.assertEqual(key in keys, host == "micros1")
+        switch = "safety_service_local_answer_enabled must be a bool"
+        self.assertIn(switch, _owner_key_problems({"safety_service_local_answer_enabled": "true"}))
         problem = "safety_service_arachnid_base_url must be text"
         self.assertIn(problem, _owner_key_problems({"safety_service_arachnid_base_url": 1}))
 
