@@ -36,6 +36,9 @@ tenant_entry_private_address_pattern: |-
 # import PyYAML. The program loads the judge from this path and refuses one that is not root's.
 tenant_entry_judge_dir: /usr/local/lib/branchleft-tenant-entry
 tenant_entry_judge: '{{ tenant_entry_judge_dir }}/tenant_compose_check.py'
+# The shared mail key module: one file, loaded by the stack step and run as `register-all` by the
+# spool role. Root's and closed, like the judge.
+tenant_entry_mail_key: '{{ tenant_entry_judge_dir }}/branchleft_mail_key.py'
 tenant_entry_python: /usr/bin/python3
 # The forced command names sudo by its full path, as the database role does: sshd runs the command
 # through a shell, so a bare name would follow the PATH of whoever runs it.
