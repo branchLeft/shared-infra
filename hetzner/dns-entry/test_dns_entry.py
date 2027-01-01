@@ -25,6 +25,8 @@ VALUES = records.ProviderValues(
 )
 Q_SPF = '"' + records.MX1_SPF + '"'
 Q_DMARC = '"' + records.MX1_DMARC + '"'
+# The shipped allow-list, read before any test patches it.
+REAL_TENANT_ZONES = dns_entry.TENANT_ZONES
 
 
 class FakeClient:
@@ -161,7 +163,9 @@ class PublishTests(Base):
             with open(path) as handle:
                 zones.add(json.load(handle)["zone"])
         self.assertEqual(set(dns_entry.PULUMI_OWNED_ZONES), zones)
-        self.assertEqual(set(dns_entry.TENANT_ZONES) & zones, set())
+        # The tenant zone is publicpress.co.uk (sites.md, D10). branchleft.co.uk is ours and never a tenant zone.
+        self.assertEqual(set(REAL_TENANT_ZONES), {"publicpress.co.uk"})
+        self.assertNotIn("branchleft.co.uk", REAL_TENANT_ZONES)
 
     def test_bad_request_is_refused(self) -> None:
         fake = FakeClient([("example.test", "z1")])
