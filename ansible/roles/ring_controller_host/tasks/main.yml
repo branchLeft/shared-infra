@@ -263,7 +263,6 @@
     group: '{{ ring_controller_host_account }}'
     mode: '0400'
   register: ring_controller_host_ledger_writer_key_write
-  notify: Restart the ring controller once
   no_log: true
   diff: false
   when:
@@ -311,8 +310,9 @@
   diff: false
   when: ring_controller_host_ledger_writer_key | default('', true) | length > 0
 
-# The environment file names the key path the controller reads, so it is written before the restart.
-# Without this, an existing host's restart would run on the old path.
+# The environment file names the key path the controller reads. The role never restarts the unit: the
+# next tick of the timer reads this file and the key at its start, so an apply does not stop a tick
+# already running or wait for one to end.
 - name: Write the environment file of public values
   ansible.builtin.template:
     src: ring-controller.env.j2
@@ -321,17 +321,11 @@
     group: root
     mode: '0644'
   register: ring_controller_host_env_write
-  notify: Restart the ring controller once
 
-# The restart runs the controller once on the new path. The old copy of the key goes only after the
-# last run of the controller was not skipped and exited 0 or 69 (69 is the controller accepting the
-# key; 78 is a refusal). systemd reports such a run's Result as exit-code, not success, so the exit
-# status is read instead. The environment file always names the new path, so any accepted run has
-# read the new path, and the removal is not tied to this apply's changes: a refused run is retried
-# by a later apply.
-- name: Flush the restart of the ring controller before its exit status is read
-  ansible.builtin.meta: flush_handlers
-
+# The old copy of the key goes only after the last run of the controller was not skipped and exited
+# 0 or 69 (69 is the controller accepting the key; 78 is a refusal). systemd reports such a run's
+# Result as exit-code, not success, so the exit status is read instead. This read is of the last run,
+# which may have started before this apply: the role does not restart the unit.
 - name: Read the exit status of the last ring controller run
   ansible.builtin.systemd_service:
     name: '{{ ring_controller_host_service_unit }}'

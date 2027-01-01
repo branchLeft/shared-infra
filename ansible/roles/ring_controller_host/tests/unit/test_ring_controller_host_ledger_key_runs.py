@@ -122,10 +122,10 @@ def load(path: Path) -> object:
 def key_tasks() -> list[dict[str, object]]:
     """Return the role's tasks that name the writer key, in order."""
     every = cast("list[dict[str, object]]", load(ROLE / "tasks" / "main.yml"))
-    # The play has no handlers, so a notify would name a handler that is not there; the restart is
-    # the handler file's to test, and the lab checks the file's mode and owner only. The exit-status
-    # read is a systemd call and the flush is a meta task: neither can run in a scratch tree, and
-    # the removal that reads the status is gated on it being defined, so it is left out here too.
+    # The play has no handlers, and the role never restarts the unit (the guard test holds that), so
+    # the lab checks the file's mode and owner only. The exit-status read is a systemd call, which
+    # cannot run in a scratch tree, and the removal that reads the status is gated on it being
+    # defined, so it is left out here too.
     # Its gate is tested by the key order test and by a direct evaluation of its conditions.
     lab_free = [
         task

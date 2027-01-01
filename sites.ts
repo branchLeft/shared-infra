@@ -242,6 +242,16 @@ export const hostRedirects: HostRedirect[] = [
   // gets redirected rather than a hard break. Remove once book's DNS record
   // is retired (see the nextcloud1 entry above).
   { from: 'book.branchleft.co.uk', to: 'cloud.branchleft.co.uk' },
+  // The old blog address, for the blog's move to its sites address (workspace#6254).
+  // Temporary, because blog.branchleft.co.uk comes back as the real address later.
+  // Off until the move sets `switchedOn: true`; the target is served by edge-t, not this
+  // edge, so it does not need to be in `sites` here. Path is kept by `redir ...{uri}`.
+  {
+    from: 'blog.branchleft.co.uk',
+    to: 'branchleft.sites.publicpress.co.uk',
+    temporary: true,
+    switchedOn: false,
+  },
 ];
 
 /** Hostnames the edge answers directly instead of proxying: a fixed page, or a fixed set of text files. See sites.comments.md, block 9. */

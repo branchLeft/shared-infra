@@ -68,7 +68,7 @@
     - name: Assert the program ran and knows no tenant of that name
       ansible.builtin.assert:
         that:
-          - tenant_entry_verify_status_run.stdout_lines == ['claimed-here=no']
+          - tenant_entry_verify_status_run.stdout_lines == ['claimed-here=no', 'health=unknown', 'running=unknown']
         quiet: true
 
     - name: Run the program through sudo as the entry account with an argument list it must not have
