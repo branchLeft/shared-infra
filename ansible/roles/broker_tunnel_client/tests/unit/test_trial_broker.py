@@ -250,6 +250,16 @@ class NothingElseNamesTheNetworkTests(unittest.TestCase):
                 )
                 self.assertTrue(mentions(unit, "    ipv4: 172.31.250.1\n"), "the gateway passed")
 
+    def test_the_three_demo_units_are_the_ones_that_join_it(self) -> None:
+        network = str(role_vars()[NETWORK_VAR])
+        for unit in WORKER_UNITS:
+            text = unit.read_text(encoding="utf-8")
+            self.assertIn(f"--network {network}", text, f"{unit.name} must join the trial network")
+
+    def test_another_file_may_not_spell_the_network_name(self) -> None:
+        other = ANSIBLE / "roles" / "control_plane" / "files" / "branchleft-other.service"
+        self.assertNotEqual(mentions(other, f"ExecStartPre=/usr/bin/docker network inspect {NETWORK}\n"), [])
+
 
 class RuleTests(unittest.TestCase):
     """(c) the rule drops exactly the gateway and port from every interface but the bridge."""
