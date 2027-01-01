@@ -227,6 +227,9 @@ SPOOL_OPS1_KEYS = frozenset((SPOOL_PATHS_HOSTS_KEY, SPOOL_PATHS_ALIAS_KEY))
 # The owner's switch for the identity reconciler in ops1's apply. A bool the control_plane role
 # reads; absent keeps the reconciler off (the role's default). Optional.
 IDENTITY_SWITCH_KEY = "control_plane_identity_enabled"
+# The switch for the break-glass key that signs trial sign-in links, a bool the control_plane
+# role reads. Absent keeps it off (the role's default). Optional.
+BREAK_GLASS_SWITCH_KEY = "control_plane_break_glass_enabled"
 # The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
 # forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
 # type is read here.
@@ -251,6 +254,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             ERASURE_LATE_TEXTFILE_KEY,
             HEALTH_COLLECTOR_HOSTS_KEY,
             IDENTITY_SWITCH_KEY,
+            BREAK_GLASS_SWITCH_KEY,
         )
     )
     | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
@@ -335,6 +339,7 @@ _BASE_OWNER_KEYS = {
             BACKUP_WORKER_TIMER_KEY,
             FRONTDOOR_SWITCH_KEY,
             ERASURE_LATE_TEXTFILE_KEY,
+            BREAK_GLASS_SWITCH_KEY,
         )
     )
     | STEP_LOGIN_VARS
@@ -1415,6 +1420,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     problems.extend(_age_identity_problems(doc))
     if IDENTITY_SWITCH_KEY in doc and not isinstance(doc[IDENTITY_SWITCH_KEY], bool):
         problems.append(f"{IDENTITY_SWITCH_KEY} must be a bool")
+    if BREAK_GLASS_SWITCH_KEY in doc and not isinstance(doc[BREAK_GLASS_SWITCH_KEY], bool):
+        problems.append(f"{BREAK_GLASS_SWITCH_KEY} must be a bool")
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
     if TENANTS_PATHS_ENABLED_KEY in doc:

@@ -360,6 +360,9 @@ services:
       FRONTDOOR_PROBLEM_EMAIL: ${FRONTDOOR_PROBLEM_EMAIL:-}
       # The estate's demo zone, the value BROKER_DEMO_ZONE holds. The front door refuses to start without it.
       FRONTDOOR_DEMO_ZONE: ${FRONTDOOR_DEMO_ZONE:-}
+      # Trial sign-in links: both set only while the break-glass switch is on, else neither (no button).
+      FRONTDOOR_TRIAL_ZONE: ${FRONTDOOR_TRIAL_ZONE:-}
+      FRONTDOOR_TRIAL_SIGN_IN_KEY_FILE: ${FRONTDOOR_TRIAL_SIGN_IN_KEY_FILE:-}
       FRONTDOOR_TRUSTED_PROXIES: *edge_private_address
       FRONTDOOR_ACCOUNTS: listed
       FRONTDOOR_ACCOUNT_LIST_FILE: /run/secrets/frontdoor-accounts
@@ -368,6 +371,7 @@ services:
       - identity-outputs
       - prospect-database-url
       - frontdoor-accounts
+      - frontdoor-trial-sign-in-key
     healthcheck:
       test:
         [
@@ -482,6 +486,8 @@ secrets:
     file: /etc/branchleft/control-plane/frontdoor-accounts
   documents-reader-database-url:
     file: /etc/branchleft/control-plane/documents-reader-database-url
+  frontdoor-trial-sign-in-key:
+    file: /etc/branchleft/control-plane/frontdoor-trial-sign-in-key
 
 volumes:
   db-data:
