@@ -111,6 +111,8 @@ UNITS: Final[tuple[str, ...]] = (
     # rollout switch is set, so the timer reads inactive there by design).
     "provisioning-controller-rollout.service",
     "provisioning-controller-rollout.timer",
+    # The failure unit a failed provisioning pass starts (OnFailure=); it only journals the failure.
+    "provisioning-controller-failed.service",
     # demo1: the egress program's unit and the dead-man timer that puts its last confirmed table
     # back (a transient unit: `inactive` means no apply is waiting to be confirmed).
     "branchleft-demo-egress.service",

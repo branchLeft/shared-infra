@@ -192,6 +192,8 @@ provisioning_controller_host_relay_path_unit: provisioning-controller-relay.path
 provisioning_controller_host_relay_service_unit: provisioning-controller-relay.service
 provisioning_controller_host_rollout_service_unit: provisioning-controller-rollout.service
 provisioning_controller_host_rollout_timer_unit: provisioning-controller-rollout.timer
+# The unit OnFailure= starts when the pass or the relay fails: it only records the failure in the journal.
+provisioning_controller_host_failed_unit: provisioning-controller-failed.service
 provisioning_controller_host_units:
   - '{{ provisioning_controller_host_service_unit }}'
   - '{{ provisioning_controller_host_rollout_service_unit }}'
@@ -200,6 +202,7 @@ provisioning_controller_host_units:
   - '{{ provisioning_controller_host_timer_unit }}'
   - '{{ provisioning_controller_host_relay_path_unit }}'
   - '{{ provisioning_controller_host_relay_service_unit }}'
+  - '{{ provisioning_controller_host_failed_unit }}'
 # The unit the role copies in its own task, so a change to it restarts it (tasks/main.yml). Named here
 # so the plan-diff scan can resolve the loop that leaves it out.
 provisioning_controller_host_units_own:

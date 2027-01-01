@@ -6,6 +6,8 @@
 # writes the controller's ledger as the controller's account and nothing else.
 [Unit]
 Description=Provisioning approvals relay, one copy of recorded approvals into the controller's ledger
+# A failed relay starts the unit that records the failure in the journal (files/provisioning-controller-failed.service).
+OnFailure=provisioning-controller-failed.service
 
 [Service]
 Type=oneshot
