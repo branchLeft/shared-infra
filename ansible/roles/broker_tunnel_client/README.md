@@ -97,10 +97,10 @@ address, and this role makes the network a container needs to reach it:
 - Nothing here runs when the bind address is unset. Unsetting it later leaves the network, rule and
   drop-in in place; removing them is a separate change.
 
-Only `control_plane`'s worker unit joins the network. The name is pinned equal in two tests: this
+Only `control_plane`'s three worker units (lifecycle, reaper and stop) join the network. The name is pinned equal in two tests: this
 role's `tests/unit/test_trial_broker.py` holds that no other unit, drop-in, compose file or template
 under `ansible/` names it, and `control_plane`'s `tests/unit/test_trial_broker_network.py` holds the
-worker's unit to the same name.
+lifecycle worker's unit to the same name.
 
 ## The keys, and how each reaches the other host
 
