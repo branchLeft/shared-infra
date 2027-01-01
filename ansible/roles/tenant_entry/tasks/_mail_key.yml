@@ -1,0 +1,11 @@
+# The shared mail key module: the one file that registers a site's key with the mail spool, used by
+# the stack step and by the spool role's root program. Installed beside the judge, root's and closed,
+# as the judge is. The file holds no secret. Its diff is hidden for the same reason the judge's is.
+- name: Install the shared mail key module the stack step and the spool role load
+  ansible.builtin.copy:
+    src: branchleft_mail_key.py
+    dest: '{{ tenant_entry_mail_key }}'
+    owner: root
+    group: root
+    mode: '0644'
+  diff: false

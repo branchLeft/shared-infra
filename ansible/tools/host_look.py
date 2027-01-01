@@ -2619,6 +2619,7 @@ ENTRY_REASON_WORDS: Final = (
     "proof-digest", "proof-encoding", "proof-missing", "proof-unknown-image", "proof-verify",
     "stage-proof", "verifier-missing",
     "bad-expiry", "expired", "no-key", "sign", "sign-key-missing",
+    "mail-key", "mail-key-refused", "mail-network-missing",
 )  # fmt: skip
 STOP_REASON: Final = ("step-failed", "input-changed", "none")
 # The events of the controller's run history (`STEP_EVENTS` and `RUN_EVENTS` in its
