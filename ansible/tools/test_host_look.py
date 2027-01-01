@@ -1832,6 +1832,15 @@ class EdgeReadTests(unittest.TestCase):
             metric = queries[f"mx1_{kind}_6h"].split("(")[2].split("[")[0]
             self.assertIn(f'"{kind}": "{metric}"', lanes)
 
+    def test_the_scanner_page_reads_name_what_the_alert_rules_name(self) -> None:
+        rules = (ROOT / "hetzner/monitoring/stack/prometheus/alerts.yml").read_text()
+        queries = dict(look.PROMETHEUS_QUERIES)
+        self.assertIn('alertname="ScannerNotConfiguredPage"', queries["scanner_page_firing"])
+        self.assertIn("- alert: ScannerNotConfiguredPage\n", rules)
+        for field in ("scanner_unconfigured_series", "gateway_picture_check_series"):
+            metric = queries[field].removeprefix("count(").split(" ")[0].rstrip(")")
+            self.assertIn(f"{metric}{{", rules)
+
 
 META = ("169.254.169.254", 80)
 # The peer is the database host (from the policy-db-host file) on ssh: the host reaches it itself
