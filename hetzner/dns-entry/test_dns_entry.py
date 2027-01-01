@@ -20,7 +20,8 @@ import records  # noqa: E402
 VALUES = records.ProviderValues(
     spf=records.MX1_SPF,
     dkim_selector="bl",
-    dkim_value="v=DKIM1; k=rsa; p=FIXTUREKEY",
+    dkim_values={"mail.example.test": "v=DKIM1; k=rsa; p=FIXTUREKEY",
+                 "news.example.org": "v=DKIM1; k=rsa; p=NEWSKEY"},
     dmarc=records.MX1_DMARC,
 )
 Q_SPF = '"' + records.MX1_SPF + '"'
@@ -67,7 +68,7 @@ class Base(unittest.TestCase):
         p = self.path("values.json")
         with open(p, "w") as handle:
             json.dump({"spf": VALUES.spf, "dkimSelector": VALUES.dkim_selector,
-                       "dkimValue": VALUES.dkim_value, "dmarc": VALUES.dmarc}, handle)
+                       "dkim": dict(VALUES.dkim_values), "dmarc": VALUES.dmarc}, handle)
         os.chmod(p, mode)
         return p
 
@@ -80,7 +81,7 @@ class PublishTests(Base):
         fake = FakeClient([("example.test", "z1")])
         rc = dns_entry.run(request(), self.token_file(), self.state(), lambda t: fake, VALUES)
         self.assertEqual(rc, dns_entry.EXIT_DONE)
-        self.assertEqual(len(fake.creates), 3)
+        self.assertEqual(len(fake.creates), 4)
         self.assertIn(("example.test", "mail", "TXT", Q_SPF), fake.creates)
         self.assertIn(("example.test", "_dmarc.mail", "TXT", Q_DMARC), fake.creates)
         self.assertTrue(os.path.exists(dns_entry.marker_path(self.state(), "k-1")))
@@ -299,7 +300,7 @@ class RoundTripTests(Base):
     def test_long_dkim_value_is_published_quoted_in_strings_of_255(self) -> None:
         # High 2: a 2048-bit DKIM key is over 255 characters and must be sent as quoted strings.
         long_key = "v=DKIM1; k=rsa; p=" + "A" * 400
-        values = records.ProviderValues(VALUES.spf, "bl", long_key, VALUES.dmarc)
+        values = records.ProviderValues(VALUES.spf, "bl", {"mail.example.test": long_key}, VALUES.dmarc)
         fake = FakeClient([("example.test", "z1")])
         rc = dns_entry.run(request(hosts=["mail.example.test"]), self.token_file(), self.state(), lambda t: fake, values)
         self.assertEqual(rc, dns_entry.EXIT_DONE)
@@ -326,19 +327,31 @@ class ControllerRequestTests(Base):
                            lambda t: fake, VALUES)
         return rc, fake
 
-    def test_own_domain_gets_its_three_records(self) -> None:
+    def test_own_domain_gets_its_four_records_with_its_own_key(self) -> None:
         for suffix in ("", "#2"):
             rc, fake = self.send(["news.example.org"], suffix=suffix)
             self.assertEqual(rc, dns_entry.EXIT_DONE)
             self.assertEqual({(c[0], c[1], c[2]) for c in fake.creates},
-                             {("example.org", "news", "TXT"), ("example.org", "bl._domainkey.news", "TXT"),
+                             {("example.org", "news", "MX"), ("example.org", "news", "TXT"),
+                              ("example.org", "bl._domainkey.news", "TXT"),
                               ("example.org", "_dmarc.news", "TXT")})
+            dkim = [c for c in fake.creates if c[1] == "bl._domainkey.news"][0][3]
+            self.assertIn("NEWSKEY", dkim)
+
+    def test_host_without_its_own_key_is_refused_and_nothing_written(self) -> None:
+        rc, fake = self.send(["news.example.org", "b.example.org"])
+        self.assertEqual((rc, fake.creates), (dns_entry.EXIT_REFUSED, []))
+
+    def test_a_different_mx_already_at_the_name_is_refused(self) -> None:
+        existing = [dns_entry.Existing(name="news", rtype="MX", value="10 other.example.net.")]
+        rc, fake = self.send(["news.example.org"], existing=existing)
+        self.assertEqual((rc, fake.creates), (dns_entry.EXIT_REFUSED, []))
 
     def test_our_site_name_is_never_written_beside_an_own_domain(self) -> None:
         rc, fake = self.send(["acme.sites.publicpress.co.uk", "news.example.org"])
         self.assertEqual(rc, dns_entry.EXIT_DONE)
         self.assertEqual({c[0] for c in fake.creates}, {"example.org"})
-        self.assertEqual(len(fake.creates), 3)
+        self.assertEqual(len(fake.creates), 4)
 
     def test_only_our_site_names_write_nothing(self) -> None:
         rc, fake = self.send(["acme.sites.publicpress.co.uk"])
@@ -355,7 +368,7 @@ class ControllerRequestTests(Base):
         rc, fake = self.send(["news.example.org"], existing=wildcard)
         self.assertEqual((rc, fake.creates), (dns_entry.EXIT_REFUSED, []))
         rc, fake = self.send(["news.example.org"], existing=wildcard + [dns_entry.Existing("news", "A", "192.0.2.2")])
-        self.assertEqual((rc, len(fake.creates)), (dns_entry.EXIT_DONE, 3))
+        self.assertEqual((rc, len(fake.creates)), (dns_entry.EXIT_DONE, 4))
 
 
 if __name__ == "__main__":
