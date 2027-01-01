@@ -1,8 +1,8 @@
 """Holds the order of the ledger writer key move in the role's tasks.
 
-An existing host has an environment file that names the old key path. The restart that runs the
-controller on the new path must come after the environment file naming the new path is written,
-and the old copy of the key goes only after a run that succeeded. Both are order facts in
+An existing host has an environment file that names the old key path. The environment file naming
+the new path is written before the exit status of the last run is read, and the old copy of the key
+goes only after a run that succeeded. The role does not restart the unit. Both are order facts in
 `tasks/main.yml`, so they are read from the file: the old order fails here.
 """
 
@@ -14,7 +14,6 @@ from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
 ENV_WRITE = "Write the environment file of public values"
-FLUSH = "Flush the restart of the ring controller before its exit status is read"
 STATUS = "Read the exit status of the last ring controller run"
 REMOVE_OLD = "Remove the copy of the ledger writer key the controller read before the move"
 
@@ -38,15 +37,14 @@ def task_at(name: str) -> dict[str, object]:
 
 
 class KeyOrderTests(unittest.TestCase):
-    """The environment file, the restart and the removal, in the order they run."""
+    """The environment file, the status read and the removal, in the order they run."""
 
-    def test_the_environment_file_is_written_before_the_restart_is_flushed(self) -> None:
+    def test_the_environment_file_is_written_before_the_status_is_read(self) -> None:
         names = task_names()
-        self.assertLess(names.index(ENV_WRITE), names.index(FLUSH))
+        self.assertLess(names.index(ENV_WRITE), names.index(STATUS))
 
-    def test_the_old_key_is_removed_after_the_status_of_the_restart_is_read(self) -> None:
+    def test_the_old_key_is_removed_after_the_status_is_read(self) -> None:
         names = task_names()
-        self.assertLess(names.index(FLUSH), names.index(STATUS))
         self.assertLess(names.index(STATUS), names.index(REMOVE_OLD))
 
     def test_the_old_key_is_removed_only_on_an_accepted_run_that_was_not_skipped(self) -> None:
