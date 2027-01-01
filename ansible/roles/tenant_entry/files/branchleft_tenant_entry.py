@@ -1120,10 +1120,11 @@ def require_mail_network(host: Host, uid: int) -> None:
     The network `branchleft-mail-<uid>` is made by the mail spool's own stack, which declares all
     64 slot networks and runs before any site is claimed. This step does not make it: a network of
     the same name made outside that stack would collide with the spool's own definition when the
-    spool next starts. So a missing network is `mail-network-missing`, and the spool is what fixes it.
+    spool next starts. So a missing network is `mail-network-missing`; the spool fixes it.
     """
     network = f"branchleft-mail-{uid}"
-    done = host.runner([host.paths.docker, "network", "inspect", "--format={{.Name}}", network], None)
+    inspect = [host.paths.docker, "network", "inspect", "--format={{.Name}}", network]
+    done = host.runner(inspect, None)
     if done.returncode != 0 or done.stdout.strip() != network:
         refuse("mail-network-missing")
 
