@@ -181,6 +181,10 @@ class Lab:
                     "{{ ring_controller_host_account }}"
                 ):
                     module["group"] = group_name()
+                # A test cannot give a file to root, so the directory's owner is this test's user,
+                # the same stand-in as the group: the mode and the group are what the test checks.
+                if isinstance(module, dict) and module.get("owner") == "root":
+                    module["owner"] = getpass.getuser()
         play = [
             {
                 "hosts": "localhost",
@@ -282,10 +286,10 @@ class LedgerKeyRunTests(unittest.TestCase):
         code, _ = self.lab.run(check=True, tasks=loosened)
         self.assertNotEqual(code, 0)
 
-    def test_an_apply_makes_the_file_the_accounts_at_0400_in_a_0700_directory(self) -> None:
+    def test_an_apply_makes_the_file_the_accounts_at_0400_in_a_0750_directory(self) -> None:
         code, _ = self.lab.run(check=False)
         self.assertEqual(code, 0)
-        self.assertEqual(self.lab.directory.stat().st_mode & 0o7777, 0o700)
+        self.assertEqual(self.lab.directory.stat().st_mode & 0o7777, 0o750)
         self.assertEqual(self.lab.key_file.stat().st_mode & 0o7777, 0o400)
         self.assertEqual(
             self.lab.key_file.read_text(encoding="utf-8"), FAKE_KEY.replace(" ", "\n") + "\n"
