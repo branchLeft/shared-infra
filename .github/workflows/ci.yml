@@ -74,6 +74,7 @@ concurrency:
 
 jobs:
   typecheck:
+    needs: [changeset-gate]
     name: Type check
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -108,6 +109,7 @@ jobs:
         run: pnpm run format:check
 
   mail-typecheck:
+    needs: [changeset-gate]
     name: Type check (mail)
     if: github.event_name != 'workflow_dispatch' || inputs.stack == 'mail'
     runs-on: ubuntu-latest
@@ -162,6 +164,7 @@ jobs:
         run: pnpm exec tsc --noEmit
 
   mail-provision-checks:
+    needs: [changeset-gate]
     name: Lint + test (mail/provision)
     if: github.event_name != 'workflow_dispatch' || inputs.stack == 'mail'
     runs-on: ubuntu-latest
@@ -203,6 +206,7 @@ jobs:
         run: python3 -m unittest discover -s mail/mta-sts -p 'test_*.py' -v
 
   shim-image-starts:
+    needs: [changeset-gate]
     name: Shim image starts (mail/provision)
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -247,6 +251,7 @@ jobs:
         run: python3 mail/provision/check_shim_image_starts.py --expect-smtp-host-missing
 
   hetzner-typecheck:
+    needs: [changeset-gate]
     name: Type check (hetzner)
     if: github.event_name != 'workflow_dispatch' || inputs.stack == 'hetzner_network' || inputs.stack == 'hetzner_estate' || inputs.stack == 'hetzner_dns' || inputs.stack == 'hetzner_tenants' || inputs.stack == 'hetzner_release_records' || inputs.stack == 'hetzner_media' || inputs.stack == 'hetzner_promotion_ledger'
     runs-on: ubuntu-latest
@@ -315,6 +320,7 @@ jobs:
         run: pnpm run test
 
   hetzner-host-typecheck:
+    needs: [changeset-gate]
     name: Type check + test (hetzner-host)
     if: github.event_name != 'workflow_dispatch' || inputs.stack == 'hetzner_network' || inputs.stack == 'hetzner_estate' || inputs.stack == 'hetzner_tenants'
     runs-on: ubuntu-latest
@@ -365,6 +371,7 @@ jobs:
         run: pnpm run test
 
   ovh-copy2-checks:
+    needs: [changeset-gate]
     name: Type check + test (ovh/copy2)
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -446,6 +453,7 @@ jobs:
         run: '"$RUNNER_TEMP/copy-venv/bin/python" -m unittest discover -s copy_job -p ''test_*.py'' -v'
 
   edge-widget-pins:
+    needs: [changeset-gate]
     name: Edge widget files match ghost-platform pins
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -467,6 +475,7 @@ jobs:
         run: python3 hetzner/edge/check_widget_pins.py
 
   hetzner-provision-checks:
+    needs: [changeset-gate]
     name: Lint + test (hetzner/provision)
     if: github.event_name != 'workflow_dispatch' || inputs.stack == 'hetzner_network' || inputs.stack == 'hetzner_estate' || inputs.stack == 'hetzner_tenants'
     runs-on: ubuntu-latest
@@ -576,6 +585,7 @@ jobs:
   # the drift check pins), and asserts the verdict the case must get. No secret, no environment,
   # no credential: it reads this repository and that pinned revision, and nothing else.
   pulumi-real-preview:
+    needs: [changeset-gate]
     name: Real Pulumi previews (drift check cases)
     if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
@@ -660,6 +670,7 @@ jobs:
           if-no-files-found: warn
 
   scripts-tests:
+    needs: [changeset-gate]
     name: Test (scripts)
     runs-on: ubuntu-latest
     # Observed 0.07-0.12min over the last 20 successful runs (p95 0.12min).
@@ -725,6 +736,7 @@ jobs:
             github.ref == 'refs/heads/main'
 
   pulumi-inventory-audit:
+    needs: [changeset-gate]
     name: Audit (Pulumi secrets + state backends)
     runs-on: ubuntu-latest
     # Observed 0.07-0.12min over the last 20 successful runs (p95 0.12min).
@@ -770,6 +782,7 @@ jobs:
   # ---------------------------------------------------------------------------
 
   changes:
+    needs: [changeset-gate]
     name: Detect which stacks' Pulumi inputs changed
     runs-on: ubuntu-latest
     if: (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
@@ -978,7 +991,7 @@ jobs:
     # delete guard's unit tests, and the backend/secrets inventory audit. The
     # edge validation jobs share nothing with mx1, and
     # coupling them would block a mail fix on an unrelated red.
-    needs: [changes, mail-typecheck, mail-provision-checks, scripts-tests, pulumi-inventory-audit]
+    needs: [changeset-gate, changes, mail-typecheck, mail-provision-checks, scripts-tests, pulumi-inventory-audit]
     if: >-
       contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.mail == 'true'
@@ -1383,6 +1396,7 @@ jobs:
     # fix on an unrelated red.
     needs:
       [
+        changeset-gate,
         changes,
         hetzner-typecheck,
         hetzner-host-typecheck,
@@ -1879,6 +1893,7 @@ jobs:
     # approver a state the same merge is about to change.
     needs:
       [
+        changeset-gate,
         changes,
         hetzner-typecheck,
         hetzner-host-typecheck,
@@ -2374,7 +2389,7 @@ jobs:
     # StackReference with the network or estate stacks, so it is not serialised
     # behind them, and the host-package and provisioning checks are left out:
     # coupling them would block a DNS fix on an unrelated red.
-    needs: [changes, hetzner-typecheck, scripts-tests, pulumi-inventory-audit]
+    needs: [changeset-gate, changes, hetzner-typecheck, scripts-tests, pulumi-inventory-audit]
     if: >-
       contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_dns == 'true'
@@ -2794,6 +2809,7 @@ jobs:
     # both estate jobs skipped, which would otherwise read as success here.
     needs:
       [
+        changeset-gate,
         changes,
         hetzner-typecheck,
         hetzner-host-typecheck,
@@ -3236,6 +3252,7 @@ jobs:
     # inspects direct needs only.
     needs:
       [
+        changeset-gate,
         changes,
         hetzner-typecheck,
         scripts-tests,
@@ -3790,7 +3807,7 @@ jobs:
     name: Check the media stack's owner values are set
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes]
+    needs: [changeset-gate, changes]
     if: >-
       contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_media == 'true'
@@ -3848,6 +3865,7 @@ jobs:
     # the reason the release-records plan gives.
     needs:
       [
+        changeset-gate,
         changes,
         hetzner-typecheck,
         scripts-tests,
@@ -4310,6 +4328,7 @@ jobs:
   # history (fetch-depth 0). It refuses a hetzner-host change that adds no changeset
   # (hetzner-host/.changeset/), the same gate shape as render-core's.
   hetzner-host-changeset-gate:
+    needs: [changeset-gate]
     name: hetzner-host changeset gate
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -4333,6 +4352,7 @@ jobs:
         run: python3 scripts/hetzner_host_changeset_gate.py --base "origin/$BASE_REF"
 
   release-changeset-gate:
+    needs: [changeset-gate]
     # Pull requests only. It refuses a change to a released surface that adds no valid
     # release fragment (.release/, see .release/README.md), and a malformed fragment in
     # any pull request. The same gate shape as the hetzner-host gate above.
@@ -4400,7 +4420,7 @@ jobs:
     name: Check the promotion-ledger stack's owner values are set
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    needs: [changes]
+    needs: [changeset-gate, changes]
     if: >-
       contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
       needs.changes.outputs.hetzner_promotion_ledger == 'true'
@@ -4464,6 +4484,7 @@ jobs:
     # inspects direct needs only.
     needs:
       [
+        changeset-gate,
         changes,
         hetzner-typecheck,
         scripts-tests,
