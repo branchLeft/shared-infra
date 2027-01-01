@@ -23,3 +23,8 @@ spool_path_account_from_address: '46.225.95.167'
 # verify-image-attestation.sh step verified this digest through the GitHub API and from the registry
 # bundle, against demo-gate-image.yml on refs/heads/main. Empty leaves the gate off.
 demo1_gate_image_digest: 'sha256:59f2a29b7b4d6b0b8f800eabc713ec833c7a405e7f3402a89ca95d251e311c26'
+#
+# The SHA-256 of demo1's mail collector drain token, public. The role writes the one line
+# SHIM_DRAIN_TOKEN_SHA256=<this> into demo1's drain token file, as tenant_mail_spool does for appt1.
+# Read from ops1's host look (drain-token-hash, run 53115124708, 1 Jan 2027). Empty skips the spool.
+demo1_egress_spool_drain_token_sha256: '8a4a7d4ee3cfa8ea61e0d95e88f352179d66952dfacb67a9672f38a58da10b23'
