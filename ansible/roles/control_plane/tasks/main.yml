@@ -1034,7 +1034,7 @@
     dest: '{{ control_plane_project_env_file }}'
     owner: root
     group: root
-    mode: '0644'
+    mode: '0600'
     backup: true
   no_log: true
   diff: false
