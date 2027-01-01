@@ -17,9 +17,10 @@ media_backup_timer_enabled: false
 # media_backup_timer_enabled false, to stop a running timer (README).
 media_backup_timer_may_disable: false
 
-# When the timer fires: weekly, after the nightly dump loop (01:40) and the
-# state copy (03:40) have normally finished on this host.
-media_backup_calendar: 'Sun *-*-* 05:00:00'
+# When the timer fires: nightly, after the dump loop (01:40) and the
+# state copy (03:40) have normally finished on this host. The owner's floor is
+# "at worst nightly backups" (workspace#4285, Q5).
+media_backup_calendar: '*-*-* 05:00:00'
 
 # Requests a second the run may make, reads and writes together. The provider
 # allows 750 a second per address and per bucket and the program refuses more
