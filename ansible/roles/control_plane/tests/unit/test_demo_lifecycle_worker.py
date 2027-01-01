@@ -1360,20 +1360,8 @@ class WorkerUnitFileTests(unittest.TestCase):
             and "src" in _args(task, "copy")
             and "remote_src" not in _args(task, "copy")
         )
-        # The lifecycle pair, and the reaper's and stop worker's pairs copied from it
-        # (test_demo_reaper_units).
         self.assertEqual(
-            sources,
-            sorted(
-                [
-                    "branchleft-demo-lifecycle.service",
-                    "branchleft-demo-lifecycle.timer",
-                    "branchleft-demo-reaper.service",
-                    "branchleft-demo-reaper.timer",
-                    "branchleft-demo-stop.service",
-                    "branchleft-demo-stop.timer",
-                ]
-            ),
+            sources, ["branchleft-demo-lifecycle.service", "branchleft-demo-lifecycle.timer"]
         )
         self.assertFalse(any("ansible.builtin.template" in task for task in tasks))
         for task in tasks:
