@@ -926,6 +926,7 @@ jobs:
               - 'hetzner/.nvmrc'
               - 'hetzner/tsconfig.json'
               - 'scripts/assert-no-hetzner-deletes.py'
+              - 'scripts/probe_shared_media_buckets.py'
               - '.github/workflows/ci.yml'
             # The promotion-ledger program (promotionLedger.ts, project dir
             # hetzner/promotion-ledger/) imports promotionLedgerBucket.ts,
@@ -4330,10 +4331,12 @@ jobs:
     name: Probe (hetzner media buckets, anonymous and per key)
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [hetzner-media-apply]
+    needs: [hetzner-media-plan, hetzner-media-apply]
     if: >-
       contains(fromJSON('["push", "workflow_dispatch"]'), github.event_name) && github.ref == 'refs/heads/main' &&
-      needs.hetzner-media-apply.result == 'success' &&
+      needs.hetzner-media-plan.result == 'success' &&
+      (needs.hetzner-media-apply.result == 'success' ||
+       (needs.hetzner-media-apply.result == 'skipped' && needs.hetzner-media-plan.outputs.has_changes == 'false')) &&
       !failure() && !cancelled()
 
     concurrency:
