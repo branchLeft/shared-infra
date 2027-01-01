@@ -160,9 +160,9 @@ class SwitchedOff(unittest.TestCase):
 
     def test_off_without_the_drop_in_changes_nothing(self) -> None:
         retire = RETIRE.read_text()
-        # The retire writes no file: only a read of the drop-in, the systemd action, and the
-        # container's own stop and read-back, each gated on the drop-in being there.
-        for writer in ("ansible.builtin.copy", "ansible.builtin.file", "ansible.builtin.template"):
+        # The retire writes no file: only a read of the drop-in, the systemd action, the container's
+        # own stop and read-back, and the gauge taken away, each gated on the drop-in being there.
+        for writer in ("ansible.builtin.copy", "ansible.builtin.template"):
             with self.subTest(writer=writer):
                 self.assertNotIn(writer, retire)
         self.assertGreaterEqual(retire.count("tenant_mail_spool_retire_dropin.stat.exists"), 4)
@@ -386,4 +386,27 @@ class TaskKeywordsStayOutOfModuleArguments(unittest.TestCase):
         self.assertEqual(
             keyword_problems(document, "b.yml"),
             ["b.yml: ansible.builtin.debug takes when inside its arguments"],
+        )
+
+
+class SiteKeyGaugeTests(unittest.TestCase):
+    """The gauge of sites without a key: one path for program and role, gone with the spool."""
+
+    def test_the_path_is_the_program_s_own(self) -> None:
+        program = (ROLE.parent / "tenant_entry/files/branchleft_mail_key.py").read_text()
+        path = yaml.safe_load(VARS.read_text())["tenant_mail_spool_key_metrics_file"]
+        directory, name = path.rsplit("/", 1)
+        self.assertIn(f'metrics_dir: str = "{directory}"', program)
+        self.assertIn(f'METRICS_FILE: Final = "{name}"', program)
+
+    def test_a_spool_switched_off_takes_only_its_gauge_away(self) -> None:
+        files = [t for t in yaml.safe_load(RETIRE.read_text()) if "ansible.builtin.file" in t]
+        self.assertEqual(
+            [(t["ansible.builtin.file"], t["when"]) for t in files],
+            [
+                (
+                    {"path": "{{ tenant_mail_spool_key_metrics_file }}", "state": "absent"},
+                    "tenant_mail_spool_retire_dropin.stat.exists",
+                )
+            ],
         )
