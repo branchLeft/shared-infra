@@ -380,7 +380,8 @@ class FakeHost:
     def docker(self, args: list[str]) -> entry.Outcome:
         if args[:2] == ["network", "inspect"]:
             # Answers with the network's name, as `--format={{.Name}}` does, when it is there.
-            return entry.Outcome(self.network_rc, args[-1] + "\n" if self.network_rc == 0 else "", "")
+            stdout = args[-1] + "\n" if self.network_rc == 0 else ""
+            return entry.Outcome(self.network_rc, stdout, "")
         if args[:2] == ["image", "inspect"]:
             return entry.Outcome(0 if args[-1] in self.images else 1, "", "")
         if args[0] == "pull":
@@ -4874,9 +4875,7 @@ class MailKeyStackTests(EntryTestCase):
 
     def test_the_mail_network_is_checked_by_name_and_made_by_nothing(self) -> None:
         self.assertEqual(self.host.stack()[0], entry.EXIT_DONE)
-        inspected = [
-            c.argv for c in self.host.calls if c.argv[1:3] == ["network", "inspect"]
-        ]
+        inspected = [c.argv for c in self.host.calls if c.argv[1:3] == ["network", "inspect"]]
         self.assertEqual(len(inspected), 1)
         self.assertEqual(inspected[0][-1], "branchleft-mail-30000")
         self.assertFalse(
