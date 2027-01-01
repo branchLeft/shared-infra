@@ -4322,7 +4322,7 @@ jobs:
   # (hetzner-host/.changeset/), the same gate shape as render-core's.
   hetzner-media-probe:
     # The shared media buckets, probed after the apply: an anonymous list is refused,
-    # and each key is limited to its role (branchLeft/workspace#5633). It runs only
+    # and each key is limited to its role, as the media buckets' access rules state. It runs only
     # after a successful apply, and declares no environment: only gated plans and
     # applies may (the environment tests). Every write goes under a probe prefix the
     # erasure key clears. The location is the media program's MEDIA_LOCATION, checked
