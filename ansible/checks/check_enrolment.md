@@ -206,6 +206,8 @@ is not loaded there.
   micros1 alone may also hold `storage_gateway_master_secret_replace`, a bool, optional, the switch to replace a
   master secret already in place with a different one (absent is false). Any other host refuses the key, and a value that
   is not a bool is refused.
+  micros1 alone may also hold `safety_service_local_answer_enabled`, a bool, optional, the switch that turns on the
+  safety service's local answer (absent is false). Any other host refuses the key, and a value that is not a bool is refused.
   The `host_tls_identity` role adds one, `host_tls_identity_peer_cert`, text, allowed on the hosts that
   apply the role (`HOST_TLS_HOSTS`: demo1 and edge1) and required there; it is empty until the owner has read the peer's
   public certificate off its host. The role holds every shape rule for it (one certificate, self-signed, the use,

@@ -5,3 +5,6 @@
 # the role's default, an empty list, holds. The gateway's three values come later, sealed to this
 # host's key and listed here, all three or none.
 host_age_identity_enabled: true
+# The picture check's local answer on micros1: the safety service's own answer socket, which the gateway
+# asks. Off by default in the role; the owner turns it on here, and the gated pull delivers it.
+safety_service_local_answer_enabled: true
