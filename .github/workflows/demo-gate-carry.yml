@@ -10,7 +10,7 @@ name: Demo gate carry
 # attested subject must be that digest, and the checkout must be the attested commit. The tool
 # (ansible/tools/carry_demo_gate.py) refuses anything else before a byte is written.
 #
-# It opens one ordinary pull request with the carry App's token, so CI runs on it. It never merges,
+# It opens one ordinary pull request with the release App's token, so CI runs on it. It never merges,
 # never signs, never applies. Parts of this workflow sit on the owner-merge path (CODEOWNERS).
 #
 # Not per tenant and not per slot: no person copies a digest or a hash.
@@ -34,6 +34,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     if: github.ref == 'refs/heads/main'
+    # The release-pr environment is limited to main: the release App's key is read only here.
+    environment: release-pr
     # Read only until the last step, which mints the App token that may write.
     permissions:
       contents: read
@@ -156,13 +158,13 @@ jobs:
           fi
 
       # Only here does a token that can write exist. It is minted after every check above.
-      - name: Mint the carry App token
+      - name: Mint the release App token
         id: app-token
         if: steps.changed.outputs.changed == 'true'
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
-          app-id: ${{ secrets.BROKER_CARRY_APP_ID }}
-          private-key: ${{ secrets.BROKER_CARRY_APP_PRIVATE_KEY }}
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-contents: write
@@ -186,7 +188,7 @@ jobs:
 
           - Routine: this workflow carried the attested demo gate image into the pins. Nobody typed the digest or the hashes by hand.
           - Check: the attestation verified with ${SIGNER_WORKFLOW}; the attested digest is ${DIGEST}; the source commit is ${SOURCE}.
-          - Owner: this workflow uses the carry App's secrets. Merging this pull request approves that use (design: ghost-platform-docs 44-demo-gate-image-digest-to-the-pin.md).
+          - Owner: this workflow uses the release App's secrets (release-pr environment). Merging this pull request approves that use (design: ghost-platform-docs 44-demo-gate-image-digest-to-the-pin.md).
           - Nothing here is merged or applied: that takes review, the merge and the gated apply.
           - Signed: GitHub signed the carry commit, because the App made it through the API.
 

@@ -174,27 +174,15 @@ class SettleAll(unittest.TestCase):
 
 class TheList(unittest.TestCase):
     def test_the_shipped_list_lists_the_site_and_the_sidecar(self) -> None:
+        # Digests are not held here as literals: the carried ones change with every carry, and the
+        # carry tool proves each one. The host pins are checked against the list below.
         listed = {image.name: image.digest for image in tool.listed(tool.load_images(LIST))}
         self.assertEqual(
-            listed,
-            {
-                "ghost-tenant": (
-                    "sha256:8c9f2dc488c03454609e6573674f10f27ca162a440ff3f5910eaab48bafd9f3d"
-                ),
-                "drain-sidecar": (
-                    "sha256:d181d72055ab1e0c30c11c65595e1b79206fd5cdf519ab06d17271107eb0b954"
-                ),
-                "mailgun-shim": (
-                    "sha256:42220a0003cbe13f5f397ee9948f6bd28b6c72f23edcb81c2c12a2f9b396d689"
-                ),
-                "demo-edge": (
-                    "sha256:9dd44edaf5ac542bd4ac1c55d0f761a40b5d5531e31c9b78f5f5477ac325324d"
-                ),
-                "demo-gate": (
-                    "sha256:59f2a29b7b4d6b0b8f800eabc713ec833c7a405e7f3402a89ca95d251e311c26"
-                ),
-            },
+            set(listed),
+            {"ghost-tenant", "drain-sidecar", "mailgun-shim", "demo-edge", "demo-gate"},
         )
+        for digest in listed.values():
+            self.assertRegex(digest, r"^sha256:[0-9a-f]{64}$")
 
     def test_the_shipped_list_digests_are_the_ones_the_host_pins_name(self) -> None:
         ansible = Path(__file__).resolve().parents[4]
