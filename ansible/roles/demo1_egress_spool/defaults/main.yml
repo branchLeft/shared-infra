@@ -35,3 +35,8 @@ demo1_egress_spool_drain_port: 8095
 # longer than the rest of the apply (the spool's start and read-back) and short enough that a
 # lock-out is not left for long. 10 to 3600.
 demo1_egress_spool_revert_seconds: 900
+#
+# The SHA-256 of demo1's drain token, from owner_vars/demo1.yml. When set, the role writes the one
+# line SHIM_DRAIN_TOKEN_SHA256=<hash> into the drain token file (root, 0600). Empty writes nothing
+# and the spool is skipped until the file holds the line.
+demo1_egress_spool_drain_token_sha256: ''
