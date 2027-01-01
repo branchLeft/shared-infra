@@ -1360,7 +1360,8 @@ class WorkerUnitFileTests(unittest.TestCase):
             and "src" in _args(task, "copy")
             and "remote_src" not in _args(task, "copy")
         )
-        # The lifecycle pair, and the reaper's and stop worker's pairs copied from it (test_demo_reaper_units).
+        # The lifecycle pair, and the reaper's and stop worker's pairs copied from it
+        # (test_demo_reaper_units).
         self.assertEqual(
             sources,
             sorted(

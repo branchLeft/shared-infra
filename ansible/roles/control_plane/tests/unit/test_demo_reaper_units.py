@@ -85,9 +85,7 @@ class ReaperUnitFilesTest(unittest.TestCase):
                 self.assertIn("--read-only", run)
                 self.assertIn("--cap-drop ALL", run)
                 self.assertIn("no-new-privileges:true", run)
-                self.assertIn(
-                    "--env-file /etc/branchleft/demo-lifecycle/lifecycle.env", run
-                )
+                self.assertIn("--env-file /etc/branchleft/demo-lifecycle/lifecycle.env", run)
 
     def test_each_service_mounts_only_what_the_lifecycle_worker_mounts(self) -> None:
         lifecycle_run = _service_run(_read(LIFECYCLE_SERVICE))
@@ -160,21 +158,37 @@ class ReaperUnitTasksTest(unittest.TestCase):
     def test_each_timer_is_touched_only_once_its_unit_file_is_installed(self) -> None:
         for label, prefix in TIMER_TASKS.items():
             with self.subTest(timer=label):
-                for block in (_task_block(f"Enable and start the {prefix}"), _task_block(f"Hold the {prefix}")):
+                for block in (
+                    _task_block(f"Enable and start the {prefix}"),
+                    _task_block(f"Hold the {prefix}"),
+                ):
                     self.assertIn(f"control_plane_{label}_timer_stat.stat.exists", block)
 
 
-# The task names of each new timer's enable and hold tasks, after "Enable and start the" / "Hold the".
+# The task names of each new timer's enable and hold tasks, after
+# "Enable and start the" / "Hold the".
 TIMER_TASKS = {
     "reaper": "demo reaper's timer",
     "stop": "owner's stop worker's timer",
 }
 
 
+class _TaskNotFoundError(AssertionError):
+    """A task-name prefix that does not match exactly one task."""
+
+    def __init__(self, prefix: str, found: int) -> None:
+        super().__init__(f"expected one task starting {prefix!r}, found {found}")
+
+
 def _task_block(prefix: str) -> str:
-    """The text of the one task whose name starts with prefix."""
+    """The text of the one task whose name starts with prefix.
+
+    Raises:
+        _TaskNotFoundError: when no task or more than one task has that prefix.
+    """
     chunks = [c for c in _read(TASKS).split("\n- name: ") if c.startswith(prefix)]
-    assert len(chunks) == 1, f"expected one task starting {prefix!r}, found {len(chunks)}"
+    if len(chunks) != 1:
+        raise _TaskNotFoundError(prefix, len(chunks))
     return chunks[0]
 
 
@@ -197,7 +211,9 @@ class ReaperHandlersTest(unittest.TestCase):
         for label in ("reaper", "stop"):
             with self.subTest(timer=label):
                 self.assertIn(f"name: '{{{{ control_plane_{label}_timer_name }}}}'", handlers)
-                self.assertIn(f"control_plane_{label}_timer_enabled | ansible.builtin.bool", handlers)
+                self.assertIn(
+                    f"control_plane_{label}_timer_enabled | ansible.builtin.bool", handlers
+                )
 
 
 if __name__ == "__main__":
