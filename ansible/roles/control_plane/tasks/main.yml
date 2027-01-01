@@ -1573,7 +1573,7 @@
         dest: '{{ item.dest }}'
         owner: root
         group: root
-        mode: '0644'
+        mode: "{{ '0600' if item.dest == control_plane_project_env_file else '0644' }}"
         remote_src: true
       loop: '{{ control_plane_kept_stack_copies }}'
       loop_control:
