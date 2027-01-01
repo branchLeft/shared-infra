@@ -30,28 +30,6 @@
       with mode 0640 at most. It arrives with the gated apply's push delivery (demo1-dns-token).
       Nothing was written to this host.
 
-- name: Look at the candidate Caddyfile
-  ansible.builtin.stat:
-    path: '{{ demo1_edge_candidate }}'
-    follow: false
-    get_checksum: false
-    get_mime: false
-    get_attributes: false
-  register: demo1_edge_candidate_stat
-  check_mode: false
-
-- name: Refuse a missing candidate Caddyfile
-  ansible.builtin.assert:
-    that:
-      - demo1_edge_candidate_stat.stat.exists | default(false)
-      - demo1_edge_candidate_stat.stat.isreg | default(false)
-      - not (demo1_edge_candidate_stat.stat.islnk | default(true))
-    quiet: true
-    fail_msg: >-
-      No candidate Caddyfile at {{ demo1_edge_candidate }}. demo1_build stages it once the token, the
-      image and an owner edge input are present. Nothing was written to this host.
-  when: not ansible_check_mode
-
 - name: Read whether the pinned image is loaded, by its repository digest
   ansible.builtin.command:
     argv:
@@ -66,8 +44,8 @@
   failed_when: false
   check_mode: false
 
-# An image that is simply not here yet is a wait, not a refusal: the role that names a loaded image
-# runs after this one, so failing the plan here would stop the apply that brings it. Any other answer
+# An image that is simply not here yet is a wait, not a refusal: it is carried to the host by another
+# route, so failing here would hold back the rest of the apply. Any other answer
 # from docker falls through to the refusal below. So does a host that already has a live Caddyfile: its
 # edge may be serving, and a run that could not apply a changed switch must not read as a success.
 - name: Look for a live Caddyfile, which an edge that already runs would be serving
@@ -103,6 +81,30 @@
     fail_msg: >-
       The pinned image {{ demo1_edge_image }} is not loaded on this host under its digest. The role
       never pulls: the release carries the pinned image to the host. Nothing was written to this host.
+
+# After the image, because demo1_build stages the candidate only with the image to judge it: judged the other
+# way round, a host still waiting for its image was refused here and never reached the wait above.
+- name: Look at the candidate Caddyfile
+  ansible.builtin.stat:
+    path: '{{ demo1_edge_candidate }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: demo1_edge_candidate_stat
+  check_mode: false
+
+- name: Refuse a missing candidate Caddyfile
+  ansible.builtin.assert:
+    that:
+      - demo1_edge_candidate_stat.stat.exists | default(false)
+      - demo1_edge_candidate_stat.stat.isreg | default(false)
+      - not (demo1_edge_candidate_stat.stat.islnk | default(true))
+    quiet: true
+    fail_msg: >-
+      No candidate Caddyfile at {{ demo1_edge_candidate }}. demo1_build stages it once the token, the
+      image and an owner edge input are present. Nothing was written to this host.
+  when: not ansible_check_mode
 
 - name: Read the front door's pin file, which the unit starts its image from
   ansible.builtin.slurp:
@@ -172,6 +174,8 @@
       changed_when: false
       when: not ansible_check_mode
 
+    # NET_BIND_SERVICE is kept because the image's caddy binary carries that file capability: without it
+    # the kernel refuses to start the program, so every candidate would read as refused.
     - name: Validate the candidate in the pinned image, with no network
       ansible.builtin.command:
         argv:
@@ -186,6 +190,8 @@
           - '{{ demo1_edge_uid }}:{{ demo1_edge_gid }}'
           - --cap-drop
           - ALL
+          - --cap-add
+          - NET_BIND_SERVICE
           - --mount
           - 'type=bind,src={{ demo1_edge_check_dir }}/Caddyfile,dst=/etc/caddy/Caddyfile,readonly'
           - '{{ demo1_edge_image }}'

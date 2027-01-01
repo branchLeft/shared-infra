@@ -7,6 +7,8 @@ that a slot can run them by name. It runs `carry_image.py settle-all` on a timer
 
 - Copies `carry_image.py` to `/usr/local/lib/branchleft/settle/` and the list to
   `/usr/local/lib/branchleft/images/` (the tool reads the list from there).
+- Runs the tool once in the apply, before the roles that use the images by name (`demo1_build`, the gate
+  and the edge), and says what each image came to. A refusal there does not stop the apply.
 - Installs `branchleft-image-settle.service` (oneshot) and a ten-minute timer.
 - Its tasks are one block gated on `demo1_image_settle_enabled`, so with the default demo1 is unchanged.
   The timer is enabled only when that is true.
