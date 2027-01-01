@@ -125,6 +125,48 @@ class RegisterAllTests(unittest.TestCase):
         self.assertIn("skipped-no-secrets=1", out.getvalue())
         self.assertIn("skipped-no-mail=1", out.getvalue())
 
+    def test_a_damaged_stack_file_is_a_failure_and_never_a_site_that_is_not_there(self) -> None:
+        damaged = {
+            "cut short": '{"services": {',
+            "no ghost service": '{"services": {}}',
+            "a value that is not text": '{"services": {"ghost-a": {"environment": {"url": 1}}}}',
+            "too long": " " * (mk.STACK_LIMIT + 1),
+        }
+        self.add_site("alpha")
+        for name, text in damaged.items():
+            with self.subTest(name):
+                (self.root / "opt" / "alpha" / "compose.yml").write_text(text)
+                spool, out = FakeSpool(), io.StringIO()
+                code = mk.register_all(self.layout, spool, out)
+                self.assertIn("failed-stack-unreadable=1", out.getvalue())
+                self.assertEqual((code, spool.calls), (1, []))
+
+    def test_a_stack_file_longer_than_the_secrets_limit_is_read_whole(self) -> None:
+        self.add_site("alpha")
+        environment = site_environment("alpha") | {"imageSizes": "x" * mk.SECRETS_LIMIT}
+        write_stack(self.root, "alpha", environment)
+        out = io.StringIO()
+        self.assertEqual(mk.register_all(self.layout, FakeSpool(), out), 0)
+        self.assertIn("written=1", out.getvalue())
+
+    def test_a_secrets_file_that_cannot_be_read_is_a_failure(self) -> None:
+        self.add_site("alpha")
+        secrets = self.root / "etc" / "alpha.env"
+        elsewhere = self.root / "elsewhere"
+        secrets.rename(elsewhere)
+        for name in ("a link", "not text", "too long"):
+            with self.subTest(name):
+                secrets.unlink(missing_ok=True)
+                if name == "a link":
+                    secrets.symlink_to(elsewhere)
+                else:
+                    raw = b"\xff\n" if name == "not text" else b"x" * (mk.SECRETS_LIMIT + 1)
+                    secrets.write_bytes(raw)
+                spool, out = FakeSpool(), io.StringIO()
+                code = mk.register_all(self.layout, spool, out)
+                self.assertIn("failed-secrets-unreadable=1", out.getvalue())
+                self.assertEqual((code, spool.calls), (1, []))
+
     def test_a_login_that_differs_from_the_site_name_is_refused_and_nothing_is_called(self) -> None:
         self.add_site("alpha")
         environment = site_environment("alpha")
