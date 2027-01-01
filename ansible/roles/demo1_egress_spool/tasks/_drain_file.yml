@@ -1,7 +1,7 @@
 ---
-# Internal to the role. The drain token is a root-only file the owner places
-# once, and the role only asserts it: it is never an input, never read into a
-# variable and never written. Everything here only reads, so it runs in check
+# Internal to the role. The drain token file is root-only. The role writes only its one hash line
+# (_drain_token_hash.yml, from owner_vars) and otherwise only asserts it: the token is never an input,
+# never read into a variable and never written. Everything here only reads, so it runs in check
 # mode as well (ANS-10). The file's content is not read by Ansible at all; the
 # one task that opens it is grep, which prints nothing.
 - name: Look at the drain token file
@@ -23,7 +23,7 @@
     quiet: true
     fail_msg: >-
       {{ demo1_egress_spool_token_path }} is missing, is not a regular file, is not owned by root:root,
-      is not mode 0600, or is empty. The owner places this file once; the role never writes or generates the token.
+      is not mode 0600, or is empty. The role writes only the hash line from owner_vars; it never writes or generates the token.
 
 # grep -q prints nothing and the task has no_log, so the token cannot reach the
 # log. A file without a SHA-256 line is not refused here: main.yml skips the spool.
