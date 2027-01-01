@@ -16,8 +16,7 @@
 #    role while its switch is on, and its bytes are never changed;
 #  - the public settings of the one environment file the role writes.
 # The broker's address in that file is the gateway of the trial broker network, branchleft-trial-broker:
-# the container joins it as well as the stack's network. The three worker units (lifecycle, reaper,
-# stop) join it, and no other container does. A loopback address
+# the container joins it as well as the stack's network, and only the three demo units do. A loopback address
 # would be the container itself. The network is made by the broker_tunnel_client role; the start below
 # fails with the network's name if it is missing, rather than running without a way to the broker.
 # The worker takes the database's own lock, so a pass that overlaps another exits at once.
