@@ -1741,8 +1741,9 @@ SIGNIN_LOG_SINCE: Final = "720h"
 SIGNIN_EVENT: Final = "portal.signin_refused"
 # The reasons the portal writes (`refuseSignIn` in shell/app.ts) and every refusal the identity
 # service's token checks return, each as the closed word printed for it: services/identity/src/
-# verifier.ts, tokens.ts (verifyClaims, including the role a surface requires) and confirmedAddress.ts.
-# The roles are the three the services define (desired.ts: owner, tenant-admin, prospect).
+# verifier.ts, tokens.ts (verifyClaims, including the role a surface requires) and
+# confirmedAddress.ts. The roles are the three the services define (desired.ts: owner,
+# tenant-admin, prospect).
 SIGNIN_REASON_WORDS: Final[Mapping[str, str]] = {
     "login-missing": "login_missing",
     "login-spent": "login_spent",
@@ -2412,7 +2413,8 @@ def _assert_command(argv: Sequence[str]) -> None:
         # The one `docker ps` of the mail spool's compose project, by exact match.
         return
     if tuple(argv) in SIGNIN_LOG_ARGVS:
-        # The three `docker logs` of the sign-in refusals, by exact match: one per surface's container.
+        # The three `docker logs` of the sign-in refusals, by exact match: one per surface's
+        # container.
         return
     for word in argv[1:]:
         if not _word_ok(word):
@@ -8898,9 +8900,7 @@ def fmt_portal_trial_requests(out: Out, results: Sequence[Raw]) -> None:
         out.put(name, count)
 
 
-_SIGNIN_LOG_LINE: Final = re.compile(
-    r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z (\{.*\})"
-)
+_SIGNIN_LOG_LINE: Final = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(?:\.\d+)?Z (\{.*\})")
 
 
 def _signin_refusals(raw: Raw) -> list[tuple[str, str]]:
