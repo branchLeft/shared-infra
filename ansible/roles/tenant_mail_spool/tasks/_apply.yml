@@ -260,6 +260,44 @@
   diff: false
   when: not ansible_check_mode
 
+# After the read-back and the stamp: every mail-on site's key is registered again, so a spool that
+# lost its queue gets each key back at this apply, with no hand step. The program is the one the
+# tenant entry role installs; a host without it is refused by name. Not in check mode: a plan cannot
+# read the spool, and the program would register keys on a host it is only asked about.
+- name: Look for the shared mail key module the tenant entry role installs
+  ansible.builtin.stat:
+    path: '{{ tenant_mail_spool_key_program }}'
+  register: tenant_mail_spool_key_program_stat
+  when: not ansible_check_mode
+
+- name: Refuse a host whose mail key module is missing
+  ansible.builtin.assert:
+    that:
+      - tenant_mail_spool_key_program_stat.stat.exists | default(false)
+    quiet: true
+    fail_msg: >-
+      tenant_mail_spool refused: the mail key module {{ tenant_mail_spool_key_program }} is missing.
+      The tenant entry role installs it, and it must run before this role.
+  when: not ansible_check_mode
+
+# The program prints counts for each reason and never a site's name, so the output is not hidden.
+# One site without a key is in the host's own log and in a gauge that raises an alarm, and the apply goes
+# on: the roles after this one serve every site. The program fails only when the spool itself does not
+# work, as the read-back above would.
+# It changes something when it wrote a key that was not there: "written=0" is no change. A site without
+# a key is reported as a change too, on every run: a delivery's second run must change nothing, so this
+# server's delivery ends red and names this task, after every role has run, even where no alarm is read.
+- name: Register every mail-on site's key with the spool again
+  ansible.builtin.command:
+    argv:
+      - '{{ tenant_mail_spool_key_python }}'
+      - -I
+      - '{{ tenant_mail_spool_key_program }}'
+      - register-all
+  register: tenant_mail_spool_keys
+  changed_when: tenant_mail_spool_keys.stdout is search('(^| )(written|(refused|failed)-[a-z-]+)=[1-9]')
+  when: not ansible_check_mode
+
 - name: Say the spool is not verified in a plan
   ansible.builtin.debug:
     msg: 'Running spool NOT verified: a plan cannot read the container; an apply reads it.'
