@@ -30,6 +30,9 @@ demo1_edge_loaded_caddyfile: '{{ demo1_edge_state_dir }}/loaded.Caddyfile'
 # The copy of the image pin the edge last started with. A new digest changes the pin file alone, and the
 # unit reads the pin only at start, so the pin is compared too: a digest change restarts the edge.
 demo1_edge_loaded_pin: '{{ demo1_edge_state_dir }}/loaded.image.env'
+# When the DNS token file was last written, as the edge last started with it: one number, never the token.
+# Caddy reads the token only at start, so a replaced token is used only after a restart.
+demo1_edge_loaded_token_time: '{{ demo1_edge_state_dir }}/loaded.token-time'
 demo1_edge_data_dir: /var/lib/branchleft/demo-edge/data
 demo1_edge_config_mount_dir: /var/lib/branchleft/demo-edge/config
 
