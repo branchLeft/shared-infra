@@ -180,8 +180,8 @@ def read_recipient(path: Path) -> str:
     key = raw[:-1].decode("ascii", errors="replace")
     if KEY_PATTERN.fullmatch(key) is None:
         message = (
-            f"{path} is malformed: its line is not a post-quantum age public key (age1pq1...); "
-            "nothing was sealed"
+            f"{path} is malformed: its line is not an age public key "
+            "(age1... classic, or age1pq1... post-quantum); nothing was sealed"
         )
         raise RefusalError(message)
     return key
