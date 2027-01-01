@@ -8,6 +8,7 @@ drops the token write, or a refusals case that is removed, each turns this modul
 
 from __future__ import annotations
 
+import re
 import unittest
 from pathlib import Path
 from typing import Any
@@ -168,6 +169,12 @@ class RefusalCaseTests(unittest.TestCase):
         ]
         refusals = [c for c in expects if c.get("expect") == "must be the SHA-256 of demo1"]
         self.assertGreaterEqual(len(refusals), 2, "the hash write has fewer than two refusal cases")
+        for case in refusals:
+            value = case.get("drain_token_sha256", "")
+            self.assertIsNone(
+                re.match(r"^[0-9a-f]{64}\Z", value),
+                f"the refused value {value!r} passes the hash pattern",
+            )
 
 
 if __name__ == "__main__":
