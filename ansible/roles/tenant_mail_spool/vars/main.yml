@@ -46,3 +46,7 @@ tenant_mail_spool_slot_networks: "{{ range(30000, 30064) | map('string') | map('
 tenant_mail_spool_image_pattern: '^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?@sha256:[0-9a-f]{64}\Z'
 tenant_mail_spool_hash_pattern: '^[0-9a-f]{64}\Z'
 tenant_mail_spool_drain_token_interpolation_pattern: '^\$\{SHIM_DRAIN_TOKEN_SHA256:\?[^}]*\}\Z'
+
+# The root program that registers every mail-on site's key, after the read-back (see _apply.yml).
+tenant_mail_spool_key_program: /usr/local/lib/branchleft-tenant-entry/branchleft_mail_key.py
+tenant_mail_spool_key_python: /usr/bin/python3
