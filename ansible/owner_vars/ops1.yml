@@ -235,6 +235,7 @@ backup_worker_timer_enabled: true
 erasure_late_textfile_enabled: true
 
 # The safety service's two owner inputs (safety_service role, README "Variables"; defaults are empty, so
-# the service stays off). Uncomment a key and set it in the owner's later change to turn the service on:
+# the service stays off). The service is meant to run only when BOTH are set (README lines 27-28; either
+# empty keeps it off). Uncomment both and set them in the owner's later change:
 # safety_service_arachnid_base_url: ''   # the https origin of the hash source, no path, query or credential
 # safety_service_hosts: []               # hosts to dial, each {id, kind, endpoint, pin, safety} (README, "Variables")
