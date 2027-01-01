@@ -182,7 +182,6 @@ SET_ONLY: Final = frozenset(
         "wedding_website_app1_s3_secret_access_key",
         "wedding_website_app1_gate_secret",
         "wedding_website_app1_legacy_auth_secret",
-        "control_plane_frontdoor_problem_email",
     }
 )
 
@@ -309,8 +308,7 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     "binlog_pull_db_host": (Source(TYPED, ""),),
     "binlog_pull_db_user": (Source(TYPED, ""),),
     "binlog_pull_db_ca_pem": (Source(WHOLE, "dbt1-ca.pem"),),
-    # The front door's problem-report address: one plain line, typed with --set. Optional; the fill
-    # never asks for it.
+    # The front door's problem-report address: one plain line, a required input the fill asks for.
     "control_plane_frontdoor_problem_email": (Source(TYPED, ""),),
 }
 

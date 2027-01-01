@@ -112,10 +112,10 @@ argument_specs:
           scale 0. Not a secret.
       control_plane_frontdoor_problem_email:
         type: str
-        required: false
+        required: true
         description: >-
           The problem-report address the front door shows on the sign-up form, passed to the front door as
-          FRONTDOOR_PROBLEM_EMAIL. Empty writes no line. Set from the owner's host input; never printed.
+          FRONTDOOR_PROBLEM_EMAIL. A required host input with no default; empty writes no line. Never printed.
       control_plane_identity_enabled:
         type: bool
         default: false

@@ -315,7 +315,6 @@ host_inputs_optional_by_host:
     - binlog_pull_db_host
     - binlog_pull_db_user
     - binlog_pull_db_ca_pem
-    - control_plane_frontdoor_problem_email
   demo1:
     - broker_deploy_owner_due_diligence_email
     - export_bundler_controller_key

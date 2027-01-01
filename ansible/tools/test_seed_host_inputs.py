@@ -123,9 +123,12 @@ TENANTS = [
 EDGE1_KEYS = (*EDGE1_LIVE, MX1_KEY, JUMP_KEY)
 # The one typed ops1 key: no live file holds it, so the tool asks for it hidden, once.
 PORTAL_SMTP_KEY = "control_plane_portal_support_smtp_password"
+# The front door's problem-report address: a required ops1 input the owner types, never live.
+PROBLEM_KEY = "control_plane_frontdoor_problem_email"
+PROBLEM_ADDRESS = "problems.owner@example.invalid"
 # The alpha owner sign-in subject: set alone with --set, never filled from a live file.
 ALPHA_SUBJECT_KEY = "control_plane_portal_alpha_owner_subject"
-OPS1_KEYS = (*OPS1_LIVE, CA_KEY, TENANTS_KEY, PORTAL_SMTP_KEY)
+OPS1_KEYS = (*OPS1_LIVE, CA_KEY, TENANTS_KEY, PORTAL_SMTP_KEY, PROBLEM_KEY)
 
 
 def value_for(key: str) -> str:
@@ -415,6 +418,7 @@ class Rig:
         self.answers = list(answers)
         self.jump_answer: str | None = value_for(JUMP_KEY)
         self.mx1_answer: str | None = value_for(MX1_KEY)
+        self.problem_answer: str | None = PROBLEM_ADDRESS
         self.path_answers = list(path_answers)
         self.prompts: list[str] = []
         self.flushes = 0
@@ -458,6 +462,8 @@ class Rig:
         # answered apart from the queue as well; the other ops1 prompts keep their order.
         if prompt.startswith(f"{PORTAL_SMTP_KEY}: "):
             return value_for(PORTAL_SMTP_KEY)
+        if prompt.startswith(f"{PROBLEM_KEY}: ") and self.problem_answer is not None:
+            return self.problem_answer
         if prompt.startswith(f"{MX1_KEY}: ") and self.mx1_answer is not None:
             return self.mx1_answer
         if prompt.startswith(f"{MX1_HOST_KEY}: ") and self.mx1_answer is not None:
@@ -559,6 +565,7 @@ def ops1_document() -> dict[str, object]:
     document[CA_KEY] = PEM
     document[TENANTS_KEY] = TENANTS
     document[PORTAL_SMTP_KEY] = value_for(PORTAL_SMTP_KEY)
+    document[PROBLEM_KEY] = PROBLEM_ADDRESS
     return {key: document[key] for key in OPS1_KEYS}
 
 
@@ -706,7 +713,7 @@ class FillTests(unittest.TestCase):
         self.assertEqual(ops1_document(), document)
         self.assertEqual(TENANTS, document[TENANTS_KEY])
         self.assertEqual(PEM, document[CA_KEY])
-        self.assertEqual(1, len(rig.prompts))
+        self.assertEqual(2, len(rig.prompts))
         self.assertIn(PORTAL_SMTP_KEY, rig.prompts[0])
 
     def test_ops1_alpha_owner_subject_is_set_alone_and_hidden(self) -> None:
@@ -2026,12 +2033,21 @@ class Ops1DemoTenantOwnerEmailTests(unittest.TestCase):
         self.assertEqual(0, rig.run("--host", "ops1", "--set", self.KEY))
         self.assertEqual("second.owner@example.invalid", rig.document()[self.KEY])
 
-    def test_the_fill_of_ops1_never_asks_for_the_address(self) -> None:
+    def test_the_fill_of_ops1_asks_for_the_required_problem_address(self) -> None:
         rig = Rig(self)
         rig.seed_ops1()
         self.assertEqual(0, rig.run("--host", "ops1"))
-        self.assertNotIn(self.KEY, rig.document())
-        self.assertFalse(any(prompt.startswith(f"{self.KEY}: ") for prompt in rig.prompts))
+        self.assertEqual(PROBLEM_ADDRESS, rig.document()[PROBLEM_KEY])
+        self.assertTrue(any(prompt.startswith(f"{PROBLEM_KEY}: ") for prompt in rig.prompts))
+        self.assertNotIn(PROBLEM_ADDRESS, rig.stdout)
+
+    def test_a_blank_problem_address_is_missing_and_nothing_is_written(self) -> None:
+        rig = Rig(self)
+        rig.problem_answer = ""
+        rig.seed_ops1()
+        self.assertEqual(1, rig.run("--host", "ops1"))
+        self.assertIn(f"still missing (1): {PROBLEM_KEY}", rig.stdout)
+        self.assertFalse(rig.dest.exists())
 
     def test_set_with_no_file_changes_nothing(self) -> None:
         rig = Rig(self, answers=[self.ADDRESS])
