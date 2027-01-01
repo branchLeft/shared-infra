@@ -1,0 +1,55 @@
+---
+# Reads the host back with the host list set: the environment file with its owner, mode and exact
+# line, and the timer loaded, enabled and active. The program and the units are read by the default
+# scenario, which applies the same role with no list.
+- name: Verify
+  hosts: all
+  gather_facts: false
+  tasks:
+    - name: Look at the environment file
+      ansible.builtin.stat:
+        path: '{{ scenario_env_file }}'
+        follow: false
+        get_checksum: false
+        get_mime: false
+        get_attributes: false
+      register: support_access_collect_host_env
+
+    - name: Require the environment file to be root's and closed to everyone else
+      ansible.builtin.assert:
+        that:
+          - support_access_collect_host_env.stat.exists
+          - support_access_collect_host_env.stat.isreg
+          - support_access_collect_host_env.stat.pw_name == 'root'
+          - support_access_collect_host_env.stat.gr_name == 'root'
+          - support_access_collect_host_env.stat.mode == '0600'
+        quiet: true
+        fail_msg: The environment file is missing or has the wrong owner or mode.
+
+    - name: Read the environment file
+      ansible.builtin.slurp:
+        src: '{{ scenario_env_file }}'
+      register: support_access_collect_host_env_content
+
+    - name: Require exactly the one line of exporter addresses
+      ansible.builtin.assert:
+        that:
+          - >-
+            (support_access_collect_host_env_content.content | b64decode)
+            == 'SUPPORT_ACCESS_EXPORTERS="http://10.20.1.201:9100/metrics http://192.168.0.9:9100/metrics"' ~ '\n'
+        quiet: true
+        fail_msg: The environment file is not the one SUPPORT_ACCESS_EXPORTERS line of the listed hosts.
+
+    - name: Look at the timer's state
+      ansible.builtin.systemd_service:
+        name: branchleft-support-access-collect.timer
+      register: support_access_collect_host_timer
+
+    - name: Require the timer to be loaded, enabled and running
+      ansible.builtin.assert:
+        that:
+          - support_access_collect_host_timer.status.LoadState == 'loaded'
+          - support_access_collect_host_timer.status.UnitFileState == 'enabled'
+          - support_access_collect_host_timer.status.ActiveState == 'active'
+        quiet: true
+        fail_msg: The timer is not loaded, enabled and active.

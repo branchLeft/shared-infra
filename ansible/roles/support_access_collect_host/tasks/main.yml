@@ -1,0 +1,153 @@
+---
+# ops1's half of the support-access collector: the program, its service and its timer. The program
+# holds no credential and reads no file: it fetches each listed app host's exporter text and hands it
+# to the portal's collector inside the console container. This role starts nothing of the portal's side.
+#
+# The program needs one per-host fact, SUPPORT_ACCESS_EXPORTERS, the exporter address of each app host.
+# The role writes it to the service's environment file from health_collector_host_hosts (the owner's
+# list of app hosts). While that list is empty the role writes no environment file, so the service
+# could not start, and holds the timer disabled and stopped. Once it is set the role writes the file and
+# enables and starts the timer. Which host may apply the role is the owner's list (checks/host_roles/ops1.yml).
+
+# --- The pinned files, before anything is written. Reading is not a change, so this runs in check mode too.
+- name: Hash each vendored file where the role runs
+  ansible.builtin.stat:
+    path: '{{ support_access_collect_host_vendored_root }}/{{ item.path }}'
+    follow: false
+    checksum_algorithm: sha256
+  delegate_to: localhost
+  become: false
+  loop: '{{ support_access_collect_host_files }}'
+  loop_control:
+    label: '{{ item.path }}'
+  register: support_access_collect_host_vendored_stats
+
+- name: Refuse a vendored file that is missing, is not a plain file or does not have its pinned sha256
+  ansible.builtin.assert:
+    that:
+      - item.stat.exists
+      - item.stat.isreg
+      - not item.stat.islnk
+      - item.stat.checksum == item.item.sha256
+    quiet: true
+    fail_msg: >-
+      {{ item.item.path }} in the role's files/ghost-platform is missing, is not a plain file or
+      does not match its pin ({{ item.item.sha256 }}). Nothing has been written to the host.
+  loop: '{{ support_access_collect_host_vendored_stats.results }}'
+  loop_control:
+    label: '{{ item.item.path }}'
+
+# --- The app host list, before anything is written. Each address must be a private IPv4 address the
+# program's URL takes; the list itself is the owner's health_collector_host_hosts.
+- name: Refuse an app host address that is not a private IPv4 address
+  ansible.builtin.assert:
+    that:
+      - item.address is match(support_access_collect_host_address_pattern)
+    quiet: true
+    fail_msg: >-
+      An app host of health_collector_host_hosts needs a private IPv4 address (10/8, 172.16/12 or
+      192.168/16, no leading zero). The entry's name is {{ item.name }}.
+  loop: '{{ health_collector_host_hosts }}'
+  loop_control:
+    label: '{{ item.name }}'
+
+# --- What the role stands on. It asserts it and never makes or changes it.
+- name: Look at /etc/branchleft
+  ansible.builtin.stat:
+    path: '{{ support_access_collect_host_config_parent }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: support_access_collect_host_parent
+
+- name: Refuse an /etc/branchleft that is missing, is a link or that someone else can change
+  ansible.builtin.assert:
+    that:
+      - support_access_collect_host_parent.stat.exists
+      - support_access_collect_host_parent.stat.isdir
+      - not support_access_collect_host_parent.stat.islnk
+      - support_access_collect_host_parent.stat.uid == 0
+      - not support_access_collect_host_parent.stat.wgrp
+      - not support_access_collect_host_parent.stat.woth
+    quiet: true
+    fail_msg: /etc/branchleft must be a directory, not a link, root's, and writable by no one else. host_inputs makes it, first in the play.
+
+# --- The program and the two units, byte for byte the pinned files.
+- name: Install the collector program, root's and closed to everyone else
+  ansible.builtin.copy:
+    src: '{{ support_access_collect_host_vendored_root }}/{{ support_access_collect_host_program_src }}'
+    dest: '{{ support_access_collect_host_program_dest }}'
+    owner: root
+    group: root
+    mode: '0700'
+
+- name: Install the service unit
+  ansible.builtin.copy:
+    src: '{{ support_access_collect_host_vendored_root }}/{{ support_access_collect_host_service_src }}'
+    dest: '{{ support_access_collect_host_unit_dir }}/{{ support_access_collect_host_service_unit }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+- name: Install the timer unit
+  ansible.builtin.copy:
+    src: '{{ support_access_collect_host_vendored_root }}/{{ support_access_collect_host_timer_src }}'
+    dest: '{{ support_access_collect_host_unit_dir }}/{{ support_access_collect_host_timer_unit }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+
+# Without this the handler runs at the end of the play, and the timer task below would meet a
+# unit systemd has not read.
+- name: Load the units before the timer is handled
+  ansible.builtin.meta: flush_handlers
+
+- name: Write the exporter list the service reads
+  ansible.builtin.copy:
+    dest: '{{ support_access_collect_host_env_dest }}'
+    content: "{{ support_access_collect_host_env_line }}\n"
+    owner: root
+    group: root
+    mode: '0600'
+  when: health_collector_host_hosts | length > 0
+
+- name: Say that the collector is NOT running until its app host list is set
+  ansible.builtin.debug:
+    msg: >-
+      Support-access collector NOT running: the program and the units are installed, the app host list
+      (health_collector_host_hosts) is empty, so no environment file (SUPPORT_ACCESS_EXPORTERS) is written
+      and the timer is held disabled and stopped. This is a stated skip, not a pass.
+  when: health_collector_host_hosts | length == 0
+
+- name: Look at the installed timer
+  ansible.builtin.stat:
+    path: '{{ support_access_collect_host_unit_dir }}/{{ support_access_collect_host_timer_unit }}'
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: support_access_collect_host_timer_stat
+
+# The role owns this unit, so it converges it. A fresh host in check mode has no unit file yet and
+# is skipped (ANS-10, stated), both here and in the task that starts it.
+- name: Hold the timer disabled and stopped
+  ansible.builtin.systemd_service:
+    name: '{{ support_access_collect_host_timer_unit }}'
+    enabled: false
+    state: stopped
+  when:
+    - support_access_collect_host_timer_stat.stat.exists
+    - health_collector_host_hosts | length == 0
+
+# After the file above, so the first run of the service finds its exporter list. The service is a
+# oneshot that the timer starts; the timer is the only thing started here.
+- name: Enable and start the timer, the exporter list being written
+  ansible.builtin.systemd_service:
+    name: '{{ support_access_collect_host_timer_unit }}'
+    enabled: true
+    state: started
+  when:
+    - support_access_collect_host_timer_stat.stat.exists
+    - health_collector_host_hosts | length > 0
