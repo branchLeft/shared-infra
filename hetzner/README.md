@@ -42,15 +42,27 @@ feature here rather than a limitation.
 `projects.ts` is the table below as data; the guard and the isolation probe
 both read it.
 
-| Project  | Holds                                                                     | Token today                                                                                                                                                                                                            |
-| -------- | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| mail     | `mx1` alone                                                               | `hcloud:token` / `HCLOUD_TOKEN_MAIL`                                                                                                                                                                                   |
-| org      | The `platform` network, `edge1`, `ops1` (was `nextcloud1`), `app1`, `db1` | `hcloud:token` / `HCLOUD_TOKEN_ESTATE`                                                                                                                                                                                 |
-| tenants  | Built fresh: `edge-t`, `db-t1`, `app-t1`                                  | `HCLOUD_TOKEN_TENANTS` (Read and Write, this project only): CI plans and applies the stack (`hetzner-tenants-plan`, `hetzner-tenants-apply` in `production`) — `hetzner/tenants/`'s stack                              |
-| demos    | Built fresh: `demo1`                                                      | a Read probe token only, until a stack needs one                                                                                                                                                                       |
-| dns      | The branchleft.co.uk and publicpress.co.uk DNS zones and no hosts         | `HCLOUD_TOKEN`: first-time init by hand per `hetzner/dns/RUNBOOK-dns-cutover.md`; CI plans and applies every later change (`HCLOUD_TOKEN_DNS`, plan in `dns-plan`, apply in `production-dns`) — `hetzner/dns/`'s stack |
-| backup   | The Hetzner Object Storage backup bucket and no hosts, ever               | a Read probe token only, until a stack needs one                                                                                                                                                                       |
-| demo-dns | The trypublicpress.co.uk demo zone and no hosts, ever                     | `HCLOUD_TOKEN_DEMO_DNS` (Read and Write, this project only): the `dns` stack imports the zone through a second provider, `hetzner/dns/RUNBOOK-dns-demo-zone-import.md` — a Read probe token besides, local only        |
+| Project  | Holds                                                                     | Token today                                                                                                                                                                                                                                                                 |
+| -------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| mail     | `mx1` alone                                                               | `hcloud:token` / `HCLOUD_TOKEN_MAIL`                                                                                                                                                                                                                                        |
+| org      | The `platform` network, `edge1`, `ops1` (was `nextcloud1`), `app1`, `db1` | `hcloud:token` / `HCLOUD_TOKEN_ESTATE`                                                                                                                                                                                                                                      |
+| tenants  | Built fresh: `edge-t`, `db-t1`, `app-t1`                                  | `HCLOUD_TOKEN_TENANTS` (Read and Write, this project only): CI plans and applies the stack (`hetzner-tenants-plan`, `hetzner-tenants-apply` in `production`) — `hetzner/tenants/`'s stack                                                                                   |
+| demos    | Built fresh: `demo1`                                                      | a Read probe token only, until a stack needs one                                                                                                                                                                                                                            |
+| dns      | The branchleft.co.uk and publicpress.co.uk DNS zones and no hosts         | `HCLOUD_TOKEN`: first-time init by hand per `hetzner/dns/RUNBOOK-dns-cutover.md`; CI plans and applies every later change (`HCLOUD_TOKEN_DNS`, plan in `dns-plan`, apply in `production-dns`) — `hetzner/dns/`'s stack                                                      |
+| backup   | The Hetzner Object Storage backup bucket and no hosts, ever               | a Read probe token only, until a stack needs one                                                                                                                                                                                                                            |
+| demo-dns | The trypublicpress.co.uk demo zone and no hosts, ever                     | `HCLOUD_TOKEN_DEMO_DNS` (Read and Write, this project only): the `dns` stack imports the zone through a second provider, `hetzner/dns/RUNBOOK-dns-demo-zone-import.md` — a Read probe token besides, local only. demo1 holds its own token, `demo1-caddy-dns01` (see below) |
+
+**Replacing demo1's DNS token.** demo1's front door writes its certificate challenge with a
+token of its own, `demo1-caddy-dns01` (Read & Write). A token from any other project is accepted
+by Hetzner and still fails, because the zone is not in that project: the front door logs
+"Zone not found" and serves no certificate.
+
+1. Make the token in the project that lists the zone.
+2. Before it is stored, ask the Cloud API for `zones/trypublicpress.co.uk` with it: 200 is the
+   right project, 404 is the wrong one. The answer does not show whether the token can write.
+3. Store it as the secret `SSH_PUSH_DELIVERY` of the `ansible-hosts` environment.
+4. The next release that applies demo1 places it and restarts the front door. A release started by
+   hand applies nothing while every host is at the tip of `main`, so it needs a merge.
 
 A stolen dns or demo-dns token reaches no data outside that one zone. A
 stolen backup _Cloud API_ token reaches no bucket at all — Object Storage is
