@@ -28,9 +28,7 @@ def _pattern() -> re.Pattern[str]:
 
 
 def _committed_recipient() -> str:
-    match = re.search(
-        r"^tenant_backup_enrol_wrapping_recipient: '(.*)'$", _defaults_text(), re.M
-    )
+    match = re.search(r"^tenant_backup_enrol_wrapping_recipient: '(.*)'$", _defaults_text(), re.M)
     assert match is not None, "the recipient default is not in defaults/main.yml"
     return match.group(1)
 
@@ -61,7 +59,8 @@ class WrappingRecipientShape(unittest.TestCase):
         with open(os.path.join(ROLE, "tasks", "main.yml"), encoding="utf-8") as handle:
             tasks = handle.read()
         self.assertIn(
-            "tenant_backup_enrol_wrapping_recipient is match(tenant_backup_enrol_wrapping_recipient_pattern)",
+            "tenant_backup_enrol_wrapping_recipient"
+            " is match(tenant_backup_enrol_wrapping_recipient_pattern)",
             tasks,
         )
 

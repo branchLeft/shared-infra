@@ -538,7 +538,8 @@ class EntryPoint(unittest.TestCase):
 class ChildPath(unittest.TestCase):
     def test_the_post_quantum_age_in_usr_local_bin_is_found_before_the_distro_one(self) -> None:
         # host_age_identity installs age 1.3.2 in /usr/local/bin; the distro's /usr/bin/age
-        # cannot wrap to a post-quantum recipient. The enrolment's children must find the former first.
+        # cannot wrap to a post-quantum recipient. The enrolment's children must find the former
+        # first.
         dirs = entry.CHILD_ENVIRONMENT["PATH"].split(":")
         self.assertIn("/usr/local/bin", dirs)
         self.assertLess(dirs.index("/usr/local/bin"), dirs.index("/usr/bin"))

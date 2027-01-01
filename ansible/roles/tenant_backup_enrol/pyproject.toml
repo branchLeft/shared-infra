@@ -19,3 +19,8 @@ target-version = "py313"
 # The scenario's stand-ins (a fake object store, a fake mysqldump, a controller stand-in) are test
 # scaffolding that runs in the container, not the role's program.
 extend-exclude = ["molecule"]
+
+# The tests are checked here, not by the repository policy above: its "tests/**" pattern is
+# resolved from ansible/, so it does not reach this role's tests. Same set as the sibling roles.
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["TRY003", "TRY004", "DOC501", "S101", "S603", "S607"]
