@@ -219,6 +219,8 @@ def publish(
         here = [e for e in cache[zone.id] if e.name == rel and e.rtype == spec.rtype]
         if any(e.value == spec.value for e in here):
             continue
+        if spec.rtype == "MX" and any(e.rtype == "MX" and e.value != spec.value for e in here):
+            raise Refused(f"a different MX record already exists at {spec.name}")
         tag = _single_tag(spec.value)
         if tag is not None and any(_single_tag(e.value) == tag for e in here):
             raise Refused(f"a different {SINGLE_TXT_TAGS[tag]} record already exists at {spec.name}")
@@ -335,6 +337,13 @@ class HetznerClient:
             )
 
 
+def _dkim_values(raw: Any) -> Dict[str, str]:
+    """The per-hostname DKIM keys: an object of hostname to value. Anything else is malformed."""
+    if not isinstance(raw, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw.items()):
+        raise ValueError("dkim is not an object of strings")
+    return dict(raw)
+
+
 def load_values(path: str) -> records.ProviderValues:
     """The provider's values, from a root-only JSON file the host's role writes (same check as the token)."""
     try:
@@ -342,7 +351,7 @@ def load_values(path: str) -> records.ProviderValues:
         return records.ProviderValues(
             spf=str(body["spf"]),
             dkim_selector=str(body["dkimSelector"]),
-            dkim_value=str(body["dkimValue"]),
+            dkim_values=_dkim_values(body["dkim"]),
             dmarc=str(body["dmarc"]),
         )
     except (Failed, ValueError, KeyError, TypeError):
