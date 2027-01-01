@@ -40,6 +40,7 @@ DEFAULT_STATE_DIR = "/var/lib/branchleft/dns-entry"
 API_HOST = "api.hetzner.cloud"
 API_BASE = "/v1"
 STDIN_LIMIT = 64 * 1024
+PUBLISH_ID = "publish-mail-dns"
 RESPONSE_LIMIT = 4 * 1024 * 1024
 HTTP_SECONDS = 15.0
 TOKEN_LIMIT = 512
@@ -123,6 +124,10 @@ def parse_request(raw: bytes) -> Tuple[str, List[str]]:
         raise Refused("request is not JSON") from None
     if not isinstance(body, dict):
         raise Refused("request is not an object")
+    # Only the publish step is served. The controller sends withdraw-mail-dns to this same entry point; it
+    # must never publish, and it is refused (not reported done) until removal is implemented.
+    if body.get("id") != PUBLISH_ID:
+        raise Refused("request id is not publish-mail-dns; only publishing is served")
     key = body.get("idempotencyKey")
     inputs = body.get("inputs")
     if not isinstance(key, str) or not KEY.match(key):
