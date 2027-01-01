@@ -11,8 +11,9 @@ are never read: a modified file in the checkout changes nothing. It refuses unle
 the repository and each pinned path is a regular file at that commit.
 
 When every check has passed it writes four things that must agree: the image digest line in
-owner_vars/demo1.yml; the source commit and three sha256 values in the role's vars/main.yml; and
-the three pinned files, with the bytes read from the commit, under the role's
+owner_vars/demo1.yml; the demo-gate digest in images/carried_images.json, which the carried list
+and the owner values must agree on; the source commit and three sha256 values in the role's
+vars/main.yml; and the three pinned files, with the bytes read from the commit, under the role's
 files/ghost-platform. It never touches the role's defaults/main.yml. Prints a verdict and a
 reason code only.
 """
@@ -34,6 +35,7 @@ from typing import Final, NamedTuple, NoReturn
 ANSIBLE_DIR: Final = Path(__file__).resolve().parents[1]
 ROLE_DEFAULT: Final = ANSIBLE_DIR / "roles" / "demo1_gate"
 OWNER_VARS_DEFAULT: Final = ANSIBLE_DIR / "owner_vars" / "demo1.yml"
+CARRIED_DEFAULT: Final = ANSIBLE_DIR / "images" / "carried_images.json"
 GIT: Final = "/usr/bin/git"
 GIT_TIMEOUT: Final = 60
 # A test sets this to run git with a fixed environment; None runs git with this process's own.
@@ -55,6 +57,12 @@ VARS_SOURCE_KEY: Final = "demo1_gate_source_sha:"
 VARS_SOURCE_LINE: Final = re.compile(r"demo1_gate_source_sha: [0-9a-f]{40}\Z")
 VARS_HASH_LINE: Final = re.compile(r"    sha256: [0-9a-f]{64}\Z")
 VENDORED_RELATIVE: Final = "files/ghost-platform"
+# The demo-gate entry's digest in the carried images list, the one value the carry changes there.
+# Group 1 is everything up to the digest, group 2 the closing quote; the digest is replaced alone.
+CARRIED_DIGEST: Final = re.compile(
+    r'("name": "demo-gate",\n(?:[ ]+"[a-z]+": "[^"\n]*",\n)*?[ ]+"digest": ")'
+    r'sha256:[0-9a-f]{64}(")'
+)
 # The three files the role pins, by path in the ghost-platform repository.
 PINNED_FILES: Final = (
     "demo-host/provision/demo_gate.py",
@@ -387,6 +395,20 @@ def set_owner_digest(text: str, digest_hex: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def set_carried_digest(text: str, digest_hex: str) -> str:
+    """Return the carried images list with the demo-gate digest replaced; every other byte kept.
+
+    Raises:
+        RefusedError: `carried_digest_shape` unless exactly one demo-gate digest line is found.
+    """
+    new, count = CARRIED_DIGEST.subn(
+        lambda found: f"{found.group(1)}sha256:{digest_hex}{found.group(2)}", text
+    )
+    if count != 1:
+        raise RefusedError("carried_digest_shape")
+    return new
+
+
 def set_vars_pins(text: str, commit: str, pins: dict[str, str]) -> str:
     """Return the role vars with the source commit and each pinned file's hash set.
 
@@ -466,6 +488,7 @@ def apply(changes: list[Change]) -> None:
 def carry(
     role: Path,
     owner_vars: Path,
+    carried: Path,
     digest: str,
     verified: Path,
     source_root: Path,
@@ -491,10 +514,13 @@ def carry(
     pins = {name: sha256_hex(content) for name, content in contents.items()}
     owner_original = read_under(owner_vars.parent, owner_vars.name, "owner_vars", MAX_TEXT)
     vars_original = read_under(role, VARS_RELATIVE, "vars", MAX_TEXT)
+    carried_original = read_under(carried.parent, carried.name, "carried", MAX_TEXT)
     owner_new = set_owner_digest(decode(owner_original, "owner_vars"), digest_hex)
+    carried_new = set_carried_digest(decode(carried_original, "carried"), digest_hex)
     vars_new = set_vars_pins(decode(vars_original, "vars"), commit, pins)
     changes = [
         Change(owner_vars, owner_original, owner_new.encode("utf-8")),
+        Change(carried, carried_original, carried_new.encode("utf-8")),
         Change(role / VARS_RELATIVE, vars_original, vars_new.encode("utf-8")),
     ]
     for name, content in contents.items():
@@ -542,6 +568,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         "--owner-vars", type=Path, default=OWNER_VARS_DEFAULT, help="the host's owner values file"
     )
     parser.add_argument(
+        "--carried-list",
+        type=Path,
+        default=CARRIED_DEFAULT,
+        help="the carried images list: its demo-gate digest is carried too",
+    )
+    parser.add_argument(
         "--write", action="store_true", help="write the files; without it, check only"
     )
     try:
@@ -553,6 +585,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         lines = carry(
             args.role_dir,
             args.owner_vars,
+            args.carried_list,
             args.digest,
             args.verified,
             args.source_root,

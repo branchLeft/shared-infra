@@ -1,8 +1,8 @@
 name: Demo gate carry
 
 # Carries the newest attested demo gate image from branchLeft/ghost-platform into shared-infra:
-# the image digest in owner_vars/demo1.yml, and the source commit and three file pins in the
-# demo1_gate role, with the three copied files. It runs daily and when someone starts it by hand,
+# the image digest in owner_vars/demo1.yml and in images/carried_images.json, and the source commit
+# and three file pins in the demo1_gate role, with the three copied files. It runs daily and when someone starts it by hand,
 # and only on main.
 #
 # Fail closed: the image must resolve from the newest successful demo-gate-image run on
@@ -204,7 +204,8 @@ jobs:
             jq -cn --arg path "$FILE" --arg contents "$(base64 < "$FILE" | tr -d '\n')" \
               '{path: $path, contents: $contents}' >> "$ADDITIONS"
           done < <(git ls-files -z -m -o --exclude-standard -- \
-            ansible/owner_vars/demo1.yml ansible/roles/demo1_gate/vars/main.yml ansible/roles/demo1_gate/files/ghost-platform)
+            ansible/owner_vars/demo1.yml ansible/images/carried_images.json \
+            ansible/roles/demo1_gate/vars/main.yml ansible/roles/demo1_gate/files/ghost-platform)
           if [ ! -s "$ADDITIONS" ]; then
             echo "::error::the carry changed no file under its paths"
             exit 1
