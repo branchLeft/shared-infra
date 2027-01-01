@@ -50,6 +50,9 @@ IMPORT_STOP_SECONDS: Final = 60
 # The tenant uid range is the volume program's own (TENANT_UID_MIN, TENANT_UID_MAX).
 UID_MIN: Final = 30000
 UID_MAX: Final = 30999
+# The mail spool has one network for each uid from UID_MIN to here, and no more: a site's uid is its
+# mail network's number. tests/unit holds this equal to tenant_mail_spool_slot_networks.
+MAIL_SLOT_MAX: Final = 30063
 # uids inside the tenant range that another role owns on the same host. demo-router runs as
 # 30008 (demo1_build's health_router.py, ROUTER_UID), so a tenant must never be given it.
 RESERVED_UIDS: Final = frozenset({30008})
@@ -491,6 +494,7 @@ class Paths:
     owner_program: str = "/root/platform-provision/provision-owner.mjs"
     slot_program: str = "/usr/local/sbin/branchleft-provision-deploy-slot"
     judge_module: str = "/usr/local/lib/branchleft-tenant-entry/tenant_compose_check.py"
+    mail_key_module: str = "/usr/local/lib/branchleft-tenant-entry/branchleft_mail_key.py"
     systemctl: str = "/usr/bin/systemctl"
     docker: str = "/usr/bin/docker"
     # The tenant health router's env files and unit template. The claim's enable step writes the
@@ -834,7 +838,7 @@ def slug_in_use(host: Host, slug: str) -> bool:
 
 
 def first_free_uid(taken: set[int]) -> int:
-    for uid in range(UID_MIN, UID_MAX + 1):
+    for uid in range(UID_MIN, MAIL_SLOT_MAX + 1):
         if uid not in taken and uid not in RESERVED_UIDS:
             return uid
     refuse("no-free-uid")
@@ -1061,6 +1065,75 @@ class Judge:
 
     params_from_mapping: Callable[[Mapping[str, object]], object]
     judge: Callable[[object], VerdictLike]
+
+
+class MailKeyLike(Protocol):
+    """The shared mail key module's entry points this program uses."""
+
+    def domain_of(self, environment: Mapping[str, str]) -> str | None: ...
+
+    def key_of(self, secrets_text: str) -> str | None: ...
+
+    def register_key(
+        self,
+        run: Callable[[Sequence[str], bytes | None], object],
+        domain: str,
+        key: str,
+        docker: str,
+    ) -> "MailKeySettled": ...
+
+
+class MailKeySettled(Protocol):
+    reason: str
+    detail: str
+
+
+def load_mail_key(host: Host) -> MailKeyLike:
+    """Load the shared mail key module from its installed file, root's and closed like the judge."""
+    path = host.paths.mail_key_module
+    try:
+        info = os.lstat(path)
+    except OSError:
+        fail("mail-key", "module-missing")
+    if (
+        not stat.S_ISREG(info.st_mode)
+        or info.st_uid != host.paths.root_uid
+        or stat.S_IMODE(info.st_mode) & 0o022
+    ):
+        fail("mail-key", "module-unsafe")
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location("branchleft_mail_key", path)
+    if spec is None or spec.loader is None:
+        fail("mail-key", "module-missing")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return cast("MailKeyLike", module)
+
+
+def register_stack_key(
+    host: Host, slug: str, environment: Mapping[str, str], secrets_text: str
+) -> None:
+    """Register the site's key with the mail spool. A refusal and a failure are different words.
+
+    Nothing is called when the address, the login or the sender is not the one site's name, or when
+    the secrets file's key line is missing, doubled or not in the key's shape: those are refusals.
+    The spool's own answer decides the rest: a refusal by the store is `mail-key-refused`, and a
+    spool that is down or cannot be told apart from an old image is a failure to try again.
+    """
+    mail_key = load_mail_key(host)
+    domain = mail_key.domain_of(environment)
+    key = mail_key.key_of(secrets_text)
+    if domain is None or key is None:
+        refuse("mail-key-refused")
+    settled = mail_key.register_key(host.runner, domain, key, host.paths.docker)
+    if settled.reason.startswith("refused-"):
+        refuse("mail-key-refused")
+    if settled.reason.startswith("failed-"):
+        fail(
+            "mail-key",
+            settled.reason.removeprefix("failed-")
+            + ("" if not settled.detail else ": " + settled.detail),
+        )
 
 
 def load_judge(host: Host) -> Judge:
@@ -1439,9 +1512,16 @@ def step_stack(host: Host, slug: str) -> list[str]:
     text = build_stack(slug, marker, read_bind_address(host), parameters)
     if os.path.lexists(compose):
         if compose_matches(host, compose, text):
+            # compose_matches has just proved the file equal to the text built from this request,
+            # so the installed environment is the one the key is registered for.
+            if parameters.mail:
+                installed_environment, _ = installed_stack(host, slug)
+                register_stack_key(host, slug, installed_environment, secrets_text)
             return ["compose.yml already in place"]
         refuse("stack-exists")
     judge_stack(host, slug, marker, text, secrets_text)
+    if parameters.mail:
+        register_stack_key(host, slug, parameters.environment, secrets_text)
     directory = os.path.dirname(compose)
     try:
         if not os.path.lexists(directory):
