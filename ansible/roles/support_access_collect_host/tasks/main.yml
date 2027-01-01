@@ -4,8 +4,8 @@
 # to the portal's collector inside the console container. This role starts nothing of the portal's side.
 #
 # The program needs one per-host fact, SUPPORT_ACCESS_EXPORTERS, the exporter address of each app host.
-# The role writes it to the service's environment file from health_collector_host_hosts (the owner's
-# list of app hosts). While that list is empty the role writes no environment file, so the service
+# The role writes it to the service's environment file from support_access_collect_host_app_hosts, the
+# hosts that run the support-access writer. While that list is empty the role writes no environment file, so the service
 # could not start, and holds the timer disabled and stopped. Once it is set the role writes the file and
 # enables and starts the timer. Which host may apply the role is the owner's list (checks/host_roles/ops1.yml).
 
@@ -38,16 +38,16 @@
     label: '{{ item.item.path }}'
 
 # --- The app host list, before anything is written. Each address must be a private IPv4 address the
-# program's URL takes; the list itself is the owner's health_collector_host_hosts.
+# program's URL takes.
 - name: Refuse an app host address that is not a private IPv4 address
   ansible.builtin.assert:
     that:
       - item.address is match(support_access_collect_host_address_pattern)
     quiet: true
     fail_msg: >-
-      An app host of health_collector_host_hosts needs a private IPv4 address (10/8, 172.16/12 or
+      An app host of support_access_collect_host_app_hosts needs a private IPv4 address (10/8, 172.16/12 or
       192.168/16, no leading zero). The entry's name is {{ item.name }}.
-  loop: '{{ health_collector_host_hosts }}'
+  loop: '{{ support_access_collect_host_app_hosts }}'
   loop_control:
     label: '{{ item.name }}'
 
@@ -112,15 +112,15 @@
     owner: root
     group: root
     mode: '0600'
-  when: health_collector_host_hosts | length > 0
+  when: support_access_collect_host_app_hosts | length > 0
 
 - name: Say that the collector is NOT running until its app host list is set
   ansible.builtin.debug:
     msg: >-
       Support-access collector NOT running: the program and the units are installed, the app host list
-      (health_collector_host_hosts) is empty, so no environment file (SUPPORT_ACCESS_EXPORTERS) is written
+      (support_access_collect_host_app_hosts) is empty, so no environment file (SUPPORT_ACCESS_EXPORTERS) is written
       and the timer is held disabled and stopped. This is a stated skip, not a pass.
-  when: health_collector_host_hosts | length == 0
+  when: support_access_collect_host_app_hosts | length == 0
 
 - name: Look at the installed timer
   ansible.builtin.stat:
@@ -139,7 +139,7 @@
     state: stopped
   when:
     - support_access_collect_host_timer_stat.stat.exists
-    - health_collector_host_hosts | length == 0
+    - support_access_collect_host_app_hosts | length == 0
 
 # After the file above, so the first run of the service finds its exporter list. The service is a
 # oneshot that the timer starts; the timer is the only thing started here.
@@ -150,4 +150,4 @@
     state: started
   when:
     - support_access_collect_host_timer_stat.stat.exists
-    - health_collector_host_hosts | length > 0
+    - support_access_collect_host_app_hosts | length > 0

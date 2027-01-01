@@ -13,8 +13,6 @@ support_access_collect_host_env_var: SUPPORT_ACCESS_EXPORTERS
 # The port each app host's node_exporter listens on (the node_exporter role's node_exporter_port).
 # The collector fetches http://<address>:<port>/metrics from each listed app host and nothing else.
 support_access_collect_host_exporter_port: 9100
-# The owner's list of app hosts is the one the health collector already reads (health_collector_host_hosts,
-# set in owner_vars/ops1.yml). This role does not keep a second list: a host listed there is read here too.
 # Each entry's address must be a private IPv4 address in the three ranges the estate uses. The check is
 # anchored with \Z, since $ also matches before a trailing newline.
 support_access_collect_host_octet: '(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
@@ -27,7 +25,7 @@ support_access_collect_host_exporter_urls: >-
      | map('regex_replace', '^', 'http://')
      | map('regex_replace', '$', ':' ~ support_access_collect_host_exporter_port ~ '/metrics')
      | join(' ') }}
-support_access_collect_host_addresses: "{{ health_collector_host_hosts | map(attribute='address') | list }}"
+support_access_collect_host_addresses: "{{ support_access_collect_host_app_hosts | map(attribute='address') | list }}"
 support_access_collect_host_env_line: '{{ support_access_collect_host_env_var }}="{{ support_access_collect_host_exporter_urls }}"'
 # Where the role's copies of the pinned files are, on the machine that runs the role, and each file's
 # path from the ghost-platform root with its sha256 (the bytes at the commit in defaults).

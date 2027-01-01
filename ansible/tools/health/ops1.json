@@ -23,6 +23,10 @@
       "service": "branchleft-health-collect.service"
     },
     {
+      "timer": "branchleft-support-access-collect.timer",
+      "service": "branchleft-support-access-collect.service"
+    },
+    {
       "timer": "provisioning-controller.timer",
       "service": "provisioning-controller.service"
     },

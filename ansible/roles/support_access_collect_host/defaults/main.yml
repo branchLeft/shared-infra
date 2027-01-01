@@ -5,3 +5,9 @@
 # the role before the role writes anything. Bump the commit, the three files and the three
 # checksums in one change (README, "Vendored files").
 support_access_collect_host_source_sha: c7c19783d556bbe8319b140744ad760502cd1486
+# The app hosts the collector reads: those that run the support-access writer
+# (breakglass_grant_host) on the network this host is on. A unit test holds the names to
+# checks/host_roles. Empty means not set: no environment file, and the timer held off.
+support_access_collect_host_app_hosts:
+  - name: app1
+    address: '10.20.1.100'

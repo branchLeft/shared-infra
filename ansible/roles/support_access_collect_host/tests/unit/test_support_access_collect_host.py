@@ -2,8 +2,8 @@
 
 They read the real files, never a copy, and need no host and no Docker. They prove that: the three
 vendored files are exactly the bytes the role pins; the service runs the program the role installs and
-reads the environment file the role writes; the exporter line is built from the owner's app host list
-and nothing else; and the timer is held off while the list is empty and started, after the file is
+reads the environment file the role writes; the exporter line is built from the role's app host list,
+which names the hosts that run the writer; and the timer is held off while the list is empty and started, after the file is
 written, once it is set. The Molecule scenarios prove the installed result.
 """
 
@@ -23,7 +23,7 @@ SPEC = ROLE / "meta" / "argument_specs.yml"
 TASKS = ROLE / "tasks" / "main.yml"
 VENDORED = ROLE / "files" / "ghost-platform"
 REPO = ROLE.parents[2]
-OWNER_VARS = REPO / "ansible" / "owner_vars" / "ops1.yml"
+HOST_ROLES = REPO / "ansible" / "checks" / "host_roles"
 SHA_PATTERN = re.compile(r"[0-9a-f]{40}")
 
 
@@ -48,7 +48,9 @@ def rendered_address_pattern() -> str:
 
 
 def task_conditions(name_part: str) -> list[str]:
-    tasks = cast("list[dict[str, object]]", YAML(typ="safe").load(TASKS.read_text(encoding="utf-8")))
+    tasks = cast(
+        "list[dict[str, object]]", YAML(typ="safe").load(TASKS.read_text(encoding="utf-8"))
+    )
     for task in tasks:
         if name_part in str(task.get("name", "")):
             when = task.get("when", [])
@@ -79,18 +81,23 @@ class WiringTests(unittest.TestCase):
         dest = cast("str", values["support_access_collect_host_program_dest"])
         service = vendored_text("branchleft-support-access-collect.service").splitlines()
         self.assertIn(f"ExecStart={dest} $SUPPORT_ACCESS_EXPORTERS", service)
-        self.assertIn(
-            f"EnvironmentFile={values['support_access_collect_host_env_dest']}", service
-        )
+        self.assertIn(f"EnvironmentFile={values['support_access_collect_host_env_dest']}", service)
         self.assertEqual(values["support_access_collect_host_env_var"], "SUPPORT_ACCESS_EXPORTERS")
 
     def test_the_program_takes_its_exporters_as_arguments_only(self) -> None:
         self.assertIn("USAGE_EXIT = 2", vendored_text("branchleft-support-access-collect.py"))
 
-    def test_the_role_takes_the_owners_app_host_list_and_no_input_of_its_own(self) -> None:
+    def test_the_role_declares_its_inputs_and_their_defaults(self) -> None:
         spec = cast("dict[str, object]", load(SPEC)["argument_specs"])
         options = cast("dict[str, object]", cast("dict[str, object]", spec["main"])["options"])
-        self.assertEqual(sorted(options), ["support_access_collect_host_source_sha"])
+        self.assertEqual(
+            sorted(options),
+            ["support_access_collect_host_app_hosts", "support_access_collect_host_source_sha"],
+        )
+        for name, option in options.items():
+            self.assertEqual(
+                cast("dict[str, object]", option)["default"], load(DEFAULTS)[name], name
+            )
 
     def test_no_tenant_variable_is_anywhere_in_the_role(self) -> None:
         for path in (VARS, DEFAULTS, TASKS, SPEC):
@@ -104,7 +111,14 @@ class ExporterTests(unittest.TestCase):
         for address in ("10.20.1.201", "172.16.5.5", "192.168.0.9"):
             self.assertIsNotNone(pattern.match(address), address)
             self.assertTrue(ipaddress.IPv4Address(address).is_private)
-        for address in ("8.8.8.8", "10.20.01.1", "10.20.1.1\n", "172.32.0.1", "app-t1", "10.20.1.256"):
+        for address in (
+            "8.8.8.8",
+            "10.20.01.1",
+            "10.20.1.1\n",
+            "172.32.0.1",
+            "app-t1",
+            "10.20.1.256",
+        ):
             self.assertIsNone(pattern.match(address), repr(address))
 
     def test_the_exporter_line_is_built_from_the_list_at_the_node_exporter_port(self) -> None:
@@ -114,9 +128,17 @@ class ExporterTests(unittest.TestCase):
         self.assertIn("'/metrics'", urls)
         self.assertEqual(values["support_access_collect_host_exporter_port"], 9100)
 
-    def test_the_owner_list_is_the_one_the_role_reads(self) -> None:
-        listed = cast("list[dict[str, str]]", load(OWNER_VARS)["health_collector_host_hosts"])
-        self.assertTrue(listed)
+    def test_the_listed_hosts_are_the_ones_that_run_the_writer(self) -> None:
+        listed = cast(
+            "list[dict[str, str]]", load(DEFAULTS)["support_access_collect_host_app_hosts"]
+        )
+        writers = sorted(
+            path.stem
+            for path in HOST_ROLES.glob("*.yml")
+            if "breakglass_grant_host"
+            in cast("list[str]", YAML(typ="safe").load(path.read_text(encoding="utf-8")))
+        )
+        self.assertEqual(sorted(entry["name"] for entry in listed), writers)
         for entry in listed:
             self.assertRegex(entry["address"], rendered_address_pattern())
 
@@ -125,13 +147,15 @@ class ConditionTests(unittest.TestCase):
     def test_the_environment_file_is_written_only_for_a_set_list(self) -> None:
         self.assertEqual(
             task_conditions("Write the exporter list"),
-            ["health_collector_host_hosts | length > 0"],
+            ["support_access_collect_host_app_hosts | length > 0"],
         )
 
     def test_the_timer_is_held_off_while_the_list_is_empty_and_started_once_it_is_set(self) -> None:
-        self.assertIn("health_collector_host_hosts | length == 0", task_conditions("Hold the timer"))
         self.assertIn(
-            "health_collector_host_hosts | length > 0",
+            "support_access_collect_host_app_hosts | length == 0", task_conditions("Hold the timer")
+        )
+        self.assertIn(
+            "support_access_collect_host_app_hosts | length > 0",
             task_conditions("Enable and start the timer"),
         )
 

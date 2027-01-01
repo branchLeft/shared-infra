@@ -9,8 +9,8 @@ argument_specs:
       - >-
         The collector reads each listed app host's support-access state. It needs SUPPORT_ACCESS_EXPORTERS,
         the exporter address of each app host, which the role writes to
-        /etc/branchleft/support-access-collect.env (root, 0600) from the owner's app host list
-        (health_collector_host_hosts, set in owner_vars/ops1.yml), then enables and starts the timer.
+        /etc/branchleft/support-access-collect.env (root, 0600) from
+        support_access_collect_host_app_hosts, then enables and starts the timer.
         While that list is empty the role writes no environment file, holds the timer disabled and
         stopped, and says so in the run.
     author: branchLeft
@@ -21,3 +21,19 @@ argument_specs:
           The ghost-platform commit the role's copies were taken from. Provenance only: nothing
           fetches it at run time. ansible/checks/check_vendored_ghost_platform.py reads it.
         default: c7c19783d556bbe8319b140744ad760502cd1486
+      support_access_collect_host_app_hosts:
+        type: list
+        elements: dict
+        description: >-
+          The app hosts the collector reads, those that run the support-access writer
+          (breakglass_grant_host). Empty means not set.
+        options:
+          name:
+            type: str
+            required: true
+          address:
+            type: str
+            required: true
+        default:
+          - name: app1
+            address: '10.20.1.100'

@@ -19,9 +19,11 @@ on the portal side.
 
 ## Inputs
 
-There is no input of this role's own. The app host list is the owner's `health_collector_host_hosts`
-in `ansible/owner_vars/ops1.yml`, the same list the health collector reads. Keeping one list means a
-new app host is one entry, and check_enrolment's allow-list of owner keys does not change.
+`support_access_collect_host_app_hosts` is a list of `{name, address}` entries, one for each host the
+collector reads. It defaults to app1, the one host that runs the writer (`breakglass_grant_host`) and
+shares ops1's network. A unit test holds the names to the hosts that `ansible/checks/host_roles` gives
+the writer to, so a new writer host fails until it is listed. The health collector's list is not used:
+it names hosts that have no writer.
 
 ## Vendored files
 

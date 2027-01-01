@@ -1,12 +1,11 @@
 ---
-# The host list is not set, so the collector's environment file is not written and the timer is held off.
+# The host list is empty, so the collector's environment file is not written and the timer is held off.
 - name: Converge
   hosts: all
   gather_facts: false
   vars:
-    # The owner's list lives in health_collector_host/defaults, which this standalone scenario does not load.
     # An empty list is the unset state: no environment file, the timer held off.
-    health_collector_host_hosts: []
+    support_access_collect_host_app_hosts: []
   tasks:
     # Molecule links the role under its namespace and name, the namespace from galaxy_info in
     # meta/main.yml.
