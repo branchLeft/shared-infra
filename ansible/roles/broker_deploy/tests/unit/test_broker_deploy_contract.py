@@ -484,5 +484,24 @@ class Order(unittest.TestCase):
                 self.assertIn(register, registered)
 
 
+class ListenerBind(unittest.TestCase):
+    """The broker's port is read after it answers, and refused unless it listens on loopback only."""
+
+    def test_the_port_is_read_after_the_status_answer_and_held_to_loopback(self) -> None:
+        run = tasks(ROLE / "tasks" / "_run.yml")
+        status = next(i for i, t in enumerate(run) if t.get("name") == "Wait for the broker to answer its status request")
+        read = next(i for i, t in enumerate(run) if t.get("register") == "broker_deploy_listeners")
+        refuse = next(
+            i for i, t in enumerate(run) if str(t.get("name", "")).startswith("Refuse a broker that does not listen")
+        )
+        self.assertLess(status, read)
+        self.assertLess(read, refuse)
+        self.assertEqual(run[read].get("ansible.builtin.command"), {"argv": ["ss", "-H", "-ltn"]})
+        that = " ".join(str(item) for item in cast("dict[str, dict[str, object]]", run[refuse])["ansible.builtin.assert"]["that"])
+        self.assertIn("broker_deploy_listeners", that)
+        self.assertIn("127.0.0.1", that)
+        self.assertIn("broker_deploy_port", that)
+
+
 if __name__ == "__main__":
     unittest.main()
