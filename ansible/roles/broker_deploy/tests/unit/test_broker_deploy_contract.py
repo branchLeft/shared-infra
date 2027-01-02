@@ -9,7 +9,10 @@ that writes to the host.
 from __future__ import annotations
 
 import hashlib
+import json
 import re
+import subprocess
+import sys
 import unittest
 from pathlib import Path
 from typing import cast
@@ -84,6 +87,39 @@ def tasks(path: Path) -> list[dict[str, object]]:
         message = f"{path.name} is not a task list"
         raise TypeError(message)
     return cast("list[dict[str, object]]", document)
+
+
+def render_refusals(cases: list[dict[str, object]]) -> list[list[str]]:
+    """Render each case's `that` expressions with ansible-core's own Templar, in a child.
+
+    The child keeps ansible-core's loading out of this test process, as control_plane's
+    render_child does.
+
+    Raises:
+        AssertionError: the child process failed.
+    """
+    program = (
+        "import json, sys\n"
+        "from ansible.parsing.dataloader import DataLoader\n"
+        "from ansible.template import Templar, trust_as_template\n"
+        "out = []\n"
+        "for case in json.load(sys.stdin):\n"
+        "    templar = Templar(loader=DataLoader(), variables=case['variables'])\n"
+        "    out.append([str(templar.template(trust_as_template('{{ ' + item + ' }}')))"
+        " for item in case['that']])\n"
+        "json.dump(out, sys.stdout)\n"
+    )
+    # The program is a constant and the interpreter is this test's own: no untrusted input.
+    done = subprocess.run(  # noqa: S603
+        [sys.executable, "-c", program],
+        input=json.dumps(cases),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if done.returncode != 0:
+        raise AssertionError(done.stderr)
+    return cast("list[list[str]]", json.loads(done.stdout))
 
 
 def sha256(path: Path) -> str:
@@ -482,6 +518,80 @@ class Order(unittest.TestCase):
             with self.subTest(register=register):
                 self.assertIn(register, expression)
                 self.assertIn(register, registered)
+
+
+class ListenerBind(unittest.TestCase):
+    """The broker's port is read after it answers, and refused unless it listens on loopback only."""
+
+    def test_the_port_is_read_after_the_status_answer_and_held_to_loopback(self) -> None:
+        run = tasks(ROLE / "tasks" / "_run.yml")
+        status = next(
+            i
+            for i, t in enumerate(run)
+            if t.get("name") == "Wait for the broker to answer its status request"
+        )
+        read = next(i for i, t in enumerate(run) if t.get("register") == "broker_deploy_listeners")
+        refuse = next(
+            i
+            for i, t in enumerate(run)
+            if str(t.get("name", "")).startswith("Refuse a broker that does not listen")
+        )
+        self.assertLess(status, read)
+        self.assertLess(read, refuse)
+        self.assertEqual(run[read].get("ansible.builtin.command"), {"argv": ["ss", "-H", "-ltn"]})
+        that = " ".join(
+            str(item)
+            for item in cast(
+                "list[object]",
+                cast("dict[str, dict[str, object]]", run[refuse])["ansible.builtin.assert"]["that"],
+            )
+        )
+        self.assertIn("broker_deploy_listeners", that)
+        self.assertIn("127.0.0.1", that)
+        self.assertIn("broker_deploy_port", that)
+
+    def test_the_refusal_passes_loopback_only_and_refuses_every_other_bind(self) -> None:
+        run = tasks(ROLE / "tasks" / "_run.yml")
+        refuse = next(
+            t
+            for t in run
+            if str(t.get("name", "")).startswith("Refuse a broker that does not listen")
+        )
+        assertion = cast("dict[str, dict[str, object]]", refuse)["ansible.builtin.assert"]
+        that = cast("list[str]", assertion["that"])
+        port = 8080
+        cases: list[tuple[str, str, bool]] = [
+            ("loopback only", f"LISTEN 0 511 127.0.0.1:{port} 0.0.0.0:*\n", True),
+            (
+                "loopback, and a wildcard on another port",
+                f"LISTEN 0 511 127.0.0.1:{port} 0.0.0.0:*\nLISTEN 0 511 0.0.0.0:9999 0.0.0.0:*\n",
+                True,
+            ),
+            ("IPv4 wildcard", f"LISTEN 0 511 0.0.0.0:{port} 0.0.0.0:*\n", False),
+            ("star address", f"LISTEN 0 511 *:{port} *:*\n", False),
+            ("IPv6 wildcard", f"LISTEN 0 511 [::]:{port} [::]:*\n", False),
+            (
+                "loopback and a wildcard on the broker's port",
+                f"LISTEN 0 511 127.0.0.1:{port} 0.0.0.0:*\nLISTEN 0 511 0.0.0.0:{port} 0.0.0.0:*\n",
+                False,
+            ),
+            ("no listener on the port", "", False),
+        ]
+        rendered = render_refusals(
+            [
+                {
+                    "that": that,
+                    "variables": {
+                        "broker_deploy_listeners": {"stdout": stdout},
+                        "broker_deploy_port": port,
+                    },
+                }
+                for _, stdout, _ in cases
+            ]
+        )
+        for (label, _, passes), results in zip(cases, rendered, strict=True):
+            with self.subTest(case=label):
+                self.assertEqual(not any(result != "True" for result in results), passes, results)
 
 
 if __name__ == "__main__":
