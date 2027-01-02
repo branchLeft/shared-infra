@@ -179,8 +179,8 @@ _NO_ROUTE = re.compile(
 # door). A directive named elsewhere is refused by name.
 RENDERED_DIRECTIVES = frozenset({
     "abort", "admin", "copy_headers", "defer", "dns", "forward_auth", "handle", "handle_errors",
-    "header", "import", "max_size", "method", "not", "path", "path_regexp", "redir", "request_body",
-    "request_header", "respond", "reverse_proxy", "route", "set", "tls", "uri", "vars_regexp",
+    "header", "import", "max_size", "method", "not", "path", "path_regexp", "propagation_delay", "redir",
+    "request_body", "request_header", "respond", "reverse_proxy", "route", "set", "tls", "uri", "vars_regexp",
 })
 # The one `set` the renderer writes: a request's own body, put back after it was read.
 SET_BODY = "set {http.request.body}"

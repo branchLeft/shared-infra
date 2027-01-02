@@ -1971,6 +1971,11 @@ _GRAVATAR_ONLY = ("privacy__useGravatar",)
 _ALL_NEW_KEYS = tuple(_render_core_0_13_keys(""))
 # The 0.15.0 set: the 0.13.0 keys and the sign-up keys, only all together.
 _ALL_0_15_KEYS = _ALL_NEW_KEYS + tuple(_DEMO_SIGN_UP_KEYS)
+# The one images-only verdict key render-core 0.16.0 writes for a demo whose
+# descriptor names `trusted-pictures` (environment.ts verdictEnvironment). It is
+# accepted only beside the 0.15.0 set, and only with this exact value.
+_TRUSTED_PICTURES_KEY = "storage__images__verdictSource"
+_TRUSTED_PICTURES_VALUE = "trusted-pictures"
 
 # The four keys render-core writes when a demo's `breakGlass` is `enabled`
 # (`breakGlassEnvironment`, environment.ts). Accepted only as a whole set, beside
@@ -2015,6 +2020,7 @@ def _expected_compose(
     capped: bool = True,
     added: tuple[str, ...] = (),
     break_glass: tuple[str, str, str] | None = None,
+    trusted_pictures: bool = False,
 ) -> dict[str, object]:
     """The document render-core writes for demo `slot`, with the two per-lease
     values (`url`, the content slug) passed in. Every other field is derived
@@ -2072,6 +2078,8 @@ def _expected_compose(
 
     new_keys = {**_render_core_0_13_keys(name), **_DEMO_SIGN_UP_KEYS}
     environment.update({key: new_keys[key] for key in added})
+    if trusted_pictures:
+        environment[_TRUSTED_PICTURES_KEY] = _TRUSTED_PICTURES_VALUE
     if break_glass is not None:
         environment.update(zip(_BREAK_GLASS_KEYS, (_BREAK_GLASS_ACTIVE, *break_glass)))
     if capped:
@@ -2136,6 +2144,7 @@ def _expected_slot_zero_compose(
     *,
     added: tuple[str, ...] = (),
     break_glass: tuple[str, str, str] | None = None,
+    trusted_pictures: bool = False,
 ) -> dict[str, object]:
     """The one document render-core writes for the owner's first lease
     (`renderSlot0Descriptor`): mail is off, so there is no mail-spool network,
@@ -2174,6 +2183,8 @@ def _expected_slot_zero_compose(
     }
     new_keys = {**_render_core_0_13_keys(name), **_DEMO_SIGN_UP_KEYS}
     environment.update({key: new_keys[key] for key in added})
+    if trusted_pictures:
+        environment[_TRUSTED_PICTURES_KEY] = _TRUSTED_PICTURES_VALUE
     if break_glass is not None:
         environment.update(zip(_BREAK_GLASS_KEYS, (_BREAK_GLASS_ACTIVE, *break_glass)))
 
@@ -2304,12 +2315,22 @@ def check_slot_compose(text: str, slot: str) -> str:
     )
     accepted: list[dict[str, object]] = []
     for added in shapes:
-        for capped in (True, False):
-            accepted.append(
-                _expected_compose(slot, url, slug, capped=capped, added=added, break_glass=break_glass)
-            )
-        if slot == SLOT_ZERO:
-            accepted.append(_expected_slot_zero_compose(url, slug, added=added, break_glass=break_glass))
+        # The images-only verdict key is written only beside the 0.15.0 set.
+        pictures_options = (False, True) if added == _ALL_0_15_KEYS else (False,)
+        for pictures in pictures_options:
+            for capped in (True, False):
+                accepted.append(
+                    _expected_compose(
+                        slot, url, slug, capped=capped, added=added,
+                        break_glass=break_glass, trusted_pictures=pictures,
+                    )
+                )
+            if slot == SLOT_ZERO:
+                accepted.append(
+                    _expected_slot_zero_compose(
+                        url, slug, added=added, break_glass=break_glass, trusted_pictures=pictures,
+                    )
+                )
     for expected in accepted:
         if doc == expected:
             return yaml.safe_dump(expected, default_flow_style=False, sort_keys=True)

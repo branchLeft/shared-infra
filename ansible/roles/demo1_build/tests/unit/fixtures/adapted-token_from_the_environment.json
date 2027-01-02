@@ -135,6 +135,7 @@
                                         {
                                           "path": [
                                             "/__gate/login",
+                                            "/__gate/start",
                                             "/__gate/enter",
                                             "/__gate/jost.woff2"
                                           ]
@@ -1166,6 +1167,7 @@
                                         {
                                           "path": [
                                             "/__gate/login",
+                                            "/__gate/start",
                                             "/__gate/enter",
                                             "/__gate/jost.woff2"
                                           ]
@@ -2137,7 +2139,10 @@
             "issuers": [
               {
                 "challenges": {
-                  "dns": { "provider": { "api_token": "{env.TOKEN}", "name": "hetzner" } }
+                  "dns": {
+                    "propagation_delay": 120000000000,
+                    "provider": { "api_token": "{env.TOKEN}", "name": "hetzner" }
+                  }
                 },
                 "module": "acme"
               }

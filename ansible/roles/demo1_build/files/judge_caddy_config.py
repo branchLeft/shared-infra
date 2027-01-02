@@ -195,6 +195,11 @@ def judge_text(text: str, token_file: str) -> str | None:
     return None
 
 
+# The renderer's `propagation_delay 2m`, as Caddy writes it: nanoseconds. Without the wait
+# the certificate authority can ask a name server that does not have the record yet.
+PROPAGATION_DELAY_NS = 120_000_000_000
+
+
 def judge(config: object, base: str, token_file: str) -> str | None:
     """Return the code of the first refusal, or None when the config is acceptable."""
     if not isinstance(config, dict):
@@ -234,7 +239,10 @@ def judge(config: object, base: str, token_file: str) -> str | None:
     expected = {
         "module": "acme",
         "challenges": {
-            "dns": {"provider": {"name": "hetzner", "api_token": "{file." + token_file + "}"}},
+            "dns": {
+                "provider": {"name": "hetzner", "api_token": "{file." + token_file + "}"},
+                "propagation_delay": PROPAGATION_DELAY_NS,
+            },
         },
     }
     if issuer != expected:
