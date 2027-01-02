@@ -85,6 +85,28 @@ def validate_selector(selector: str) -> str:
     return selector
 
 
+# A customer's own domain (its mail and its MX belong to them) is never made a domain on mx1. Its
+# key is held under this label beneath their domain, and mx1 signs with that name. mx1 only ever
+# sees the label, so it never treats their domain as its own and never accepts mail for it.
+OWN_DOMAIN_LABEL = "send"
+
+
+def own_domain_signing_name(domain: str) -> str:
+    """The name mx1 holds for a customer's own domain: `send.<domain>`."""
+    return f"{OWN_DOMAIN_LABEL}.{domain}"
+
+
+def refuse_if_apex_is_local(signing_name: str, domains: list[dict[str, Any]]) -> None:
+    """Refuse an own-domain run when the customer's apex is already a domain on mx1. That domain
+    would route mail to mx1 for its mailboxes, which are not ours; nothing is written."""
+    apex = signing_name[len(OWN_DOMAIN_LABEL) + 1 :]
+    if any(d.get("name") == apex for d in domains):
+        raise Refused(
+            f"{apex} is a domain on mx1; a customer's own domain must not be one, "
+            "so this run will not sign for it"
+        )
+
+
 def plan_sending_domain(
     name: str,
     selector: str,
@@ -285,12 +307,14 @@ def _read_state(auth: tuple[str, str]) -> tuple[list[dict[str, Any]], list[dict[
 
 
 def _reconcile(
-    name: str, selector: str, dkim_only: bool, read_only: bool
+    name: str, selector: str, dkim_only: bool, read_only: bool, own_domain: bool = False
 ) -> tuple[Plan, list[dict[str, str]], dict[str, Any] | None]:
     """Plan, and make it unless read_only. A read-only run that would change anything
     returns no records and no key: the record needs the key, and a key is made only by a write."""
     auth = _load_credentials()
     domains, signatures = _read_state(auth)
+    if own_domain:
+        refuse_if_apex_is_local(name, domains)
     plan = plan_sending_domain(name, selector, domains, signatures)
     if read_only and not plan.is_noop:
         return plan, [], None
@@ -309,11 +333,12 @@ def reconcile(
 
 
 def reconcile_with_key(
-    name: str, selector: str, dkim_only: bool, read_only: bool = False
+    name: str, selector: str, dkim_only: bool, read_only: bool = False, own_domain: bool = False
 ) -> tuple[Plan, list[dict[str, str]], str | None]:
     """As reconcile, and the public half as an ssh line when there is a key to give. A key that
-    does not convert refuses the run."""
-    plan, records, key = _reconcile(name, selector, dkim_only, read_only)
+    does not convert refuses the run. With own_domain, `name` is the `send.` name, and the
+    apex must not be a domain on mx1."""
+    plan, records, key = _reconcile(name, selector, dkim_only, read_only, own_domain)
     if key is None:
         return plan, records, None
     return plan, records, ssh_public_key(key["publicKey"])
@@ -326,12 +351,23 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dkim-only", action="store_true")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--read-only", action="store_true")
+    parser.add_argument(
+        "--own-domain",
+        action="store_true",
+        help="a customer's own domain: key under send.<domain> only; the apex is never made "
+        "a domain on mx1; implies --dkim-only",
+    )
     args = parser.parse_args(argv)
 
     try:
         name = validate_domain(args.domain)
         selector = validate_selector(args.selector)
-        plan, records, ssh_key = reconcile_with_key(name, selector, args.dkim_only, read_only=args.read_only)
+        dkim_only = args.dkim_only or args.own_domain
+        if args.own_domain:
+            name = own_domain_signing_name(name)
+        plan, records, ssh_key = reconcile_with_key(
+            name, selector, dkim_only, read_only=args.read_only, own_domain=args.own_domain
+        )
     except Refused as exc:
         print(f"provision_sending_domain: refused: {exc}", file=sys.stderr)
         return 2

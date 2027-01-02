@@ -289,6 +289,73 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(len({k["publicKey"] for k in fake.keys}), 2, "each domain has its own key")
 
 
+class OwnDomainTests(unittest.TestCase):
+    """A customer's own domain: mx1 holds a key under send.<domain> and never the apex,
+    so mx1 never routes or accepts mail for the customer's mailboxes."""
+
+    def _run(self, argv, fake):
+        out, err = io.StringIO(), io.StringIO()
+        with _against(fake), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = psd.main(argv)
+        return code, out.getvalue(), err.getvalue()
+
+    def test_signing_name_is_the_label_beneath_the_customers_domain(self):
+        self.assertEqual(psd.own_domain_signing_name("paper.example"), "send.paper.example")
+
+    def test_own_domain_creates_only_the_send_name_and_never_the_apex(self):
+        fake = FakeStalwart()
+        code, out, _ = self._run(["paper.example", "--own-domain"], fake)
+        self.assertEqual(code, 0)
+        self.assertEqual([d["name"] for d in fake.domains], ["send.paper.example"])
+        self.assertNotIn("paper.example", [d["name"] for d in fake.domains])
+
+    def test_own_domain_publishes_only_the_dkim_record_under_send(self):
+        fake = FakeStalwart()
+        code, out, _ = self._run(["paper.example", "--own-domain"], fake)
+        self.assertEqual(code, 0)
+        self.assertIn("bl._domainkey.send.paper.example. 3600 IN TXT", out)
+        for forbidden in (" MX ", "v=spf1", "_dmarc", "adkim=s", "IN TXT \"v=spf1"):
+            self.assertNotIn(forbidden, out)
+        records = psd.dns_records("send.paper.example", "bl", _key("k", "a", "bl"), "mx1.example", dkim_only=True)
+        self.assertEqual([r["type"] for r in records], ["TXT"])
+
+    def test_own_domain_refuses_when_the_apex_is_already_a_domain_on_mx1(self):
+        fake = FakeStalwart(domains=[_domain("a", "paper.example")])
+        code, out, err = self._run(["paper.example", "--own-domain"], fake)
+        self.assertEqual(code, 2)
+        self.assertIn("must not be one", err)
+        self.assertEqual(fake.writes(), [], "a refused own-domain run writes nothing")
+        self.assertEqual(out, "")
+
+    def test_own_domain_refusal_is_raised_before_any_key_is_generated(self):
+        fake = FakeStalwart(domains=[_domain("a", "paper.example")])
+        with _against(fake) as gen, self.assertRaisesRegex(Refused, "must not be one"):
+            psd.reconcile_with_key("send.paper.example", "bl", True, own_domain=True)
+        gen.assert_not_called()
+
+    def test_a_send_domain_can_exist_without_the_apex(self):
+        fake = FakeStalwart(domains=[_domain("a", "send.paper.example")], keys=[_key("k", "a", "bl")])
+        with _against(fake):
+            plan, records = psd.reconcile("send.paper.example", "bl", dkim_only=True)
+        self.assertTrue(plan.is_noop)
+        self.assertEqual(fake.writes(), [])
+        self.assertEqual([r["name"] for r in records], ["bl._domainkey.send.paper.example"])
+
+    def test_a_plus_in_the_customers_domain_is_refused_before_any_call(self):
+        fake = FakeStalwart()
+        code, _, err = self._run(["paper+tag.example", "--own-domain"], fake)
+        self.assertEqual(code, 2)
+        self.assertEqual(fake.calls, [])
+
+    def test_a_relay_is_never_configured_by_this_script(self):
+        # mx1 must not route or relay for a customer domain: the only write the script makes is a
+        # domain and a key; no routing, relay, or mailbox call exists in its JMAP vocabulary.
+        fake = FakeStalwart()
+        self._run(["paper.example", "--own-domain"], fake)
+        methods = {c[0] for c in fake.calls}
+        self.assertEqual(methods, {"x:Domain/get", "x:DkimSignature/get", "x:Domain/set", "x:DkimSignature/set"})
+
+
 class RecordTests(unittest.TestCase):
     def test_full_record_set(self):
         records = dns_records("demo.example", "bl", _key("k", "a", "bl"), "mx1.example", dkim_only=False)
