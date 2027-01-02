@@ -1789,6 +1789,22 @@ groups:
             The site rollout stopped on release {{ $labels.release }} for: {{ $labels.reason }}.
             This page is sent once, in the first 45 minutes after the stop was first seen. The
             daily email RolloutStopped carries the stop from then on.
+  - name: tenant-failed-unsafe
+    rules:
+      - alert: TenantFailedUnsafe
+        expr: >-
+          ring_controller_tenant_failed_unsafe == 1
+          and on(instance, ring)
+          ((time() - ring_controller_tenant_failed_unsafe_first_timestamp_seconds) < 2700)
+        labels:
+          severity: page
+        annotations:
+          summary: "A tenant is failed-unsafe at ring {{ $labels.ring }}: the controller could neither verify nor undo its bump."
+          description: >-
+            A tenant the ring controller could neither verify nor undo. Its site is not
+            safe to leave as it is, and a person must act on it. The ring controller
+            writes the gauge on the host before the page goes out. This page is sent once, in
+            the first 45 minutes after the state was first seen, and no resolved push follows it.
   - name: release-watcher
     rules:
       - alert: ReleaseWatcherStale

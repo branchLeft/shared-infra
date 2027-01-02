@@ -157,7 +157,7 @@ describe('the secret-scanning-alert entry', () => {
   const withoutSecretEntry = PAGE_REGISTER.filter((entry) => entry.id !== SECRET_ENTRY_ID);
   const secretEntries = PAGE_REGISTER.filter((entry) => entry.id === SECRET_ENTRY_ID);
   const alertmanagerRouteMatcher =
-    'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|ScannerNotConfiguredPage|ScannerUploadsRefusedPage|PagerRunStale)$"';
+    'alertname =~ "^(TierTwoSafetyMatch|ReadersCannotRead|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|ScannerNotConfiguredPage|ScannerUploadsRefusedPage|PagerRunStale)$"';
 
   it('is delivered by a workflow, with no Alertmanager alertname, live and not tenant-scoped', () => {
     const entry = PAGE_REGISTER.find((candidate) => candidate.id === SECRET_ENTRY_ID);
@@ -266,7 +266,7 @@ describe('renderPageRoute', () => {
     const route = renderPageRoute(PAGE_REGISTER);
     expect(route).toContain('severity = "page"');
     expect(route).toContain(
-      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|ScannerNotConfiguredPage|ScannerUploadsRefusedPage|PagerRunStale)$"'
+      'alertname =~ "^(TierTwoSafetyMatch|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|ScannerNotConfiguredPage|ScannerUploadsRefusedPage|PagerRunStale)$"'
     );
     // An edge ban is a warning now (owner ruling 26 Nov): no page route names it.
     expect(route).not.toContain('EdgeBanIssued');
@@ -619,10 +619,11 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
     (node) => !ownedNodes.includes(node) && !safetyNodes.includes(node)
   );
 
-  it('has exactly six route nodes that send to the phone: the held-release one, the rollout-stopped one, the critical one, the owned-ban one, the safety-hash one, and the page one', () => {
+  it('has exactly seven route nodes that send to the phone: the held-release one, the rollout-stopped one, the failed-unsafe one, the critical one, the owned-ban one, the safety-hash one, and the page one', () => {
     expect(pageNodes.map((node) => node.matchers[0])).toEqual([
       'alertname = "GhostReleaseHeldNew"',
       'alertname = "RolloutStoppedNew"',
+      'alertname = "TenantFailedUnsafe"',
       'severity = "critical"',
       'severity = "page"',
       'severity = "page"',
@@ -720,6 +721,22 @@ describe('the page routes deliver fast and re-page inside the hour', () => {
     expect(route![1]).toBe(PAGE_NO_RESOLVE_RECEIVER_NAME);
   });
 
+  it('fires only on the gauge and its first-seen time together, so an absent gauge cannot fire', () => {
+    // The gauge is not produced by anything yet on a host without the ring controller, so the rule
+    // must be an and-join of the two series: with no series, the join is empty and nothing pages.
+    const rule = renderAlertRules().split('- alert: TenantFailedUnsafe')[1]?.split('\n      - alert:')[0] ?? '';
+    expect(rule).toContain('ring_controller_tenant_failed_unsafe == 1');
+    expect(rule).toContain('and on(instance, ring)');
+    expect(rule).toContain('ring_controller_tenant_failed_unsafe_first_timestamp_seconds) < 2700');
+    expect(rule).not.toMatch(/absent\(/);
+  });
+
+  it('sends no resolved push for TenantFailedUnsafe, so a failed-unsafe tenant pages exactly once', () => {
+    const route = rendered.match(/- alertname = "TenantFailedUnsafe"\n\s+receiver: (\S+)/);
+    expect(route).not.toBeNull();
+    expect(route![1]).toBe(PAGE_NO_RESOLVE_RECEIVER_NAME);
+  });
+
   it('the reader itself sees a fast and a slow node as different, so a pass is not a blind one', () => {
     const slow = routeTimings(
       rendered.replaceAll(`group_interval: ${PAGE_GROUP_INTERVAL}`, 'group_interval: 1h')
@@ -777,7 +794,7 @@ describe('renderAlertmanagerTemplate wired to the page register', () => {
   it('renders every live register entry into the page route while the classifier is installed', () => {
     const rendered = renderAlertmanagerTemplate(PAGE_REGISTER, true);
     expect(rendered).toContain(
-      'alertname =~ "^(TierTwoSafetyMatch|TenantFailedUnsafe|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|ScannerNotConfiguredPage|ScannerUploadsRefusedPage|PagerRunStale)$"'
+      'alertname =~ "^(TierTwoSafetyMatch|ReadersCannotRead|EdgeBanOwnerStale|SafetyHashSourceDown|SweegoNewsletterWaitOver28Days|ScannerNotConfiguredPage|ScannerUploadsRefusedPage|PagerRunStale)$"'
     );
     expect(rendered).toContain(`name: ${PAGE_RECEIVER_NAME}`);
   });
@@ -989,7 +1006,7 @@ describe('findLiveEntriesWithoutPageRule', () => {
     const exempt = PAGE_REGISTER.filter((entry) => entry.ruleExemption !== undefined).map(
       (entry) => entry.alertName
     );
-    expect(exempt).toEqual(['TenantFailedUnsafe', 'ReadersCannotRead']);
+    expect(exempt).toEqual(['ReadersCannotRead']);
     expect(
       PAGE_REGISTER.find((entry) => entry.id === 'tier2-safety-match')?.ruleExemption
     ).toBeUndefined();

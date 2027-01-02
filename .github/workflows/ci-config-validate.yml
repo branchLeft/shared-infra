@@ -349,7 +349,7 @@ jobs:
           # The page register (hetzner/monitoring/pageRegister.ts): every
           # live entry pages the ntfy receiver and nothing else.
           route ntfy-page alertname=TierTwoSafetyMatch severity=page tenant=acme
-          route ntfy-page alertname=TenantFailedUnsafe severity=page tenant=acme
+          route ntfy-page-no-resolve alertname=TenantFailedUnsafe severity=page tenant=acme
           route ntfy-page alertname=ReadersCannotRead severity=page tenant=acme
           # A refused copy still served: its own receiver, which sends no resolved notice.
           route ntfy-page-unresolved alertname=ScannerFreezeIncomplete severity=page tenant=acme

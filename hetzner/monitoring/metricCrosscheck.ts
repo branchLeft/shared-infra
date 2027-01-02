@@ -252,6 +252,11 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
   ring_controller_hold_records_unreadable:
     'ring-controller hold sink, in branchLeft/ghost-platform services/ring-controller, on ops1',
+  // The failed-unsafe gauge, written beside the hold gauges by the ring controller's page wrapper.
+  ring_controller_tenant_failed_unsafe:
+    'ring-controller failed-unsafe gauge, in branchLeft/ghost-platform services/ring-controller, on ops1',
+  ring_controller_tenant_failed_unsafe_first_timestamp_seconds:
+    'ring-controller failed-unsafe gauge, written beside the page; the first-raised time, kept across retries, in branchLeft/ghost-platform services/ring-controller, on ops1',
   // The mail collector's two state gauges: a textfile the mail_collector Ansible role writes on ops1 on every apply.
   mail_collector_left_running_on_older_value:
     'the mail_collector Ansible role, a textfile gauge on ops1, written on every apply',
