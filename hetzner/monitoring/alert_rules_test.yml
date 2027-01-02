@@ -3557,9 +3557,9 @@ tests:
   # "false".
   - interval: 30s
     input_series:
-      - series: 'node_filesystem_avail_bytes{job="node", instance="203.0.113.3:9100", host="demo1", expected_up="false", fstype="ext4", mountpoint="/", device="/dev/sda1"}'
+      - series: 'node_filesystem_avail_bytes{job="node", instance="2.28.114.186:9100", host="demo1", expected_up="false", fstype="ext4", mountpoint="/", device="/dev/sda1"}'
         values: '20x40'
-      - series: 'node_filesystem_size_bytes{job="node", instance="203.0.113.3:9100", host="demo1", expected_up="false", fstype="ext4", mountpoint="/", device="/dev/sda1"}'
+      - series: 'node_filesystem_size_bytes{job="node", instance="2.28.114.186:9100", host="demo1", expected_up="false", fstype="ext4", mountpoint="/", device="/dev/sda1"}'
         values: '100x40'
     promql_expr_test:
       - expr: ALERTS{alertname="HostDiskSpaceLow", alertstate="firing"}
@@ -3568,14 +3568,14 @@ tests:
       - expr: ALERTS{alertname="HostDiskSpaceLow", alertstate="firing"}
         eval_time: 17m
         exp_samples:
-          - labels: 'ALERTS{alertname="HostDiskSpaceLow", alertstate="firing", severity="warning", owner_action="true", job="node", instance="203.0.113.3:9100", host="demo1", expected_up="false", fstype="ext4", mountpoint="/", device="/dev/sda1"}'
+          - labels: 'ALERTS{alertname="HostDiskSpaceLow", alertstate="firing", severity="warning", owner_action="true", job="node", instance="2.28.114.186:9100", host="demo1", expected_up="false", fstype="ext4", mountpoint="/", device="/dev/sda1"}'
             value: 1
 
   # Host down, the control case: demo1's exporter stops once it is expected up
   # (expected_up="true", as the flip will set it). Quiet at 6m, firing at 8m.
   - interval: 30s
     input_series:
-      - series: 'up{job="node", instance="203.0.113.3:9100", host="demo1", expected_up="true"}'
+      - series: 'up{job="node", instance="2.28.114.186:9100", host="demo1", expected_up="true"}'
         values: '1 1 1 1 0x30'
     promql_expr_test:
       - expr: ALERTS{alertname="HostOrServiceDown", alertstate="firing"}
@@ -3584,13 +3584,13 @@ tests:
       - expr: ALERTS{alertname="HostOrServiceDown", alertstate="firing"}
         eval_time: 8m
         exp_samples:
-          - labels: 'ALERTS{alertname="HostOrServiceDown", alertstate="firing", severity="critical", job="node", instance="203.0.113.3:9100", host="demo1", expected_up="true"}'
+          - labels: 'ALERTS{alertname="HostOrServiceDown", alertstate="firing", severity="critical", job="node", instance="2.28.114.186:9100", host="demo1", expected_up="true"}'
             value: 1
 
   # And while it is still expected_up="false", a down exporter pages nobody.
   - interval: 30s
     input_series:
-      - series: 'up{job="node", instance="203.0.113.3:9100", host="demo1", expected_up="false"}'
+      - series: 'up{job="node", instance="2.28.114.186:9100", host="demo1", expected_up="false"}'
         values: '0x30'
     promql_expr_test:
       - expr: ALERTS{alertname="HostOrServiceDown", alertstate="firing"}
