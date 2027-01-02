@@ -40,7 +40,18 @@ sweego_receiver_drain_port: 18081
 # The public certificate demo1's exporter presents, the one server certificate edge1's Prometheus trusts
 # (the host_tls_identity role checks it and writes it as ca.crt). Empty until the owner has read it off
 # demo1; roles/host_tls_identity/README.md, "Owner steps", says how. It is public data, never a key.
-host_tls_identity_peer_cert: ''
+host_tls_identity_peer_cert: |
+  -----BEGIN CERTIFICATE-----
+  MIIBhzCCAS6gAwIBAgIUMWRap+W1PSJ16z1wFbcIeVdJ1RUwCgYIKoZIzj0EAwIw
+  EDEOMAwGA1UEAwwFZGVtbzEwHhcNMjYxMTI1MTUwMjIwWhcNMjgxMTI1MTUwMjIw
+  WjAQMQ4wDAYDVQQDDAVkZW1vMTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABFI9
+  9fL7ABwRU3/geHUd82pFrL5ptNJVdlY97Yx3FkVgfTlbIZfXt8YYJoRPIC/2ULfx
+  PMMkx+t4sWTgkh3PB/WjZjBkMBAGA1UdEQQJMAeCBWRlbW8xMA4GA1UdDwEB/wQE
+  AwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAMBgNVHRMBAf8EAjAAMB0GA1UdDgQW
+  BBSf/LMf1WApUZRUqEMAXgfASqHBJTAKBggqhkjOPQQDAgNHADBEAiB2S2p0Ftul
+  FpASAUyA2KX02rtTxRX7Lr8CM7sxWCkUMwIgZ7e0JeazP0E47Y3T5q/Pg9pcx4QS
+  1iF6b+D/LzXMEJs=
+  -----END CERTIFICATE-----
 # The mailbox Let's Encrypt attaches edge1's account to and sends expiry warnings to: the
 # ACME_EMAIL the edge_stack role writes into /etc/branchleft/edge.env when that file is absent
 # (generate-once; roles/edge_stack, "Generated secrets file"). It is the same estate ACME

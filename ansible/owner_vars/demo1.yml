@@ -3,7 +3,17 @@
 # demo1's exporter trusts (the host_tls_identity role checks it and writes it as the exporter's
 # ca.crt). Empty until the owner has read it off edge1; roles/host_tls_identity/README.md, "Owner
 # steps", says how. It is public data, never a key.
-host_tls_identity_peer_cert: ''
+host_tls_identity_peer_cert: |
+  -----BEGIN CERTIFICATE-----
+  MIIBdjCCARygAwIBAgIUPokm7LO312pjCzbyauIcZlHi9FIwCgYIKoZIzj0EAwIw
+  EDEOMAwGA1UEAwwFZWRnZTEwHhcNMjYxMTI0MTczNjA3WhcNMjgxMTI0MTczNjA3
+  WjAQMQ4wDAYDVQQDDAVlZGdlMTBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABGuj
+  nXzoPcWqMmNt85lRRwJwk2crjL9hAGmgDnvrXl+/dKH8hJfVO3/2sJC4HMxUhCwD
+  05PoryyXdYHnWgaRBxKjVDBSMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggr
+  BgEFBQcDAjAMBgNVHRMBAf8EAjAAMB0GA1UdDgQWBBR+bkWKiKYnGX7St/Gri7cZ
+  TnUBXjAKBggqhkjOPQQDAgNIADBFAiBbDAwW7ulTte3nI3uFccDwZD0yna/9oIeW
+  tRzVkbHAWgIhAJxOKStb7cCreBVaQvhS2Z0HL7Eboy5P4dAWox2P5ogk
+  -----END CERTIFICATE-----
 #
 # The public half of ops1's broker tunnel key (demo1_build writes it for the brokertunnel account).
 # Public data. It is the delivery look ops1-broker-tunnel-ssh-public, followed by the comment
