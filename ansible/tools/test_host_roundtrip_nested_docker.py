@@ -78,6 +78,7 @@ class StartArgumentsTest(unittest.TestCase):
             "--cap-add=NET_RAW",
             "--cap-add=MKNOD",
             "--cap-add=SYS_RESOURCE",
+            "--cap-add=SYS_PTRACE",
             "--security-opt",
             "seccomp=unconfined",
             "--security-opt",
@@ -172,6 +173,11 @@ class ScenarioKeyTest(unittest.TestCase):
         for bad in ("10.20.2.5", "10.20.1.1", "10.20.1.0", "10.20.1.255", "not-an-address"):
             with self.assertRaisesRegex(rt.RoundTripError, "is not an address of"):
                 self.load(f"address: {bad}\n")
+
+    def test_edget_container_holds_the_edge_stacks_private_address(self) -> None:
+        # edge-crowdsec-1 binds 10.20.1.210 (edget's own private address) inside the container,
+        # so the container must hold that address; the scenario's address key gives it.
+        self.assertEqual(rt.load_scenario("edget").address, "10.20.1.210")
 
     def test_micros1_is_unaffected(self) -> None:
         scenario = rt.load_scenario("micros1")

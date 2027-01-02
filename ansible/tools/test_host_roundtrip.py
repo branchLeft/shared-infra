@@ -640,7 +640,10 @@ class ProbeTest(unittest.TestCase):
         # The file walk is stood in for: unpatched it hashes every file of the machine the test
         # runs on, which on a CI runner takes minutes and has nothing to do with the failure.
         with (
-            mock.patch.object(probe, "walk", lambda roots, policy=None: {"file:/x": "file"}),
+            mock.patch.object(
+                probe, "walk", lambda roots, policy=None, keys=None: {"file:/x": "file"}
+            ),
+            mock.patch.object(probe, "rootfs_keys", lambda policy: {}),
             mock.patch.object(subprocess, "run", commands(files=(1, ""))),
             mock.patch.object(sys, "stderr", err),
             mock.patch.object(sys, "stdout", out),
@@ -1445,6 +1448,252 @@ class MainTest(unittest.TestCase):
         self.assertEqual(code, 3)
         data = json.loads((directory / "result.json").read_text(encoding="utf-8"))
         self.assertEqual((data["verdict"], data["reason"]), ("not proven", "the capture is empty"))
+
+
+class RuntimeFilesTest(unittest.TestCase):
+    """The round trip's volume and rootfs listings: a file the container writes at runtime may
+    differ in content, its rootfs may be named by what the container is, and a real leftover is
+    still seen in both."""
+
+    ID_A = "a" * 64
+    ID_B = "b" * 64
+    ID_C = "c" * 64
+
+    def tree(self, files: Mapping[str, str]) -> Path:
+        root = Path(tempfile.mkdtemp())
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        return root
+
+    def volume(self, runtime: str, leftover: bool = False) -> tuple[str, probe.Policy]:
+        files = {"caddy/instance.uuid": runtime, "caddy/Caddyfile": "site"}
+        if leftover:
+            files["caddy/leftover.conf"] = "a real leftover"
+        root = self.tree(files)
+        policy = probe.make_policy({"names_only_trees": [f"{root}/caddy/instance.uuid"]})
+        return str(root), policy
+
+    def test_a_runtime_file_that_differs_in_content_is_green_without_a_leftover(self) -> None:
+        one, one_policy = self.volume("id-one")
+        two, two_policy = self.volume("id-two")
+        self.assertEqual(
+            probe.volume_listing(one, one_policy), probe.volume_listing(two, two_policy)
+        )
+
+    def test_a_real_leftover_in_a_volume_is_red_even_with_the_runtime_rule(self) -> None:
+        one, one_policy = self.volume("id-one")
+        two, two_policy = self.volume("id-two", leftover=True)
+        self.assertNotEqual(
+            probe.volume_listing(one, one_policy), probe.volume_listing(two, two_policy)
+        )
+
+    def test_a_names_only_file_is_named_and_its_bytes_are_not_read(self) -> None:
+        root, policy = self.volume("id-one")
+        line = probe.volume_line(f"{root}/caddy/instance.uuid", policy)
+        self.assertIsNotNone(line)
+        assert line is not None
+        self.assertRegex(line[0], r"^file 0\d+ \d+:\d+$")
+        self.assertEqual(line[1], 0)
+
+    def test_an_excluded_file_is_left_out_and_a_sibling_database_is_not(self) -> None:
+        root = self.tree({"volumes/metadata.db": "one", "volumes/other.db": "one"})
+        policy = probe.make_policy({"excluded_trees": [f"{root}/volumes/metadata.db"]})
+        found = probe.walk([str(root)], policy)
+        self.assertNotIn(f"file:{root}/volumes/metadata.db", found)
+        self.assertIn(f"file:{root}/volumes/other.db", found)
+
+    def rootfs(self, container: str, extra: str = "") -> Path:
+        files = {f"var/lib/docker/rootfs/overlayfs/{container}/usr/share/zoneinfo/UTC": "utc"}
+        if extra:
+            files[f"var/lib/docker/rootfs/overlayfs/{container}/{extra}"] = "leftover"
+        return self.tree(files)
+
+    def snapshot(self, root: Path, keys: Mapping[str, str] | None) -> dict[str, str]:
+        found = probe.walk([str(root)], None, keys)
+        return {key.replace(str(root), "ROOT"): value for key, value in found.items()}
+
+    def test_a_rootfs_is_named_by_its_container_so_a_new_id_is_green(self) -> None:
+        control = self.rootfs(self.ID_A)
+        returned = self.rootfs(self.ID_B)
+        self.assertEqual(
+            self.snapshot(control, {self.ID_A: "edge-crowdsec-1"}),
+            self.snapshot(returned, {self.ID_B: "edge-crowdsec-1"}),
+        )
+        self.assertTrue(
+            any(
+                key.startswith("file:ROOT/var/lib/docker/rootfs/overlayfs/edge-crowdsec-1/")
+                for key in self.snapshot(control, {self.ID_A: "edge-crowdsec-1"})
+            )
+        )
+
+    def test_a_real_leftover_in_a_rootfs_is_red(self) -> None:
+        control = self.rootfs(self.ID_A)
+        returned = self.rootfs(self.ID_B, extra="etc/leftover.conf")
+        self.assertNotEqual(
+            self.snapshot(control, {self.ID_A: "edge-crowdsec-1"}),
+            self.snapshot(returned, {self.ID_B: "edge-crowdsec-1"}),
+        )
+
+    def test_a_rootfs_of_an_id_no_container_has_stays_by_id_and_is_red(self) -> None:
+        control = self.rootfs(self.ID_A)
+        returned = self.rootfs(self.ID_C)
+        # The returned host's container is not one the capture knows, so its id stays in the key.
+        self.assertNotEqual(
+            self.snapshot(control, {self.ID_A: "edge-crowdsec-1"}),
+            self.snapshot(returned, {}),
+        )
+        self.assertTrue(
+            any(f"/overlayfs/{self.ID_C}/" in key for key in self.snapshot(returned, {}))
+        )
+
+    def test_two_paths_that_compare_as_one_key_refuse_the_capture(self) -> None:
+        root = self.tree(
+            {
+                f"var/lib/docker/rootfs/overlayfs/{self.ID_A}/x": "one",
+                f"var/lib/docker/rootfs/overlayfs/{self.ID_B}/x": "two",
+            }
+        )
+        with self.assertRaisesRegex(probe.CaptureError, "compared as"):
+            probe.walk([str(root)], None, {self.ID_A: "same", self.ID_B: "same"})
+
+
+class ContainerNamedPathsTest(unittest.TestCase):
+    """A container's state directory and containerd task are named by its id, which is random per
+    container; the compared key names them by the container, as the rootfs is."""
+
+    ID_A = "a" * 64
+    ID_B = "b" * 64
+
+    def tree(self, files: Mapping[str, str]) -> Path:
+        root = Path(tempfile.mkdtemp())
+        for rel, text in files.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_text(text, encoding="utf-8")
+        return root
+
+    def world(self, container: str, extra: str = "") -> Path:
+        files = {
+            f"var/lib/docker/containers/{container}/config.v2.json": "config",
+            f"var/lib/containerd/io.containerd.runtime.v2.task/moby/{container}/init.pid": "1",
+        }
+        if extra:
+            files[f"var/lib/containerd/io.containerd.runtime.v2.task/moby/{container}/{extra}"] = (
+                "x"
+            )
+        return self.tree(files)
+
+    def snapshot(self, root: Path, keys: Mapping[str, str]) -> dict[str, str]:
+        found = probe.walk([str(root)], None, keys)
+        return {key.replace(str(root), "ROOT"): value for key, value in found.items()}
+
+    def test_a_new_container_id_under_the_same_name_is_green(self) -> None:
+        control = self.world(self.ID_A)
+        returned = self.world(self.ID_B)
+        self.assertEqual(
+            self.snapshot(control, {self.ID_A: "edge-caddy-1"}),
+            self.snapshot(returned, {self.ID_B: "edge-caddy-1"}),
+        )
+        self.assertTrue(
+            any(
+                "/docker/containers/edge-caddy-1/" in k
+                for k in self.snapshot(control, {self.ID_A: "edge-caddy-1"})
+            )
+        )
+
+    def test_a_real_leftover_under_the_named_task_is_red(self) -> None:
+        control = self.world(self.ID_A)
+        returned = self.world(self.ID_B, extra="leftover.conf")
+        self.assertNotEqual(
+            self.snapshot(control, {self.ID_A: "edge-caddy-1"}),
+            self.snapshot(returned, {self.ID_B: "edge-caddy-1"}),
+        )
+
+    def test_an_id_no_container_has_stays_by_id_and_is_red(self) -> None:
+        control = self.world(self.ID_A)
+        returned = self.world(self.ID_B)
+        self.assertNotEqual(
+            self.snapshot(control, {self.ID_A: "edge-caddy-1"}),
+            self.snapshot(returned, {}),
+        )
+
+    def test_a_names_only_per_container_hosts_file_is_named_and_its_bytes_are_not_read(
+        self,
+    ) -> None:
+        def hosts(container: str, text: str) -> Path:
+            return self.tree({f"var/lib/docker/containers/{container}/hosts": text})
+
+        def walk_named(root: Path, container: str) -> dict[str, str]:
+            policy = probe.make_policy(
+                {
+                    "names_only_trees": [
+                        f"{root}/var/lib/docker/containers/edge-crowdsec-1/hosts",
+                    ]
+                }
+            )
+            return probe.walk([str(root)], policy, {container: "edge-crowdsec-1"})
+
+        control = hosts(self.ID_A, "10.20.1.210 one")
+        returned = hosts(self.ID_B, "10.20.1.211 two")
+        found_a = walk_named(control, self.ID_A)
+        found_b = walk_named(returned, self.ID_B)
+        named_a = [v for k, v in found_a.items() if k.endswith("/edge-crowdsec-1/hosts")]
+        named_b = [v for k, v in found_b.items() if k.endswith("/edge-crowdsec-1/hosts")]
+        self.assertEqual(1, len(named_a))
+        self.assertEqual(named_a, named_b)
+
+
+class SecretEnvTest(unittest.TestCase):
+    """A variable the policy names as a host's own secret counts by name; every other value
+    still counts, so a real change in a container's environment is red."""
+
+    def record(self, env: list[str]) -> dict[str, object]:
+        return {
+            "Config": {
+                "Cmd": ["run"],
+                "Entrypoint": None,
+                "Env": env,
+                "User": "",
+                "WorkingDir": "/",
+            },
+            "HostConfig": {
+                "Binds": None,
+                "PortBindings": {},
+                "NetworkMode": "bridge",
+                "Privileged": False,
+                "CapAdd": None,
+                "CapDrop": None,
+            },
+            "Mounts": [],
+        }
+
+    def test_a_different_generated_key_is_green_when_named_as_a_secret(self) -> None:
+        one = self.record(["CROWDSEC_BOUNCER_KEY=aaa", "ACME_EMAIL=ops@example.org"])
+        two = self.record(["CROWDSEC_BOUNCER_KEY=bbb", "ACME_EMAIL=ops@example.org"])
+        self.assertEqual(
+            probe.container_config(one, {}, {}, ["CROWDSEC_BOUNCER_KEY"]),
+            probe.container_config(two, {}, {}, ["CROWDSEC_BOUNCER_KEY"]),
+        )
+
+    def test_a_different_value_that_is_not_a_secret_is_red(self) -> None:
+        one = self.record(["CROWDSEC_BOUNCER_KEY=aaa", "ACME_EMAIL=ops@example.org"])
+        two = self.record(["CROWDSEC_BOUNCER_KEY=bbb", "ACME_EMAIL=other@example.org"])
+        self.assertNotEqual(
+            probe.container_config(one, {}, {}, ["CROWDSEC_BOUNCER_KEY"]),
+            probe.container_config(two, {}, {}, ["CROWDSEC_BOUNCER_KEY"]),
+        )
+
+    def test_a_secret_that_goes_missing_is_red(self) -> None:
+        one = self.record(["CROWDSEC_BOUNCER_KEY=aaa"])
+        two = self.record([])
+        self.assertNotEqual(
+            probe.container_config(one, {}, {}, ["CROWDSEC_BOUNCER_KEY"]),
+            probe.container_config(two, {}, {}, ["CROWDSEC_BOUNCER_KEY"]),
+        )
+
+    def test_a_secret_name_that_is_not_a_variable_name_refuses_the_policy(self) -> None:
+        with self.assertRaisesRegex(probe.CaptureError, "secret_env"):
+            probe.make_policy({"secret_env": ["NOT A NAME"]})
 
 
 if __name__ == "__main__":
