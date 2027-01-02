@@ -812,6 +812,20 @@
       "name": "branchleft-demo-stop.service",
       "reason": "off on ops1: a oneshot with no RemainAfterExit, started only by branchleft-demo-stop.timer, which stays off until control_plane_stop_timer_enabled is true and the lifecycle gate holds; nothing else starts it",
       "file": "ansible/roles/control_plane/files/branchleft-demo-stop.service"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-trial-reminder.timer",
+      "reason": "off on ops1: control_plane_trial_reminder_timer_enabled defaults to false in control_plane/defaults/main.yml and owner_vars/ops1.yml does not set it, so the role holds the timer stopped and disabled",
+      "file": "ansible/roles/control_plane/files/branchleft-trial-reminder.timer"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
+      "name": "branchleft-trial-reminder.service",
+      "reason": "off on ops1: a oneshot with no RemainAfterExit, started only by branchleft-trial-reminder.timer, which stays off until control_plane_trial_reminder_timer_enabled is true and the lifecycle gate holds; nothing else starts it",
+      "file": "ansible/roles/control_plane/files/branchleft-trial-reminder.service"
     }
   ]
 }
