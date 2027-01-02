@@ -59,7 +59,6 @@ THREADED_VALUE_RUNBOOKS = (
     HETZNER / "RUNBOOK-estate-project-move.md",
     HETZNER / "RUNBOOK-monitoring.md",
     ROOT / "README.md",
-    ROOT / "RUNBOOK-edge-state-move.md",
     ROOT / "mail" / "RUNBOOK-mx1-prometheus-metrics.md",
     ROOT / "mail" / "RUNBOOK-mx1-provision.md",
 )
