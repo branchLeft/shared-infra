@@ -1,0 +1,235 @@
+name: Demo gate carry
+
+# Daily, and by hand: finds the demo gate's newest image, and when its digest is not the one the
+# host pins, verifies its attestation, carries it into the demo1 owner values and role with
+# ansible/tools/carry_demo_gate.py, and opens one pull request. A second run while that pull
+# request is open does nothing.
+#
+# It opens a pull request only. It never merges, never signs and never applies: the owner's gated
+# apply stays the owner's.
+#
+# Two jobs, so the job that reads the image and writes the carry never holds the App token. The
+# first job holds a read-only token and writes only into its own checkout. The second job holds
+# the `release-pr` environment, which the owner creates with RELEASE_APP_ID (variable) and
+# RELEASE_APP_PRIVATE_KEY (secret). Until RELEASE_APP_ID is set the second job skips with a notice.
+# Its commit is made through the REST API, so GitHub signs it.
+
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+jobs:
+  carry:
+    name: Verify the newest demo gate image and carry it
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    if: github.ref == 'refs/heads/main'
+    # Read only: the image, the attestation and the checkouts. Nothing here can write.
+    permissions:
+      contents: read
+      packages: read
+      pull-requests: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+    outputs:
+      carry: ${{ steps.open.outputs.carry || 'false' }}
+      branch: ${{ steps.pick.outputs.branch }}
+      digest: ${{ steps.pick.outputs.digest }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The newest image is the one the demo gate's `latest` tag points at on main.
+      - name: Find the newest image digest and the pinned one
+        id: pick
+        run: |
+          set -o pipefail
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          DIGEST="$(docker buildx imagetools inspect ghcr.io/branchleft/demo-gate:latest --format '{{.Manifest.Digest}}')"
+          PINNED="$(sed -n "s/^demo1_gate_image_digest: '\(.*\)'$/\1/p" ansible/owner_vars/demo1.yml)"
+          if ! printf '%s' "$DIGEST" | grep -qE '^sha256:[0-9a-f]{64}$'; then
+            echo "::error::could not read the newest image digest"
+            exit 1
+          fi
+          HEX="${DIGEST#sha256:}"
+          {
+            echo "digest=${DIGEST}"
+            echo "pinned=${PINNED}"
+            echo "branch=demo-gate-carry-${HEX:0:12}"
+            if [ "$DIGEST" = "$PINNED" ]; then echo "carry=false"; else echo "carry=true"; fi
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Stop if a carry pull request for this digest is already open
+        id: open
+        if: steps.pick.outputs.carry == 'true'
+        env:
+          BRANCH: ${{ steps.pick.outputs.branch }}
+        run: |
+          OPEN="$(gh pr list --repo "$GITHUB_REPOSITORY" --head "$BRANCH" --state open --json number --jq 'length')"
+          if [ "$OPEN" != "0" ]; then
+            echo "A carry pull request on ${BRANCH} is already open; nothing to do."
+            echo "carry=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "carry=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify the attestation of the newest image
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          DIGEST: ${{ steps.pick.outputs.digest }}
+        run: |
+          set -o pipefail
+          mkdir -p "$RUNNER_TEMP/verify"
+          gh attestation trusted-root > "$RUNNER_TEMP/verify/trusted_root.jsonl"
+          gh attestation verify "oci://ghcr.io/branchleft/demo-gate@${DIGEST}" \
+            --repo branchLeft/ghost-platform \
+            --signer-workflow branchLeft/ghost-platform/.github/workflows/demo-gate-image.yml \
+            --source-ref refs/heads/main \
+            --deny-self-hosted-runners \
+            --custom-trusted-root "$RUNNER_TEMP/verify/trusted_root.jsonl" \
+            --format json > "$RUNNER_TEMP/verify/verified.json"
+
+      # The source commit is the one the attestation names; the carry tool refuses any other.
+      - name: Read the attested source commit
+        id: source
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        run: |
+          COMMIT="$(jq -r '.[0].verificationResult.signature.certificate.sourceRepositoryDigest' "$RUNNER_TEMP/verify/verified.json")"
+          echo "commit=${COMMIT}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out ghost-platform at the attested commit
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: branchLeft/ghost-platform
+          ref: ${{ steps.source.outputs.commit }}
+          path: ghost-platform
+          persist-credentials: false
+
+      - name: Dry run of the carry
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          DIGEST: ${{ steps.pick.outputs.digest }}
+        run: |
+          /usr/bin/python3 -I ansible/tools/carry_demo_gate.py \
+            --digest "$DIGEST" \
+            --verified "$RUNNER_TEMP/verify/verified.json" \
+            --source-root ghost-platform
+
+      - name: Carry the image into the role and owner values
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        env:
+          DIGEST: ${{ steps.pick.outputs.digest }}
+        run: |
+          /usr/bin/python3 -I ansible/tools/carry_demo_gate.py \
+            --digest "$DIGEST" \
+            --verified "$RUNNER_TEMP/verify/verified.json" \
+            --source-root ghost-platform \
+            --write
+
+      - name: Collect the carried files for the pull request job
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        id: collect
+        run: |
+          python3 -I ansible/tools/demo_gate_pr.py collect --out "$RUNNER_TEMP/carry-out"
+
+      - name: Pass the collected files on
+        if: steps.pick.outputs.carry == 'true' && steps.open.outputs.carry == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: demo-gate-carry
+          path: ${{ runner.temp }}/carry-out
+          if-no-files-found: error
+          include-hidden-files: true
+          retention-days: 1
+
+  open-pr:
+    name: Commit the carry through the API and open its pull request
+    needs: carry
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    if: github.ref == 'refs/heads/main' && needs.carry.outputs.carry == 'true'
+    environment: release-pr
+    permissions:
+      contents: read
+    concurrency:
+      group: demo-gate-carry-open-pr
+      cancel-in-progress: false
+    env:
+      BRANCH: ${{ needs.carry.outputs.branch }}
+      DIGEST: ${{ needs.carry.outputs.digest }}
+    steps:
+      - name: Check the release-pr environment is set up
+        id: ready
+        env:
+          APP_ID: ${{ vars.RELEASE_APP_ID }}
+        run: |
+          if [ -z "$APP_ID" ]; then
+            echo "::notice::demo gate carry skipped: the release-pr environment has no RELEASE_APP_ID yet (owner step)."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Checkout
+        if: steps.ready.outputs.ready == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Fetch the collected files
+        if: steps.ready.outputs.ready == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: demo-gate-carry
+          path: ${{ runner.temp }}/carry-in
+
+      - name: Mint the release token
+        if: steps.ready.outputs.ready == 'true'
+        id: token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          app-id: ${{ vars.RELEASE_APP_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Write the pull request text
+        if: steps.ready.outputs.ready == 'true'
+        run: |
+          cat > "$RUNNER_TEMP/pr-body.md" <<EOF
+          ## Demo gate image carried
+
+          - Routine: this workflow carried the attested demo gate image ${DIGEST} into the demo1 owner values and the demo1_gate role, after the attestation check and the carry's dry run passed. Nobody typed these files by hand.
+          - This pull request opens only. It never merges, signs or applies: the owner's gated apply stays the owner's.
+          - Read the diff before merging: the digest line, the source commit with three sha256 values, and the three vendored files.
+
+          Refs branchLeft/workspace#5797
+          EOF
+
+      - name: Commit through the API and open the pull request
+        if: steps.ready.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          REPO: ${{ github.repository }}
+          BASE_SHA: ${{ github.sha }}
+        run: |
+          python3 -I ansible/tools/demo_gate_pr.py push \
+            --from "$RUNNER_TEMP/carry-in" \
+            --repo "$REPO" \
+            --base-sha "$BASE_SHA" \
+            --branch "$BRANCH" \
+            --title "Carry the demo gate image ${DIGEST}" \
+            --body-file "$RUNNER_TEMP/pr-body.md"
