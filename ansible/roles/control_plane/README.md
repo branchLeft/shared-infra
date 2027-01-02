@@ -615,8 +615,8 @@ its host side in place; it does not build or pull its image.
   and the drain list names the demo host. The estate file is not typed: see "The demo estate".
 - **The unit** (`branchleft-demo-lifecycle.service`, one pass, started by
   `branchleft-demo-lifecycle.timer` every minute) joins the stack's network, publishes nothing, and
-  mounts the database address copy, the signing key, the estate file, the mail login copy and the
-  trial mail list (read only), and the sink and its own state directory (writable). It is started with `--pull never`
+  mounts the database address copy, the signing key, the estate file, the mail login copy, the
+  trial mail list and, while its switch is on, the break-glass public key (read only), and the sink and its own state directory (writable). It is started with `--pull never`
   and `--no-healthcheck` (the image's baked health check probes a port this process does not serve).
 - **The trial mail switch** (`control_plane_lifecycle_arrival_accounts` in `vars/main.yml`, set to
   `listed` for release 7b). `''` means nobody; `listed` means the address the owner seals and the invitees in `control_plane_trial_invitees`, and only those. `everyone`
