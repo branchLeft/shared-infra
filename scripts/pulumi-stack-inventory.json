@@ -233,11 +233,6 @@
   ],
   "backend_reference_sites": [
     {
-      "path": "RUNBOOK-edge-state-move.md",
-      "kind": "runbook",
-      "backend": "shared"
-    },
-    {
       "path": "mail/RUNBOOK-import-mail-host.md",
       "kind": "runbook",
       "backend": "shared"
@@ -303,12 +298,6 @@
       "kind": "tooling",
       "backend": "shared",
       "note": "Fixtures name the backends."
-    },
-    {
-      "path": "PULUMI-BACKEND-INVENTORY.md",
-      "kind": "doc",
-      "backend": "shared",
-      "note": "Cross-repo enumeration for the state-backend migration; names every backend in the estate, not only this one."
     },
     {
       "path": "hetzner/tenants/Pulumi.yaml",
