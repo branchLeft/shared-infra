@@ -7391,11 +7391,16 @@ class PermitOpenTableTests(unittest.TestCase):
     def test_the_targets_are_held_equal_to_the_jump_hosts_owner_variables(self) -> None:
         roles = yaml.safe_load((ROOT / "ansible/roles/ci_jump/vars/main.yml").read_text())
         port = f":{roles['ci_jump_port']}"
+        edget_public = yaml.safe_load(
+            (ROOT / "ansible/roles/provisioning_controller_host/vars/main.yml").read_text(
+                encoding="utf-8"
+            )
+        )["provisioning_controller_host_edget_address"]
         names = {
             "10.20.1.201": "appt1",
             "10.20.1.200": "dbt1",
             "10.20.1.202": "micros1",
-            "94.130.108.53": "edget",
+            edget_public: "edget",
         }
         listed: list[str] = []
         for host in ("edge1", "edget"):

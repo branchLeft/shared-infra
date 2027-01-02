@@ -20,6 +20,12 @@ from ansible.module_utils.common.arg_spec import ArgumentSpecValidator
 from ruamel.yaml import YAML
 
 ROLE = Path(__file__).resolve().parents[2]
+# edge-t's public address: the role's own value, read from its vars.
+EDGET_PUBLIC = str(
+    YAML(typ="safe").load((ROLE / "vars" / "main.yml").read_text(encoding="utf-8"))[
+        "provisioning_controller_host_edget_address"
+    ]
+)
 ROOT = ROLE.parents[1]
 SERVICE = ROLE / "files" / "provisioning-controller.service"
 PATH_UNIT = ROLE / "files" / "provisioning-controller.path"
@@ -1001,7 +1007,7 @@ class ConfigTests(unittest.TestCase):
             ssh["jumpHops"],
             [
                 {"user": "jumpone", "host": "10.20.1.10"},
-                {"user": "jumptwo", "host": "94.130.108.53"},
+                {"user": "jumptwo", "host": EDGET_PUBLIC},
             ],
         )
         self.assertEqual(ssh["target"], {"user": "tenant-entry", "host": "10.20.1.201"})
@@ -1530,7 +1536,7 @@ class SshClientFileTests(unittest.TestCase):
             values = self.values(directory)
             config = directory / "ssh_config"
             config.write_text(render(SSH_CONFIG_TEMPLATE, values), encoding="utf-8")
-            for address in ("10.20.1.10", "94.130.108.53"):
+            for address in ("10.20.1.10", EDGET_PUBLIC):
                 shown = subprocess.run(  # noqa: S603 - the client named above, a file of this test
                     [str(ssh), "-G", "-F", str(config), "-l", "jumpone", address],
                     capture_output=True, text=True, check=True,
@@ -1578,7 +1584,7 @@ class SshClientFileTests(unittest.TestCase):
             lines,
             [
                 "10.20.1.10 ssh-ed25519 AAAA1",
-                "94.130.108.53 ssh-ed25519 AAAA2",
+                f"{EDGET_PUBLIC} ssh-ed25519 AAAA2",
                 "10.20.1.201 ssh-ed25519 AAAA3",
                 "10.20.1.200 ssh-ed25519 AAAA4",
             ],

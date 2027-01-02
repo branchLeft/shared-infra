@@ -402,7 +402,7 @@ class HttpEndpointPolicyShapeTests(unittest.TestCase):
 
     def test_forwarded_headers_are_never_trusted(self):
         # The allowances match on `remote_ip`. With useXForwarded on and no
-        # trusted-proxy allowlist, `X-Forwarded-For: 46.225.95.167` makes any
+        # trusted-proxy allowlist, `X-Forwarded-For: 203.0.113.4` makes any
         # client match the pin -- the bypass RUNBOOK-mx1-provision.md records
         # for the webadmin rule, applied to this one.
         self.assertIs(HTTP_USE_X_FORWARDED, False)

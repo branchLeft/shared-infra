@@ -4,6 +4,7 @@ A plain `rsync -av` copies the workstation modes and uid/gid, so this test asser
 The reasoning is in test_runbook_rsync_commands.md.
 """
 
+import json
 import pathlib
 import re
 import unittest
@@ -30,14 +31,24 @@ ADDRESS_WORD = re.compile(r"(?:^|[^a-z])(?:ip|ipv4|address|addr)$", re.IGNORECAS
 # Excludes the base address of a CIDR or a `/32` (the lookahead), so this is
 # disjoint from anything shaped like a subnet or a single-host mask.
 BARE_IPV4 = re.compile(r"\b\d{1,3}(?:\.\d{1,3}){3}\b(?!/)")
+def _live_zone_a(name: str) -> str:
+    """The public A record of `name` in the live zone file: the one home for these literals."""
+    zone_file = pathlib.Path(__file__).resolve().parents[2] / "hetzner" / "dns" / "zone.json"
+    rrsets = json.loads(zone_file.read_text(encoding="utf-8"))["rrsets"]
+    (record,) = [r for r in rrsets if r["name"] == name and r["type"] == "A"]
+    (value,) = record["values"]
+    return str(value)
+
+
 # Known literal values a committed file must not carry. Pinning one here is a regression test, not a runbook
 # pasted into a terminal, so this stays a separate function and regex rather than folded into the placeholder check.
 FIXED_HOST_LITERALS = {
-    "edge1": "46.225.95.167",
+    "edge1": _live_zone_a("@"),
     "edge1 (private)": "10.20.1.10",
     "db1": "10.20.1.20",
-    "mx1": "167.233.252.240",
+    "mx1": _live_zone_a("mx1"),
 }
+EDGE1_PUBLIC = FIXED_HOST_LITERALS["edge1"]
 # The files this check enforces the threaded-value pattern over: an explicit list, not a glob over RUNBOOK-*.md.
 # Three sibling runbooks (hetzner/RUNBOOK-existing-stack-migration.md, hetzner/RUNBOOK-new-stack.md,
 # mail/RUNBOOK-import-mail-host.md) are mid-fix in other open PRs, and a glob would fail CI on untouched literals.
@@ -424,16 +435,16 @@ class RunbookFixedHostPlaceholderTests(unittest.TestCase):
     def test_self_scanner_catches_a_fixed_host_literal_in_a_bash_fence(self):
         sample = (
             "```bash\n"
-            'JUMP="ssh -i ~/.ssh/id_ed25519_hetzner -W %h:%p root@46.225.95.167"\n'
+            f'JUMP="ssh -i ~/.ssh/id_ed25519_hetzner -W %h:%p root@{EDGE1_PUBLIC}"\n'
             "```\n"
         )
         blocks = command_blocks(sample)
         self.assertEqual(len(blocks), 1)
-        self.assertEqual(fixed_host_literals(blocks[0]), ["46.225.95.167"])
+        self.assertEqual(fixed_host_literals(blocks[0]), [EDGE1_PUBLIC])
 
     def test_self_scanner_ignores_the_same_literal_mentioned_in_prose(self):
         sample = (
-            "`edge1` is reachable at `46.225.95.167`.\n\n"
+            f"`edge1` is reachable at `{EDGE1_PUBLIC}`.\n\n"
             "```bash\n"
             'echo "no literal in this command"\n'
             "```\n"

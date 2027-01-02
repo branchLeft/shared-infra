@@ -1450,8 +1450,8 @@ class ProbeTest(unittest.TestCase):
         )
         # The documentation ranges are not global; a real public address is.
         self.assertEqual(probe.global_addresses(document), [])
-        real = json.dumps([{"addr_info": [{"local": "46.225.95.167"}, {"local": PRIVATE}]}])
-        self.assertEqual(probe.global_addresses(real), ["46.225.95.167"])
+        real = json.dumps([{"addr_info": [{"local": "8.8.8.8"}, {"local": PRIVATE}]}])
+        self.assertEqual(probe.global_addresses(real), ["8.8.8.8"])
         for broken in ("", "not json", "{}", "[1]", '[{"addr_info": 3}]', '[{"addr_info": [3]}]'):
             with self.subTest(broken):
                 self.assertEqual(probe.global_addresses(broken), [])
