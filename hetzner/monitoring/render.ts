@@ -143,6 +143,9 @@ export const DB_BINLOG_ABSENT_FOR = '1h';
 /** See render.comments.md, block 12. */
 const OPS1_SERIES = 'host="ops1"';
 export const CONTROL_PLANE_BACKUP_STALE_SECONDS = 129600;
+// The weekly media backup's missed-run bound: the same 36h as the control-plane backup (the role's
+// nightly default, 1.5x that cadence).
+export const MEDIA_BACKUP_STALE_SECONDS = 129600;
 // The erasure count (the erasure_late_textfile role on ops1 writes it every five minutes). A request
 // older than ERASURE_LATE_SECONDS (21 days) is the warning; a read older than the stale bound, or none
 // at all, is the other. Both hold only while the role's switch file reads 1, so a switch off can fire
@@ -1287,6 +1290,30 @@ export function renderAlertRulesWithDeadline(
     '            the rule for a timer that has never run, which ControlPlaneBackupStale',
     '            cannot see. Warning, never page. On ops1, read journalctl -u',
     '            branchleft-control-plane-backup.service and systemctl list-timers.',
+    '',
+    // The weekly media backup. branchleft_media_backup_enabled is written on every apply of the media_backup
+    // role (1 when its timer is asked on, 0 when off); the role removes it when the switch is off, so the
+    // rule is silent while the backup is off. The success time is written by the unit the service starts
+    // with OnSuccess=, so only a run that exits 0 advances it. Same shape as ControlPlaneBackupNoRecentSuccess.
+    '      - alert: MediaBackupNoRecentSuccess',
+    '        expr: >-',
+    `          (min_over_time(branchleft_media_backup_enabled[${MEDIA_BACKUP_STALE_SECONDS}s]) == 1)`,
+    '          and on()',
+    `          (absent_over_time(branchleft_media_backup_last_success_timestamp_seconds[${MEDIA_BACKUP_STALE_SECONDS}s])`,
+    `          or time() - branchleft_media_backup_last_success_timestamp_seconds > ${MEDIA_BACKUP_STALE_SECONDS})`,
+    '        labels:',
+    '          severity: warning',
+    '        annotations:',
+    '          summary: "The weekly media backup is on but has recorded no successful run for 36 hours."',
+    '          description: >-',
+    '            branchleft_media_backup_last_success_timestamp_seconds advances only when the',
+    '            media backup service exits 0, so a run that a tenant failed (exit 1), a timer that',
+    '            never fired, or a run that never started leaves it frozen. The rule holds while the',
+    '            enabled switch has been 1 for the whole window and no success time is in it, or the',
+    '            newest is older than the 129600s bound (36h, 1.5x the nightly cadence the role is',
+    '            set to by default). If the role runs on a different calendar, this bound must move',
+    '            with it. Warning, never page. Read journalctl -u branchleft-media-backup.service',
+    '            for the per-tenant reason.',
     '',
     // A value a host refused to open, written by the host_age_identity Ansible role on each host that
     // holds sealed values: one series per listed value, 1 when refused. One rule for every host, so no

@@ -1,0 +1,8 @@
+# Started by branchleft-media-backup.service's OnSuccess=, only when that run exits 0. It runs as root
+# because the textfile directory belongs to root; it records the success time the alert rule reads.
+[Unit]
+Description=Record the weekly media backup's success time for node_exporter
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 {{ media_backup_metrics_program }} success --dir {{ media_backup_metrics_dir }}

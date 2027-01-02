@@ -5,6 +5,8 @@
 Description=branchLeft weekly media backup (every tenant's media, encrypted per tenant)
 Wants=network-online.target
 After=network-online.target
+# Only a run that exits 0 starts the unit that records the success time (media_backup_metrics.py).
+OnSuccess={{ media_backup_success_unit }}
 
 [Service]
 Type=oneshot

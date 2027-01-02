@@ -10,6 +10,11 @@ media_backup_program: '{{ media_backup_current_link }}/infra/provisioning/script
 media_backup_unit_dir: /etc/systemd/system
 media_backup_service_unit: branchleft-media-backup.service
 media_backup_timer_unit: branchleft-media-backup.timer
+media_backup_success_unit: branchleft-media-backup-success.service
+# The textfile directory node_exporter reads on ops1 (the same one backup_worker writes) and the
+# copy of the metrics program the units run from the release's base directory.
+media_backup_metrics_dir: /var/lib/branchleft/backup-worker-exporter
+media_backup_metrics_program: '{{ media_backup_base_dir }}/media_backup_metrics.py'
 
 # The files the owner places and the role reads only by stat. The settings file is sealed to the host
 # (defaults/main.yml). The recipients

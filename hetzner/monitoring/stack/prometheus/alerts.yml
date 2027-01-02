@@ -705,6 +705,26 @@ groups:
             cannot see. Warning, never page. On ops1, read journalctl -u
             branchleft-control-plane-backup.service and systemctl list-timers.
 
+      - alert: MediaBackupNoRecentSuccess
+        expr: >-
+          (min_over_time(branchleft_media_backup_enabled[129600s]) == 1)
+          and on()
+          (absent_over_time(branchleft_media_backup_last_success_timestamp_seconds[129600s])
+          or time() - branchleft_media_backup_last_success_timestamp_seconds > 129600)
+        labels:
+          severity: warning
+        annotations:
+          summary: "The weekly media backup is on but has recorded no successful run for 36 hours."
+          description: >-
+            branchleft_media_backup_last_success_timestamp_seconds advances only when the
+            media backup service exits 0, so a run that a tenant failed (exit 1), a timer that
+            never fired, or a run that never started leaves it frozen. The rule holds while the
+            enabled switch has been 1 for the whole window and no success time is in it, or the
+            newest is older than the 129600s bound (36h, 1.5x the nightly cadence the role is
+            set to by default). If the role runs on a different calendar, this bound must move
+            with it. Warning, never page. Read journalctl -u branchleft-media-backup.service
+            for the per-tenant reason.
+
       - alert: SealedValueRefused
         expr: >-
           branchleft_sealed_value_refused == 1

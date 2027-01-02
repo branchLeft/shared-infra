@@ -93,7 +93,10 @@ timer until each is done.
 
 - The lifecycle rule that expires the copies after 28 days is the backup
   bucket's (`db/provision/configure_backup_bucket.py` in `ghost-platform`).
-- An alert on a missed or overrunning run is not built here.
+- The missed-run alert (`MediaBackupNoRecentSuccess`, `hetzner/monitoring/render.ts`) reads the two textfile
+  metrics this role writes (`media_backup_metrics.py`): the switch on every apply, and the success time from
+  `branchleft-media-backup-success.service`, started by `OnSuccess=` only on exit 0. It stays silent while the
+  switch is off. A copy-2 upload alert is not built here: no copy-2 writer exists yet.
 
 ## Interface
 
