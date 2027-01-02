@@ -35,7 +35,7 @@ def restore(path: str) -> int:
     chains = load()
     for raw in Path(path).read_text(encoding="utf-8").splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or line.startswith("*") or line.isalpha():
+        if not line or line.startswith("#") or line.startswith("*") or line == "COMMIT":
             continue
         if line.startswith(":"):
             name = line[1:].split()[0]
