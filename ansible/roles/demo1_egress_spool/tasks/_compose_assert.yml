@@ -4,9 +4,15 @@
 # edited file and run this alone. Nothing here prints the file: a file that
 # carried a token value must not put it in the log, so the reads have no_log
 # and no message quotes the text.
+#
+# In a plan (check mode) the copy above writes nothing, so the file on the host
+# is still the one the previous release delivered. The plan judges the file the
+# apply will place: the vendored golden, which _vendored.yml has held to its
+# pinned sha256. An apply reads the host file, which the copy has just made
+# identical to that golden.
 - name: Read the Compose file
   ansible.builtin.slurp:
-    src: '{{ demo1_egress_spool_compose_dest }}'
+    src: "{{ (demo1_egress_spool_vendored_root ~ '/' ~ demo1_egress_spool_compose_src) if ansible_check_mode else demo1_egress_spool_compose_dest }}"
   register: demo1_egress_spool_compose_raw
   no_log: true
 
