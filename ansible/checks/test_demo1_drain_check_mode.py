@@ -16,7 +16,7 @@ ASSERT = ROOT / "ansible" / "roles" / "demo1_egress_spool" / "tasks" / "_compose
 
 class PlanJudgesWhatApplyPlaces(unittest.TestCase):
     def test_read_uses_the_golden_in_check_mode(self) -> None:
-        tasks = yaml.safe_load(ASSERT.read_text(encoding='utf-8'))
+        tasks = yaml.safe_load(ASSERT.read_text(encoding="utf-8"))
         read = next(t for t in tasks if t.get("name") == "Read the Compose file")
         src = str(read["ansible.builtin.slurp"]["src"])
         self.assertIn("ansible_check_mode", src)
