@@ -44,10 +44,23 @@
     mode: '0644'
   when: not ansible_check_mode
 
+# A check run reports a change only when the drop-in is not on the host with the bytes an apply
+# would copy, so a host the apply has already settled reads as clean. Check mode writes nothing,
+# so the comparison is the read-back of the file the check run would have replaced.
+- name: Read back the nftables drop-in a check run would write
+  ansible.builtin.stat:
+    path: '{{ broker_tunnel_client_nftables_dropin_file }}'
+    checksum_algorithm: sha256
+    get_checksum: true
+  register: broker_tunnel_client_nftables_dropin_now
+  when: ansible_check_mode
+
 - name: Say that the nftables drop-in would be written
   ansible.builtin.debug:
     msg: The nftables drop-in {{ broker_tunnel_client_nftables_dropin_file }} would be written.
-  changed_when: true
+  changed_when: >-
+    (broker_tunnel_client_nftables_dropin_now.stat.checksum | default(''))
+    != (lookup('ansible.builtin.file', role_path ~ '/files/branchleft-never-runs.conf', rstrip=False) | hash('sha256'))
   when: ansible_check_mode
 
 - name: Make systemd read the nftables drop-in before the package is installed
@@ -208,10 +221,22 @@
   notify: Restart the broker tunnel
   when: not ansible_check_mode
 
+# The same read-back as above, for the tunnel's drop-in: a check run reports a change only when the
+# file on the host differs from the one an apply would copy.
+- name: Read back the tunnel's drop-in a check run would write
+  ansible.builtin.stat:
+    path: '{{ broker_tunnel_client_trial_dropin_file }}'
+    checksum_algorithm: sha256
+    get_checksum: true
+  register: broker_tunnel_client_trial_dropin_now
+  when: ansible_check_mode
+
 - name: Say that the drop-in would be written
   ansible.builtin.debug:
     msg: The tunnel's drop-in {{ broker_tunnel_client_trial_dropin_file }} would be written.
-  changed_when: true
+  changed_when: >-
+    (broker_tunnel_client_trial_dropin_now.stat.checksum | default(''))
+    != (lookup('ansible.builtin.file', role_path ~ '/files/trial-broker.conf', rstrip=False) | hash('sha256'))
   when: ansible_check_mode
 
 # systemd reads the new and changed units before any of them is started (a reload is not a handler
