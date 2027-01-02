@@ -18,11 +18,9 @@ import tempfile
 import threading
 import unittest
 from collections.abc import Callable
-from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import cast
-from unittest import mock
 
 ROLE = Path(__file__).resolve().parents[2]
 PROGRAM = ROLE / "files" / "branchleft_probe_reader.py"
@@ -61,17 +59,9 @@ def inspect_doc(
     host_port: str = "40001",
     bindings: int = 1,
     running: bool = True,
-    env: list[str] | None = None,
 ) -> dict[str, object]:
-    config: dict[str, object] = {
-        "User": user,
-        "Image": image,
-        "Labels": {PROG.SERVICE_LABEL: service},
-    }
-    if env is not None:
-        config["Env"] = env
     return {
-        "Config": config,
+        "Config": {"User": user, "Image": image, "Labels": {PROG.SERVICE_LABEL: service}},
         "HostConfig": {
             "PortBindings": {
                 PROG.GHOST_CONTAINER_PORT: [{"HostIp": host_ip, "HostPort": host_port}] * bindings
@@ -81,62 +71,35 @@ def inspect_doc(
     }
 
 
-def frame(*lines: str, kind: int = 1) -> bytes:
-    """One Docker stdout (kind 1) or stderr (kind 2) frame holding the given log lines."""
-    payload = ("\n".join(lines) + "\n").encode("utf-8")
-    return bytes([kind, 0, 0, 0]) + len(payload).to_bytes(4, "big") + payload
-
-
-def log_line(when: int, level: int | None, text: str | None = None) -> str:
-    """One log line as Docker's timestamps option writes it: RFC 3339 with nanoseconds, a space,
-    then Ghost's JSON line."""
-    stamp = datetime.fromtimestamp(when, UTC).strftime("%Y-%m-%dT%H:%M:%S") + ".000000001Z"
-    if text is None:
-        text = json.dumps({"level": level, "msg": "a line"})
-    return f"{stamp} {text}"
-
-
 class FakeDocker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
     """A Docker daemon that answers the two allowed GETs and records every request."""
 
     daemon_threads = True
 
     def __init__(
-        self,
-        path: str,
-        listing: list[dict[str, object]],
-        docs: dict[str, object],
-        logs: dict[str, bytes] | None = None,
+        self, path: str, listing: list[dict[str, object]], docs: dict[str, object]
     ) -> None:
         self.requests: list[tuple[str, str]] = []
         self.listing = listing
         self.docs = docs
-        self.logs = logs or {}
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
             def _answer(self) -> None:
                 outer.requests.append((self.command, self.path))
                 body: object = None
-                raw: bytes | None = None
                 if self.path == PROG.LIST_PATH:
                     body = outer.listing
                 else:
                     match = re.fullmatch(r"/containers/([0-9a-f]{64})/json", self.path)
                     if match:
                         body = outer.docs.get(match.group(1))
-                    logs = re.fullmatch(r"/containers/([0-9a-f]{64})/logs\?.*", self.path)
-                    if logs:
-                        raw = outer.logs.get(logs.group(1))
-                if raw is not None:
-                    payload = raw
-                elif body is None:
+                if body is None:
                     self.send_response(404)
                     self.send_header("Content-Length", "0")
                     self.end_headers()
                     return
-                else:
-                    payload = json.dumps(body).encode()
+                payload = json.dumps(body).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(payload)))
                 self.end_headers()
@@ -152,15 +115,10 @@ class FakeDocker(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
 
 
 class DockerFixture:
-    def __init__(
-        self,
-        listing: list[dict[str, object]],
-        docs: dict[str, object],
-        logs: dict[str, bytes] | None = None,
-    ) -> None:
+    def __init__(self, listing: list[dict[str, object]], docs: dict[str, object]) -> None:
         self.directory = tempfile.TemporaryDirectory()
         self.path = str(Path(self.directory.name) / "d.sock")
-        self.server = FakeDocker(self.path, listing, docs, logs)
+        self.server = FakeDocker(self.path, listing, docs)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     def __enter__(self) -> "DockerFixture":
@@ -241,38 +199,12 @@ def fetch_none(host: str, port: int, path: str) -> tuple[int, bytes] | None:
 
 
 class AskingDocker(unittest.TestCase):
-    def test_only_the_three_allowed_paths_are_asked_and_all_by_get(self) -> None:
+    def test_only_the_two_allowed_paths_are_asked_and_all_by_get(self) -> None:
         listing: list[dict[str, object]] = [{"Id": ID_A}]
-        with DockerFixture(listing, {ID_A: inspect_doc()}, {ID_A: frame()}) as docker:
-            PROG.collect_sites(docker.path, int(NOW))
+        with DockerFixture(listing, {ID_A: inspect_doc()}) as docker:
+            PROG.collect_sites(docker.path)
             requests = docker.server.requests
-        self.assertEqual(
-            requests,
-            [
-                ("GET", PROG.LIST_PATH),
-                ("GET", f"/containers/{ID_A}/json"),
-                ("GET", f"/containers/{ID_A}/logs?stdout=true&stderr=true&timestamps=true"),
-            ],
-        )
-
-    def test_the_log_path_is_exactly_one_text_and_every_other_log_path_is_refused(self) -> None:
-        exact = f"/containers/{ID_A}/logs?stdout=true&stderr=true&timestamps=true"
-        self.assertTrue(PROG.allowed_path(exact))
-        with DockerFixture([], {}, {ID_A: frame()}) as docker:
-            self.assertEqual(PROG.docker_request(docker.path, exact, 1024), frame())
-            for path in (
-                f"/containers/{ID_A}/logs",
-                f"/containers/{ID_A}/logs?stdout=1&stderr=1&timestamps=1",
-                f"/containers/{ID_A}/logs?stdout=true&stderr=true&timestamps=true&follow=true",
-                f"/containers/{ID_A}/logs?stdout=true&stderr=true&timestamps=true&tail=all",
-                f"/containers/{ID_A}/logs?stdout=true&stderr=true&timestamps=true&since=1",
-                f"/containers/{ID_A}/logs?stdout=true&stderr=true&timestamps=true&x=1",
-                f"/containers/{ID_A}/logs/../json",
-                f"/containers/{ID_A}/json?logs=1",
-            ):
-                with self.subTest(path=path), self.assertRaises(PROG.RefusedError):
-                    PROG.docker_request(docker.path, path, 1024)
-            self.assertEqual(docker.server.requests, [("GET", exact)])
+        self.assertEqual(requests, [("GET", PROG.LIST_PATH), ("GET", f"/containers/{ID_A}/json")])
 
     def test_a_path_that_changes_a_container_is_refused_before_it_is_sent(self) -> None:
         with DockerFixture([], {}) as docker:
@@ -280,6 +212,7 @@ class AskingDocker(unittest.TestCase):
                 f"/containers/{ID_A}/kill",
                 f"/containers/{ID_A}/json/../kill",
                 "/containers/json",
+                f"/containers/{ID_A}/logs",
                 "/images/json",
                 "/version",
             ):
@@ -289,7 +222,7 @@ class AskingDocker(unittest.TestCase):
 
     def test_a_missing_socket_is_a_refusal_not_an_empty_list(self) -> None:
         with tempfile.TemporaryDirectory() as directory, self.assertRaises(PROG.RefusedError):
-            PROG.collect_sites(str(Path(directory) / "none.sock"), int(NOW))
+            PROG.collect_sites(str(Path(directory) / "none.sock"))
 
 
 class ReadingContainers(unittest.TestCase):
@@ -337,7 +270,7 @@ class ReadingContainers(unittest.TestCase):
             ID_B: inspect_doc(user="30002:30002"),
         }
         with DockerFixture(listing, docs) as docker:
-            sites, refusals = PROG.collect_sites(docker.path, int(NOW))
+            sites, refusals = PROG.collect_sites(docker.path)
         self.assertEqual([item.uid for item in sites], [30002])
         self.assertEqual(len(refusals), 1)
         self.assertNotIn(ID_A, refusals[0])
@@ -347,7 +280,7 @@ class ReadingContainers(unittest.TestCase):
 class Snapshot(unittest.TestCase):
     def write(self, directory: str, **override: object) -> Path:
         document: dict[str, object] = {
-            "schema": PROG.SNAPSHOT_SCHEMA,
+            "schema": 1,
             "collected_at": int(NOW) - 5,
             "sites": [PROG.Site.as_json(site())],
         }
@@ -366,7 +299,7 @@ class Snapshot(unittest.TestCase):
             cases: dict[str, Path] = {
                 "stale": self.write(directory, collected_at=int(NOW) - 61),
                 "future": self.write(directory, collected_at=int(NOW) + 60),
-                "schema": self.write(directory, schema=1),
+                "schema": self.write(directory, schema=2),
                 "no time": self.write(directory, collected_at="now"),
                 "bad entry": self.write(directory, sites=[{"uid": 1}]),
                 "public address": self.write(
@@ -490,7 +423,7 @@ class Serving(unittest.TestCase):
         with FakeGhost() as ghost, tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "snapshot.json"
             document = {
-                "schema": PROG.SNAPSHOT_SCHEMA,
+                "schema": 1,
                 "collected_at": int(NOW),
                 "sites": [PROG.Site.as_json(site(port=ghost.port))],
             }
@@ -503,8 +436,7 @@ class Serving(unittest.TestCase):
                 self.assertIs(body["healthy"], True)
                 self.assertEqual(body["version"], VERSION)
                 self.assertEqual(body["digest"], DIGEST)
-                self.assertEqual(body["errors"], {"available": False, "reason": "not-collected"})
-                self.assertIsNone(body["databaseClient"])
+                self.assertEqual(body["errors"], {"available": False, "reason": "not-built"})
                 self.assertEqual(self.get(port, "/v1/sites/30002")[0], 404)
                 self.assertEqual(self.get(port, "/v1/status")[1], {"contract": 1, "sites": 1})
             finally:
@@ -528,8 +460,7 @@ class Serving(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "snapshot.json"
             path.write_text(
-                json.dumps({"schema": PROG.SNAPSHOT_SCHEMA, "collected_at": int(NOW), "sites": []}),
-                encoding="utf-8",
+                json.dumps({"schema": 1, "collected_at": int(NOW), "sites": []}), encoding="utf-8"
             )
             clock = [NOW]
             server, port = self.serve(path, lambda: clock[0])
@@ -567,241 +498,6 @@ class Serving(unittest.TestCase):
             finally:
                 server.shutdown()
                 server.server_close()
-
-
-T0 = 1_799_999_000
-LOGS_GET = f"/containers/{ID_A}/logs?stdout=true&stderr=true&timestamps=true"
-
-
-class ReadingTheLog(unittest.TestCase):
-    def test_error_lines_are_counted_from_the_window_and_other_levels_are_not(self) -> None:
-        body = frame(
-            log_line(T0, 30),
-            log_line(T0 + 10, 50),
-            log_line(T0 + 20, 40),
-            log_line(T0 + 30, 60),
-        )
-        reading = PROG.log_reading(body, int(NOW))
-        self.assertTrue(reading.ok)
-        self.assertEqual(reading.oldest, T0)
-        self.assertEqual(reading.errors, (T0 + 10, T0 + 30))
-        self.assertEqual(
-            PROG.errors_answer(reading, T0 + 15, NOW),
-            {"available": True, "count": 1, "since": T0 + 15},
-        )
-        self.assertEqual(PROG.errors_answer(reading, T0, NOW)["count"], 2)
-        self.assertEqual(PROG.errors_answer(reading, T0 + 31, NOW)["count"], 0)
-
-    def test_a_window_the_log_does_not_cover_is_unavailable_and_never_zero(self) -> None:
-        reading = PROG.log_reading(frame(log_line(T0 + 100, 50)), int(NOW))
-        answer = PROG.errors_answer(reading, T0 + 50, NOW)
-        self.assertEqual(answer, {"available": False, "reason": "window-before-log"})
-
-    def test_a_log_that_has_rotated_out_the_start_of_the_window_is_unavailable(self) -> None:
-        body = frame(log_line(T0 + 500, 50), log_line(T0 + 600, 30))
-        answer = PROG.errors_answer(PROG.log_reading(body, int(NOW)), T0, NOW)
-        self.assertEqual(answer, {"available": False, "reason": "window-before-log"})
-
-    def test_an_empty_log_is_unavailable_and_never_zero(self) -> None:
-        reading = PROG.log_reading(b"", int(NOW))
-        self.assertEqual(
-            PROG.errors_answer(reading, T0, NOW), {"available": False, "reason": "no-log-lines"}
-        )
-
-    def test_every_unknown_format_is_unparsable_and_never_zero(self) -> None:
-        cut = bytearray(frame(log_line(T0, 50)))
-        cut[7] = 200  # the declared size no longer matches the payload
-        cases = {
-            "plain text": frame(f"{log_line(T0, None, 'plain words')}"),
-            "no timestamp": frame(json.dumps({"level": 50})),
-            "JSON array": frame(log_line(T0, None, "[1]")),
-            "no level": frame(log_line(T0, None, json.dumps({"msg": "x"}))),
-            "boolean level": frame(log_line(T0, None, json.dumps({"level": True}))),
-            "string level": frame(log_line(T0, None, json.dumps({"level": "error"}))),
-            "not UTF-8": bytes([1, 0, 0, 0, 0, 0, 0, 2, 0xFF, 0xFE]) + b"\n",
-            "bad frame kind": bytes([3, 0, 0, 0, 0, 0, 0, 0]),
-            "bad frame zeros": bytes([1, 9, 0, 0, 0, 0, 0, 0]),
-            "cut frame": bytes(cut),
-            "short header": bytes([1, 0, 0]),
-        }
-        for name, body in cases.items():
-            with self.subTest(name):
-                reading = PROG.log_reading(body, int(NOW))
-                self.assertFalse(reading.ok)
-                self.assertEqual(reading.reason, "unparsable-format")
-                self.assertEqual(
-                    PROG.errors_answer(reading, T0, NOW),
-                    {"available": False, "reason": "unparsable-format"},
-                )
-
-    def test_stdout_and_stderr_frames_are_both_read(self) -> None:
-        body = frame(log_line(T0, 50), kind=1) + frame(log_line(T0 + 1, 50), kind=2)
-        self.assertEqual(PROG.log_reading(body, int(NOW)).errors, (T0, T0 + 1))
-
-    def test_a_window_with_no_since_or_a_window_ahead_of_the_clock_is_unavailable(self) -> None:
-        reading = PROG.log_reading(frame(log_line(T0, 50)), int(NOW))
-        self.assertEqual(
-            PROG.errors_answer(reading, None, NOW), {"available": False, "reason": "no-window"}
-        )
-        self.assertEqual(
-            PROG.errors_answer(reading, int(NOW) + 1, NOW),
-            {"available": False, "reason": "window-ahead-of-clock"},
-        )
-
-    def test_errors_older_than_the_retention_are_dropped_and_windows_before_it_refused(
-        self,
-    ) -> None:
-        now = int(NOW)
-        old = now - PROG.LOG_RETENTION_SECONDS - 100
-        reading = PROG.log_reading(frame(log_line(old, 50), log_line(T0, 50)), now)
-        self.assertEqual(reading.errors, (T0,))
-        self.assertEqual(
-            PROG.errors_answer(reading, old + 50, NOW),
-            {"available": False, "reason": "window-beyond-retention"},
-        )
-        self.assertEqual(PROG.errors_answer(reading, T0, NOW)["count"], 1)
-
-    def test_the_cap_on_kept_errors_moves_the_retained_start_past_what_it_drops(self) -> None:
-        with mock.patch.object(PROG, "MAX_ERROR_STAMPS", 2):
-            reading = PROG.log_reading(
-                frame(log_line(T0, 50), log_line(T0 + 1, 50), log_line(T0 + 2, 50)), int(NOW)
-            )
-        self.assertEqual(reading.errors, (T0 + 1, T0 + 2))
-        self.assertEqual(reading.retained_from, T0 + 1)
-        self.assertEqual(
-            PROG.errors_answer(reading, T0, NOW),
-            {"available": False, "reason": "window-beyond-retention"},
-        )
-        self.assertEqual(PROG.errors_answer(reading, T0 + 1, NOW)["count"], 2)
-
-    def test_a_log_over_the_size_cap_is_unavailable_and_a_missing_log_is_unreadable(self) -> None:
-        big = frame(log_line(T0, 50), log_line(T0 + 1, 50))
-        with (
-            mock.patch.object(PROG, "MAX_DOCKER_LOG_BODY", 10),
-            DockerFixture([{"Id": ID_A}], {ID_A: inspect_doc()}, {ID_A: big}) as docker,
-        ):
-            too_large = PROG.read_log(docker.path, ID_A, int(NOW))
-        self.assertEqual(too_large.reason, "log-too-large")
-        with DockerFixture([{"Id": ID_A}], {ID_A: inspect_doc()}, {}) as docker:
-            missing = PROG.read_log(docker.path, ID_A, int(NOW))
-            sites, refusals = PROG.collect_sites(docker.path, int(NOW))
-        self.assertEqual(missing.reason, "source-unreadable")
-        self.assertEqual(refusals, [])
-        self.assertEqual(sites[0].log.reason, "source-unreadable")
-
-    def test_a_snapshot_never_copies_a_log_line_or_an_environment_value(self) -> None:
-        env = ["DATABASE_PASSWORD=SECRET-ENV-VALUE", "database__client=mysql2"]
-        body = frame(log_line(T0, 50, json.dumps({"level": 50, "msg": "SECRET-LOG-TEXT"})))
-        with (
-            DockerFixture([{"Id": ID_A}], {ID_A: inspect_doc(env=env)}, {ID_A: body}) as docker,
-            tempfile.TemporaryDirectory() as out,
-        ):
-            target = Path(out) / "snapshot.json"
-            self.assertEqual(PROG.run_collect(docker.path, target, int(NOW)), 0)
-            text = target.read_text(encoding="utf-8")
-            sites = PROG.load_snapshot(target, NOW, 60)
-        self.assertNotIn("SECRET", text)
-        self.assertNotIn("mysql2", text.replace('"database_client":"mysql2"', ""))
-        self.assertEqual(sites[0].database_client, "mysql2")
-        self.assertEqual(sites[0].log.errors, (T0,))
-        answer = PROG.errors_answer(sites[0].log, T0, NOW)
-        self.assertEqual(answer, {"available": True, "count": 1, "since": T0})
-        self.assertNotIn("SECRET", json.dumps(answer))
-
-
-class DatabaseClient(unittest.TestCase):
-    def test_only_the_three_known_clients_are_reported(self) -> None:
-        cases = {
-            "database__client=sqlite3": "sqlite3",
-            "database__client=mysql": "mysql",
-            "database__client=mysql2": "mysql2",
-            "database__client=postgres": None,
-            "database__client=": None,
-            "database__client=MYSQL": None,
-        }
-        for entry, expected in cases.items():
-            with self.subTest(entry):
-                self.assertEqual(PROG.database_client_of({"Env": [entry]}), expected)
-        self.assertIsNone(PROG.database_client_of({}))
-        self.assertIsNone(PROG.database_client_of({"Env": "database__client=mysql"}))
-        self.assertIsNone(PROG.database_client_of({"Env": ["x=database__client=mysql"]}))
-
-    def test_a_site_carries_its_running_containers_database_client(self) -> None:
-        found = PROG.site_from_inspect(inspect_doc(env=["database__client=sqlite3"]))
-        self.assertEqual(found.database_client, "sqlite3")
-
-    def test_the_answer_carries_the_database_client_and_nothing_else_from_the_environment(
-        self,
-    ) -> None:
-        with FakeGhost() as ghost:
-            status, body = PROG.read_site(
-                30001,
-                [PROG.Site(**{**site(port=ghost.port).__dict__, "database_client": "sqlite3"})],
-                PROG.http_get,
-                NOW,
-            )
-        self.assertEqual(status, 200)
-        self.assertEqual(body["databaseClient"], "sqlite3")
-        self.assertNotIn("env", json.dumps(body).lower())
-
-
-class ReadingSnapshotRefusals(unittest.TestCase):
-    def test_a_snapshot_entry_with_an_unknown_client_or_log_shape_is_unavailable(self) -> None:
-        good = PROG.Site.as_json(site())
-        bad_log = {
-            "ok": False,
-            "reason": "made-up",
-            "oldest": None,
-            "errors": [],
-            "retained_from": 0,
-        }
-        cases = {
-            "unknown client": {**good, "database_client": "postgres"},
-            "client not text": {**good, "database_client": ["mysql"]},
-            "ok not a bool": {**good, "log": {**good["log"], "ok": "yes"}},
-            "unknown reason": {**good, "log": bad_log},
-            "ok with a reason": {**good, "log": {**good["log"], "ok": True, "reason": "x"}},
-            "not ok without a reason": {
-                **good,
-                "log": {**good["log"], "ok": False, "reason": None},
-            },
-            "error time not a number": {**good, "log": {**good["log"], "errors": ["x"]}},
-            "reason not text": {**good, "log": {**good["log"], "reason": ["x"]}},
-        }
-        with tempfile.TemporaryDirectory() as directory:
-            for name, entry in cases.items():
-                document = {
-                    "schema": PROG.SNAPSHOT_SCHEMA,
-                    "collected_at": int(NOW) - 5,
-                    "sites": [entry],
-                }
-                path = Path(directory) / "snapshot.json"
-                path.write_text(json.dumps(document), encoding="utf-8")
-                with self.subTest(name), self.assertRaises(PROG.SnapshotUnavailableError):
-                    PROG.load_snapshot(path, NOW, 60)
-
-    def test_an_answer_is_unavailable_when_the_window_reading_is_refused_by_the_reader(
-        self,
-    ) -> None:
-        good = PROG.Site.as_json(site())
-        document = {
-            "schema": PROG.SNAPSHOT_SCHEMA,
-            "collected_at": int(NOW) - 5,
-            "sites": [
-                {
-                    **good,
-                    "log": {**good["log"], "ok": True, "reason": None, "oldest": None},
-                }
-            ],
-        }
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "snapshot.json"
-            path.write_text(json.dumps(document), encoding="utf-8")
-            sites = PROG.load_snapshot(path, NOW, 60)
-        self.assertEqual(
-            PROG.errors_answer(sites[0].log, T0, NOW),
-            {"available": False, "reason": "no-log-lines"},
-        )
 
 
 class ListenAddress(unittest.TestCase):

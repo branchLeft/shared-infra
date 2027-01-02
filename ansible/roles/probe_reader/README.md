@@ -8,11 +8,9 @@ per host, set once for the estate and never per tenant.
 **The role is off by default.** With `probe_reader_enabled` false it installs, changes and removes
 nothing, and says so in the log.
 
-**The error count is answered only when the log covers the window.** The count is the number of
-error-level lines of the site's Ghost since the window start, and it is given only when the
-collector read the container's whole log and that log reaches back to the window start. Every
-other case is `errors.available: false` with a reason, and the controller's adapter must treat that
-as "cannot tell" and hold the release. Nothing in the program ever answers a count it did not read.
+**The error count is not built yet.** Every answer carries `errors.available: false` and no count,
+and the controller's adapter must treat that as "cannot tell" and hold the release. Nothing in the
+program ever answers "no errors". The count is the next change.
 
 This README is written for a maintainer who is new to the repository. It follows the order the
 standard sets for a role README (ANS-14).
@@ -28,15 +26,10 @@ The program is one file with two commands, run by two units, so that no process 
 ask the container runtime and a way to be asked over the network.
 
 - **`collect`** runs as root, with no network at all, every ten seconds. It asks the Docker socket
-  three things, all `GET`: the list of containers that carry the Compose service label, the
-  inspection of each, and the whole log of each site's container (stdout and stderr, with Docker's
-  timestamps, exactly `/containers/<id>/logs?stdout=true&stderr=true&timestamps=true`). Any other
-  path is refused in the program before a byte is sent. It replaces one snapshot file with each
-  Ghost container's uid, colour, running state, image reference, the digest in that reference, the
-  address and port it publishes, the database client named in its environment, and its log reading.
-  The log reading is the time of the log's first line, the times (whole seconds) of its error-level
-  lines kept for one day, and the start of that kept period. No line's text and no other environment
-  value is written to the snapshot or to the journal. A container that is labelled as
+  two things, both `GET`: the list of containers that carry the Compose service label, and the
+  inspection of each. Any other path is refused in the program before a byte is sent. It replaces
+  one snapshot file with each Ghost container's uid, colour, running state, image reference, the
+  digest in that reference, and the address and port it publishes. A container that is labelled as
   a Ghost service but is not shaped like a site (a user that is not one uid twice, no single
   published port, a port on a public address) is named by rule in the journal and left out; the
   unit then ends failed so that someone looks. If the socket cannot be read, nothing is written and
@@ -64,41 +57,19 @@ The reader's port is fixed in `vars/main.yml` and in the unit, and a test holds 
 
 ### What an answer holds
 
-`GET /v1/sites/<uid>?since=<seconds>` answers JSON. `since` is the window start in epoch seconds
-and must be a whole number; a query with any other parameter is refused with 400.
-
-`errors` is one of two shapes:
-
-- `{"available": true, "count": N, "since": S}`: the number of error-level lines (bunyan level 50 or
-  above, which is what Ghost writes to stdout) at or after `S`, from a log that was read whole and
-  reaches back to `S`.
-- `{"available": false, "reason": "..."}` with one of: `no-window` (no `since`),
-  `window-ahead-of-clock`, `not-collected`, `source-unreadable` (the Docker log could not be
-  read), `log-too-large` (over 64 MiB), `unparsable-format` (a frame or line is not in the format
-  below, or a line is not a JSON object with a numeric level), `no-log-lines` (an empty log),
-  `window-before-log` (the log's first line is after `S`, so the start is rotated out or never
-  there), `window-beyond-retention` (`S` is before the day the collector keeps).
-
-Never `0` for a window the reader could not read.
-
-The render sets `logging__transports` to `["stdout"]` and the container's `json-file` log to
-`max-size: 10m`, `max-file: 3` (so old lines rotate out, and the reader checks the log's first line).
-The render does not name the line format. The reader takes Ghost's stdout line as bunyan JSON with
-a numeric `level` (50 is error), after Docker's timestamp and a space. That is the one assumption
-not shown by the tests against a running Ghost: the first live read on a real host shows it, and
-until then any other format is `unparsable-format`, never a count.
+`GET /v1/sites/<uid>` with an optional `?since=<seconds>` (checked and, for now, unused) answers
+JSON:
 
 | Status | Meaning                                                                                                                                                                                                                                                                                                      |
 | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 200    | The site was read. `uid` is the one asked, `healthy` is a boolean, `version` is a string or null, `digest` is `sha256:<hex>` or null (null for an image that is not digest-pinned), `image` is the reference, `databaseClient` is the running container's `database__client` (`"sqlite3"`, `"mysql"`, `"mysql2"`, else null), `observed_at` is the read time, and `errors` is described below. |
+| 200    | The site was read. `uid` is the one asked, `healthy` is a boolean, `version` is a string or null, `digest` is `sha256:<hex>` or null (null for an image that is not digest-pinned), `image` is the reference, `observed_at` is the read time, and `errors` is `{"available": false, "reason": "not-built"}`. |
 | 404    | No running Ghost of that uid on this host.                                                                                                                                                                                                                                                                   |
 | 409    | More than one running Ghost of that uid (two colours up at once, or a uid used twice).                                                                                                                                                                                                                       |
-| 503    | The snapshot is missing, unreadable, from another schema (schema 2 from this change), older than 60 seconds, dated in the future, or holds an entry that is not shaped as the collector writes it. |
+| 503    | The snapshot is missing, unreadable, from another schema, older than 60 seconds or dated in the future.                                                                                                                                                                                                      |
 
 The adapter that reads it must check that `uid` is the one it asked, and must treat any status
 other than 200, a body it cannot read, `healthy` not exactly true, a `digest` that is not the
-release's, `errors.available` not exactly true, and a count whose `since` is not the window it asked
-for as "hold".
+release's and `errors.available` not exactly true as "hold".
 
 `GET /v1/status` answers the number of sites in the snapshot, or 503 on the same rule.
 
@@ -134,15 +105,11 @@ group yet), the restart handler and the two enables (no unit is written in check
 ## How to test it
 
 - `tests/unit/test_probe_reader.py` runs the program against a fake Docker daemon on a unix socket
-  and a fake Ghost on loopback. It holds: only the three allowed paths are asked and all by `GET`,
-  and the one log path is exact; each refusal rule; a stale, future, malformed or missing snapshot
-  is a 503; only exactly `200` is healthy and a redirect is not followed; a version that is not a
-  version is null; the error count covers only a window the log reaches back to, and every other
-  window is unavailable with its reason; every unknown log format is unparsable, never zero; the
-  retention and the kept-error cap; the log size cap; only the three known database clients are
-  reported, and no other environment value, log text or line reaches the snapshot or an answer; the
-  listen address rule; and that the two unit files, this role's vars and the program name the same
-  paths and port.
+  and a fake Ghost on loopback. It holds: only the two allowed paths are asked and all by `GET`;
+  each refusal rule; a stale, future, malformed or missing snapshot is a 503; only exactly `200` is
+  healthy and a redirect is not followed; a version that is not a version is null; an answer
+  carries the uid asked and never a count or a list of errors; the listen address rule; and that
+  the two unit files, this role's vars and the program name the same paths and port.
 - `molecule/default` applies the role off (and sees nothing installed), then on, on a systemd
   container with the container's own subnet prefix, and reads the files, modes, account, units and
   the listening socket, and starts the program by hand as the reader's account and asks it for a site with no snapshot, which must be 503.
@@ -168,8 +135,7 @@ wiring is a separate change: the host role list is the owner's merge.
 - Do not add a path to the collector's allowed list without a test of the request it sends.
 - The error count must answer a count only when the source was readable and covers the whole
   window asked for. A rotated-out log, an unreadable source and a window earlier than the log
-  begins are `available: false`, never `0`. A new log path or a new reading must keep the log's
-  text out of the snapshot: only times and a reason are written.
+  begins are `available: false`, never `0`.
 
 ## Named limits
 
@@ -179,9 +145,6 @@ wiring is a separate change: the host role list is the owner's merge.
 - "Read only" for the container runtime is the program's own rule (two fixed `GET` paths), the
   collector having no network and no capability, and the network-facing process having no runtime
   access at all. The Docker daemon itself has no read-only socket.
-- The collector reads each site's whole log every ten seconds, so the log's size (bounded by the
-  render at 3 x 10 MiB per container) is read on every pass. Reading it incrementally is a later
-  change, measured on a real host first.
 - A read is as fresh as the last collection (ten seconds) and the live probe. Straight after a
   colour switch the snapshot can still name the colour that stopped, which reads unhealthy:
   the safe side.
