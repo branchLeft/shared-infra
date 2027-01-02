@@ -270,9 +270,3 @@ overrides:
   tenant_backup_enrol_secret_access_key:
     type: str
     value: offline-render-dummy-secret-not-a-real-key
-  # The site image the trial broker lists, which the broker_deploy role reads from two files beside
-  # itself: the render replays a template outside its role, so it has no role_path. The role's own
-  # unit test renders the real value.
-  broker_deploy_break_glass_image:
-    type: str
-    value: ghcr.io/example/offline-render-dummy@sha256:0000000000000000000000000000000000000000000000000000000000000000

@@ -36,17 +36,3 @@ broker_deploy_port: 8090
 broker_deploy_status_path: /status/0
 broker_deploy_ready_attempts: 15
 broker_deploy_ready_delay_seconds: 2
-
-# The site image the trial worker on ops1 asks for, built from the two places the worker builds it
-# from (roles/control_plane/vars/main.yml), so the broker's list and the worker's request cannot
-# disagree. No default: a place that does not hold its value gives an empty part, which the
-# refusal in tasks/main.yml stops. Each path is a name of its own set to a literal, which
-# ansible/checks/risk_class.py follows, so a new image pin counts as a change to this host.
-broker_deploy_ops1_vars_path: '{{ role_path }}/../../owner_vars/ops1.yml'
-broker_deploy_slot_program_path: '{{ role_path }}/../demo1_build/files/ghost-platform/demo-host/provision/branchleft_slot.py'
-broker_deploy_break_glass_image: >-
-  {{ lookup('ansible.builtin.file', broker_deploy_slot_program_path)
-  | ansible.builtin.regex_search('(?m)(?<=^SLOT_IMAGE_NAME = ")[A-Za-z0-9./-]+')
-  | default('', true) }}@{{ lookup('ansible.builtin.file', broker_deploy_ops1_vars_path)
-  | ansible.builtin.regex_search("(?m)(?<=^demo_lifecycle_image_digest: ')sha256:[0-9a-f]{64}(?='$)")
-  | default('', true) }}
