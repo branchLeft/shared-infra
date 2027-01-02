@@ -41,6 +41,7 @@ jobs:
 
     outputs:
       image: ${{ steps.digest.outputs.image }}
+      digest: ${{ steps.digest.outputs.digest }}
 
     env:
       IMAGE: ghcr.io/branchleft/edge-caddy
@@ -172,6 +173,7 @@ jobs:
             echo "::error::no single well-formed sha256 digest for $IMAGE:$IMAGE_TAG (got: '$reference')"
             exit 1
           fi
+          echo "digest=$digest" >> "$GITHUB_OUTPUT"
           echo "image=$IMAGE@$digest" >> "$GITHUB_OUTPUT"
           echo "Pushed $IMAGE@$digest"
 
@@ -195,3 +197,50 @@ jobs:
               echo 'If the push step ran, the tag may exist in the registry; the step log says.'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # The pushed digest, scanned by the shared image-scan workflow before anything
+  # signs it. It fails the run on any critical or high finding no exemption
+  # covers (.image-scan-exemptions.json); the threshold is fixed in that workflow
+  # and cannot be lowered here.
+  scan:
+    name: Scan the pushed edge Caddy image
+    needs: publish
+    permissions:
+      contents: read
+      packages: read
+    uses: branchLeft/github-workflows/.github/workflows/image-scan.yml@66d81d6897e0e31755c6fe436a95cdba6198f7e2 # v2.6.0
+    with:
+      image: ${{ needs.publish.outputs.image }}
+
+  # Signs the digest with a keyless GitHub artifact attestation, then verifies it
+  # with the identity below. It needs the scan, so an image that fails the scan is
+  # never signed. The signer is a literal on purpose (see mailgun-shim-image.yml).
+  # A host verifies the attestation with hetzner/provision/branchleft_deploy.py's
+  # ATTESTED_IMAGES entry for edge-caddy before it runs the image.
+  attest:
+    name: Attest and verify the scanned edge Caddy image
+    needs: [publish, scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    env:
+      IMAGE: ghcr.io/branchleft/edge-caddy
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Attest and verify the pushed image
+        uses: branchLeft/github-workflows/.github/actions/attest-and-verify-image@66d81d6897e0e31755c6fe436a95cdba6198f7e2 # v2.6.0
+        with:
+          image: ${{ env.IMAGE }}
+          digest: ${{ needs.publish.outputs.digest }}
+          signer-workflow: branchLeft/shared-infra/.github/workflows/publish-edge-caddy.yml
+          repo: branchLeft/shared-infra
