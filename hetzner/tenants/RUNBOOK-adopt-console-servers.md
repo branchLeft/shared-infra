@@ -880,7 +880,7 @@ approving the apply`, holds the plan as JSON. Read the `op` and `urn` of each en
    `bootstrap ok`, with the `apt-get` lines having succeeded through the gateway.
 
 6. **Enrol it for the gated Ansible run.** Run the `appt1` host section of
-   in the private ansible enrolment runbook, from its Part 0 to its Part 5. It replaces this step's earlier text, which
+   the private ansible enrolment runbook, from its Part 0 to its Part 5. It replaces this step's earlier text, which
    sent you to `RUNBOOK-provision-host.md` sections 5 and 6 and to a first gated run. Do not run
    that runbook's host-provisioning steps (its shared baseline and its app-host isolation steps) on this host: the `appt1` playbook applies
    `host_baseline`, `egress_nat` and `deploy_tooling`, which install the same files, and a hand copy
@@ -1167,7 +1167,7 @@ approving the apply`, holds the plan as JSON. Read the `op` and `urn` of each en
 6. **Enrolment is a separate change, and nothing here waits on it.** The gated Ansible run needs a
    `micros1` playbook, trust file and enrolment rows in `shared-infra`, `10.20.1.202` in
    `ci_jump_destinations` in `ansible/owner_vars/edget.yml`, and a `micros1` section in
-   in the private ansible enrolment runbook. The section exists: it is `## Host section: micros1` (Steps M0.1 to M3.3,
+   the private ansible enrolment runbook. The section exists: it is `## Host section: micros1` (Steps M0.1 to M3.3,
    then Parts 0 to 5 of that page). The playbook `ansible/playbooks/micros1.yml`, the trust file
    `ansible/trust/micros1.yml` and the host's role list `ansible/checks/host_roles/micros1.yml`
    also exist. Still missing: `10.20.1.202` in `ci_jump_destinations` in `ansible/owner_vars/edget.yml`
