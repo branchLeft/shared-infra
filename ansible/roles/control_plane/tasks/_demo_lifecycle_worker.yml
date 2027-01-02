@@ -225,6 +225,7 @@
   ansible.builtin.file:
     path: '{{ control_plane_lifecycle_break_glass_dir }}'
     state: directory
+    follow: false
     owner: '{{ control_plane_lifecycle_account.name }}'
     group: '{{ control_plane_lifecycle_secret_copy_group }}'
     mode: '0500'
