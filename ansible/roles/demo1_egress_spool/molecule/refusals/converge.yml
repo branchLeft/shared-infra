@@ -668,7 +668,7 @@
         - name: Write the hash line with the step the role runs
           ansible.builtin.include_role:
             name: branchleft.demo1_egress_spool
-            tasks_from: _drain_hash_line.yml
+            tasks_from: _drain_token_hash.yml
           vars:
             demo1_egress_spool_drain_token_sha256: '{{ hash_case_value }}'
 
@@ -957,7 +957,7 @@
   vars:
     converge_case:
       name: the drain token hash is upper-case hex
-      tasks_from: _drain_hash_line.yml
+      tasks_from: _drain_token_hash.yml
       drain_token_sha256: '0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF'
       expect: 'must be the SHA-256 of demo1'
 
@@ -966,7 +966,7 @@
   vars:
     converge_case:
       name: the drain token hash is 63 hex digits
-      tasks_from: _drain_hash_line.yml
+      tasks_from: _drain_token_hash.yml
       drain_token_sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcde'
       expect: 'must be the SHA-256 of demo1'
 
@@ -980,10 +980,7 @@
       tasks_from: _readback_spool.yml
       drain_token_sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
       standin:
-        env:
-          [
-            'SHIM_DRAIN_TOKEN_SHA256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
-          ]
+        env: ['SHIM_DRAIN_TOKEN_SHA256=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef']
       accepted: true
 
 - name: Refuse a running spool that carries an older drain token hash
@@ -994,8 +991,5 @@
       tasks_from: _readback_spool.yml
       drain_token_sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
       standin:
-        env:
-          [
-            'SHIM_DRAIN_TOKEN_SHA256=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
-          ]
+        env: ['SHIM_DRAIN_TOKEN_SHA256=fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210']
       expect: 'does not carry SHIM_DRAIN_TOKEN_SHA256 equal to the hash'

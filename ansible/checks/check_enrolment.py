@@ -188,7 +188,7 @@ DEMO1_GATE_IMAGE_DIGEST_KEY = "demo1_gate_image_digest"
 DEMO1_GATE_DIGEST_PATTERN = re.compile(r"sha256:[0-9a-f]{64}")
 # The SHA-256 of demo1's drain token, public. The role writes it as the one token line; empty skips
 # the spool. The shape is 64 lower-case hex, checked here and by the role.
-DEMO1_DRAIN_TOKEN_SHA256_KEY = "demo1_egress_spool_drain_token_sha256"  # noqa: S105 - a key name
+DEMO1_DRAIN_TOKEN_SHA256_KEY = "demo1_egress_spool_drain_token_sha256"
 DEMO1_DRAIN_TOKEN_SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 # The storage gateway's admin origin and the public CA certificate its certificate chains to, for
 # the provisioning_controller_host role. Both are public text, and optional: a file without them
