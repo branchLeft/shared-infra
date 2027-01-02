@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import tempfile
@@ -71,6 +72,7 @@ class Tree(unittest.TestCase):
             results=self.p("var/lib/branchleft/backup-enrol/results"),
             identity_dir=self.p("etc/branchleft/restore-drill/identities"),
             tenants_file=self.p("etc/branchleft/backup-worker-tenants"),
+            media_folders=self.p("etc/branchleft/backup-worker-media-folders"),
             script=self.p(
                 "opt/branchleft/backup-worker/current/infra/provisioning/scripts/enrol_tenant_backup.py"
             ),
@@ -550,6 +552,144 @@ class ChildPath(unittest.TestCase):
             dict(entry.CHILD_ENVIRONMENT),
             {"PATH": "/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "LC_ALL": "C.UTF-8"},
         )
+
+
+BUCKET = "media-eu-1"
+FOLDER = "demo-tenant-media-opaque"
+
+
+class MediaFolders(Tree):
+    """An optional bucket and folder on a request: recorded, once, in the folders file the media
+    backup reads, and refused when they would change a tenant's line or claim another's folder."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_folders("")
+
+    def write_folders(self, text: str) -> None:
+        with open(self.paths.media_folders, "w", encoding="utf-8") as handle:
+            handle.write(text)
+        os.chmod(self.paths.media_folders, 0o640)  # noqa: S103 - the media backup's own mode
+
+    def read_folders(self) -> str:
+        with open(self.paths.media_folders, encoding="utf-8") as handle:
+            return handle.read()
+
+    def media_request(self, slug: str, request_id: str = ID) -> None:
+        self.request(slug, request_id, bucket=BUCKET, folder=FOLDER)
+
+    def test_a_request_with_a_bucket_and_folder_records_the_line_and_runs_the_enrolment(
+        self,
+    ) -> None:
+        self.media_request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        self.assertEqual(self.run_process(runner), 0)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(self.read_folders(), f"demo-tenant {BUCKET} {FOLDER}\n")
+        self.assertEqual(self.result("demo-tenant")["status"], "enrolled")
+
+    def test_the_same_media_asked_again_is_not_written_twice(self) -> None:
+        self.media_request("demo-tenant")
+        self.run_process(done(0, receipt("demo-tenant")))
+        self.media_request("demo-tenant", request_id="e" * 32)
+        runner = done(0, receipt("demo-tenant"))
+        self.run_process(runner)
+        self.assertEqual(len(runner.calls), 1)
+        self.assertEqual(self.read_folders(), f"demo-tenant {BUCKET} {FOLDER}\n")
+
+    def test_other_tenants_lines_and_comments_are_kept_and_the_line_is_added_last(self) -> None:
+        self.write_folders(f"# the owner's note\nalpha other-bucket {'a' * 24}\n")
+        self.media_request("demo-tenant")
+        self.run_process(done(0, receipt("demo-tenant")))
+        self.assertEqual(
+            self.read_folders(),
+            f"# the owner's note\nalpha other-bucket {'a' * 24}\ndemo-tenant {BUCKET} {FOLDER}\n",
+        )
+
+    def test_a_different_line_for_the_tenant_is_refused_and_nothing_runs(self) -> None:
+        self.write_folders(f"demo-tenant other-bucket {FOLDER}\n")
+        self.media_request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        self.run_process(runner)
+        self.assert_nothing_ran(runner)
+        self.assertEqual(self.read_folders(), f"demo-tenant other-bucket {FOLDER}\n")
+        self.assertEqual(self.result("demo-tenant")["status"], "refused")
+        self.assertEqual(self.result("demo-tenant")["code"], 1)
+
+    def test_a_no_media_line_for_the_tenant_is_a_conflict_with_a_request_that_has_media(
+        self,
+    ) -> None:
+        self.write_folders(f"demo-tenant {BUCKET} {FOLDER} no-media\n")
+        self.media_request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        self.run_process(runner)
+        self.assert_nothing_ran(runner)
+        self.assertEqual(self.result("demo-tenant")["status"], "refused")
+
+    def test_a_folder_claimed_by_another_tenant_is_refused_and_nothing_runs(self) -> None:
+        self.write_folders(f"other-tenant {BUCKET} {FOLDER}\n")
+        self.media_request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        self.run_process(runner)
+        self.assert_nothing_ran(runner)
+        self.assertEqual(self.read_folders(), f"other-tenant {BUCKET} {FOLDER}\n")
+        self.assertEqual(self.result("demo-tenant")["status"], "refused")
+
+    def test_a_missing_folders_file_is_incomplete_so_the_next_run_tries_again(self) -> None:
+        os.unlink(self.paths.media_folders)
+        self.media_request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        self.run_process(runner)
+        self.assert_nothing_ran(runner)
+        self.assertEqual(self.result("demo-tenant")["status"], "incomplete")
+        self.assertEqual(self.result("demo-tenant")["code"], entry.NO_STATUS_CODE)
+
+    def test_a_malformed_folders_file_is_incomplete_and_is_left_as_it_is(self) -> None:
+        self.write_folders("demo-tenant only-two\n")
+        self.media_request("demo-tenant")
+        runner = done(0, receipt("demo-tenant"))
+        self.run_process(runner)
+        self.assert_nothing_ran(runner)
+        self.assertEqual(self.read_folders(), "demo-tenant only-two\n")
+        self.assertEqual(self.result("demo-tenant")["status"], "incomplete")
+
+    def test_the_folders_file_keeps_its_mode_after_the_line_is_added(self) -> None:
+        self.media_request("demo-tenant")
+        self.run_process(done(0, receipt("demo-tenant")))
+        self.assertEqual(stat.S_IMODE(os.stat(self.paths.media_folders).st_mode), 0o640)
+
+    def test_a_half_pair_or_a_badly_shaped_pair_is_skipped_and_nothing_runs(self) -> None:
+        cases: list[dict[str, object]] = [
+            {"bucket": BUCKET},
+            {"folder": FOLDER},
+            {"bucket": "Media_EU", "folder": FOLDER},
+            {"bucket": BUCKET, "folder": "short"},
+            {"bucket": BUCKET, "folder": FOLDER + "/x"},
+            {"bucket": f"{BUCKET} x", "folder": FOLDER},
+            {"bucket": 1, "folder": FOLDER},
+            {"bucket": BUCKET, "folder": FOLDER, "extra": 1},
+        ]
+        for extra in cases:
+            with self.subTest(extra=extra):
+                for name in os.listdir(self.paths.requests):
+                    os.unlink(os.path.join(self.paths.requests, name))
+                self.request("demo-tenant", **extra)
+                runner = done(0, receipt("demo-tenant"))
+                self.run_process(runner)
+                self.assert_nothing_ran(runner)
+                self.assertEqual(self.read_folders(), "")
+
+
+class FoldersPath(unittest.TestCase):
+    def test_the_folders_file_is_the_one_the_media_backup_role_reads(self) -> None:
+        role_vars = os.path.join(
+            os.path.dirname(__file__), "..", "..", "..", "media_backup", "vars", "main.yml"
+        )
+        with open(role_vars, encoding="utf-8") as handle:
+            found = re.search(r"^media_backup_folders_file:\s*(\S+)\s*$", handle.read(), re.M)
+        if found is None:
+            self.fail("media_backup_folders_file is not set in the media backup role's vars")
+        self.assertEqual(found.group(1), entry.MEDIA_FOLDERS_FILE)
 
 
 if __name__ == "__main__":
