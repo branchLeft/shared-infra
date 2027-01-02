@@ -66,6 +66,22 @@ class MailHostTokenSealedRouteTest(unittest.TestCase):
         self.assertTrue(task["no_log"])
         self.assertFalse(task["diff"])
 
+    def test_removal_never_runs_for_a_sealed_name(self) -> None:
+        # Fails without the guard: a refused or check-mode sealed value with no typed input
+        # would otherwise remove the line the last apply wrote (High 2), and the plan would
+        # show a removal the apply does not make (High 1). The guard does not depend on check mode.
+        tasks = _tasks()
+        removal = [
+            t
+            for t in tasks
+            if t.get("ansible.builtin.lineinfile", {}).get("state") == "absent"
+            and "ntfy_pager_mx1_env_name" in str(t["ansible.builtin.lineinfile"])
+        ]
+        self.assertEqual(len(removal), 1, "exactly one task removes the mail host token line")
+        when = removal[0]["when"]
+        guard = "ntfy_pager_mx1_sealed_name not in (host_age_identity_sealed"
+        self.assertTrue(any(guard in str(item) for item in when), when)
+
     def test_sealed_read_precedes_the_checks(self) -> None:
         tasks = _tasks()
         read = _index_of(tasks, "ansible.builtin.set_fact", "ntfy_pager_mx1_sealed_read")
