@@ -1,0 +1,1 @@
+ansible/roles/activitypub_firewall/molecule/default/files/fake_iptables.py	DB-1	# iptables-restore keyword, not SQL: the test stand-in compares this line to the word COMMIT to skip it, and DB-1 reads the literal as a statement.
