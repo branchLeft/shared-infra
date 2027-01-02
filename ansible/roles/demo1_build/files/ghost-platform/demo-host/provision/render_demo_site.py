@@ -38,12 +38,13 @@ GATE_PORT = 8080
 GATE_UPSTREAM = f"{rde.DEMO_EDGE_ADDR}:{GATE_PORT}"
 GATE_VERIFY_URI = "/__gate/verify"
 GATE_LOGIN_PATH = "/__gate/login"
-# The emailed arrival link's two halves: a page that shows a form, and the form's POST.
+# Signing in from the portal: where it starts, and where the portal's link is opened.
+GATE_START_PATH = "/__gate/start"
 GATE_ENTER_PATH = "/__gate/enter"
 # The gate's one font, served with no passphrase so the pages a visitor sees before
 # any login carry the house face.
 GATE_FONT_PATH = "/__gate/jost.woff2"
-GATE_OWN_PATHS = (GATE_LOGIN_PATH, GATE_ENTER_PATH, GATE_FONT_PATH)
+GATE_OWN_PATHS = (GATE_LOGIN_PATH, GATE_START_PATH, GATE_ENTER_PATH, GATE_FONT_PATH)
 
 # The stranger's start page is a redirect to the trial form, whose address the
 # renderer takes from configuration (--trial-form). It is the one route the gate
@@ -571,6 +572,12 @@ def render_slot_handle(slot: str, edge: Mapping[str, Any], base: str, trial_form
     ]
 
 
+# Caddy takes the challenge record as published once the first of the zone's name
+# servers has it, and asks for validation at once. The certificate authority may ask
+# another that does not have it yet. This wait comes before Caddy's own check.
+DNS_PROPAGATION_DELAY = "2m"
+
+
 def _checked_dns_directive(directive: str) -> str:
     """Raises InvalidDnsDirective unless `directive` is one provider with one
     placeholder argument. The message never echoes it: a refused one may be a
@@ -599,7 +606,12 @@ def render_tls_lines(tls: str | None, dns_directive: str | None) -> list[str]:
         return [f"\t{tls}"]
     if tls is not None:
         raise InvalidTlsSource("two TLS sources given: pass a DNS directive or a tls line, not both")
-    return ["\ttls {", f"\t\t{_checked_dns_directive(dns_directive)}", "\t}"]
+    return [
+        "\ttls {",
+        f"\t\t{_checked_dns_directive(dns_directive)}",
+        f"\t\tpropagation_delay {DNS_PROPAGATION_DELAY}",
+        "\t}",
+    ]
 
 
 def _render_slot_handles(base: str, sites: Sequence[tuple[str, Mapping[str, Any]]], trial_form_url: str) -> list[str]:

@@ -1,0 +1,119 @@
+---
+# Internal to the role. Runs before anything on the host is changed, and only when this apply
+# would turn the mail spool on: demo1_egress_spool_drain_token_sha256 is set, so the hash line is
+# written and the spool is delivered. It works out the image the spool would start the way the
+# host will hold it after _spool.yml's writes (the pin file when it is current, otherwise the
+# Compose file's image), and checks that image is on the host by the digest test _image.yml uses.
+# It reads only. An image that arrived unnamed is accepted here when its id is the pinned digest:
+# _image_carry.yml names it later, in the same apply. A refusal stops the apply with nothing changed,
+# so no egress rule, spool file or token line is written for an image the host does not hold.
+# It runs in check mode too, so a plan that would fail says so (ANS-10).
+- name: Hold the image check to an apply that turns the spool on
+  when: demo1_egress_spool_drain_token_sha256 | length > 0
+  block:
+    # The vendored files live where the role runs (files/ghost-platform in the checkout), not on
+    # the managed host, so this reads them on the controller as _vendored.yml and the copy do.
+    - name: Read the vendored Compose file for the image the spool would start
+      ansible.builtin.slurp:
+        src: '{{ demo1_egress_spool_vendored_root }}/{{ demo1_egress_spool_compose_src }}'
+      delegate_to: localhost
+      become: false
+      register: demo1_egress_spool_preflight_compose
+
+    - name: Look at the image pin file before anything is written
+      ansible.builtin.stat:
+        path: '{{ demo1_egress_spool_image_env_path }}'
+        follow: false
+      register: demo1_egress_spool_preflight_pin
+
+    - name: Read the image pin file before anything is written
+      ansible.builtin.slurp:
+        src: '{{ demo1_egress_spool_image_env_path }}'
+      register: demo1_egress_spool_preflight_pin_text
+      when: demo1_egress_spool_preflight_pin.stat.exists
+
+    # _spool.yml rewrites an absent or pre-hash pin from the Compose file, so that is the image
+    # the host will hold after the writes. A current pin (a later bump by the deploy wrapper) stays.
+    - name: Work out whether the pin file is absent or still an old pre-hash image
+      ansible.builtin.set_fact:
+        demo1_egress_spool_preflight_pin_current: >-
+          {{ demo1_egress_spool_preflight_pin.stat.exists
+             and not (demo1_egress_spool_preflight_pin_text.content | b64decode
+                      is search('b66568f4d81ddfc902878dbc8512a402d59dce686ec536541b5c555a50e978ec|a2c3a9b391fddd535c63487c38d1df8b4dde1879')) }}
+
+    - name: Name the image the spool would start after its writes
+      ansible.builtin.set_fact:
+        demo1_egress_spool_preflight_wanted: >-
+          {{ (demo1_egress_spool_preflight_pin_text.content | b64decode).splitlines() | first | regex_replace('^IMAGE=', '')
+             if demo1_egress_spool_preflight_pin_current | bool
+             else (demo1_egress_spool_preflight_compose.content | b64decode | from_yaml).services[demo1_egress_spool_service].image }}
+
+    - name: Work out the digest the image must hold
+      ansible.builtin.set_fact:
+        demo1_egress_spool_preflight_digest: "{{ demo1_egress_spool_preflight_wanted | regex_replace('^.*@', '') }}"
+
+    - name: Look for the image under its pinned reference
+      ansible.builtin.command:
+        argv:
+          [
+            '{{ demo1_egress_spool_docker }}',
+            image,
+            inspect,
+            '{{ demo1_egress_spool_preflight_wanted }}',
+          ]
+      register: demo1_egress_spool_preflight_named
+      changed_when: false
+      failed_when: false
+      check_mode: false
+
+    - name: Look for the pinned digest, where the image is on the host unnamed
+      ansible.builtin.command:
+        argv:
+          [
+            '{{ demo1_egress_spool_docker }}',
+            image,
+            inspect,
+            '{{ demo1_egress_spool_preflight_digest }}',
+          ]
+      register: demo1_egress_spool_preflight_by_id
+      changed_when: false
+      failed_when: false
+      check_mode: false
+      when: demo1_egress_spool_preflight_named.rc != 0
+
+    # True only when docker lists exactly one image under the pinned reference and its RepoDigests
+    # hold the pinned digest, or it lists exactly one image whose own id is the pinned digest.
+    # The tests short-circuit, so a listing that is not JSON is never parsed where rc says no image.
+    - name: Work out whether the spool's image is on the host
+      ansible.builtin.set_fact:
+        demo1_egress_spool_preflight_present: >-
+          {{
+            (demo1_egress_spool_preflight_named.rc == 0
+             and (demo1_egress_spool_preflight_named.stdout | from_json) is sequence
+             and (demo1_egress_spool_preflight_named.stdout | from_json) is not string
+             and (demo1_egress_spool_preflight_named.stdout | from_json) is not mapping
+             and (demo1_egress_spool_preflight_named.stdout | from_json) | length == 1
+             and (demo1_egress_spool_preflight_named.stdout | from_json)[0] is mapping
+             and ((demo1_egress_spool_preflight_named.stdout | from_json)[0].RepoDigests | default([])) is sequence
+             and ((demo1_egress_spool_preflight_named.stdout | from_json)[0].RepoDigests | default([])) | select('string')
+                 | select('match', '^[^@]+@' ~ demo1_egress_spool_preflight_digest ~ '\Z') | list | length > 0)
+            or
+            (demo1_egress_spool_preflight_named.rc != 0
+             and demo1_egress_spool_preflight_by_id.rc == 0
+             and (demo1_egress_spool_preflight_by_id.stdout | from_json) is sequence
+             and (demo1_egress_spool_preflight_by_id.stdout | from_json) is not string
+             and (demo1_egress_spool_preflight_by_id.stdout | from_json) is not mapping
+             and (demo1_egress_spool_preflight_by_id.stdout | from_json) | length == 1
+             and (demo1_egress_spool_preflight_by_id.stdout | from_json)[0] is mapping
+             and (demo1_egress_spool_preflight_by_id.stdout | from_json)[0].Id | default('') == demo1_egress_spool_preflight_digest)
+          }}
+
+    - name: Refuse to turn the spool on when its image is not on the host, before anything is changed
+      ansible.builtin.assert:
+        that:
+          - demo1_egress_spool_preflight_present | bool
+        quiet: true
+        fail_msg: >-
+          The image {{ demo1_egress_spool_preflight_wanted }} that the mail spool would start is not on this host, or is not
+          the pinned image. The host never pulls an image. Nothing has been changed: the egress policy, the spool's files and
+          the token file were not written. Load the image by its pinned digest first (README, "How the spool's image gets onto the host").

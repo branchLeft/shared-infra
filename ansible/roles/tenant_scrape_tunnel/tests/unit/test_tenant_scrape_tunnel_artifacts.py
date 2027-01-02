@@ -94,11 +94,11 @@ class RenderedKeyLine(unittest.TestCase):
     def test_the_line_is_the_one_the_contract_spells_out(self) -> None:
         self.assertEqual(wanted_line(plan_addresses(), KEY), self.line)
 
-    def test_the_line_starts_with_the_restricting_options_for_the_three_hosts(self) -> None:
+    def test_the_line_starts_with_the_restricting_options_for_the_four_hosts(self) -> None:
         start = "restrict,port-forwarding," + ",".join(
             f'permitopen="{address}:9100"' for address in sorted(plan_addresses())
         )
-        self.assertEqual(3, len(plan_addresses()))
+        self.assertEqual(4, len(plan_addresses()))
         self.assertTrue(self.line.startswith(start + ',command="/usr/sbin/nologin" '))
 
     def test_the_comment_of_the_key_is_not_carried(self) -> None:
@@ -120,7 +120,7 @@ class KeyLineValidator(unittest.TestCase):
     def setUp(self) -> None:
         self.addresses = plan_addresses()
         self.good = wanted_line(self.addresses, KEY)
-        self.first, self.second, self.third = sorted(self.addresses)
+        self.first, self.second, self.third = sorted(self.addresses)[:3]
 
     def test_the_line_written_out_by_hand_is_accepted(self) -> None:
         self.assertEqual([], artifacts.key_line_findings(self.good, KEY, self.addresses))
@@ -219,7 +219,7 @@ class RenderedDropIn(unittest.TestCase):
             " ".join(sorted(artifacts.permit_set(self.addresses))),
             " ".join(sorted(line.split()[1:])),
         )
-        self.assertEqual(3, len(line.split()[1:]))
+        self.assertEqual(4, len(line.split()[1:]))
 
 
 class DropInValidator(unittest.TestCase):
@@ -302,7 +302,7 @@ class RealUnit(unittest.TestCase):
     def test_the_real_unit_has_no_finding(self) -> None:
         self.assertEqual([], unit_findings_of(artifacts.unit_text()))
 
-    def test_the_unit_holds_exactly_the_three_forwards_of_the_tenant_hosts_on_the_private_address(
+    def test_the_unit_holds_exactly_the_four_forwards_of_the_tenant_hosts_on_the_private_address(
         self,
     ) -> None:
         text = artifacts.unit_text()
@@ -311,7 +311,7 @@ class RealUnit(unittest.TestCase):
         found = {
             tuple(forward.split(":")[:1] + forward.split(":")[2:]) for forward in command.forwards
         }
-        self.assertEqual(3, len(command.forwards))
+        self.assertEqual(4, len(command.forwards))
         self.assertEqual({(bind, address, "9100") for address in plan_addresses()}, found)
         for forward in command.forwards:
             self.assertTrue(forward.startswith(f"{bind}:"), forward)
@@ -321,7 +321,7 @@ class RealUnit(unittest.TestCase):
         self.assertNotIn(artifacts.ALL_INTERFACES, text)
         command = artifacts.unit_ssh_command(text)
         self.assertEqual([], command.refused_flags)
-        self.assertEqual(3, command.flags.count("-L"))
+        self.assertEqual(4, command.flags.count("-L"))
 
     def test_the_unit_bytes_equal_the_pin_in_the_role_variables(self) -> None:
         pin = artifacts.text_variable(
@@ -366,12 +366,12 @@ class UnitValidator(unittest.TestCase):
     def test_another_host_is_refused(self) -> None:
         self._refused(f"{self.first}:9100", "192.0.2.1:9100", "not one of the contract's forwards")
 
-    def test_a_fourth_forward_is_refused(self) -> None:
+    def test_a_fifth_forward_is_refused(self) -> None:
         bind = artifacts.edge1_address()
         self._refused(
             "    scrapetunnel@",
-            f"    -L {bind}:19103:{self.first}:9100 \\\n    scrapetunnel@",
-            "holds 4 -L",
+            f"    -L {bind}:19104:{self.first}:9100 \\\n    scrapetunnel@",
+            "holds 5 -L",
         )
 
     def test_a_remote_forward_is_refused(self) -> None:

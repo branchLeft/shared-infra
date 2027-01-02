@@ -25,6 +25,10 @@ import yaml
 ROLE = Path(__file__).resolve().parent.parent.parent
 ANSIBLE = ROLE.parent.parent
 TRIAL_WORKER_UNIT = ANSIBLE / "roles" / "control_plane" / "files" / "branchleft-demo-lifecycle.service"
+REAPER_UNIT = ANSIBLE / "roles" / "control_plane" / "files" / "branchleft-demo-reaper.service"
+STOP_UNIT = ANSIBLE / "roles" / "control_plane" / "files" / "branchleft-demo-stop.service"
+# The three worker units that join the trial network: each names it, for its name only.
+WORKER_UNITS = (TRIAL_WORKER_UNIT, REAPER_UNIT, STOP_UNIT)
 TUNNEL_UNIT = ROLE / "files" / "branchleft-broker-tunnel.service"
 RULE_UNIT = ROLE / "files" / "branchleft-trial-broker-rule.service"
 DROPIN = ROLE / "files" / "trial-broker.conf"
@@ -126,13 +130,13 @@ def scanned_files() -> list[Path]:
 def allowed_mention(path: Path, line: str, token: str) -> bool:
     """Whether a line may spell this token. The only allowed mentions, listed:
     - the broker_tunnel_client role's own files (it makes the network, its bridge, subnet and gateway);
-    - the trial worker's unit, for the network's name only (it joins the network);
+    - the three worker units (lifecycle, reaper, stop), for the network's name only (each joins it);
     - ops1's two values, which are the gateway's address and nothing else;
     - the rule unit's name, alone on its line, in the host look's list and ops1's health list.
     """
     if ROLE.resolve() in path.parents:
         return True
-    if path == (REPO / "ansible" / "roles" / "control_plane" / "files" / "branchleft-demo-lifecycle.service"):
+    if path in {unit.resolve() for unit in WORKER_UNITS}:
         return token == NETWORK
     if path in {listing.resolve() for listing in UNIT_LISTS}:
         return token == NETWORK and line.strip() == RULE_UNIT_LINE
@@ -160,7 +164,7 @@ def tasks_of(path: Path) -> list[dict[str, Any]]:
 
 
 class NothingElseNamesTheNetworkTests(unittest.TestCase):
-    """(a) only the trial worker's unit and this role name the network, its bridge, subnet and gateway."""
+    """(a) only the three worker units and this role name the network, its bridge, subnet, gateway."""
 
     def test_no_file_a_host_runs_spells_the_network_outside_the_allowed_mentions(self) -> None:
         found: list[str] = []
@@ -170,7 +174,7 @@ class NothingElseNamesTheNetworkTests(unittest.TestCase):
             found,
             [],
             "a file a host runs names or joins the trial network outside the allowed mentions "
-            "(broker_tunnel_client, the worker's unit for its name, ops1's two gateway lines, "
+            "(broker_tunnel_client, the three worker units for its name, ops1's two gateway lines, "
             "the rule unit in the two unit lists): "
             + "; ".join(found),
         )
@@ -224,8 +228,37 @@ class NothingElseNamesTheNetworkTests(unittest.TestCase):
 
     def test_the_worker_is_the_one_unit_that_joins_it(self) -> None:
         network = str(role_vars()[NETWORK_VAR])
-        text = (REPO / "ansible" / "roles" / "control_plane" / "files" / "branchleft-demo-lifecycle.service").read_text(encoding="utf-8")
-        self.assertIn(f"--network {network}", text)
+        for unit in WORKER_UNITS:
+            with self.subTest(unit=unit.name):
+                text = unit.read_text(encoding="utf-8")
+                self.assertIn(f"--network {network}", text)
+                self.assertIn(f"network inspect {network}", text)
+
+    def test_a_unit_other_than_the_three_workers_is_refused_for_the_network_name(self) -> None:
+        other = ANSIBLE / "roles" / "control_plane" / "files" / "branchleft-demo-someone.service"
+        self.assertNotIn(other.resolve(), {unit.resolve() for unit in WORKER_UNITS})
+        self.assertTrue(
+            mentions(other, f"--network {NETWORK} \\\n"), "a fourth unit joining the network passed"
+        )
+
+    def test_a_worker_unit_may_name_the_network_but_not_its_bridge_or_gateway(self) -> None:
+        for unit in (REAPER_UNIT, STOP_UNIT):
+            with self.subTest(unit=unit.name):
+                self.assertEqual(mentions(unit, f"    --network {NETWORK} \\\n"), [])
+                self.assertTrue(
+                    mentions(unit, "    driver_opts: {bridge: br-trialbk}\n"), "the bridge passed"
+                )
+                self.assertTrue(mentions(unit, "    ipv4: 172.31.250.1\n"), "the gateway passed")
+
+    def test_the_three_demo_units_are_the_ones_that_join_it(self) -> None:
+        network = str(role_vars()[NETWORK_VAR])
+        for unit in WORKER_UNITS:
+            text = unit.read_text(encoding="utf-8")
+            self.assertIn(f"--network {network}", text, f"{unit.name} must join the trial network")
+
+    def test_another_file_may_not_spell_the_network_name(self) -> None:
+        other = ANSIBLE / "roles" / "control_plane" / "files" / "branchleft-other.service"
+        self.assertNotEqual(mentions(other, f"ExecStartPre=/usr/bin/docker network inspect {NETWORK}\n"), [])
 
 
 class RuleTests(unittest.TestCase):

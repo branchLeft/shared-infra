@@ -301,7 +301,7 @@ what it added. Run any subset, in this order:
 - The agent posts the ID map and the step 5/6 output on
   the seven-projects issue and closes it, citing that comment.
 - Later stories, not this one: register the owner SSH key
-  (`rob@branchleft.co.uk`, `id_ed25519_hetzner`) in `branchLeft tenants` and
+  (the name in `ownerSshKeyNames`, `id_ed25519_hetzner`) in `branchLeft tenants` and
   `branchLeft demos` before their first server apply, because `sshKeys` is
   create-time-only. `backup` and `demo-dns` never hold a server, so they never
   need one. Add `HCLOUD_TOKEN_TENANTS`/`_DEMOS`/`_DNS`/`_BACKUP`/`_DEMO_DNS`

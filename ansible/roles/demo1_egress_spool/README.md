@@ -63,9 +63,14 @@ image listed is not the pinned one, and in a plan with a visible "Spool image NO
 What it does **not** do, each on purpose:
 
 - It does not write the drain token. `/etc/branchleft/mail-spool.env` is a root-only file
-  (mode 0600) the owner places once. The role asserts that it exists, is a regular file owned by
-  `root:root` and is not empty. It looks for a `SHIM_DRAIN_TOKEN_SHA256=` line holding a SHA-256 hash, using `grep -q`
-  with `no_log`; without that line the spool is skipped, and the apply stays green with no mail delivered. The token is never an input, never read into a variable and never written.
+  (mode 0600) that holds the token's SHA-256 as a `SHIM_DRAIN_TOKEN_SHA256=` line. The role writes
+  that one hash line from `demo1_egress_spool_drain_token_sha256` when it is set, and asserts the file
+  exists, is a regular file owned by `root:root` and is not empty. It looks for the hash line using
+  `grep -q` with `no_log`; without that line the spool is skipped, and the apply stays green with no mail
+  delivered. The token is never an input, never read into a variable and never written.
+- Before anything is changed, and only when the hash is set, the role checks that the spool's image is on
+  the host (`_image_preflight.yml`). A refusal there stops the apply with the egress policy, the spool's
+  files and the token file untouched.
 - It does not write the shared Compose template unit (`branchleft-compose@.service`). That unit
   is installed on the host by hand and has no owner in this repository; a second writer is
   refused by `test_deploy_tooling_single_owner.py`. The role asserts it and names it when it is
@@ -577,8 +582,7 @@ applies all four of its roles as root, because the roles carry no tags, so the b
 the broker_deploy precondition and for the spool image to be on the host (the files travel in the
 signed commit and the allowlist stays at the package mirrors; the image's route is the section
 above). What the owner provides before a run, once:
-the token file `/etc/branchleft/mail-spool.env` (root, mode 0600, with a `SHIM_DRAIN_TOKEN_SHA256=` line
-holding the SHA-256 of the drain token), if the host holds none. Without that line the spool is skipped. The role asserts it and never writes it.
+nothing, when `demo1_egress_spool_drain_token_sha256` in `owner_vars/demo1.yml` is set: the role writes the token file `/etc/branchleft/mail-spool.env` (root, mode 0600) with its `SHIM_DRAIN_TOKEN_SHA256=` line, the SHA-256 of the drain token. It never writes the token itself. With the value empty and no line in the file, the spool is skipped.
 
 ## How to change it safely
 

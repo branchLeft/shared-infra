@@ -125,14 +125,12 @@ describe('tenants program with micros1 enabled', () => {
     });
   });
 
-  it('attaches micros1 inline to the tenants network at its reserved address', () => {
+  it('attaches micros1 inline to the tenants network at its enrolled address', () => {
     const networks = gw()?.inputs.networks as { ip: string; aliasIps: unknown[] }[] | undefined;
     expect(networks).toHaveLength(1);
-    expect(networks?.[0]?.ip).toBe(plan.TENANTS_RESERVED_HOST_IPS.micros1);
+    expect(networks?.[0]?.ip).toBe(plan.TENANTS_HOST_IPS.micros1);
     expect(networks?.[0]?.aliasIps).toEqual([]);
-    expect(Object.values(plan.TENANTS_HOST_IPS)).not.toContain(
-      plan.TENANTS_RESERVED_HOST_IPS.micros1
-    );
+    expect(Object.values(plan.TENANTS_HOST_IPS)).toContain(plan.TENANTS_HOST_IPS.micros1);
   });
 
   it('protects micros1 against deletion and rebuild, with Hetzner backups off', () => {

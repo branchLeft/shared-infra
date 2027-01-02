@@ -61,7 +61,7 @@ be mergeable until the move is confirmed.** Before starting:
 
 ## 1. Preconditions
 
-- [ ] You are `rob@branchleft.co.uk` with `roles/owner` on `branchleft-prod`,
+- [ ] You are signed in as the platform owner, with `roles/owner` on `branchleft-prod`,
       and hold `roles/cloudkms.cryptoKeyEncrypterDecrypter` on
       `projects/branchleft-prod/locations/europe-west1/keyRings/pulumi/cryptoKeys/pulumi-secrets`.
 - [ ] Pulumi CLI **v3.255.0 or later** (`pulumi state move` exists from 3.129;

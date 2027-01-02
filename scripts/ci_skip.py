@@ -16,7 +16,7 @@ import sys
 # directory). A job reads these and nothing else; test_ci_skip.py and
 # trace_reads.py check the map against its steps and Python, so it cannot drift.
 UNITS: dict[str, tuple[str, ...]] = {
-    "mail-typecheck": ("mail/",),
+    "mail-typecheck": ("mail/", "scripts/pulumi-typescript5.pnpmfile.ts"),
     "pulumi-real-preview": (
         "scripts/pulumi_drift_verdict.py",
         "scripts/pulumi_plan_error.py",
@@ -63,6 +63,7 @@ ALWAYS_RUN: frozenset[str] = frozenset(
         "hetzner-host-typecheck",
         "hetzner-provision-checks",
         "edge-widget-pins",
+        "changeset-gate",
     }
 )
 

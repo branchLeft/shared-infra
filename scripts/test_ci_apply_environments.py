@@ -448,7 +448,13 @@ class StructureTests(unittest.TestCase):
         plan = job_block(self.text, DNS_PLAN)
         self.assertEqual(
             needs_of(plan),
-            ["changes", "hetzner-typecheck", "scripts-tests", "pulumi-inventory-audit"],
+            [
+                "changeset-gate",
+                "changes",
+                "hetzner-typecheck",
+                "scripts-tests",
+                "pulumi-inventory-audit",
+            ],
         )
         self.assertEqual(
             and_operands(job_if(plan)),

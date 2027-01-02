@@ -3,8 +3,8 @@ import { join } from 'node:path';
 
 import { describe, expect, it } from 'vitest';
 
-import { sites } from '../../sites';
-import type { EdgeSite } from '../../siteTypes';
+import { sites } from '../../sites/sites';
+import type { EdgeSite } from '../../sites/siteTypes';
 import {
   blackboxTargets,
   BINLOG_PULL_GAP_FOR,
@@ -15,6 +15,7 @@ import {
   DB_DUMP_ABSENT_FOR,
   DB_DUMP_STALE_SECONDS,
   EDGE_BAN_OWNER_ENABLED,
+  PICTURE_CHECK_ENABLED,
   ALERTMANAGER_PORT,
   BLACKBOX_EXPORTER_PORT,
   CADDY_METRICS_PORT,
@@ -133,6 +134,7 @@ describe('the rendered Prometheus config', () => {
       'db-t1',
       'app-t1',
       'edge-t',
+      'micros1',
       'demo1',
     ]);
     expect(MONITORED_NODE_HOSTS.find((host) => host.name === 'edge1')?.address).toBe('10.20.1.10');
@@ -1303,6 +1305,30 @@ describe('the edge ban classifier toggle', () => {
   });
 });
 
+describe('the picture check toggle', () => {
+  const ansible = join(__dirname, '..', '..', 'ansible');
+  const setting = /^\s*storage_gateway_picture_check:[ \t]*(\S+)/gm;
+  const settingsIn = (...path: string[]): string[] =>
+    [...readFileSync(join(ansible, ...path), 'utf8').matchAll(setting)].map((match) => match[1]);
+  const noReading = 'or absent(branchleft_storage_gateway_picture_check{';
+
+  it('equals the switch in the gateway role defaults, which no micros1 file overrides', () => {
+    expect(settingsIn('roles', 'storage_gateway', 'defaults', 'main.yml')).toEqual([
+      String(PICTURE_CHECK_ENABLED),
+    ]);
+    expect(settingsIn('owner_vars', 'micros1.yml')).toEqual([]);
+    expect(settingsIn('trust', 'micros1.yml')).toEqual([]);
+    expect(settingsIn('playbooks', 'micros1.yml')).toEqual([]);
+  });
+
+  it('counts a missing reading as off in both scanner rules only while the check is off', () => {
+    const rules = (enabled: boolean): string =>
+      renderAlertRulesWithDeadline(REPLICA_TUNNEL_DEADLINE, enabled);
+    expect(rules(false).split(noReading)).toHaveLength(3);
+    expect(rules(true)).not.toContain(noReading);
+  });
+});
+
 describe('the committed stack directory', () => {
   it('is what this renderer produces from the registry', async () => {
     await expect(renderPrometheusConfig(sites)).toMatchFileSnapshot(
@@ -1322,10 +1348,13 @@ describe('the committed stack directory', () => {
 });
 
 describe('the tenant hosts', () => {
+  // micros1 is held at expectedUp false until its exporter is seen read through
+  // the tunnel; its flip is one reviewed change (RUNBOOK-monitoring.md).
   const tenantHosts = [
-    { name: 'db-t1', address: TENANTS_HOST_IPS.dbT1 },
-    { name: 'app-t1', address: TENANTS_HOST_IPS.appT1 },
-    { name: 'edge-t', address: TENANTS_HOST_IPS.edgeT },
+    { name: 'db-t1', address: TENANTS_HOST_IPS.dbT1, expectedUp: true },
+    { name: 'app-t1', address: TENANTS_HOST_IPS.appT1, expectedUp: true },
+    { name: 'edge-t', address: TENANTS_HOST_IPS.edgeT, expectedUp: true },
+    { name: 'micros1', address: TENANTS_HOST_IPS.micros1, expectedUp: false },
   ];
   const promConfig = renderPrometheusConfig(sites);
   const rules = renderAlertRules();
@@ -1339,26 +1368,26 @@ describe('the tenant hosts', () => {
     .map((file) => readFileSync(join(__dirname, file), 'utf8'))
     .join('\n');
 
-  it("reads each one's node_exporter through edge1's tunnel, relabelled to its tenants-network address, expected up", () => {
-    for (const { name, address } of tenantHosts) {
+  it("reads each one's node_exporter through edge1's tunnel, relabelled to its tenants-network address, at its expected-up state", () => {
+    for (const { name, address, expectedUp } of tenantHosts) {
       const host = MONITORED_NODE_HOSTS.find((candidate) => candidate.name === name);
       expect(host?.address, `${name} address`).toBe(address);
-      expect(host?.expectedUp, `${name} expectedUp`).toBe(true);
+      expect(host?.expectedUp, `${name} expectedUp`).toBe(expectedUp);
       // edge1 cannot reach the tenants network, so the tunnel's local port stands in for a direct row.
       expect(promConfig).not.toContain(`targets: ['${address}:${NODE_EXPORTER_PORT}']`);
-      expect(promConfig).toContain(`labels: {host: ${name}, expected_up: 'true'}`);
+      expect(promConfig).toContain(`labels: {host: ${name}, expected_up: '${expectedUp}'}`);
       expect(promConfig).toContain(`replacement: '${address}:${NODE_EXPORTER_PORT}'`);
     }
   });
 
-  it('lists every tenant host as expected up, because the tunnel from edge1 is its scrape path', () => {
+  it('lists the three enrolled tenant hosts as expected up, and micros1 held at false until its exporter is seen', () => {
     // Each host's expected-up flip is one reviewed change, made once its tunnel
-    // row is live (RUNBOOK-monitoring.md); this holds the three rows together.
+    // row is live (RUNBOOK-monitoring.md); this holds the four rows together.
     expect(
       MONITORED_NODE_HOSTS.filter((host) => tenantHosts.some((t) => t.name === host.name)).map(
         (host) => host.expectedUp
       )
-    ).toEqual([true, true, true]);
+    ).toEqual([true, true, true, false]);
   });
 
   it('evaluates the disk and memory rules for every host, because neither rule selects on a host or on expected_up', () => {
@@ -1558,7 +1587,7 @@ describe("the config Prometheus loads before the owner has supplied demo1's cert
   });
 
   it('keeps every other node target, the tenant tunnel rows included', () => {
-    for (const name of ['edge1', 'app1', 'db1', 'ops1', 'db-t1', 'app-t1', 'edge-t']) {
+    for (const name of ['edge1', 'app1', 'db1', 'ops1', 'db-t1', 'app-t1', 'edge-t', 'micros1']) {
       expect(withoutDemo1, name).toContain(`host: ${name},`);
     }
   });

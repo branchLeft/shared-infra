@@ -1,6 +1,6 @@
 import { APP_HOST_IPS, HOST_IPS, TENANTS_HOST_IPS } from '@branchleft/hetzner-host';
 
-import type { EdgeSite } from '../../siteTypes';
+import type { EdgeSite } from '../../sites/siteTypes';
 import {
   PAGE_NO_RESOLVE_RECEIVER_NAME,
   PAGE_RECEIVER_NAME,
@@ -72,6 +72,8 @@ export const MONITORED_NODE_HOSTS: readonly MonitoredHost[] = [
   { name: 'db-t1', address: TENANTS_HOST_IPS.dbT1, expectedUp: true },
   { name: 'app-t1', address: TENANTS_HOST_IPS.appT1, expectedUp: true },
   { name: 'edge-t', address: TENANTS_HOST_IPS.edgeT, expectedUp: true },
+  // The storage gateway's host, read through the tunnel. Held at false until its exporter is seen.
+  { name: 'micros1', address: TENANTS_HOST_IPS.micros1, expectedUp: false },
   // Quiet until its exporter has been delivered and read back answering over
   // TLS; the flip to true is its own reviewed change (render.md).
   { name: 'demo1', address: DEMO1_PUBLIC_IPV4, expectedUp: false, publicTls: true },
@@ -160,11 +162,17 @@ const SCANNER_SELECTOR = 'job="node", expected_up="true"';
 const STORAGE_GATEWAY_HOST = 'micros1';
 const STORAGE_GATEWAY_SELECTOR = `job="node", expected_up="true", host="${STORAGE_GATEWAY_HOST}"`;
 const STORAGE_GATEWAY_SPOOL_MOUNTPOINT = '/';
-// Off only on a fresh reading of off: no reading leaves the scanner alerts firing.
-const PICTURE_CHECK_OFF_CLAUSE: readonly string[] = [
+/** See render.comments.md, block 15a. */
+export const PICTURE_CHECK_ENABLED = false;
+const PICTURE_CHECK_OFF_CLAUSE = (enabled: boolean): readonly string[] => [
   '          unless on() (',
   `            branchleft_storage_gateway_picture_check{${STORAGE_GATEWAY_SELECTOR}} == 0`,
   `            and on(instance) (time() - branchleft_storage_gateway_probe_timestamp_seconds{${STORAGE_GATEWAY_SELECTOR}} < 600)`,
+  ...(enabled
+    ? []
+    : [
+        `            or absent(branchleft_storage_gateway_picture_check{${STORAGE_GATEWAY_SELECTOR}})`,
+      ]),
   '          )',
 ];
 /** The content-safety service runs on ops1; its hash-source gauge is a textfile on that host's node target. */
@@ -519,7 +527,10 @@ export function renderAlertRules(): string {
   return renderAlertRulesWithDeadline(REPLICA_TUNNEL_DEADLINE);
 }
 
-export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
+export function renderAlertRulesWithDeadline(
+  replicaDeadline: unknown,
+  pictureCheckEnabled: boolean = PICTURE_CHECK_ENABLED
+): string {
   const deadlineEpoch = replicaDeadlineEpoch(replicaDeadline);
   return `${[
     ...GENERATED_BANNER,
@@ -1467,7 +1478,7 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '        expr: >-',
     `          scanning_storage_unconfigured_instances{${SCANNER_SELECTOR}} > 0`,
     `          and on(instance, tenant) (time() - scanning_storage_metrics_written_timestamp_seconds{${SCANNER_SELECTOR}} < 600)`,
-    ...PICTURE_CHECK_OFF_CLAUSE,
+    ...PICTURE_CHECK_OFF_CLAUSE(pictureCheckEnabled),
     '        for: 10m',
     '        labels:',
     '          severity: warning',
@@ -1482,14 +1493,15 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            freshness clause drops a series whose file has stopped',
     '            being rewritten, so a tenant that was torn down cannot hold',
     '            it open. Silent while the storage gateway reports its picture',
-    '            check switched off. A warning, never a page: it goes to the',
+    '            check switched off, or sends no reading while the release holds',
+    '            the check off. A warning, never a page: it goes to the',
     '            owner_action route, which reaches the off-host mailbox.',
     '',
     '      - alert: ScannerNotConfiguredPage',
     '        expr: >-',
     `          scanning_storage_unconfigured_instances{${SCANNER_SELECTOR}} > 0`,
     `          and on(instance, tenant) (time() - scanning_storage_metrics_written_timestamp_seconds{${SCANNER_SELECTOR}} < 600)`,
-    ...PICTURE_CHECK_OFF_CLAUSE,
+    ...PICTURE_CHECK_OFF_CLAUSE(pictureCheckEnabled),
     '        for: 10m',
     '        labels:',
     '          severity: page',
@@ -1499,7 +1511,8 @@ export function renderAlertRulesWithDeadline(replicaDeadline: unknown): string {
     '            The same condition as ScannerNotConfigured, paged to the owner',
     '            as well as emailed. The adapter has no verdict source, so every',
     '            new upload is refused. Silent while the storage gateway reports',
-    '            its picture check switched off.',
+    '            its picture check switched off, or sends no reading while the',
+    '            release holds the check off.',
     '',
     '      - alert: TenantMetricsReaderStopped',
     '        expr: >-',

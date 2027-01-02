@@ -5,7 +5,7 @@ import { join } from 'node:path';
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
-import { hostRedirects, sites, staticSites } from '../../sites';
+import { hostRedirects, sites, staticSites } from '../../sites/sites';
 import {
   CONTAINER_LIMITS,
   IMAGE_LIMITS,

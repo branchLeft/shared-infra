@@ -59,3 +59,27 @@
     quiet: true
     fail_msg: The broker answered, but not with the status of slot 0.
   when: not ansible_check_mode
+
+# The broker's port must listen on the loopback address and nowhere else: the drain and the
+# status answer are reached through an SSH tunnel, so a wildcard or public bind would put them on
+# the network. Read after the broker answers, so the bind is the one it has taken. `ss` only
+# lists sockets; nothing is changed. Skipped in check mode, as the status wait is.
+- name: Read the addresses the broker's port listens on
+  ansible.builtin.command:
+    argv: [ss, -H, -ltn]
+  register: broker_deploy_listeners
+  changed_when: false
+  when: not ansible_check_mode
+
+# A listening line of `ss -H -ltn` reads `LISTEN 0 <backlog> <local address>:<port> <peer>`; the
+# local address is the field before the port, so the pattern takes that field alone.
+- name: Refuse a broker that does not listen on the loopback address only
+  ansible.builtin.assert:
+    that:
+      - broker_deploy_listeners.stdout | regex_findall('\s(\S+):' ~ broker_deploy_port ~ '\s') | length > 0
+      - broker_deploy_listeners.stdout | regex_findall('\s(\S+):' ~ broker_deploy_port ~ '\s') | reject('eq', '127.0.0.1') | list | length == 0
+    quiet: true
+    fail_msg: >-
+      The broker's port (broker_deploy_port) does not listen on 127.0.0.1 only. The broker's drain and status
+      answers are reached through the loopback tunnel, so the run stops here.
+  when: not ansible_check_mode

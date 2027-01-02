@@ -135,6 +135,7 @@
                                         {
                                           "path": [
                                             "/__gate/login",
+                                            "/__gate/start",
                                             "/__gate/enter",
                                             "/__gate/jost.woff2"
                                           ]
@@ -1166,6 +1167,7 @@
                                         {
                                           "path": [
                                             "/__gate/login",
+                                            "/__gate/start",
                                             "/__gate/enter",
                                             "/__gate/jost.woff2"
                                           ]
@@ -2138,6 +2140,7 @@
               {
                 "challenges": {
                   "dns": {
+                    "propagation_delay": 120000000000,
                     "provider": {
                       "api_token": "{file./etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard}",
                       "name": "hetzner"

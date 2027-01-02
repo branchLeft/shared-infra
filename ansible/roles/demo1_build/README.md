@@ -473,7 +473,7 @@ caddyfile --config -`, the candidate on standard input. Nothing is pulled, start
    a second route table Caddy serves on an error response (`server-errors`); one TLS
    automation policy, for the subject `*.<base>` alone, with one issuer that is ACME
    with exactly the DNS-01 provider `hetzner` and the token file reference
-   `{file.<token path>}`; no `internal` issuer anywhere in the JSON; and no other
+   `{file.<token path>}`, and the renderer's two-minute wait before validation; no `internal` issuer anywhere in the JSON; and no other
    `{file.` or `{env.` placeholder anywhere in it, in a key or a value (the reference
    in the issuer is the only one); and no `file_server` or `templates` handler and no
    `root` key anywhere in it, at any depth (a `root` directive and `vars root` adapt to
@@ -588,7 +588,7 @@ it. The image is not run by the role beyond `caddy adapt`, which fails on such a
 
 ### The pin
 
-`demo1_build_source_sha` is `f21fec208c6258db671360117b5d5f9d9011770f`: the commit every
+`demo1_build_source_sha` is `82c22b2686a8788c8c487dcbc372caebb4372a0e`: the commit every
 copy under `files/ghost-platform` is of, and the name of the release directory. Every commit named here is at or after
 `0a23634b652a37260d77e656ded3c37ff24d62ec`, the ghost-platform commit that moved the
 drain flags out of the slot directory to

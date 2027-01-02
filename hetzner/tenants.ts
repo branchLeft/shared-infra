@@ -5,7 +5,6 @@ import {
   NETWORK_CIDR,
   SUBNET_CIDR,
   TENANTS_HOST_IPS,
-  TENANTS_RESERVED_HOST_IPS,
 } from '@branchleft/hetzner-host';
 import * as hcloud from '@pulumi/hcloud';
 import * as pulumi from '@pulumi/pulumi';
@@ -304,7 +303,7 @@ export const micros1 = micros1Enabled
         ownerSshKeyNames,
         networkId: hostNetworkId,
         serverType: config.require('micros1ServerType'),
-        privateIp: TENANTS_RESERVED_HOST_IPS.micros1,
+        privateIp: TENANTS_HOST_IPS.micros1,
         deployPublicKey: config.require('micros1DeployPublicKey'),
         publicNetworking: false,
         environment: 'production',
@@ -317,7 +316,7 @@ export const micros1 = micros1Enabled
   : undefined;
 
 export const micros1Location = micros1?.server.location;
-export const micros1PrivateIp = TENANTS_RESERVED_HOST_IPS.micros1;
+export const micros1PrivateIp = TENANTS_HOST_IPS.micros1;
 
 export const edgeTPublicIpv4 = edgeT.publicIpv4;
 export const edgeTPrivateIp = TENANTS_HOST_IPS.edgeT;

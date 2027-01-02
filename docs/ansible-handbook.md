@@ -17,7 +17,7 @@ LAYOUT_INTRO_TEXT
 | `ansible/inventories/`     | Inventory and group variables. `production` holds `edge1` and `db1`. |
 | `ansible/playbooks/`       | One playbook per host. Shared pull values in `playbooks/includes/`.  |
 | `ansible/trust/`           | One signer file per host, loaded only by its playbook.               |
-| `ansible/requirements.in`  | The seven chosen tools, with exact pins.                             |
+| `ansible/requirements.in`  | The eight chosen tools, with exact pins.                             |
 | `ansible/requirements.txt` | Hash-locked toolchain compiled from `requirements.in`.               |
 | `ansible/requirements.yml` | Empty by design: no collection is fetched outside the lock.          |
 | `.ansible-lint`            | Lint floor at the production profile.                                |
@@ -54,7 +54,7 @@ The harness prints one line per step, with the reason beneath each failed step. 
 
 CHANGE_ROLE_INTRO_TEXT
 
-Under `ansible/`, these paths are owner-only in `.github/CODEOWNERS`: `ansible/trust/`, `ansible/playbooks/includes/require_signers.yml`, `ansible/playbooks/mx1.yml`, `ansible/owner_vars/mx1.yml`, `ansible/roles/host_age_identity/files/sealed/` (encrypted, so no reviewer can read what a file holds) and `ansible/roles/deploy_verifier/files/trusted_root.jsonl` (with the image verifier beside it). Everything else, `ansible/checks/`, `ansible/harness/`, `ansible/pyproject.toml`, `.ansible-lint`, the roles, the loader directories and the hash-locked pins `ansible/requirements.in`, `ansible/requirements.txt` and `ansible/requirements.yml`, merges on the reviewer App's approval and green CI (the pin check, `ansible/checks/check_pins.py`, holds the pins).
+Under `ansible/`, these paths are owner-only in `.github/CODEOWNERS`: `ansible/trust/`, `ansible/playbooks/includes/require_signers.yml`, `ansible/playbooks/mx1.yml`, `ansible/owner_vars/mx1.yml`, `ansible/roles/host_age_identity/files/sealed/` (encrypted, so no reviewer can read what a file holds) and `ansible/roles/deploy_verifier/files/trusted_root.jsonl` (with the image verifier beside it), `ansible/checks/` (except its released Markdown and bookkeeping scripts), and the roles `.github/CODEOWNERS` names, such as `ansible/roles/pull_trigger/`. Everything else, `ansible/harness/`, `ansible/pyproject.toml`, `.ansible-lint`, the other roles, the loader directories and the hash-locked pins `ansible/requirements.in`, `ansible/requirements.txt` and `ansible/requirements.yml`, merges on the reviewer App's approval and green CI (the pin check, `ansible/checks/check_pins.py`, holds the pins).
 
 ## The gate
 
@@ -75,14 +75,14 @@ GATE_READ_RUN_TEXT
 
 PULL_INTRO_TEXT
 
-| Path                          | Contents                                                                            |
-| ----------------------------- | ----------------------------------------------------------------------------------- |
-| `ansible/roles/pull_trigger/` | Installs `/usr/local/sbin/pull-trigger`, config in `/etc/pull-trigger/config.json`. |
-| `ansible/playbooks/HOST.yml`  | One playbook per host on the signed route: `edge1`, `app1`, `db1`, `ops1`, `demo1`. |
-| `ansible/trust/HOST.yml`      | Signer list for that host. Empty list means the host refuses every run.             |
-| `ansible/playbooks/includes/` | Shared pull values and refusals, defined once.                                      |
+| Path                          | Contents                                                                                                                   |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `ansible/roles/pull_trigger/` | Installs `/usr/local/sbin/pull-trigger`, config in `/etc/pull-trigger/config.json`.                                        |
+| `ansible/playbooks/HOST.yml`  | One playbook per host on the signed route: `edge1`, `app1`, `db1`, `ops1`, `demo1`, and the other hosts with a trust file. |
+| `ansible/trust/HOST.yml`      | Signer list for that host. Empty list means the host refuses every run.                                                    |
+| `ansible/playbooks/includes/` | Shared pull values and refusals, defined once.                                                                             |
 
-`ansible/playbooks/demo1.yml` is enrolled like the others: the two pull roles, its trust file `ansible/trust/demo1.yml`, `host_inputs`, `broker_deploy`, `demo1_build`, `demo1_egress_spool`, `spool_path_account`, `host_look`, `host_tls_identity`, `node_exporter_public` and `export_bundler`, in that order (the list is `ansible/README.md`'s). demo1 never fetches: its commit arrives by push, as a git bundle CI sends through edge1, and the trigger checks it against the same trust file. `host_baseline` and `egress_nat` are not applied to it.
+`ansible/playbooks/demo1.yml` is enrolled like the others: its trust file `ansible/trust/demo1.yml`, then the roles `ansible_runtime`, `pull_trigger`, `host_inputs`, `broker_deploy`, `verdict_hop`, `demo1_image_settle`, `demo1_build`, `demo1_egress_spool`, `demo1_gate`, `demo1_edge`, `spool_path_account`, `owner_login_keys`, `host_look`, `host_tls_identity`, `node_exporter_public` and `export_bundler`, in that order. demo1 never fetches: its commit arrives by push, as a git bundle CI sends through edge1, and the trigger checks it against the same trust file. `host_baseline` and `egress_nat` are not applied to it.
 
 The program's steps for one request, from `ansible/roles/pull_trigger/README.md`:
 

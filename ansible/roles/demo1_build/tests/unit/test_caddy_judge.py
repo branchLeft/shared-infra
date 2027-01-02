@@ -62,6 +62,8 @@ BASE = "site-fixture.invalid"
 # A path the config names, not a credential: the role never has the token's value.
 TOKEN = "/etc/branchleft/secrets/demo-zone-caddy-demo1-wildcard"  # noqa: S105
 DNS = "dns hetzner {file." + TOKEN + "}"
+WAIT = "\t\tpropagation_delay 2m\n"
+TLS_BLOCK = "\ttls {\n\t\t" + DNS + "\n" + WAIT + "\t}\n"
 ENV = "DEMO1_BUILD_ADAPTED_CONFIG"
 EDGE = {
     "admittedHostname": None,
@@ -185,15 +187,15 @@ CASES: dict[str, tuple[Callable[[str], str], str | None]] = {
     "global_cert_issuer_internal": (in_global("cert_issuer internal"), "internal-issuer"),
     "global_local_certs": (in_global("local_certs"), "internal-issuer"),
     "site_tls_block_internal_issuer": (
-        lambda good: good.replace("\t\t" + DNS + "\n", "\t\tissuer internal\n"),
+        lambda good: good.replace("\t\t" + DNS + "\n" + WAIT, "\t\tissuer internal\n"),
         "internal-issuer",
     ),
     "site_tls_internal": (
-        lambda good: good.replace("\ttls {\n\t\t" + DNS + "\n\t}\n", "\ttls internal\n"),
+        lambda good: good.replace(TLS_BLOCK, "\ttls internal\n"),
         "internal-issuer",
     ),
     "site_tls_internal_indented": (
-        lambda good: good.replace("\ttls {\n\t\t" + DNS + "\n\t}\n", "      tls    internal\n"),
+        lambda good: good.replace(TLS_BLOCK, "      tls    internal\n"),
         "internal-issuer",
     ),
     # Options that do not name an issuer and still change how Caddy serves or trusts.
@@ -205,10 +207,13 @@ CASES: dict[str, tuple[Callable[[str], str], str | None]] = {
     ),
     "global_acme_ca": (in_global("acme_ca https://acme.invalid/directory"), "policies"),
     "site_certificate_files": (
-        lambda good: good.replace(
-            "\ttls {\n\t\t" + DNS + "\n\t}\n", "\ttls /etc/a.pem /etc/a.key\n"
-        ),
+        lambda good: good.replace(TLS_BLOCK, "\ttls /etc/a.pem /etc/a.key\n"),
         "tls-shape",
+    ),
+    # Without the wait the certificate authority can ask a name server that lags.
+    "no_wait_for_the_name_servers": (
+        lambda good: good.replace(WAIT, ""),
+        "issuer-challenges",
     ),
     "token_from_the_environment": (
         lambda good: good.replace("{file." + TOKEN + "}", "{env.TOKEN}"),

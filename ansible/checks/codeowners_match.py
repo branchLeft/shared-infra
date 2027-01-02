@@ -195,7 +195,7 @@ SAMPLES: tuple[Sample, ...] = (
     Sample("mail/provision/configure_stalwart.md", "released: a mail document", False),
     Sample("mail/RUNBOOK-mx1-reboot.md", "released: a mail runbook", False),
     Sample("mail/a/b/c/anything.md", "released: Markdown at any depth under mail", False),
-    Sample("sites.ts", "released: the hostname registry", False),
+    Sample("sites/sites.ts", "released: the hostname registry", False),
     Sample("hetzner/edge/render.ts", "released: the edge renderer", False),
     Sample("hetzner/edge/render.test.ts", "released: the test that holds the Caddyfile", False),
     Sample("hetzner/edge/stack/caddy/Caddyfile", "released: the committed Caddyfile", False),

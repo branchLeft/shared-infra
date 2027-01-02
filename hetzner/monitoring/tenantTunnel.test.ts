@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { TENANTS_HOST_IPS } from '@branchleft/hetzner-host';
 import { describe, expect, it } from 'vitest';
 
-import { sites } from '../../sites';
+import { sites } from '../../sites/sites';
 import * as renderModule from './render';
 import {
   MONITORED_NODE_HOSTS,
@@ -40,13 +40,17 @@ describe('the tunnelled node targets in the rendered config', () => {
     expect(node).toContain(
       `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19102']\n        labels: {host: edge-t, expected_up: 'true'}`
     );
+    expect(node).toContain(
+      `targets: ['${TENANT_TUNNEL_BIND_ADDRESS}:19103']\n        labels: {host: micros1, expected_up: 'false'}`
+    );
   });
 
   it('adds one relabel rule per tunnel to the node job and no other job', () => {
-    expect(node.match(/target_label: instance/g)).toHaveLength(3);
+    expect(node.match(/target_label: instance/g)).toHaveLength(4);
     expect(node).toContain("regex: '10\\.20\\.1\\.10:19100'");
     expect(node).toContain("regex: '10\\.20\\.1\\.10:19101'");
     expect(node).toContain("regex: '10\\.20\\.1\\.10:19102'");
+    expect(node).toContain("regex: '10\\.20\\.1\\.10:19103'");
   });
 
   it('rewrites each tunnel instance to the tenant address on the node exporter port', () => {
@@ -54,6 +58,7 @@ describe('the tunnelled node targets in the rendered config', () => {
       ['10.20.1.10:19100', `${TENANTS_HOST_IPS.dbT1}:${NODE_EXPORTER_PORT}`],
       ['10.20.1.10:19101', `${TENANTS_HOST_IPS.appT1}:${NODE_EXPORTER_PORT}`],
       ['10.20.1.10:19102', `${TENANTS_HOST_IPS.edgeT}:${NODE_EXPORTER_PORT}`],
+      ['10.20.1.10:19103', `${TENANTS_HOST_IPS.micros1}:${NODE_EXPORTER_PORT}`],
     ];
     for (const [localAddress, instance] of cases) {
       const pattern = localAddress.replace(/\./g, '\\.');
@@ -125,9 +130,9 @@ describe('hostsScrapedDirectly', () => {
 describe('tunnel local ports', () => {
   const localPorts = TENANT_TUNNEL_TARGETS.map((tunnel) => tunnel.localPort);
 
-  it('are three distinct ports', () => {
-    expect(new Set(localPorts).size).toBe(3);
-    expect(localPorts).toEqual([19100, 19101, 19102]);
+  it('are four distinct ports', () => {
+    expect(new Set(localPorts).size).toBe(4);
+    expect(localPorts).toEqual([19100, 19101, 19102, 19103]);
   });
 
   it('collide with no *_PORT constant exported by render.ts', () => {

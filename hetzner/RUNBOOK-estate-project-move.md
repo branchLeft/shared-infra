@@ -27,7 +27,7 @@ dig +short branchleft.co.uk www.branchleft.co.uk blog.branchleft.co.uk blog2.bra
 ```
 
 Expected: none of them answers the edge's address. **If any of them answers
-`46.225.95.167`, stop** — the
+`edge1`'s address, stop** — the
 edge is serving live traffic, and this runbook would take it down for the
 length of a rebuild plus a re-provision with no DNS undo. The zone is manual
 at the registrar unless `hetzner/dns/RUNBOOK-dns-cutover.md` has already been
@@ -66,13 +66,13 @@ Renaming it to something that says "mail" is optional and touches nothing here
 ## 2. Register the owner SSH key in the new project
 
 In `branchLeft estate`, open **Security → SSH keys** and add
-`~/.ssh/id_ed25519_hetzner.pub` under the name exactly `rob@branchleft.co.uk`
+`~/.ssh/id_ed25519_hetzner.pub` under the name exactly as `ownerSshKeyNames` in `hetzner/estate/Pulumi.production.yaml` gives it
 — the same key and the same name the mail project already carries. Confirm you
 have the right file before pasting it:
 
 ```bash
 ssh-keygen -lf ~/.ssh/id_ed25519_hetzner.pub
-# 256 SHA256:UZLm2m1fvggsRn3wQ7Y/oJ66dqiAhexsgkKkvTshRzk rob@branchleft.co.uk (ED25519)
+# 256 SHA256:UZLm2m1fvggsRn3wQ7Y/oJ66dqiAhexsgkKkvTshRzk <key comment> (ED25519)
 ```
 
 Not `id_ed25519` (a personal GitHub key), not `id_ed25519_signing` (git commit
@@ -268,7 +268,7 @@ pulumi up
 ```
 
 Record the new `edge1PublicIpv4` and the new IPv6 range. Both differ from the
-old ones and every note that quotes `46.225.95.167` is now stale.
+old ones and every note that quotes the old address is now stale.
 
 ### 7.1 Re-apply the tenants stack
 
@@ -290,7 +290,7 @@ pulumi up
 Then check the rule with the tenants project's token, the one the apply used.
 `hcloud firewall list` names edge-t's firewall. `hcloud firewall describe` on that
 firewall must show the tcp/22 source as the new `edge1PublicIpv4` recorded above,
-with `/32`. `46.225.95.167/32` must not appear in it. If the old address is still
+with `/32`. The old address, as a `/32`, must not appear in it. If the old address is still
 there, the apply did not run: stop, and do not go on to step 8.
 
 ### 7.2 Re-apply the mail stack
@@ -315,7 +315,7 @@ sources and nothing else, and approves `production-mail`.
 
 Then check the rule with the mail project's token, read only. `hcloud firewall
 describe firewall-1` must show tcp/8443 with the new `edge1PublicIpv4` as one of
-its two sources, with `/32`. `46.225.95.167/32` must not appear in it. If the old
+its two sources, with `/32`. The old address, as a `/32`, must not appear in it. If the old
 address is still there, the apply did not run: do not go on to step 8.
 
 ## 8. Re-provision the host

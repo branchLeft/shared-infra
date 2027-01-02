@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { hostRedirects, sites, staticSites } from '../../sites';
-import type { EdgeSite } from '../../siteTypes';
+import { hostRedirects, sites, staticSites } from '../../sites/sites';
+import type { EdgeSite } from '../../sites/siteTypes';
 import {
   POSTURE,
   RATE_LIMIT_EVENTS,

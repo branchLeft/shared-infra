@@ -231,16 +231,16 @@ it lists exactly these 18 records besides the NS records:
 
 | Host                            | Type  | Value (start)                                |
 | ------------------------------- | ----- | -------------------------------------------- |
-| @                               | A     | 46.225.95.167                                |
+| @                               | A     | edge1's address                              |
 | @                               | MX    | 10 mx1.branchleft.co.uk                      |
 | @                               | TXT   | google-site-verification=P0Ms…               |
-| @                               | TXT   | v=spf1 ip4:167.233.252.240 …                 |
-| www                             | A     | 46.225.95.167                                |
-| blog                            | A     | 46.225.95.167                                |
-| book                            | A     | 46.225.95.167                                |
-| cloud                           | A     | 46.225.95.167                                |
-| mx1                             | A     | 167.233.252.240                              |
-| mx1                             | AAAA  | 2a01:4f8:1c18:866::1                         |
+| @                               | TXT   | v=spf1 ip4:(mx1's address) …                 |
+| www                             | A     | edge1's address                              |
+| blog                            | A     | edge1's address                              |
+| book                            | A     | edge1's address                              |
+| cloud                           | A     | edge1's address                              |
+| mx1                             | A     | mx1's address                                |
+| mx1                             | AAAA  | mx1's IPv6 address                           |
 | \_dmarc                         | TXT   | v=DMARC1; p=none; …                          |
 | google.\_domainkey              | TXT   | v=DKIM1;k=rsa;p=MIIB…                        |
 | v1-ed25519-20260811.\_domainkey | TXT   | v=DKIM1; k=ed25519; …                        |
@@ -352,7 +352,7 @@ for r in 1.1.1.1 8.8.8.8 9.9.9.9; do echo "$r: $(dig +short TXT _dmarc.branchlef
 
 Expected: the NS answers move from the `ui-dns` names to the Hetzner names as
 caches expire; the MX answer is `10 mx1.branchleft.co.uk.`, the three A
-records answer `46.225.95.167`, the SPF TXT starts `v=spf1`, and the DMARC TXT
+records answer edge1's address, the SPF TXT starts `v=spf1`, and the DMARC TXT
 starts `v=DMARC1; p=none` — every one of them from every resolver at every
 point, before, during and after.
 
@@ -361,8 +361,8 @@ point, before, during and after.
 Once 1.1.1.1 and 8.8.8.8 both return the Hetzner NS set:
 
 1. From an external mailbox (Gmail or similar), send a message to
-   `rob@branchleft.co.uk`. Expected: it arrives.
-2. From `rob@branchleft.co.uk`, send a message to that external mailbox.
+   the owner's mailbox. Expected: it arrives.
+2. From the owner's mailbox, send a message to that external mailbox.
    Expected: it arrives in the inbox, and its original headers
    (Gmail: ⋮ → Show original) read `SPF: PASS`, `DKIM: 'PASS' with domain
 branchleft.co.uk`, `DMARC: 'PASS'`, with the DKIM selector one of

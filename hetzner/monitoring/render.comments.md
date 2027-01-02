@@ -23,7 +23,7 @@ render.md#monitoredhost--monitored_node_hosts for why, and why the
 membership below is reviewed rather than derived from `HOST_IPS` whole.
 ```
 
-## Block 3 (above `export const DEMO1_PUBLIC_IPV4 = '2.28.114.186';`)
+## Block 3 (above `export const DEMO1_PUBLIC_IPV4 = …;`)
 
 ```text
 demo1, the demo host, is in the separate `demos` Hetzner project: a private
@@ -152,6 +152,17 @@ silent until the host is in `MONITORED_NODE_HOSTS` and confirmed live; see
 render.md#the-storage-gateway-rule-group. The spool is on the host's root filesystem: it has no volume.
 ```
 
+## Block 15a (above `export const PICTURE_CHECK_ENABLED = false;`)
+
+```text
+Whether the release switches the storage gateway's picture check on: it must equal
+`storage_gateway_picture_check` as the storage_gateway role's defaults set it and micros1's
+playbook leaves it, and `render.test.ts` fails when they differ. While false, a gateway that
+sends no reading (Prometheus has no target for its host yet) counts as off, because the release
+holds it off. A reading, when there is one, always wins: on, or off from a stopped probe, leaves
+the scanner alerts firing. Flip both in one commit and run `pnpm run render`.
+```
+
 ## Block 16 (above `export const CADDY_METRICS_PORT = 9091;`)
 
 ```text
@@ -201,7 +212,7 @@ Probed with `tls_connect` alongside 465 and 993: a completed handshake with
 a verified certificate, not a plain TCP connect.
 ```
 
-## Block 21 (above `const MX1_PUBLIC_IPV4 = '167.233.252.240';`)
+## Block 21 (above `const MX1_PUBLIC_IPV4 = …;`)
 
 ```text
 The Stalwart exporter is reached by **address, not by name**: mx1's IPv6

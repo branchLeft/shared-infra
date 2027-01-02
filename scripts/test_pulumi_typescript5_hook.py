@@ -12,7 +12,7 @@ import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 PROJECTS = ("hetzner", "mail")
-HOOK = "pulumi-typescript5.pnpmfile.ts"
+HOOK = "scripts/pulumi-typescript5.pnpmfile.ts"
 PULUMI_SNAPSHOT = re.compile(r"^@pulumi/pulumi@")
 
 

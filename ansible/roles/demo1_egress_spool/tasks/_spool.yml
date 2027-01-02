@@ -141,6 +141,25 @@
 - name: Make systemd read the drop-in before the spool's unit is started
   ansible.builtin.meta: flush_handlers
 
+# A running container keeps the token line it was started with. When the hash set in owner_vars is
+# not in its environment (a rotated hash whose earlier restart failed), the start below restarts it.
+# Read only: the container may be absent, in which case nothing is stale.
+- name: Read the running spool's environment for the drain token hash
+  ansible.builtin.command:
+    argv: ['{{ demo1_egress_spool_docker }}', inspect, '{{ demo1_egress_spool_container }}']
+  register: demo1_egress_spool_env_inspect
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: demo1_egress_spool_compose_now.stat.exists and demo1_egress_spool_drain_token_sha256 | length > 0
+
+- name: Work out whether the running spool carries a stale drain token hash
+  ansible.builtin.set_fact:
+    demo1_egress_spool_env_stale: >-
+      {{ (demo1_egress_spool_env_inspect.rc | default(1)) == 0
+      and ('SHIM_DRAIN_TOKEN_SHA256=' ~ demo1_egress_spool_drain_token_sha256)
+      not in ((demo1_egress_spool_env_inspect.stdout | from_json)[0].Config.Env | default([])) }}
+
 # restarted when the Compose file or its override changed: the unit is a oneshot
 # that stays active, so a started unit would never read a new file. Compose
 # recreates only the service whose configuration changed. Best effort: a failed
@@ -151,9 +170,13 @@
     enabled: true
     state: "{{ 'restarted' if demo1_egress_spool_compose_files_changed else 'started' }}"
   vars:
+    # The token line is read once at start: a new hash (a corrected hash, or a re-minted token) needs a
+    # restart, or the running container keeps the old SHIM_DRAIN_TOKEN_SHA256 and refuses every drain.
     demo1_egress_spool_compose_files_changed: >-
       {{ (demo1_egress_spool_compose.changed | default(false))
-      or (demo1_egress_spool_override.changed | default(false)) }}
+      or (demo1_egress_spool_override.changed | default(false))
+      or (demo1_egress_spool_token_write.changed | default(false))
+      or (demo1_egress_spool_env_stale | default(false)) }}
   register: demo1_egress_spool_start
   failed_when: false
   when: demo1_egress_spool_compose_now.stat.exists
@@ -164,8 +187,10 @@
       {{ not demo1_egress_spool_compose_now.stat.exists
       or (demo1_egress_spool_compose.changed | default(false))
       or (demo1_egress_spool_override.changed | default(false))
+      or (demo1_egress_spool_token_write.changed | default(false))
       or not demo1_egress_spool_dropin_dir_stat.stat.exists
       or (demo1_egress_spool_dropin.changed | default(false))
       or (demo1_egress_spool_image_env.changed | default(false))
       or demo1_egress_spool_volume_before.rc != 0
+      or (demo1_egress_spool_env_stale | default(false))
       or (demo1_egress_spool_start.changed | default(false)) }}

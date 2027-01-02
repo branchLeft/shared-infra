@@ -1,0 +1,27 @@
+---
+# Writes the one token line from owner_vars/demo1.yml, as tenant_mail_spool does for appt1. The
+# value is the SHA-256 of the drain token, not the token, and it is public. When the value is empty
+# this file does nothing, and the drain token file is checked as before (_drain_file.yml).
+# The write is no_log and diff: false (ANS-16), so the line never reaches the log.
+- name: Refuse a drain token hash that is not 64 lower-case hex
+  ansible.builtin.assert:
+    that:
+      - demo1_egress_spool_drain_token_sha256 is match('^[0-9a-f]{64}\Z')
+    quiet: true
+    fail_msg: >-
+      demo1_egress_spool_drain_token_sha256 must be the SHA-256 of demo1's drain token, 64 lower-case
+      hex digits, or empty in owner_vars/demo1.yml.
+  when: demo1_egress_spool_drain_token_sha256 | length > 0
+
+- name: Write the drain token hash line to the drain token file
+  ansible.builtin.copy:
+    dest: '{{ demo1_egress_spool_token_path }}'
+    content: "SHIM_DRAIN_TOKEN_SHA256={{ demo1_egress_spool_drain_token_sha256 }}\n"
+    owner: root
+    group: root
+    mode: '0600'
+    force: true
+  when: demo1_egress_spool_drain_token_sha256 | length > 0
+  register: demo1_egress_spool_token_write
+  no_log: true
+  diff: false

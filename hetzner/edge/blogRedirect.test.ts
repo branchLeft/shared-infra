@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
-import { hostRedirects, sites, staticSites } from '../../sites';
-import type { HostRedirect } from '../../siteTypes';
+import { hostRedirects, sites, staticSites } from '../../sites/sites';
+import type { HostRedirect } from '../../sites/siteTypes';
 import type { EdgePosture } from './posture';
 import { renderCaddyfile } from './render';
 

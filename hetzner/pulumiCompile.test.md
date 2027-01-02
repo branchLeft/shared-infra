@@ -17,7 +17,7 @@ project's program without executing it. It needs no Pulumi CLI, no stack and
 no credentials. It fails if the compile throws and if the compiler Pulumi picked
 is TypeScript 7 or later.
 
-The fix it guards is `pulumi-typescript5.pnpmfile.ts` at the repository root,
+The fix it guards is `scripts/pulumi-typescript5.pnpmfile.ts`,
 named by `pnpmfile:` in this directory's `pnpm-workspace.yaml`. The same probe
 runs for `mail/` where that project's CI job installs it; the static half of
 the guard, for both projects, is `scripts/test_pulumi_typescript5_hook.py`.

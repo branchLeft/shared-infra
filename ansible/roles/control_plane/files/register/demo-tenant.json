@@ -1,0 +1,9 @@
+{
+  "tenantId": "6f3c9a1e-2b7d-4e58-8a14-9d0c5b7e2f61",
+  "name": "demo-tenant",
+  "kind": "REAL",
+  "identityOrgId": "none:demo-tenant",
+  "ring": "slot-0",
+  "host": "app-t1",
+  "slot": 0
+}
