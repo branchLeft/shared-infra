@@ -3,21 +3,21 @@
 The reminder (dist/lifecycle/reminderMain.js) and the ended notice (dist/lifecycle/endedMain.js) are
 two passes of the platform's lifecycle code. Their entry points name their timers outside the
 platform repository, and nothing on the host ran them. Each now has a service and a timer copied
-from the demo reaper's pair: the same account, mounts, environment file and gate, and its own
-switch. The tests read the shipped files and the role's tasks as text.
+from the demo reaper's pair: the same account, sink mount, environment file and gate, and its own
+switch. Neither joins the trial broker network, gets the broker signing key or mounts the state
+directory: neither pass needs them. The tests read the shipped files and the role's tasks as text.
 """
 
 import re
 import unittest
-from pathlib import Path
 
 from test_demo_reaper_units import (
+    HANDLERS,
     LIFECYCLE_MOUNTS,
     LIFECYCLE_SERVICE,
     ROLE,
     TASKS,
     VARS,
-    HANDLERS,
     _read,
     _service_run,
 )
@@ -78,15 +78,29 @@ class TrialMailUnitFilesTest(unittest.TestCase):
                     self.assertIn(f"source={source}", lifecycle_run)
                     self.assertIn(source, LIFECYCLE_MOUNTS)
 
+    def test_no_unit_joins_the_broker_network_or_is_given_the_signing_key(self) -> None:
+        for service, *_ in TRIAL_WORKERS:
+            with self.subTest(unit=service.name):
+                text = _read(service)
+                networks = re.findall(r"--network (\S+)", _service_run(text))
+                self.assertEqual(networks, ["control-plane_default"])
+                self.assertNotIn("network inspect", text)
+                self.assertNotIn("broker-signing-key", text)
+                self.assertNotIn("/var/lib/demo-lifecycle", text)
+
     def test_each_service_is_gated_like_the_lifecycle_worker(self) -> None:
         lifecycle = _read(LIFECYCLE_SERVICE)
         for service, *_ in TRIAL_WORKERS:
             with self.subTest(unit=service.name):
                 text = _read(service)
-                self.assertEqual(
-                    re.findall(r"^ConditionPathExists=\S+$", text, re.MULTILINE),
-                    re.findall(r"^ConditionPathExists=\S+$", lifecycle, re.MULTILINE),
-                )
+                # The key is the one condition the trial units leave out: they are not given it.
+                expected = [
+                    line
+                    for line in re.findall(r"^ConditionPathExists=\S+$", lifecycle, re.MULTILINE)
+                    if "broker-signing-key" not in line
+                ]
+                found = re.findall(r"^ConditionPathExists=\S+$", text, re.MULTILINE)
+                self.assertEqual(found, expected)
                 self.assertIn("Requires=docker.service", text)
 
     def test_each_timer_starts_its_own_service(self) -> None:
@@ -109,13 +123,17 @@ class TrialMailUnitTasksTest(unittest.TestCase):
     def test_each_timer_has_its_own_switch_in_defaults(self) -> None:
         defaults = _read(DEFAULTS)
         self.assertIn("control_plane_trial_reminder_timer_enabled: false", defaults)
-        self.assertIn("control_plane_trial_ended_timer_enabled: true", defaults)
+        self.assertIn("control_plane_trial_ended_timer_enabled: false", defaults)
 
     def test_each_timer_is_enabled_only_when_its_switch_and_the_gate_hold(self) -> None:
         tasks = _read(TASKS)
         for *_, switch in TRIAL_WORKERS:
             with self.subTest(switch=switch):
-                chunks = [c for c in tasks.split("\n- name: ") if f"{switch} | ansible" in c and "enabled: true" in c]
+                chunks = [
+                    c
+                    for c in tasks.split("\n- name: ")
+                    if f"{switch} | ansible" in c and "enabled: true" in c
+                ]
                 self.assertEqual(len(chunks), 1)
                 self.assertIn("control_plane_lifecycle_ready | ansible.builtin.bool", chunks[0])
                 self.assertIn("control_plane_start_units | ansible.builtin.bool", chunks[0])
@@ -124,10 +142,8 @@ class TrialMailUnitTasksTest(unittest.TestCase):
         tasks = _read(TASKS)
         for *_, switch in TRIAL_WORKERS:
             with self.subTest(switch=switch):
-                self.assertIn(
-                    f"not ({switch} | ansible.builtin.bool and control_plane_lifecycle_ready | ansible.builtin.bool)",
-                    tasks,
-                )
+                gate = "control_plane_lifecycle_ready | ansible.builtin.bool"
+                self.assertIn(f"not ({switch} | ansible.builtin.bool and {gate})", tasks)
 
 
 class TrialMailVarsAndHandlersTest(unittest.TestCase):
@@ -147,7 +163,9 @@ class TrialMailVarsAndHandlersTest(unittest.TestCase):
         for label in ("trial_reminder", "trial_ended"):
             with self.subTest(timer=label):
                 self.assertIn(f"name: '{{{{ control_plane_{label}_timer_name }}}}'", handlers)
-                self.assertIn(f"control_plane_{label}_timer_enabled | ansible.builtin.bool", handlers)
+                self.assertIn(
+                    f"control_plane_{label}_timer_enabled | ansible.builtin.bool", handlers
+                )
 
 
 if __name__ == "__main__":
