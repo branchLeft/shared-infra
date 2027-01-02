@@ -143,6 +143,7 @@ def _environment() -> Environment:
     )
     environment.filters["ansible.builtin.regex_search"] = _regex_search
     environment.filters["ansible.builtin.bool"] = lambda value: str(value).lower() in {"true", "1"}
+    environment.filters["ansible.builtin.combine"] = lambda base, extra: {**base, **extra}
     # The access rules and the override checksums are read from the role's files (vars/main.yml).
     environment.filters["hash"] = lambda value, algorithm="sha1": hashlib.new(
         algorithm, str(value).encode("utf-8")

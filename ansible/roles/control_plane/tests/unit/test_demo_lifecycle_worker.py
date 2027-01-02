@@ -175,6 +175,7 @@ def _derived_estate(
     vars_text: str | None = None,
     files: Mapping[Path, str] | None = None,
     hosts: list[Mapping[str, str]] | None = None,
+    break_glass: bool = False,
 ) -> dict[str, object]:
     """Return the estate the role builds, with `files` read in place of the named repository files.
 
@@ -193,9 +194,17 @@ def _derived_estate(
         "role_path": str(ROLE),
         "demo_lifecycle_image_digest": DIGEST,
         "control_plane_lifecycle_demo_hosts": [DEMO_HOST] if hosts is None else hosts,
+        "control_plane_break_glass_enabled": break_glass,
     }
     for key in (*SOURCE_PATHS, *SOURCE_TEXTS):
         merged[key] = environment.from_string(str(written[key])).render(**merged).strip()
+    # The estate's own intermediates, in the order they depend on each other.
+    for key in (
+        "control_plane_lifecycle_zones",
+        "control_plane_lifecycle_image",
+        "control_plane_lifecycle_break_glass_zones",
+    ):
+        merged[key] = _render_native(written[key], merged, environment)
     estate = _render_native(written["control_plane_lifecycle_estate"], merged, environment)
     return dict(_mapping(estate))
 
@@ -293,6 +302,11 @@ def worker_findings(unit: str, values: Mapping[str, object]) -> list[str]:
         Mount(
             str(values["control_plane_lifecycle_arrival_list_file"]),
             "/run/lifecycle/arrival-accounts",
+            read_only=True,
+        ),
+        Mount(
+            str(values["control_plane_lifecycle_break_glass_dir"]),
+            "/run/lifecycle/break-glass",
             read_only=True,
         ),
     ]
@@ -516,7 +530,7 @@ class TimerHoldTests(unittest.TestCase):
 
 
 class WorkerMountTests(unittest.TestCase):
-    """The worker mounts exactly its seven paths, publishes nothing, joins the stack's network."""
+    """The worker mounts exactly its eight paths, publishes nothing, joins the stack's network."""
 
     def setUp(self) -> None:
         self.text = _text(WORKER)
@@ -525,12 +539,13 @@ class WorkerMountTests(unittest.TestCase):
     def test_the_shipped_unit_passes_every_check_of_the_contract(self) -> None:
         self.assertEqual(worker_findings(self.text, self.values), [])
 
-    def test_the_seven_mounts_and_their_modes(self) -> None:
+    def test_the_eight_mounts_and_their_modes(self) -> None:
         mounts = mounts_of(parse_run(_Unit(self.text).exec_start()))
         self.assertEqual(
             sorted((m.target, m.read_only) for m in mounts),
             [
                 ("/run/lifecycle/arrival-accounts", True),
+                ("/run/lifecycle/break-glass", True),
                 ("/run/lifecycle/broker-signing-key", True),
                 ("/run/lifecycle/database-url", True),
                 ("/run/lifecycle/estate.json", True),

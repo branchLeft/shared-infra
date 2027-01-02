@@ -154,7 +154,8 @@
     # The arrival text renders to nothing while the switch is off, and Ansible then gives None, not '': the
     # default keeps the file byte for byte what it was before the switch existed.
     content: '{{ control_plane_lifecycle_env_text }}{{ control_plane_lifecycle_arrival_env_text
-      | default("", true) }}{{ control_plane_lifecycle_bindings_env_text | default("", true) }}'
+      | default("", true) }}{{ control_plane_lifecycle_bindings_env_text | default("", true) }}{{
+      control_plane_lifecycle_break_glass_env_text | default("", true) }}'
     dest: '{{ control_plane_lifecycle_env_file }}'
     owner: root
     group: root
@@ -219,6 +220,29 @@
   diff: false
   no_log: true
   when: control_plane_lifecycle_account_present | ansible.builtin.bool
+
+- name: Make the directory of the break-glass public key the worker reads, read only to its account
+  ansible.builtin.file:
+    path: '{{ control_plane_lifecycle_break_glass_dir }}'
+    state: directory
+    owner: '{{ control_plane_lifecycle_account.name }}'
+    group: '{{ control_plane_lifecycle_secret_copy_group }}'
+    mode: '0500'
+  when: control_plane_lifecycle_account_present | ansible.builtin.bool
+
+- name: Copy the break-glass public key for the worker, only while the switch is on
+  ansible.builtin.copy:
+    remote_src: true
+    src: '{{ control_plane_break_glass_public_file }}'
+    dest: '{{ control_plane_lifecycle_break_glass_file }}'
+    owner: '{{ control_plane_lifecycle_account.name }}'
+    group: '{{ control_plane_lifecycle_secret_copy_group }}'
+    mode: '{{ control_plane_lifecycle_secret_copy_mode }}'
+  diff: false
+  when:
+    - control_plane_break_glass_enabled | bool
+    - control_plane_lifecycle_account_present | ansible.builtin.bool
+    - not ansible_check_mode
 
 # Every file and directory one pass reads, looked at after the role wrote what it writes. The timer is
 # held to this list below. In check mode a fresh host has not had its files written yet, so a plan

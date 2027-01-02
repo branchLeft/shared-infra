@@ -547,26 +547,38 @@ control_plane_lifecycle_demo_hosts: >-
 # data and spool roots and the caps are the posture of the demo that was started by hand first
 # (services/broker/src/slot0Descriptor.ts, in the platform repository): one CPU, a share weight of
 # 512, 256 processes and 4096 open files. There is no limit on members or staff for now.
+# The estate's zones, from the broker's environment file. The break-glass list is added below, only while
+# its switch is on, so a switch that is off leaves the estate file exactly as it was.
+control_plane_lifecycle_zones:
+  demoZone: >-
+    {{ control_plane_lifecycle_broker_env_text
+    | ansible.builtin.regex_search('(?m)(?<=^BROKER_DEMO_ZONE=)[A-Za-z0-9.-]+') }}
+  platformZone: >-
+    {{ control_plane_lifecycle_broker_env_text
+    | ansible.builtin.regex_search('(?m)(?<=^BROKER_PLATFORM_ZONE=)[A-Za-z0-9.-]+') }}
+  ownedDomains: >-
+    {{ (control_plane_lifecycle_broker_env_text
+    | ansible.builtin.regex_search('(?m)(?<=^BROKER_OWNED_DOMAINS=)[A-Za-z0-9.,-]+')).split(',') | list }}
+  demoMailDomain: >-
+    {{ control_plane_lifecycle_broker_env_text
+    | ansible.builtin.regex_search('(?m)(?<=^BROKER_DEMO_MAIL_DOMAIN=)[A-Za-z0-9.-]+') }}
+
+# No match gives None, which would read as "None@sha256:..."; the default makes it empty, so refused.
+control_plane_lifecycle_image: >-
+  {{ (control_plane_lifecycle_slot_program_text
+  | ansible.builtin.regex_search('(?m)(?<=^SLOT_IMAGE_NAME = ")[A-Za-z0-9./-]+')
+  | default('', true))
+  ~ '@' ~ demo_lifecycle_image_digest }}
+
+# While the break-glass switch is on, the one image the estate runs is listed as having the break-glass
+# adapter. Off, this is an empty dict and nothing is added to the zones.
+control_plane_lifecycle_break_glass_zones: >-
+  {{ {'imagesWithBreakGlassAdapter': [control_plane_lifecycle_image]}
+  if (control_plane_break_glass_enabled | ansible.builtin.bool) else {} }}
+
 control_plane_lifecycle_estate:
-  zones:
-    demoZone: >-
-      {{ control_plane_lifecycle_broker_env_text
-      | ansible.builtin.regex_search('(?m)(?<=^BROKER_DEMO_ZONE=)[A-Za-z0-9.-]+') }}
-    platformZone: >-
-      {{ control_plane_lifecycle_broker_env_text
-      | ansible.builtin.regex_search('(?m)(?<=^BROKER_PLATFORM_ZONE=)[A-Za-z0-9.-]+') }}
-    ownedDomains: >-
-      {{ (control_plane_lifecycle_broker_env_text
-      | ansible.builtin.regex_search('(?m)(?<=^BROKER_OWNED_DOMAINS=)[A-Za-z0-9.,-]+')).split(',') | list }}
-    demoMailDomain: >-
-      {{ control_plane_lifecycle_broker_env_text
-      | ansible.builtin.regex_search('(?m)(?<=^BROKER_DEMO_MAIL_DOMAIN=)[A-Za-z0-9.-]+') }}
-  # No match gives None, which would read as "None@sha256:..."; the default makes it empty, so refused.
-  image: >-
-    {{ (control_plane_lifecycle_slot_program_text
-    | ansible.builtin.regex_search('(?m)(?<=^SLOT_IMAGE_NAME = ")[A-Za-z0-9./-]+')
-    | default('', true))
-    ~ '@' ~ demo_lifecycle_image_digest }}
+  zones: "{{ control_plane_lifecycle_zones | ansible.builtin.combine(control_plane_lifecycle_break_glass_zones) }}"
+  image: "{{ control_plane_lifecycle_image }}"
   appHostIp: '{{ (control_plane_lifecycle_demo_hosts | first).app_host_ip }}'
   uidBase: >-
     {{ control_plane_lifecycle_slot_program_text
@@ -622,6 +634,18 @@ control_plane_lifecycle_env_text: |
 control_plane_lifecycle_bindings_env_text: |
   {% if control_plane_lifecycle_demo_bindings_enabled | bool -%}
   LIFECYCLE_DEMO_BINDINGS_FILE=/var/lib/demo-lifecycle/demo-bindings.json
+  {% endif -%}
+
+# The break-glass public key the worker checks sign-in links with (public half only, never the private
+# key). The role copies it, while control_plane_break_glass_enabled is on, into a directory of the
+# worker's own that the unit mounts read only. The directory always exists, empty while the switch is
+# off, so the mount never fails. The environment file names the key only while the switch is on.
+control_plane_lifecycle_break_glass_dir: '{{ control_plane_lifecycle_config_dir }}/break-glass'
+control_plane_lifecycle_break_glass_file: '{{ control_plane_lifecycle_break_glass_dir }}/break-glass.pub'
+control_plane_lifecycle_break_glass_path: /run/lifecycle/break-glass
+control_plane_lifecycle_break_glass_env_text: |
+  {% if control_plane_break_glass_enabled -%}
+  LIFECYCLE_BREAK_GLASS_PUBLIC_KEY_FILE={{ control_plane_lifecycle_break_glass_path }}/break-glass.pub
   {% endif -%}
 
 # The worker's service and timer, delivered as static files from files/. Neither has a line the
