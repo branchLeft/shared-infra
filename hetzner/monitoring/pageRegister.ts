@@ -43,12 +43,7 @@ export const PAGE_REGISTER: readonly PageRegisterEntry[] = [
     alertName: 'TenantFailedUnsafe',
     deliveryPath: 'alertmanager',
     dormant: false,
-    tenantScoped: true,
-    ruleExemption:
-      'No producer exists yet: nothing raises TenantFailedUnsafe today. The platform is ' +
-      'planned to raise it when a tenant enters failed-unsafe, not through a Prometheus ' +
-      "rule: that state is the platform's own, and this stack scrapes no metric for it, " +
-      'so the rendered rules carry no rule for it.',
+    tenantScoped: false,
   },
   {
     id: 'appeal-latency-breach',
@@ -260,11 +255,12 @@ export const PAGE_RECEIVER_NAME = 'ntfy-page';
 export const PAGE_NO_RESOLVE_RECEIVER_NAME = 'ntfy-page-no-resolve';
 
 /** The alerts that page once from the no-resolve receiver and have their own route in the
- * render: a held release and a stopped site rollout. Each is a 45-minute page, and its recovery
- * would be a second page for the same stop. */
+ * render: a held release, a stopped site rollout, and a tenant that ends failed-unsafe. Each is a
+ * 45-minute page, and its recovery would be a second page for the same event. */
 export const NO_RESOLVE_PAGE_ALERT_NAMES: readonly string[] = [
   'GhostReleaseHeldNew',
   'RolloutStoppedNew',
+  'TenantFailedUnsafe',
 ];
 
 /** The one topic pages are published to. Not a secret: the instance denies
