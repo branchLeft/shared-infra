@@ -135,6 +135,7 @@
                                         {
                                           "path": [
                                             "/__gate/login",
+                                            "/__gate/start",
                                             "/__gate/enter",
                                             "/__gate/jost.woff2"
                                           ]
@@ -1166,6 +1167,7 @@
                                         {
                                           "path": [
                                             "/__gate/login",
+                                            "/__gate/start",
                                             "/__gate/enter",
                                             "/__gate/jost.woff2"
                                           ]

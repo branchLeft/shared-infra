@@ -7,7 +7,7 @@
 # that does not match stops the role before it writes. The commit must be at or after
 # 0a23634b652a37260d77e656ded3c37ff24d62ec, the commit that moved the drain flags to
 # /var/lib/branchleft-broker/drain-flags.
-demo1_build_source_sha: f21fec208c6258db671360117b5d5f9d9011770f
+demo1_build_source_sha: 82c22b2686a8788c8c487dcbc372caebb4372a0e
 
 # The trial form's address, passed to every render as --trial-form: where a stranger's
 # /start redirects. It is the front door's public address (control_plane README, "The
@@ -24,9 +24,9 @@ demo1_build_trial_form_url: 'https://start.publicpress.co.uk/'
 # here: the role declares what they create with modules instead (README).
 demo1_build_release_files:
   - path: demo-host/provision/branchleft_slot.py
-    sha256: 64b9e867d7026c06721b14f1f1f8a2719371f55fdf5c112e6d8d5131721ffaf0
+    sha256: 411d73c19a5c626973ddb7f5350dd6727a42f19577584210f1906fa1085d35bd
   - path: demo-host/provision/demo_go_live.py
-    sha256: 27c94abc13d58da57c3ee140b9ae8a943e6541df6b38fe39636a37f94b141408
+    sha256: ee170d5ece340766ac253896b7c513bbe71d81346e57b42050f75dbe0c730836
   - path: demo-host/provision/demo_sidecar.py
     sha256: 997e2583c0cce416f31a0bd33458ad8075fc747c40e2162dd063cc3f5b526db3
   - path: demo-host/provision/demo_uid_claims.py
@@ -40,7 +40,7 @@ demo1_build_release_files:
   - path: demo-host/provision/render_demo_edge.py
     sha256: cdb92d1f078c6b5ac82ee3700a911767edb8361583d262a82c1a735ca31a1099
   - path: demo-host/provision/render_demo_site.py
-    sha256: 2c5fc3518b53066934b217b7760d9a9383555812b74ec9e85614f7abb381a030
+    sha256: e5d11e6da500c840f103839d9f588c842df4f104db7df09137058da3703580bf
   - path: demo-host/provision/render_router_unit.py
     sha256: 3a0f71cc61e45e416f983ef86c02f1b419565a6c34511d1a60f35092454dab3a
   - path: demo-host/provision/render_slot_sudoers.py
