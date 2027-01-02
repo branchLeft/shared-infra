@@ -170,3 +170,20 @@ class FaultTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LockAfterCreate(unittest.TestCase):
+    """P1 must not pass on a bucket A whose lock is off after the create."""
+
+    def test_p1_fails_when_bucket_a_has_no_lock_after_create(self) -> None:
+        world = World()
+        world.locks[world.target.bucket_a] = LockConfig(False)
+        probe = Probe(
+            FakeOps(world, "rw"),
+            FakeOps(world, "admin"),
+            world.target,
+            clock=lambda: NOW,
+            sleep=lambda _s: None,
+        )
+        results = {r.code: r for r in probe.run()}
+        self.assertEqual(Status.FAIL, results["P1"].status)

@@ -37,7 +37,7 @@ from probe_report import (
     render_table,
     scrub,
 )
-from probe_s3 import BotoOps, Ops
+from probe_s3 import BotoOps, Ops, S3Error
 from probe_stack import (
     STACK,
     ProbeStack,
@@ -341,6 +341,14 @@ def _purge(ctx: Context, stack: ProbeStack, suffix: str) -> list[str]:
                 notes.append(
                     f"could not remove a version from bucket A: {type(exc).__name__}"
                 )
+    except S3Error as exc:
+        # A create the server accepted but has not made visible yet answers
+        # NoSuchBucket (404). It holds nothing to empty, so destroy still runs
+        # and the run is not marked red for it.
+        if exc.code != "NoSuchBucket" and exc.status != 404:
+            notes.append(
+                f"bucket A is in the stack but was not emptied first: {type(exc).__name__}"
+            )
     except Exception as exc:  # noqa: BLE001 - noted; destroy goes on without it
         notes.append(
             f"bucket A is in the stack but was not emptied first: {type(exc).__name__}"

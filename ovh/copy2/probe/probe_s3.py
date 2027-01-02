@@ -64,6 +64,10 @@ class Ops(Protocol):
 
     def put_lock_config(self, bucket: str, mode: str, days: int) -> None: ...
 
+    def list_buckets(self) -> list[str]: ...
+
+    def delete_bucket(self, bucket: str) -> None: ...
+
 
 @contextlib.contextmanager
 def _translated() -> Iterator[None]:
@@ -176,6 +180,15 @@ class BotoOps:
             days=retention.get("Days"),
             years=retention.get("Years"),
         )
+
+    def list_buckets(self) -> list[str]:
+        with _translated():
+            answer = self._client.list_buckets()
+        return [str(item["Name"]) for item in answer.get("Buckets", [])]
+
+    def delete_bucket(self, bucket: str) -> None:
+        with _translated():
+            self._client.delete_bucket(Bucket=bucket)
 
     def put_lock_config(self, bucket: str, mode: str, days: int) -> None:
         with _translated():
