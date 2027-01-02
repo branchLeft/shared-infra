@@ -577,8 +577,8 @@ control_plane_lifecycle_break_glass_zones: >-
   if (control_plane_break_glass_enabled | ansible.builtin.bool) else {} }}
 
 control_plane_lifecycle_estate:
-  zones: "{{ control_plane_lifecycle_zones | ansible.builtin.combine(control_plane_lifecycle_break_glass_zones) }}"
-  image: "{{ control_plane_lifecycle_image }}"
+  zones: '{{ control_plane_lifecycle_zones | ansible.builtin.combine(control_plane_lifecycle_break_glass_zones) }}'
+  image: '{{ control_plane_lifecycle_image }}'
   appHostIp: '{{ (control_plane_lifecycle_demo_hosts | first).app_host_ip }}'
   uidBase: >-
     {{ control_plane_lifecycle_slot_program_text
