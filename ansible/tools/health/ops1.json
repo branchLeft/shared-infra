@@ -45,6 +45,10 @@
     {
       "timer": "branchleft-listed-image-push.timer",
       "service": "branchleft-listed-image-push.service"
+    },
+    {
+      "timer": "branchleft-trial-ended.timer",
+      "service": "branchleft-trial-ended.service"
     }
   ],
   "compose": [
