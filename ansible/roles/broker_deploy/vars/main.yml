@@ -36,3 +36,10 @@ broker_deploy_port: 8090
 broker_deploy_status_path: /status/0
 broker_deploy_ready_attempts: 15
 broker_deploy_ready_delay_seconds: 2
+
+# The site images that carry trial sign-in, one to a line in the file, as the broker reads them:
+# separated by commas. The file must hold the image ops1's trial worker asks for
+# (demo_lifecycle_image_digest in owner_vars/ops1.yml); a test fails until a new pin is added. Keep
+# an earlier image in it while a trial still runs on that image.
+broker_deploy_break_glass_images_src: '{{ role_path }}/files/break-glass-images.txt'
+broker_deploy_break_glass_images: "{{ lookup('ansible.builtin.file', broker_deploy_break_glass_images_src) | split | join(',') }}"
