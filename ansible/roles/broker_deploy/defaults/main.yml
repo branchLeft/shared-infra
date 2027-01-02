@@ -14,8 +14,15 @@ broker_deploy_node_base_url: https://nodejs.org/dist
 # verified (the README says how). With the version and the pins both empty the role waits: it
 # says so and changes nothing. A version with no pins, or pins with no version, is still
 # refused. A release is never replaced; a new version is a new pin.
-broker_deploy_release_version: '0.2.7'
+broker_deploy_release_version: '0.3.0'
 broker_deploy_release_pins:
+  '0.3.0':
+    'broker.mjs': '0a5ca3c82f1494c0f83eb677f3d4c755b1e005d5252ac96c4a740961dde2b416'
+    'listedImagePush.mjs': 'f128dc9854abf96bfba71e57f1c2439284b933aa75fde472a3ee3bb9d5218297'
+    'plugins/dockerImageLoader.mjs': '1cbbad6de516d3d03d85d83633a4c7cb57fa658eebeb0b6b2a82633e43ead8ea'
+    'plugins/ghostAdminApi.mjs': 'f755b02bd1f258e5e12152ca29f1a9b7b9572812fc9d51ac45ca47e4f54dd4f8'
+    'plugins/refusingDrainSource.mjs': '72ef8b00a6f25bdf3e53353d91fef29d545856923b080230e4ad33ea439d776c'
+    'plugins/renderCorePlugin.mjs': '18253ee5d93e15f70edbaea6ee9104125771cd0af7842139fc0978341a3e5287'
   '0.2.7':
     'broker.mjs': '67ce5158fbc8b0a1c30e83af2555597176fed562b917066bcb7584b66bf2dc42'
     'listedImagePush.mjs': 'f128dc9854abf96bfba71e57f1c2439284b933aa75fde472a3ee3bb9d5218297'
