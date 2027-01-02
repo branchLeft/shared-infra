@@ -1187,3 +1187,66 @@ class BundleScopedEnvironmentTests(unittest.TestCase):
             t for t in tasks() if t.get("name") == "Refuse a probe host that is not a lower-case name and a private IPv4 address"
         )
         self.assertEqual(task["when"], "ring_controller_host_bundle_sha256 | length > 0")
+
+
+class NewInputPatternTests(unittest.TestCase):
+    """Each input pattern admits its good values and refuses the bad ones, so none can be widened silently."""
+
+    def accepts(self, name: str, value: str) -> bool:
+        return re.match(render(str(role_vars()[name])), value) is not None
+
+    def test_the_release_record_endpoint_is_an_https_origin_only(self) -> None:
+        name = "ring_controller_host_release_record_endpoint_pattern"
+        self.assertTrue(self.accepts(name, "https://store.example.test"))
+        self.assertTrue(self.accepts(name, "https://store.example.test:8443"))
+        for bad in (
+            "http://store.example.test",
+            "https://store.example.test/path",
+            "https://user@store.example.test",
+            "https://store.example.test?x=1",
+            "https://a b.test",
+            "https://store.example.test\n",
+            "https://store.example.test$x",
+        ):
+            self.assertFalse(self.accepts(name, bad), bad)
+
+    def test_the_release_record_bucket_is_a_lower_case_bucket_name(self) -> None:
+        name = "ring_controller_host_release_record_bucket_pattern"
+        self.assertTrue(self.accepts(name, "ring-records"))
+        for bad in ("Ring-Records", "ab", "ring records", "ring/records", "ring_records", "ring-records\n", "-ring"):
+            self.assertFalse(self.accepts(name, bad), bad)
+
+    def test_the_release_record_region_is_a_short_lower_case_word(self) -> None:
+        name = "ring_controller_host_release_record_region_pattern"
+        self.assertTrue(self.accepts(name, "eu-west-1"))
+        for bad in ("E", "eu west", "eu_west", "eu.west", "eu-west-1\n", "a" * 33):
+            self.assertFalse(self.accepts(name, bad), bad)
+
+    def test_a_path_is_absolute_and_has_no_space_quote_or_dollar(self) -> None:
+        name = "ring_controller_host_absolute_path_pattern"
+        self.assertTrue(self.accepts(name, "/etc/branchleft/ring-controller/reader.cred"))
+        for bad in ("relative/path", "/etc/a b", '/etc/"a"', "/etc/$HOME", "/etc/a#b", "/etc/a\\b", "/etc/x\n", "/"):
+            self.assertFalse(self.accepts(name, bad), bad)
+
+    def test_a_probe_name_is_a_lower_case_short_name(self) -> None:
+        name = "ring_controller_host_probe_name_pattern"
+        self.assertTrue(self.accepts(name, "app1"))
+        for bad in ("App1", "1app", "a", "app 1", "app1\n", "app_1", "a" * 70):
+            self.assertFalse(self.accepts(name, bad), bad)
+
+    def test_a_probe_address_is_a_private_ipv4_address_only(self) -> None:
+        name = "ring_controller_host_probe_address_pattern"
+        for good in ("10.0.0.5", "172.16.3.9", "172.31.250.1", "192.168.1.1"):
+            self.assertTrue(self.accepts(name, good), good)
+        for bad in (
+            "8.8.8.8",
+            "172.32.0.1",
+            "172.15.0.1",
+            "10.0.0",
+            "10.0.0.256",
+            "10.01.0.1",
+            "10.0.0.5\n",
+            "10.0.0.5/24",
+            "10.0.0.5 ",
+        ):
+            self.assertFalse(self.accepts(name, bad), bad)
