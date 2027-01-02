@@ -206,6 +206,10 @@ is not loaded there.
   micros1 alone may also hold `storage_gateway_master_secret_replace`, a bool, optional, the switch to replace a
   master secret already in place with a different one (absent is false). Any other host refuses the key, and a value that
   is not a bool is refused.
+  micros1 alone may also hold `safety_service_local_answer_enabled`, a bool, optional, the switch that turns on the
+  safety service's local answer (absent is false). Any other host refuses the key, and a value that is not a bool is refused.
+  With it, micros1 alone may hold `safety_service_arachnid_base_url`, text, optional, the hash source's https origin; the
+  role refuses the switch without it and holds its shape.
   The `host_tls_identity` role adds one, `host_tls_identity_peer_cert`, text, allowed on the hosts that
   apply the role (`HOST_TLS_HOSTS`: demo1 and edge1) and required there; it is empty until the owner has read the peer's
   public certificate off its host. The role holds every shape rule for it (one certificate, self-signed, the use,
@@ -222,8 +226,9 @@ is not loaded there.
   have no file. The check does not judge a key's text; the `ci_login` and `ci_jump` roles do. CODEOWNERS lists only
   `ansible/owner_vars/mx1.yml` there, so filling in another host's keys merges on the reviewer
   App's approval and this check.
-  mx1 holds exactly three switches, `mail_reconcilers_sites_key_enabled`,
-  `mail_reconcilers_collector_enabled` and `mail_reconcilers_return_path_enabled`, each a bool (the string `'true'` and the number `1` are
+  mx1 holds exactly four switches, `mail_reconcilers_sites_key_enabled`,
+  `mail_reconcilers_collector_enabled`, `mail_reconcilers_return_path_enabled` and
+  `mail_reconcilers_dsn_submission_enabled`, each a bool (the string `'true'` and the number `1` are
   refused); no other host's file may hold them.
 - **R11** When a host applies `host_inputs`, the loader of the host's private role inputs
   (owner ruling, option A), it is the first role after the two

@@ -87,13 +87,19 @@ EDGE_STACK_ACME_EMAIL_KEY = "edge_stack_acme_email"
 # text whose shape the role holds (edge_entry_key_pattern), so only the type is read here. Both are
 # required on edget, where the file ships the switch false.
 EDGE_ENTRY_SWITCH_KEY = "edge_entry_enabled"
-# mx1's three switches: the sites key on, the collector off until its own preconditions hold, and
-# the delivery report mailboxes on.
+# mx1's four switches: the sites key on, the collector off until its own preconditions hold, the
+# delivery report mailboxes on, and delivery status notices offered on port 587 on.
 MX1_SITES_SWITCH_KEY = "mail_reconcilers_sites_key_enabled"
 MX1_COLLECTOR_SWITCH_KEY = "mail_reconcilers_collector_enabled"
 MX1_RETURN_PATH_SWITCH_KEY = "mail_reconcilers_return_path_enabled"
+MX1_DSN_SWITCH_KEY = "mail_reconcilers_dsn_submission_enabled"
 MX1_SWITCH_KEYS = frozenset(
-    (MX1_SITES_SWITCH_KEY, MX1_COLLECTOR_SWITCH_KEY, MX1_RETURN_PATH_SWITCH_KEY)
+    (
+        MX1_SITES_SWITCH_KEY,
+        MX1_COLLECTOR_SWITCH_KEY,
+        MX1_RETURN_PATH_SWITCH_KEY,
+        MX1_DSN_SWITCH_KEY,
+    )
 )
 EDGE_ENTRY_KEY_KEY = "edge_entry_key"
 APPS_IMAGE_KEY = "control_plane_db_apps_image"
@@ -109,6 +115,10 @@ CONTROL_PLANE_BACKUP_TIMER_KEY = "control_plane_backup_timer_enabled"
 # The owner's switch for the backup worker's nightly timer on ops1: a bool the backup_worker role
 # reads. Absent keeps the role's default (false, the timer off). Optional, ops1 alone.
 BACKUP_WORKER_TIMER_KEY = "backup_worker_timer_enabled"
+# The owner's switch for tenant backup enrolment on ops1: a bool the tenant_backup_enrol role
+# reads. Off until a follow-up PR turns it on after the owner's inputs are on the host
+# (owner_vars/ops1.yml).
+TENANT_BACKUP_ENROL_KEY = "tenant_backup_enrol_enabled"
 # The owner's switch for the front door on ops1: a bool the control_plane role reads and turns into
 # the front door's scale. Absent or false keeps it held (scale 0). The role holds its default, so
 # only the type is read here. Optional, ops1 alone.
@@ -130,6 +140,13 @@ HOST_AGE_IDENTITY_HOSTS = frozenset(("app1", "db1", "edge1", "micros1", "ops1"))
 STORAGE_GATEWAY_REPLACE_KEY = "storage_gateway_master_secret_replace"
 STORAGE_GATEWAY_REPLACE_HOSTS = frozenset(("micros1",))
 STORAGE_GATEWAY_REPLACE_KEYS = frozenset((STORAGE_GATEWAY_REPLACE_KEY,))
+# micros1 only, both optional, the owner's in owner_vars/micros1.yml: the bool that turns on the
+# safety service's local answer (absent is false), and the hash source's origin, which the role
+# requires with it. The role holds the origin's shape, so only its type is read here.
+SAFETY_LOCAL_ANSWER_KEY = "safety_service_local_answer_enabled"
+SAFETY_HASH_SOURCE_KEY = "safety_service_arachnid_base_url"
+SAFETY_LOCAL_ANSWER_HOSTS = frozenset(("micros1",))
+SAFETY_LOCAL_ANSWER_KEYS = frozenset((SAFETY_LOCAL_ANSWER_KEY, SAFETY_HASH_SOURCE_KEY))
 # The two inputs of the ring_controller_host role. Each is public text that is empty until the
 # owner sets it, and an empty digest keeps the controller's timer off. The role holds the shapes
 # (its vars/main.yml patterns), so only the type is read here, as for APPS_IMAGE_KEY.
@@ -234,6 +251,10 @@ IDENTITY_SWITCH_KEY = "control_plane_identity_enabled"
 # The switch for the break-glass key that signs trial sign-in links, a bool the control_plane
 # role reads. Absent keeps it off (the role's default). Optional.
 BREAK_GLASS_SWITCH_KEY = "control_plane_break_glass_enabled"
+# The owner's switch for a deliberate re-run of the front door's invitations on ops1: a bool the
+# control_plane role passes to the identity reconciler. Off by default; the owner sets it for one
+# apply and back. Optional, ops1 alone.
+RESEND_INVITES_SWITCH_KEY = "control_plane_identity_resend_invites"
 # The address the demo lifecycle worker reaches the demo broker on, through the broker_tunnel_client
 # forward. Text only: the demo lifecycle role holds the shape (a private IPv4 http URL), so only the
 # type is read here.
@@ -251,6 +272,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             BROKER_TUNNEL_CONTAINER_BIND_KEY,
             CONTROL_PLANE_BACKUP_TIMER_KEY,
             BACKUP_WORKER_TIMER_KEY,
+            TENANT_BACKUP_ENROL_KEY,
             CONTROL_PLANE_IMAGE_KEY,
             CONTROL_PLANE_PROVISIONING_KEY,
             FRONTDOOR_SWITCH_KEY,
@@ -259,6 +281,7 @@ _BASE_OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
             HEALTH_COLLECTOR_HOSTS_KEY,
             IDENTITY_SWITCH_KEY,
             BREAK_GLASS_SWITCH_KEY,
+            RESEND_INVITES_SWITCH_KEY,
         )
     )
     | PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS
@@ -282,6 +305,7 @@ OPTIONAL_OWNER_KEYS: dict[str, frozenset[str]] = {
     host: _BASE_OPTIONAL_OWNER_KEYS.get(host, frozenset())
     | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
     | (STORAGE_GATEWAY_REPLACE_KEYS if host in STORAGE_GATEWAY_REPLACE_HOSTS else frozenset())
+    | (SAFETY_LOCAL_ANSWER_KEYS if host in SAFETY_LOCAL_ANSWER_HOSTS else frozenset())
     for host in (*_BASE_OPTIONAL_OWNER_KEYS, *HOST_AGE_IDENTITY_HOSTS)
 }
 # micros1's public host key, which the tenants_paths role pins for its tenants-gateway row. Public
@@ -341,6 +365,7 @@ _BASE_OWNER_KEYS = {
             CONTROL_PLANE_PROVISIONING_KEY,
             CONTROL_PLANE_BACKUP_TIMER_KEY,
             BACKUP_WORKER_TIMER_KEY,
+            TENANT_BACKUP_ENROL_KEY,
             FRONTDOOR_SWITCH_KEY,
             ERASURE_LATE_TEXTFILE_KEY,
             BREAK_GLASS_SWITCH_KEY,
@@ -361,6 +386,7 @@ _BASE_OWNER_KEYS = {
             DEMO_LIFECYCLE_IMAGE_DIGEST_KEY,
             IDENTITY_HOSTNAMES_KEY,
             IDENTITY_SWITCH_KEY,
+            RESEND_INVITES_SWITCH_KEY,
         )
     ),
 }
@@ -372,6 +398,7 @@ OWNER_VARS_KEYS = {
     | (frozenset((HOST_TLS_KEY,)) if host in HOST_TLS_HOSTS else frozenset())
     | (HOST_AGE_IDENTITY_KEYS if host in HOST_AGE_IDENTITY_HOSTS else frozenset())
     | (STORAGE_GATEWAY_REPLACE_KEYS if host in STORAGE_GATEWAY_REPLACE_HOSTS else frozenset())
+    | (SAFETY_LOCAL_ANSWER_KEYS if host in SAFETY_LOCAL_ANSWER_HOSTS else frozenset())
     for host in (*_BASE_OWNER_KEYS, *JUMP_HOSTS, *HOST_TLS_HOSTS, *HOST_AGE_IDENTITY_HOSTS)
 }
 STEPS_KEY = "pull_trigger_steps"
@@ -1344,6 +1371,10 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
     replace = STORAGE_GATEWAY_REPLACE_KEY
     if replace in doc and not isinstance(doc[replace], bool):
         problems.append(f"{replace} must be a bool")
+    if SAFETY_LOCAL_ANSWER_KEY in doc and not isinstance(doc[SAFETY_LOCAL_ANSWER_KEY], bool):
+        problems.append(f"{SAFETY_LOCAL_ANSWER_KEY} must be a bool")
+    if SAFETY_HASH_SOURCE_KEY in doc and not isinstance(doc[SAFETY_HASH_SOURCE_KEY], str):
+        problems.append(f"{SAFETY_HASH_SOURCE_KEY} must be text")
     if STEPS_KEY in doc:
         problems.extend(_step_shape_problems(doc[STEPS_KEY]))
     # Only that it is text. That it is NAME@sha256: and 64 hex digits is the role's pattern
@@ -1376,6 +1407,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{FRONTDOOR_SWITCH_KEY} must be a bool")
     if BACKUP_WORKER_TIMER_KEY in doc and not isinstance(doc[BACKUP_WORKER_TIMER_KEY], bool):
         problems.append(f"{BACKUP_WORKER_TIMER_KEY} must be a bool")
+    if TENANT_BACKUP_ENROL_KEY in doc and not isinstance(doc[TENANT_BACKUP_ENROL_KEY], bool):
+        problems.append(f"{TENANT_BACKUP_ENROL_KEY} must be a bool")
     problems.extend(
         f"{key} must be text"
         for key in sorted(
@@ -1432,6 +1465,8 @@ def _owner_key_problems(doc: dict[str, object]) -> list[str]:
         problems.append(f"{IDENTITY_SWITCH_KEY} must be a bool")
     if BREAK_GLASS_SWITCH_KEY in doc and not isinstance(doc[BREAK_GLASS_SWITCH_KEY], bool):
         problems.append(f"{BREAK_GLASS_SWITCH_KEY} must be a bool")
+    if RESEND_INVITES_SWITCH_KEY in doc and not isinstance(doc[RESEND_INVITES_SWITCH_KEY], bool):
+        problems.append(f"{RESEND_INVITES_SWITCH_KEY} must be a bool")
     if HEALTH_COLLECTOR_HOSTS_KEY in doc and not isinstance(doc[HEALTH_COLLECTOR_HOSTS_KEY], list):
         problems.append(f"{HEALTH_COLLECTOR_HOSTS_KEY} must be a list")
     if TENANTS_PATHS_ENABLED_KEY in doc:

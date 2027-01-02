@@ -228,6 +228,13 @@ broker_tunnel_client_container_bind_address: '172.31.250.1'
 # The backup worker's nightly timer on ops1 (backup_worker role, README "Turning the timer on is a production apply"):
 # on, so the nightly pull-encrypt-store run starts on the host. A production apply: the owner's merge of this line starts nightly production database dumps.
 backup_worker_timer_enabled: true
+#
+# Tenant backup enrolment (tenant_backup_enrol role, README "Owner steps" step 4). Off here. A follow-up PR sets it
+# true only after steps 2 and 3 are applied on ops1 (both spare storage keys sealed to the host, the restore drill's
+# environment enabled) and step 4's ghost-platform release and pin bump are merged. A literal switch, not a template over
+# the host's record: a plan in check mode does not write those files, so a template that turned on in the same change
+# as its inputs would fail the refusals and block every later apply.
+tenant_backup_enrol_enabled: false
 
 # The erasure waiting-count reader (erasure_late_textfile role, README "Switch"). Switch on only after
 # the console image that carries dist/erasure/waitingMain.js is the one the stack runs. A warning

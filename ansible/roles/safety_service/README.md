@@ -25,8 +25,10 @@ The role:
    when the service is meant to run and disabled and stopped when it is not.
 
 The service is **meant to run** only when both `safety_service_arachnid_base_url` and
-`safety_service_hosts` are set. Either empty keeps it off, so landing the role changes nothing
-about what the host does until the owner sets them.
+`safety_service_hosts` are set (with the local answer on, the origin and the switch). Either empty
+keeps it off. It is also held off, disabled and stopped with no configuration, while either of the
+hash-source credential's two files is absent, so a delivery to a host that does not have them yet
+reports no change on its second run.
 
 The role does not write the channel signing key (`safety_channel_key` makes it), does not place the
 hash-source credential's two files (the owner does, into `/etc/branchleft/arachnid`, and no role
@@ -39,7 +41,8 @@ below).
 A service that cannot answer is not a pass, and the host end holds an upload that has no verdict.
 This role keeps its half of that: the unit does not start unless the configuration, the signing key
 and the hash-source credential's two files are all on the host (four `ConditionPathExists` lines, so
-a missing one leaves the unit inactive and not failed), the service refuses to start without its
+a missing one leaves the unit inactive and not failed), the role holds it off while a credential
+file is absent, the service refuses to start without its
 credential,
 and a role run that holds the service off never writes the configuration. Nothing in the role
 makes a host see "allow" for want of an answer.
@@ -122,8 +125,11 @@ username and a password (HTTP Basic), held in two files the owner places in `/et
 `username` and `password`, each owned by the account, mode `0400`, one line with no other content.
 The service reads them by the paths in its configuration (`arachnid.usernameFile` and
 `arachnid.passwordFile`) and refuses a file readable by group or others. Until all of them exist the
-unit does not start. After the owner places the credential, the next gated apply starts the unit,
-because the role converges it to started on every run.
+unit does not start and the role does not ask it to. The files arrive either way the role already
+knows: values sealed to the host's age key and listed in `host_age_identity_sealed` as
+`arachnid-username` and `arachnid-password`, which the role copies here, or files the owner placed.
+The next gated apply that finds both starts the unit. A plan copies nothing, so for listed values
+the host can open it shows the configuration and the start the apply will make.
 
 The paths are fixed by the role's `vars/main.yml`, not by inventory. The values are placed by the owner
 and never pass through a repository, an issue, a transcript or a command line.

@@ -144,6 +144,7 @@ mail_reconcilers_program_environment:
   STALWART_CREDENTIALS_PATH: '{{ mail_reconcilers_admin_credentials }}'
   SERVICE_CREDENTIALS_PATH: '{{ mail_reconcilers_service_credentials }}'
   MAILBOX_CREDENTIALS_PATH: '{{ mail_reconcilers_mailbox_credentials }}'
+  STALWART_DSN_ON_SUBMISSION: "{{ 'true' if mail_reconcilers_dsn_submission_enabled else 'false' }}"
 
 # The lines of a program's output a failed step may show: its prefix, then one of its own
 # refusal words. An API failure line (which echoes the error body) matches none of these.

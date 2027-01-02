@@ -9,3 +9,6 @@ mail_reconcilers_sites_key_enabled: true
 mail_reconcilers_collector_enabled: false
 # The delivery report mailboxes: on. outcomes@ on each return-path domain, made only when absent, after the sites_key switch.
 mail_reconcilers_return_path_enabled: true
+# Stalwart offers delivery status notices on port 587 (submission) only, for a session that has
+# logged in: on. Port 25 is never offered them. It changes what port 587 offers every sender that logs in.
+mail_reconcilers_dsn_submission_enabled: true

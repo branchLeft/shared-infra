@@ -42,6 +42,7 @@ from check_enrolment import (
     PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS,
     PROVISIONING_CONTROLLER_TEXT_KEYS,
     PULL_ROLES,
+    RESEND_INVITES_SWITCH_KEY,
     RING_CONTROLLER_OPTIONAL_TEXT_KEYS,
     RING_CONTROLLER_TEXT_KEYS,
     ROOT,
@@ -51,6 +52,7 @@ from check_enrolment import (
     SPOOL_JUMP_VARS,
     SPOOL_OPS1_KEYS,
     STORAGE_GATEWAY_REPLACE_KEY,
+    TENANT_BACKUP_ENROL_KEY,
     _AnyTagLoader,
     _construct_any_tag,
     _load,
@@ -84,6 +86,7 @@ class RealTree(unittest.TestCase):
                 "mail_reconcilers_sites_key_enabled": True,
                 "mail_reconcilers_collector_enabled": False,
                 "mail_reconcilers_return_path_enabled": True,
+                "mail_reconcilers_dsn_submission_enabled": True,
             },
         )
 
@@ -1812,6 +1815,7 @@ class Sabotage(unittest.TestCase):
                     "tenants_paths_enabled",
                     "tenants_paths_micros1_host_key",
                     BACKUP_WORKER_TIMER_KEY,
+                    TENANT_BACKUP_ENROL_KEY,
                     CONTROL_PLANE_BACKUP_TIMER_KEY,
                     ERASURE_LATE_TEXTFILE_KEY,
                     CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
@@ -1837,6 +1841,8 @@ class Sabotage(unittest.TestCase):
                     BROKER_TUNNEL_CONTAINER_BIND_KEY,
                     *PROVISIONING_CONTROLLER_OPTIONAL_TEXT_KEYS,
                     *MAIL_COLLECTOR_KEYS,
+                    # The resend switch: optional, set by the owner for one apply, bool only.
+                    RESEND_INVITES_SWITCH_KEY,
                     # The spool paths' owner table and alias block: optional, set with the path.
                     "spool_paths_hosts",
                     "spool_paths_alias_block",
@@ -1957,6 +1963,31 @@ class Sabotage(unittest.TestCase):
             "control_plane_identity_enabled: 'yes'\n",
         )
         self._assert_one("R10 owner_vars/ops1.yml: control_plane_identity_enabled must be a bool")
+
+    def test_r10_ops1_resend_switch_is_optional_a_bool_and_ops1s_alone(self) -> None:
+        self._edit("owner_vars/ops1.yml", "control_plane_identity_enabled: true\n", "")
+        self.assertEqual(check(self.root), [])
+        self._reset()
+        self._edit(
+            "owner_vars/ops1.yml",
+            "control_plane_identity_enabled: true\n",
+            f"control_plane_identity_enabled: true\n{RESEND_INVITES_SWITCH_KEY}: true\n",
+        )
+        self.assertEqual(check(self.root), [])
+        self._reset()
+        self._edit(
+            "owner_vars/ops1.yml",
+            "control_plane_identity_enabled: true\n",
+            f"control_plane_identity_enabled: true\n{RESEND_INVITES_SWITCH_KEY}: 'yes'\n",
+        )
+        self._assert_one(f"R10 owner_vars/ops1.yml: {RESEND_INVITES_SWITCH_KEY} must be a bool")
+        self._reset()
+        path = self.ansible / "owner_vars" / "edge1.yml"
+        path.write_text(
+            path.read_text(encoding="utf-8") + f"{RESEND_INVITES_SWITCH_KEY}: true\n",
+            encoding="utf-8",
+        )
+        self._assert_one("R10 owner_vars/edge1.yml: must hold")
 
     def test_r10_the_identity_switch_is_ops1s_alone(self) -> None:
         for host in ("edge1", "edget"):
@@ -2088,6 +2119,7 @@ class Sabotage(unittest.TestCase):
                     (
                         "control_plane_app_image",
                         BACKUP_WORKER_TIMER_KEY,
+                        TENANT_BACKUP_ENROL_KEY,
                         CONTROL_PLANE_BACKUP_TIMER_KEY,
                         ERASURE_LATE_TEXTFILE_KEY,
                         CONTROL_PLANE_IDENTITY_ACCOUNTS_KEY,
@@ -2098,6 +2130,7 @@ class Sabotage(unittest.TestCase):
                         "broker_tunnel_client_container_bind_address",
                         IDENTITY_SWITCH_KEY,
                         BREAK_GLASS_SWITCH_KEY,
+                        RESEND_INVITES_SWITCH_KEY,
                     )
                 )
                 | HOST_AGE_IDENTITY_KEYS
@@ -2106,7 +2139,14 @@ class Sabotage(unittest.TestCase):
                 | SPOOL_OPS1_KEYS
                 | MAIL_COLLECTOR_KEYS,
                 **{host: HOST_AGE_IDENTITY_KEYS for host in ("app1", "db1", "edge1")},
-                "micros1": HOST_AGE_IDENTITY_KEYS | frozenset((STORAGE_GATEWAY_REPLACE_KEY,)),
+                "micros1": HOST_AGE_IDENTITY_KEYS
+                | frozenset(
+                    (
+                        STORAGE_GATEWAY_REPLACE_KEY,
+                        "safety_service_local_answer_enabled",
+                        "safety_service_arachnid_base_url",
+                    )
+                ),
                 "edget": SPOOL_JUMP_VARS | frozenset(("edge_stack_first_image",)),
                 "appt1": SPOOL_APPT1_KEYS,
                 "demo1": frozenset(
@@ -2212,6 +2252,7 @@ class Sabotage(unittest.TestCase):
     MX1_SITES = "mail_reconcilers_sites_key_enabled"
     MX1_COLLECTOR = "mail_reconcilers_collector_enabled"
     MX1_RETURN_PATH = "mail_reconcilers_return_path_enabled"
+    MX1_DSN = "mail_reconcilers_dsn_submission_enabled"
 
     def _write_mx1(self, text: str) -> None:
         self._write("owner_vars/mx1.yml", text)
@@ -2225,19 +2266,24 @@ class Sabotage(unittest.TestCase):
     def test_r10_mx1_return_path_switch_is_a_bool(self) -> None:
         self._write_mx1(
             f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\n{self.MX1_RETURN_PATH}: 'true'\n"
+            f"{self.MX1_DSN}: true\n"
         )
         self._assert_one(f"R10 owner_vars/mx1.yml: {self.MX1_RETURN_PATH} must be a bool")
 
     def test_r10_mx1_may_not_hold_another_key(self) -> None:
         self._write_mx1(
-            f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\nedge_entry_enabled: false\n"
+            f"{self.MX1_SITES}: true\n{self.MX1_COLLECTOR}: false\n{self.MX1_RETURN_PATH}: true\n"
+            f"{self.MX1_DSN}: true\nedge_entry_enabled: false\n"
         )
         self._assert_one("R10 owner_vars/mx1.yml: must hold exactly")
 
     def test_r10_mx1_switches_are_bools(self) -> None:
         for value in ("'true'", "1"):
             with self.subTest(value=value):
-                self._write_mx1(f"{self.MX1_SITES}: {value}\n{self.MX1_COLLECTOR}: false\n")
+                self._write_mx1(
+                    f"{self.MX1_SITES}: {value}\n{self.MX1_COLLECTOR}: false\n"
+                    f"{self.MX1_RETURN_PATH}: true\n{self.MX1_DSN}: true\n"
+                )
                 self._assert_one(f"R10 owner_vars/mx1.yml: {self.MX1_SITES} must be a bool")
                 self._reset()
 
@@ -2697,6 +2743,27 @@ class Sabotage(unittest.TestCase):
                 self.assertIn(problem[0], _owner_key_problems(doc))
         self.assertNotIn(problem[0], _owner_key_problems({STORAGE_GATEWAY_REPLACE_KEY: True}))
         self.assertNotIn(problem[0], _owner_key_problems({STORAGE_GATEWAY_REPLACE_KEY: False}))
+
+    # The local answer's switch and the hash source's origin are micros1's. The role refuses the
+    # switch without the origin, so the committed file must hold both or neither.
+    def test_r10_the_local_answer_keys_are_micros1s_alone(self) -> None:
+        for key in ("safety_service_local_answer_enabled", "safety_service_arachnid_base_url"):
+            for host, keys in OWNER_VARS_KEYS.items():
+                with self.subTest(key=key, host=host):
+                    self.assertEqual(key in keys, host == "micros1")
+        switch = "safety_service_local_answer_enabled must be a bool"
+        self.assertIn(switch, _owner_key_problems({"safety_service_local_answer_enabled": "true"}))
+        problem = "safety_service_arachnid_base_url must be text"
+        self.assertIn(problem, _owner_key_problems({"safety_service_arachnid_base_url": 1}))
+
+    def test_r10_micros1_with_the_local_answer_on_names_the_hash_source(self) -> None:
+        path = ROOT / "ansible" / "owner_vars" / "micros1.yml"
+        values = yaml.safe_load(path.read_text(encoding="utf-8"))
+        self.assertIs(values.get("safety_service_local_answer_enabled"), True)
+        self.assertEqual(
+            values.get("safety_service_arachnid_base_url"), "https://shield.projectarachnid.com"
+        )
+        self.assertEqual(check(self.root), [])
 
     def test_r10_micros1_lists_the_age_identity_role(self) -> None:
         self.assertIn("micros1", HOST_AGE_IDENTITY_HOSTS)
