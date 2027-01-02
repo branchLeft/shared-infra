@@ -6,7 +6,7 @@
 
 **DNS: `hetzner/dns/`.** The `branchleft.co.uk` zone is declared record for record in `hetzner/dns/zone.json` and created at Hetzner DNS by the `branchleft-hetzner-dns` stack. CI plans that stack on a merge touching its inputs (`hetzner-dns-plan`, in the main-only, no-reviewer `dns-plan` environment that holds the DNS secrets) and applies it from its own environment, `production-dns` (`hetzner-dns-apply`): the apply waits for the owner's required-reviewer approval there, and a plan with no changes skips it. The first-time stack init stays in `hetzner/dns/RUNBOOK-dns-cutover.md`.
 
-**Edge program removed.** The repository root no longer holds a second Pulumi program: the old edge program and its CI apply jobs were deleted. `RUNBOOK-edge-state-move.md` is kept as the historical record of that program's one state move; nothing in it is actionable any more.
+**Edge program removed.** The repository root no longer holds a second Pulumi program: the old edge program and its CI apply jobs were deleted. The historical record of that program's one state move is kept privately.
 
 ## Hard operational rules
 

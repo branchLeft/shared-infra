@@ -2,8 +2,7 @@
 
 > **History: this migration is finished.** Every stack in
 > `scripts/pulumi-stack-inventory.json` is on the passphrase provider, and the
-> GCP estate, state buckets included, was destroyed on 2026-09-13
-> (`PULUMI-BACKEND-INVENTORY.md` section 5). Nothing below can or needs to be
+> GCP estate, state buckets included, was destroyed on 2026-09-13. Nothing below can or needs to be
 > run again. The document is kept as the record of how it
 > was done, and because tests pin its gate lines (`hetzner/test_passphrase_probe_pattern.py`).
 > Read the rest in the past tense.
@@ -1048,8 +1047,8 @@ Part A is the deadline-bound one.
 pair for it** — both console-only, platform-owner work. Doc 14 §16 item 1
 names the bucket the first rehearsal used, `branchleft-lab-pulumi-state`;
 whether it and its credential pair are still there is not established here —
-`PULUMI-BACKEND-INVENTORY.md` §8 lists this among what needs a live,
-credentialed check before relying on either. Recreate them, both small
+it needs a live, credentialed check
+before relying on either. Recreate them, both small
 console-only tasks, if they are not. The production bucket is not a
 substitute: rehearsing against it would exercise the procedure on live state,
 which is the one thing a rehearsal exists to avoid.
