@@ -1,10 +1,11 @@
 #!/usr/bin/python3 -I
 """Backs up the control plane's two databases, proves the copy restores, ships ciphertext.
 
-Commands: take, verify DIR, seal DIR, ship SEALED, offsite-check SEALED, run, mark-failed. Exit
-0 proven, 1 a check failed, 2 a precondition is missing so nothing was proven. A database is read
-in one repeatable-read snapshot that pg_dump also reads, and its rows are counted in that same
-snapshot, so the recorded counts are exactly what the dump holds. The copy is restored into a
+Commands: take, verify DIR, seal DIR, ship SEALED, offsite-check SEALED, ship-wal SEGMENT, run,
+mark-failed. Exit 0 proven, 1 a check failed, 2 a precondition is missing so nothing was proven.
+A database is read in one repeatable-read snapshot that pg_dump also reads, and its rows are
+counted in that same snapshot, so the recorded counts are exactly what the dump holds. The copy is
+restored into a
 throwaway PostgreSQL with no network and counted again. Only table names and counts are ever
 printed; the output of docker, psql, pg_dump and age is withheld because it can quote a row.
 The off-site copy is the dump, sealed with age to the estate recipient, put to backup copy 1.
@@ -911,6 +912,76 @@ def ship(
     return key
 
 
+WAL_NAME = re.compile(r"\A[0-9A-F]{24}\Z")
+WAL_PREFIX = "state/ops1-control-plane/wal"
+MAX_WAL_BYTES = 64 * 1024 * 1024
+
+
+def wal_object_key(segment: pathlib.Path) -> str:
+    if not WAL_NAME.match(segment.name):
+        refuse(f"{segment.name} is not a WAL segment name, so it is not shipped")
+    return f"{WAL_PREFIX}/{segment.name}.age"
+
+
+def seal_bytes(plain: bytes, recipient: str, *, spawner: Spawn = spawn) -> bytes:
+    """Encrypt one WAL segment in memory to the estate recipient, with age."""
+    try:
+        encrypt = spawner(
+            ["age", "-r", recipient],
+            stdin=subprocess.PIPE,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+        )
+    except OSError:
+        refuse("age is not installed on this host")
+    blob, _ = encrypt.communicate(input=plain)
+    if encrypt.returncode != 0:
+        fail("sealing failed (age output withheld)")
+    return blob
+
+
+def ship_wal(
+    segment: pathlib.Path,
+    *,
+    env_file: pathlib.Path,
+    scripts: pathlib.Path,
+    store: ModuleType | None = None,
+    spawner: Spawn = spawn,
+    say: Callable[[str], None] = print,
+) -> str:
+    """Seal one completed WAL segment to the estate recipient and put it to backup copy 1.
+
+    Success is reported only when the store client returns without raising. Every other
+    outcome is a check failure (exit 1), so archive_command reports the segment not archived
+    and PostgreSQL keeps it.
+    """
+    env = load_env(env_file)
+    recipient = recipient_of(env)
+    target = target_of(
+        env,
+        "STATE_COPY_DEST",
+        ("BUCKET", "ENDPOINT", "REGION", "ACCESS_KEY_ID", "SECRET_ACCESS_KEY"),
+    )
+    key = wal_object_key(segment)
+    if segment.is_symlink() or not segment.is_file():
+        refuse(f"{segment.name} is not a file, so it is not shipped")
+    size = segment.stat().st_size
+    if size > MAX_WAL_BYTES:
+        refuse(
+            f"{segment.name} is {size} bytes, past the {MAX_WAL_BYTES} the shipper holds in memory"
+        )
+    blob = seal_bytes(segment.read_bytes(), recipient, spawner=spawner)
+    require_ciphertext(blob)
+    digest = hashlib.sha256(blob).hexdigest()
+    client = store if store is not None else load_object_storage(scripts)
+    try:
+        client.put_object(**dataclasses.asdict(target), key=key, data=blob)
+    except Exception:  # noqa: BLE001 -- any failure to put is the same refusal; the detail is withheld
+        fail("the put to backup copy 1 failed (output withheld)")
+    say(f"shipped {key}: sha256={digest} bytes={len(blob)}")
+    return key
+
+
 def offsite_check(
     sealed: pathlib.Path,
     *,
@@ -1133,7 +1204,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("take")
     sub.add_parser("run")
     sub.add_parser("mark-failed")
-    for name in ("verify", "seal", "ship", "offsite-check"):
+    for name in ("verify", "seal", "ship", "offsite-check", "ship-wal"):
         sub.add_parser(name).add_argument("path", type=pathlib.Path)
     return parser
 
@@ -1147,6 +1218,8 @@ def execute(args: argparse.Namespace, say: Callable[[str], None]) -> None:
     elif command == "ship":
         ship(args.path, env_file=args.env_file, scripts=args.release_scripts, say=say)
         record_success(args.metrics_dir, "shipped_offsite", digest=sealed_digest(args.path))
+    elif command == "ship-wal":
+        ship_wal(args.path, env_file=args.env_file, scripts=args.release_scripts, say=say)
     elif command == "mark-failed":
         record_failure(args.metrics_dir)
         say(f"marked the failure in {args.metrics_dir / FAILED_METRICS_FILE}")

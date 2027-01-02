@@ -1442,3 +1442,161 @@ class RoleContractTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+WAL_NAME = "0000000100000000000000A1"
+WAL_KEY = f"state/ops1-control-plane/wal/{WAL_NAME}.age"
+WAL_PLAIN = b"segment bytes from the log"
+
+
+class FakeAgeProcess:
+    """Stands in for `age -r RECIPIENT`, driven through communicate as the program does."""
+
+    def __init__(self, code: int) -> None:
+        self.returncode = code
+        self.received: bytes | None = None
+        self.stdin = None
+        self.stdout = None
+
+    def communicate(
+        self, input: bytes | None = None, timeout: float | None = None
+    ) -> tuple[bytes, None]:
+        self.received = input
+        return (AGE_FILE if self.returncode == 0 else b"", None)
+
+    def wait(self) -> int:
+        return self.returncode
+
+    def kill(self) -> None:
+        return None
+
+
+class FakeAge:
+    def __init__(self, code: int = 0) -> None:
+        self.code = code
+        self.calls: list[list[str]] = []
+        self.process = FakeAgeProcess(code)
+
+    def __call__(self, argv: Sequence[str], **_: object) -> FakeAgeProcess:
+        self.calls.append(list(argv))
+        return self.process
+
+
+class WalShipTests(TmpCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.root.mkdir(parents=True)
+        self.env = self.root.parent / "state-copy.env"
+        self.env.write_text(DEST_ENV)
+        self.segment = self.root / WAL_NAME
+        self.segment.write_bytes(WAL_PLAIN)
+        self.store = FakeStore()
+        self.age = FakeAge()
+
+    def ship(self) -> str:
+        return program.ship_wal(
+            self.segment,
+            env_file=self.env,
+            scripts=self.root,
+            store=self.store,
+            spawner=cast(program.Spawn, self.age),
+            say=lambda _: None,
+        )
+
+    def test_a_segment_is_sealed_to_the_recipient_and_put_under_the_wal_prefix(self) -> None:
+        self.assertEqual(self.ship(), WAL_KEY)
+        self.assertEqual(self.age.calls, [["age", "-r", RECIPIENT]])
+        self.assertEqual(self.age.process.received, WAL_PLAIN)
+        self.assertEqual(self.store.objects, {WAL_KEY: AGE_FILE})
+        self.assertEqual(self.store.puts[0]["access_key"], "EXAMPLEWRITE")
+
+    def test_a_failed_upload_fails_the_ship_and_names_no_store_detail(self) -> None:
+        self.store.fail_put = True
+        with self.assertRaisesRegex(
+            program.CheckFailed, "the put to backup copy 1 failed"
+        ) as caught:
+            self.ship()
+        self.assertNotIn("403", str(caught.exception))
+        self.assertEqual(self.store.objects, {})
+
+    def test_any_other_exception_from_the_upload_still_fails_the_ship(self) -> None:
+        self.store.put_object = mock.Mock(side_effect=OSError("reset by peer"))  # type: ignore[method-assign]
+        with self.assertRaises(program.CheckFailed):
+            self.ship()
+
+    def test_a_failed_seal_is_never_uploaded(self) -> None:
+        self.age = FakeAge(code=2)
+        with self.assertRaisesRegex(program.CheckFailed, "sealing failed"):
+            self.ship()
+        self.assertEqual(self.store.puts, [])
+
+    def test_output_that_is_not_ciphertext_is_never_uploaded(self) -> None:
+        self.age.process.returncode = 0
+        with mock.patch.object(program, "seal_bytes", return_value=b"plain text"):
+            with self.assertRaises(program.CheckFailed):
+                self.ship()
+        self.assertEqual(self.store.puts, [])
+
+    def test_a_name_that_is_not_a_wal_segment_is_refused(self) -> None:
+        other = self.root / "not-a-segment.txt"
+        other.write_bytes(WAL_PLAIN)
+        with self.assertRaises(program.Precondition):
+            program.ship_wal(
+                other,
+                env_file=self.env,
+                scripts=self.root,
+                store=self.store,
+                spawner=cast(program.Spawn, self.age),
+                say=lambda _: None,
+            )
+        self.assertEqual(self.store.puts, [])
+
+    def test_without_the_state_copy_file_nothing_is_sealed_or_shipped(self) -> None:
+        self.env.unlink()
+        with self.assertRaises(program.Precondition):
+            self.ship()
+        self.assertEqual(self.age.calls, [])
+
+    def test_the_command_exits_non_zero_when_the_upload_fails(self) -> None:
+        store = FakeStore()
+        store.fail_put = True
+        lines: list[str] = []
+        with (
+            mock.patch.object(program, "load_object_storage", return_value=store),
+            mock.patch.object(program, "seal_bytes", return_value=AGE_FILE),
+        ):
+            code = program.main(
+                [
+                    "--env-file",
+                    str(self.env),
+                    "--release-scripts",
+                    str(self.root),
+                    "ship-wal",
+                    str(self.segment),
+                ],
+                say=lines.append,
+            )
+        self.assertEqual(code, program.EXIT_CHECK_FAILED)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(store.objects, {})
+        self.assertTrue(any(line.startswith("FAIL:") for line in lines))
+
+    def test_the_command_exits_zero_when_the_upload_is_made(self) -> None:
+        store = FakeStore()
+        with (
+            mock.patch.object(program, "load_object_storage", return_value=store),
+            mock.patch.object(program, "seal_bytes", return_value=AGE_FILE),
+        ):
+            code = program.main(
+                [
+                    "--env-file",
+                    str(self.env),
+                    "--release-scripts",
+                    str(self.root),
+                    "ship-wal",
+                    str(self.segment),
+                ],
+                say=lambda _: None,
+            )
+        self.assertEqual(code, program.EXIT_OK)
+        self.assertEqual(store.objects, {WAL_KEY: AGE_FILE})
