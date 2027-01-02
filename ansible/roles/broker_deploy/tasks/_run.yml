@@ -76,8 +76,8 @@
 - name: Refuse a broker that does not listen on the loopback address only
   ansible.builtin.assert:
     that:
-      - broker_deploy_listeners.stdout | regex_findall('\\s(\\S+):' ~ broker_deploy_port ~ '\\s') | length > 0
-      - broker_deploy_listeners.stdout | regex_findall('\\s(\\S+):' ~ broker_deploy_port ~ '\\s') | reject('eq', '127.0.0.1') | list | length == 0
+      - broker_deploy_listeners.stdout | regex_findall('\s(\S+):' ~ broker_deploy_port ~ '\s') | length > 0
+      - broker_deploy_listeners.stdout | regex_findall('\s(\S+):' ~ broker_deploy_port ~ '\s') | reject('eq', '127.0.0.1') | list | length == 0
     quiet: true
     fail_msg: >-
       The broker's port (broker_deploy_port) does not listen on 127.0.0.1 only. The broker's drain and status
