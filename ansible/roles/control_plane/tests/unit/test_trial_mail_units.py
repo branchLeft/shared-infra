@@ -109,7 +109,7 @@ class TrialMailUnitTasksTest(unittest.TestCase):
     def test_each_timer_has_its_own_switch_in_defaults(self) -> None:
         defaults = _read(DEFAULTS)
         self.assertIn("control_plane_trial_reminder_timer_enabled: false", defaults)
-        self.assertIn("control_plane_trial_ended_timer_enabled: true", defaults)
+        self.assertIn("control_plane_trial_ended_timer_enabled: false", defaults)
 
     def test_each_timer_is_enabled_only_when_its_switch_and_the_gate_hold(self) -> None:
         tasks = _read(TASKS)
