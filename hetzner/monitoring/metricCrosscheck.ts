@@ -357,7 +357,7 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
   ghost_platform_release_held_info:
     'promote-candidate in branchLeft/ghost-platform, written to the state/release-held branch and scraped by the release_held job (no source under this root to check against)',
   secret_alert_pager_last_success_timestamp_seconds:
-    'the secret-alert pager on ops1 (ghost-platform-docs 36-secret-alert-pager-trigger), written to a node_exporter textfile in the textfile directory on ops1 at the end of each successful run (no source under this root to check against)',
+    'the secret-alert pager on ops1 (the private secret-alert pager trigger design), written to a node_exporter textfile in the textfile directory on ops1 at the end of each successful run (no source under this root to check against)',
   ghost_platform_rollout_stopped:
     'the provisioning controller 0.4.0 rollout pass, written to its metricsFile in the node_exporter textfile directory on ops1 (no source under this root to check against)',
   ghost_platform_rollout_stopped_first_timestamp_seconds:

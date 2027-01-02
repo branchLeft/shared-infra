@@ -14,7 +14,7 @@ storage_gateway_upstream_endpoint: https://nbg1.your-objectstorage.com
 storage_gateway_region: nbg1
 # Most authenticated uploads the gateway receives or forwards at once. Each spools its body to
 # the host's local disk (a CX23 has 40 GB), up to the tenant's upload ceiling, which is 128 MiB by
-# default (ghost-platform-docs 21-storage-decision.md, Decision 1, "Body size"): 8 slots are
+# default (the private storage decision record, Decision 1, "Body size"): 8 slots are
 # 1 GiB at the default. A tenant's ceiling raised above 128 MiB multiplies that by 8, so raising
 # one is a decision that rechecks the disk first.
 storage_gateway_max_concurrent_uploads: 8

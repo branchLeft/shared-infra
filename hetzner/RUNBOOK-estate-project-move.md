@@ -1,7 +1,7 @@
 # Runbook — move the estate into its own hcloud project
 
 Executes the project split decided in the project-split issue
-and recorded in `ghost-platform-docs` doc 14 §3.4: `mx1` stays in the existing
+and recorded in the private migration programme, section 3.4: `mx1` stays in the existing
 project alone, and the `platform` network plus every platform host moves to a
 new one.
 
@@ -348,5 +348,5 @@ with the new public addresses and the date, then close it. That unblocks
 the server-creation issue,
 which creates `app1` and `db1` in the project this runbook just made.
 
-Update `ghost-platform-docs` doc 14 §3.1's applied-state note — it quotes
+Update the private migration programme's section 3.1 applied-state note — it quotes
 `edge1`'s old public address as live fact.

@@ -425,7 +425,7 @@ pulumi stack export --stack <stack> --file ~/pulumi-archive-<project>-<stack>.js
 #    this procedure has no clean recovery. `pulumi preview` is the probe
 #    because it fails closed on a wrong passphrase; `stack export
 #    --show-secrets` does not (it exits 0 regardless, observed v3.255.0 --
-#    INC-4 in ghost-platform-docs/INCIDENTS.md), so it proves nothing here.
+#    INC-4 in the private incident log), so it proves nothing here.
 pulumi preview --stack <stack> > /dev/null && echo 'decrypt OK'
 
 # 5. Re-wrap. Reads through the old provider, writes through the new one,
@@ -497,7 +497,7 @@ configuration` when the provider cannot decrypt. It was originally written
 around `stack export --show-secrets` on the theory that emitting plaintext
 forces the decryption; **observed reality disagrees** — with the passphrase
 provider on v3.255.0 that command exits 0 under a wrong passphrase (INC-4 in
-`ghost-platform-docs/INCIDENTS.md`). Whether the KMS provider behaves
+the private incident log). Whether the KMS provider behaves
 differently is moot: preview fails closed for both, and emits no secrets.
 
 **Record step 6's result in the stack's PR description** — the three commands
@@ -1035,7 +1035,7 @@ nobody kept the result of is not.
 ## Lab rehearsal
 
 Part B has been rehearsed once, in the lab hcloud project, immediately before
-the production mail move (ghost-platform-docs doc 14 §16 item 1 records it).
+the production mail move (the private migration programme, section 16 item 1, records it).
 What follows is the same procedure, kept here to rehearse again against any
 stack still to move. Its two halves have different prerequisites.
 

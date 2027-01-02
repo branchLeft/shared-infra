@@ -912,7 +912,7 @@ One registry entry, then a re-render. Nothing else.
    to nothing).
 2. `cd hetzner && pnpm run render`, commit both files, open a pull request.
 3. After merge: `rsync` (step 4) and reload (step 10a.4).
-4. **Only then** cut the hostname's DNS to `$EDGE1_IPV4` in Hetzner DNS (`hetzner/dns/zone.json`, applied by CI). The owner's ruling: "we use Hetzner for DNS. All we need to do is point IONOS at Hetzner's nameservers" (workspace#5049, quoted in workspace#5046). `publicpress.co.uk` is still delegated to IONOS until [ISSUE branchLeft/workspace#1887](https://github.com/branchLeft/workspace/issues/1887) is done; a hostname on that domain is set at IONOS until then. The order
+4. **Only then** cut the hostname's DNS to `$EDGE1_IPV4` in Hetzner DNS (`hetzner/dns/zone.json`, applied by CI). The owner's ruling: "we use Hetzner for DNS. All we need to do is point IONOS at Hetzner's nameservers" (the owner's DNS ruling, quoted in the move's issue history). `publicpress.co.uk` is still delegated to IONOS until its DNS move is done; a hostname on that domain is set at IONOS until then. The order
    is forced: Caddy issues its certificate over HTTP-01, which cannot succeed
    until the hostname resolves here, and it will not attempt issuance at all
    until the site block exists.

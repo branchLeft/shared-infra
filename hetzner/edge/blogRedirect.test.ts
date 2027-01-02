@@ -5,7 +5,7 @@ import type { HostRedirect } from '../../sites/siteTypes';
 import type { EdgePosture } from './posture';
 import { renderCaddyfile } from './render';
 
-// Why: the owner's ruling on workspace#6254 (2026-12-31): the old blog address
+// Why: the owner's ruling on the blog move (2026-12-31): the old blog address
 // redirects, path kept, to the new blog's sites address, as a temporary redirect
 // (the real address comes back later). The redirect is switched on only by the
 // move, so until then the live blog keeps answering exactly as it does now. The
@@ -58,7 +58,7 @@ describe('the old blog address on the move', () => {
     expect(block).not.toContain('reverse_proxy');
   });
 
-  // Why: step 5 of workspace#6254 removes the old set-up. A switched-on redirect
+  // Why: step 5 of the blog move removes the old set-up. A switched-on redirect
   // renders only while its source is a served site, so removing the site would
   // drop the redirect with no error. The render refuses instead, naming the address.
   it('refuses to render when switched on and its old address is no longer a served site', () => {

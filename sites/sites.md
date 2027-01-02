@@ -160,7 +160,7 @@ changing the words on the page never touches this file.
 
 The `sites-tenant-signals` entry serves `sites.publicpress.co.uk`, the apex of the
 shared tenant domain (customer sites are `*.sites.publicpress.co.uk`, ruled as D10 in
-`ghost-platform-docs/19-try-it-now-design/00-high-level-design.html`). Its two files
+the private try-it-now high-level design). Its two files
 say that PublicPress hosts those sites and does not publish, author or endorse them.
 Their text is in `hetzner/edge/sharedTenantFiles.ts`. Both files carry the one hosting
 notice defined there, which the owner approved by merging shared-infra PR 1753; the

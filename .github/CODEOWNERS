@@ -1,5 +1,4 @@
-# The owner reviews only what is truly the owner's (owner ruling, 27 Dec 2026, branchLeft/workspace#5315
-# comment 8110762920): paths that weaken a physical guardrail, touch secrets or access, or are prose the owner
+# The owner reviews only what is truly the owner's (owner ruling, 27 Dec 2026): paths that weaken a physical guardrail, touch secrets or access, or are prose the owner
 # must approve. Everything else merges on the reviewer App's approval and green CI. A path stays owned only if
 # it is one of these kinds:
 #   K1 a CODEOWNERS file, or the file that decides who may merge (may.py, reviewer_approve.py,

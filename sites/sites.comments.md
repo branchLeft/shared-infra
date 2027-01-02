@@ -111,7 +111,7 @@ addressing only, same rule as the rest of this file.
 ## Block 10 (source lines 283-288)
 
 ```text
-The shared tenant domain (ghost-platform-docs D10): customer sites live
+The shared tenant domain (the private design record, D10): customer sites live
 at *.sites.publicpress.co.uk, and this apex answers only the fixed files
 that say PublicPress hosts those sites and does not publish them. Their
 text is in hetzner/edge/sharedTenantFiles.ts. It is not a wildcard: a

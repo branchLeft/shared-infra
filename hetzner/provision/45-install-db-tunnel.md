@@ -15,7 +15,7 @@ control-case probes and a container proof beside it.
 
 Deliberately outside `run-all.sh`, like the node exporter (now the `node_exporter` role): this
 runs on `db1` only, by hand. The install
-runbook is in `branchLeft/ghost-platform-docs`.
+runbook is in the operator's private docs.
 
 ## The two subcommands, in order
 

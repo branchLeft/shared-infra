@@ -1,6 +1,6 @@
 # The monitoring Compose stack, deployed as `monitoring` under
 # /opt/branchleft/monitoring, colocated on edge1 until TENANT_1
-# (ghost-platform-docs/14-hetzner-migration-programme.md §3.1).
+# (the private migration programme, section 3.1).
 #
 # Every image below is pinned by tag-plus-digest, matching
 # hetzner/edge/stack/compose.yml's pattern: the tag is for a human reading a

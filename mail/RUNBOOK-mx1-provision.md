@@ -1787,7 +1787,7 @@ Publish the DKIM record it prints (and a DMARC record if the zone has none),
 then run the wrapper over `ssh -t`. It records the secret on this host and
 shows it once, only on a terminal; the owner stores it as
 `mx1 stalwart / publicpress / zitadel-smtp-submission` and places it on `ops1`
-(`ghost-platform-docs`, `control-plane-delivery-runbook.md`, step 7a).
+(the private control-plane delivery runbook, step 7a).
 `check_zitadel_sender_scope.py` proves the scope on the live server with no
 message body sent. `--dry-run` and `--revoke` behave as the collector's do.
 

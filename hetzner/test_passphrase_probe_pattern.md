@@ -1,5 +1,5 @@
 `pulumi stack export --show-secrets` exits 0 even under a wrong passphrase (observed
-Pulumi v3.255.0, INC-4 in ghost-platform-docs/INCIDENTS.md), so any verification built
+Pulumi v3.255.0, INC-4 in the private incident log), so any verification built
 on it passes vacuously. `pulumi preview` fails closed on a wrong passphrase with
 "error: getting stack configuration: get stack secrets manager: incorrect passphrase".
 

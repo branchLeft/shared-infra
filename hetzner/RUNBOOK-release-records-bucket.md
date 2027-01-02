@@ -2,14 +2,13 @@
 
 Stack `branchleft-hetzner-release-records` (`hetzner/release-records/Pulumi.yaml`, program `hetzner/releaseRecords.ts`).
 Creates `branchleft-release-records` in `nbg1`: private, versioned, never force-destroyed, with the access policy from
-`hetzner/releaseRecordsBucket.ts`. Issue: branchLeft/workspace#4493.
+`hetzner/releaseRecordsBucket.ts`. Issue: the release records bucket work.
 
 What it is for. One writer puts one signed release record per accepted release into the folder `release-records/v1/`,
 and the ring controller on ops1 reads it. The writer is the `publish` job of the Release record workflow in
 `branchLeft/ghost-platform`, which holds the write-only key as secrets of the GitHub environment
 `release-record-publish`: GitHub pushes the record to our storage, and nothing on our servers asks GitHub for it (the
-owner's decision of 4 December 2026, [comment](https://github.com/branchLeft/workspace/issues/4285#issuecomment-7422664632),
-which keeps the route of 28 November, [comment](https://github.com/branchLeft/workspace/issues/4285#issuecomment-7246322380)).
+owner's decision of 4 December 2026, which keeps the route of 28 November).
 The bucket and its policy name a writer key, not a holder. The record, its signature and the reader are
 `ghost-platform/services/release-record/`.
 
@@ -43,7 +42,7 @@ policy (the old Parts 2 and 3). It cannot do the rest, each for a reason:
   storage resource as free, so the reviewer App never answers this stack.
 
 Cost. None added. Hetzner bills Object Storage once per account whatever the number of buckets or projects
-(`ghost-platform-docs/21-storage-decision.md`, Decision 1, "Cost"), and an empty project holds nothing billable. The
+(the private storage decision record, Decision 1, "Cost"), and an empty project holds nothing billable. The
 bucket holds a few kilobytes a release, far inside the included terabyte. The two key projects count towards the
 account's limit of 20 projects, and the keys towards its 200 credentials.
 
@@ -99,7 +98,7 @@ records is never removed by an apply.
 
 The apply's last step, `Read the bucket back from Hetzner and compare it with the program`, refreshes every resource
 from the live bucket and fails on any difference from the program. Hetzner can store something other than what was
-sent, so a red there is the signal to stop: do not re-apply over it. Record it on branchLeft/workspace#4493 and fix the
+sent, so a red there is the signal to stop: do not re-apply over it. Record it on the tracking issue for this bucket and fix the
 program through a pull request, not by hand in the Console.
 
 ## Part 4. Probe the keys (owner, after the first apply; kept by hand)
@@ -107,7 +106,7 @@ program through a pull request, not by hand in the Console.
 Kept by hand because it needs the writer's and the reader's secret keys, which the apply never holds. Each probe is run
 with that key's credentials in the environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_DEFAULT_REGION=nbg1`,
 `--endpoint-url https://nbg1.your-objectstorage.com`), against a throwaway object `release-records/v1/probe-<today>.json`
-that holds the text `probe`. Record the results on branchLeft/workspace#4493.
+that holds the text `probe`. Record the results on the tracking issue for this bucket.
 
 | Key (credentials in the environment) | Command                                                                 | Must                      |
 | ------------------------------------ | ----------------------------------------------------------------------- | ------------------------- |
@@ -123,8 +122,7 @@ versioning keeps a delete marker otherwise).
 
 ## Part 5. Where the writer key goes (owner)
 
-The writer is a GitHub environment: the owner's decision of 4 December 2026 on [ISSUE branchLeft/workspace#4285](https://github.com/branchLeft/workspace/issues/4285)
-([comment](https://github.com/branchLeft/workspace/issues/4285#issuecomment-7422664632)) keeps the 28 November route, in which GitHub hands a
+The writer is a GitHub environment: the owner's decision of 4 December 2026 keeps the 28 November route, in which GitHub hands a
 signed record to our storage. The steps below put the writer key in the `release-record-publish` environment of
 `branchLeft/ghost-platform`, where only the `publish` job of its Release record workflow reads it. The key can only
 write under `release-records/v1/` (it is the writer key of this bucket's policy), so a leak of it cannot read or delete

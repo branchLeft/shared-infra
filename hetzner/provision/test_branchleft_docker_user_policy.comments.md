@@ -8,5 +8,5 @@ The source keeps a pointer to each block here.
 The script talks to the live network configuration and netfilter, so both are
 replaced by fakes earlier on PATH. Rule order is asserted by replaying every
 insert into a model of the chain. What each rule is for, and why the order
-matters: the ghost-platform-docs runbooks.
+matters: the private operator runbooks.
 ```

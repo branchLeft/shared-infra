@@ -484,8 +484,8 @@ class EnvironmentTest(unittest.TestCase):
         values = self.values(render(CONTAINER_ENV_TEMPLATE.read_text(encoding="utf-8"), inputs()))
         slots = int(values["STORAGE_GATEWAY_MAX_CONCURRENT_UPLOADS"])
         self.assertEqual(slots, 8)
-        # The decided per-tenant upload ceiling is 128 MiB by default (ghost-platform-docs
-        # 21-storage-decision.md, Decision 1, "Body size"), and every slot may spool one body.
+        # The decided per-tenant upload ceiling is 128 MiB by default (the private storage decision record,
+        # Decision 1, "Body size"), and every slot may spool one body.
         # The host is a CX23 with 40 GB of local disk and no volume, so the worst case at the
         # default must be a small part of it: here at most a tenth.
         worst = slots * DEFAULT_UPLOAD_CEILING_MIB * MIB

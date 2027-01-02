@@ -2,8 +2,7 @@
 
 This role installs the per-tenant backup worker on its control host and writes
 the files the worker reads. It ports sections 1 to 3 and the file-writing parts
-of sections 4c, 5d and 6.2 of the ops1 install runbook (ghost-platform-docs,
-`backup-worker-ops1-install-runbook.md`, commit `26fbfde`). The nightly timer
+of sections 4c, 5d and 6.2 of the ops1 install runbook (private, commit `26fbfde`). The nightly timer
 stays off unless a variable turns it on.
 
 This README is written for a maintainer who is new to the repository. It
@@ -47,7 +46,7 @@ installer is `--check`, which changes nothing, when the timer is asked for.
 
 ### Owner steps the role does not do
 
-These stay with the owner, in ghost-platform-docs. The role takes their results
+These stay with the owner, in the private operator runbooks. The role takes their results
 as inputs.
 
 | Runbook section | What                                                                                                                                                | Why the role does not                                                                                                                                                            |

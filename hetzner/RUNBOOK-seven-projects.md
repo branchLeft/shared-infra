@@ -14,7 +14,7 @@ token would reach customer data, strangers' demo code, both DNS zones and every
 backup at once.
 
 The design (try-it-now §02, the DNS decision in the mail-delivery design, and
-the owner's rulings on branchLeft/workspace#1203 and #1260) fixes seven
+the owner's earlier rulings on the project layout) fixes seven
 projects:
 
 | Project    | Console name          | Holds                                       |

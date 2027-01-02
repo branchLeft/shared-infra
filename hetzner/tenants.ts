@@ -281,7 +281,7 @@ export const appT1PrivateIp = TENANTS_HOST_IPS.appT1;
  * The gateway keeps the one real Object Storage key and the master secret, so micros1
  * never shares a host with the NAT, the jump or tenant code. Any other service on it is our
  * own code, on the private network only, as its own user, and none may read the gateway's
- * key (the lead's co-location rule, ghost-platform-docs 21-storage-decision.md).
+ * key (the co-location rule in the private storage decision record).
  */
 const micros1Enabled = config.getBoolean('micros1Enabled') ?? false;
 

@@ -3,7 +3,7 @@
 This role installs the units of the nightly state copy and the weekly restore
 drill on the control host, and writes the two environment files the installers
 for them expect. It ports Part 4 of the state-bucket copy runbook
-(ghost-platform-docs, `state-bucket-copy-runbook.md`) without its last step, and
+(the private operator runbook, `state-bucket-copy-runbook.md`) without its last step, and
 the unit and environment parts of the two installers
 (`install_state_copy.py`, `install_restore_drill.py` in
 `branchLeft/ghost-platform`, commit `5e52f78`). Both timers stay off unless a

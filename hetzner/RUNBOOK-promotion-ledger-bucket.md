@@ -2,8 +2,8 @@
 
 Stack `branchleft-hetzner-promotion-ledger` (`hetzner/promotion-ledger/Pulumi.yaml`, program `hetzner/promotionLedger.ts`).
 Creates `branchleft-promotion-ledger` in `nbg1`: public for reads, never listable, versioned, never force-destroyed,
-with the access policy from `hetzner/promotionLedgerBucket.ts`. Issue: branchLeft/workspace#4788 (part of
-branchLeft/workspace#4499). Design: `ghost-platform-docs/31-promotion-ledger-publication.md`.
+with the access policy from `hetzner/promotionLedgerBucket.ts`. Issue: the promotion ledger bucket (part of
+the wider promotion ledger work). Design: the private promotion ledger publication note.
 
 What it is for. The ring controller on ops1 signs a promotion ledger and writes two objects into the folder
 `promotion-ledger/v1/`: `ledger.json` and `ledger.json.sig`. `promote_host` on an app host fetches both over https,
@@ -47,7 +47,7 @@ It cannot do the rest, each for a reason:
   storage resource as free, so the reviewer App never answers this stack.
 
 Cost. None added. Hetzner bills Object Storage once per account whatever the number of buckets or projects
-(`ghost-platform-docs/21-storage-decision.md`, Decision 1, "Cost"). The ledger is two objects of a few kilobytes, and
+(the private storage decision record, Decision 1, "Cost"). The ledger is two objects of a few kilobytes, and
 the version history grows by two small objects a day at most. The writer's project counts towards the account's limit
 of 20 projects, and its key towards the 200 credentials.
 
@@ -103,7 +103,7 @@ ledger is never removed by an apply.
 
 The apply's last step, `Read the bucket back from Hetzner and compare it with the program`, refreshes every resource
 from the live bucket and fails on any difference from the program. Hetzner can store something other than what was
-sent, so a red there is the signal to stop: do not re-apply over it. Record it on branchLeft/workspace#4788 and fix the
+sent, so a red there is the signal to stop: do not re-apply over it. Record it on the tracking issue for this bucket and fix the
 program through a pull request, not by hand in the Console.
 
 ## Part 4. Anonymous probes (automatic, in the apply)
@@ -124,7 +124,7 @@ key when anonymous listing is denied, so a 404 or 403 would not tell a working r
 check's 200 proves the grant applies; a 403 there means it does not.
 
 Good looks like: the apply's job log shows three `PASS` lines. A `FAIL` means the public policy differs from the
-program. Do not re-apply over it; record it on branchLeft/workspace#4788 and fix the program through a pull request,
+program. Do not re-apply over it; record it on the tracking issue for this bucket and fix the program through a pull request,
 as in Part 3.
 
 Writer behaviour is not probed live. The first publish by the ring controller proves that the writer can put under
@@ -160,11 +160,11 @@ Not needed for the ledger to publish. When the app host should read the ledger, 
 `promote_host_ledger_url` in `ansible/owner_vars/app1.yml` to the address at the top of this runbook, and
 `promote_host_signer_key` to the `ssh-ed25519` line derived from the public half the `ring_controller_host` role
 printed on ops1 (`ghost-platform/services/ring-controller`, `sshPublicKeyLine`). That is what turns the app host's
-timer on (branchLeft/workspace#3132). Taken as its own step, later, once the first ledger is published.
+timer on (its own tracking issue). Taken as its own step, later, once the first ledger is published.
 
 ## What this does not do
 
-- It does not decide what the ledger says. That is adapter 4 (branchLeft/workspace#4285).
+- It does not decide what the ledger says. That is adapter 4 (its own tracking issue).
 - It does not make the key or place it: Hetzner has no API for projects or keys, and the secret key is shown once.
 - The bucket holds no ledger until the controller first publishes. An anonymous GET of the address before then is
   refused or not found (the bucket is not listable, and an object store may answer a missing object with the same

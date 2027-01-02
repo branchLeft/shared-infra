@@ -10,7 +10,7 @@ standard sets for a role README (ANS-14).
 
 The bundler is `services/export-bundler` in `branchLeft/ghost-platform`. It is a small Node program that, inside a
 support grant, calls a tenant's Ghost admin exports and writes one encrypted archive and a manifest. This role is
-Part A of the export runbook (`tenant-export-runbook.md` in the private `ghost-platform-docs` repository, "Deliver
+Part A of the private export runbook (section "Deliver
 the bundler to app1") and the part of Part C that a role can declare (the state directories). Everything else in
 the runbook stays with the owner; the last section lists it.
 

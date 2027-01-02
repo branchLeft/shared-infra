@@ -136,8 +136,7 @@ that role installs). The slot list for a real host is supplied at run time: the 
 in the host's `/etc/branchleft/host-inputs.json` under `deploy_slot_keys_slots`, and the
 `host_inputs` loader sets it, so the pull has no extra variable. The loader refuses an empty
 list, so a pull on the host stops until the file holds at least one slot. How the owner records a
-slot's key and what to check on the host afterwards is in the private ghost-platform-docs
-repository, not here.
+slot's key and what to check on the host afterwards is in the private operator runbooks, not here.
 
 ## How to change it safely
 

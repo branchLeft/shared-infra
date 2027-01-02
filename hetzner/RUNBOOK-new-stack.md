@@ -333,7 +333,7 @@ secrets manager: incorrect passphrase` before touching provider or program.
 `pulumi stack export --show-secrets` is **not** a decrypt proof — observed on
 v3.255.0 exiting 0 under a wrong passphrase — and a verification built on it
 passes vacuously in both directions (INC-4 in
-`ghost-platform-docs/INCIDENTS.md`: it reported a successful production
+the private incident log: it reported a successful production
 rotation as failed, and drove a second, unnecessary one).
 
 Then run the same preview a second time from a different machine or a clean
