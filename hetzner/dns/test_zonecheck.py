@@ -735,7 +735,7 @@ class StripTranscriptTest(unittest.TestCase):
         ";; OPT PSEUDOSECTION:",
         "; EDNS: version: 0, flags:; udp: 1220",
         ";; ANSWER SECTION:",
-        "publicpress.co.uk.\t3600\tIN\tA\t46.225.95.167",
+        "publicpress.co.uk.\t3600\tIN\tA\t203.0.113.4",
         "",
         ";;; QUERY zz-no-such-name-4f1c.publicpress.co.uk. A @ns1049.ui-dns.de",
         ";; Got answer:",
@@ -746,14 +746,14 @@ class StripTranscriptTest(unittest.TestCase):
         "publicpress.co.uk.\t3600\tIN\tSOA\tns1049.ui-dns.de. hostmaster.publicpress.co.uk. 1 3600 600 86400 300",
         "",
         ";; Query time: 12 msec",
-        ";; SERVER: 46.225.95.1#53(46.225.95.1) (UDP)",
+        ";; SERVER: 203.0.113.6#53(203.0.113.6) (UDP)",
     ]) + "\n"
 
     MINIMAL = "\n".join([
         ";;; QUERY publicpress.co.uk. A @ns1049.ui-dns.de",
         ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 56978",
         ";; flags: qr aa; QUERY: 1, ANSWER: 1, AUTHORITY: 0, ADDITIONAL: 1",
-        "publicpress.co.uk.\t3600\tIN\tA\t46.225.95.167",
+        "publicpress.co.uk.\t3600\tIN\tA\t203.0.113.4",
         ";;; QUERY zz-no-such-name-4f1c.publicpress.co.uk. A @ns1049.ui-dns.de",
         ";; ->>HEADER<<- opcode: QUERY, status: NXDOMAIN, id: 1",
         ";; flags: qr aa; QUERY: 1, ANSWER: 0, AUTHORITY: 1, ADDITIONAL: 1",

@@ -157,7 +157,7 @@ def ssh_config(row: dict[str, object]) -> str:
             "row_address": row["address"],
             "row_port": row["port"],
             "row_listen": row["listen"],
-            "jump_address": "94.130.108.53",
+            "jump_address": "203.0.113.5",
             "jump_user": JUMP_USER,
             "target_user": "tenantspath",
             "identity_file": f"/run/credentials/branchleft-tenants-path@{name}.service/ssh-key",

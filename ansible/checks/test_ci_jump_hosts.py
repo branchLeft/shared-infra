@@ -256,10 +256,10 @@ def _controller_key_findings(root: Path) -> list[str]:
     ]
     if len(entries) != 1:
         return [f"owner_vars/edge1.yml holds {len(entries)} entries for the controller key, want 1"]
-    if _text_list(entries[0].get("destinations")) != ["94.130.108.53"]:
+    if _text_list(entries[0].get("destinations")) != [EDGET_PUBLIC]:
         return [
             "owner_vars/edge1.yml: the controller key's own list is not edge-t's public address "
-            "94.130.108.53 alone"
+            f"{EDGET_PUBLIC} alone"
         ]
     return []
 
@@ -290,6 +290,12 @@ def _second_hop_findings(root: Path) -> list[str]:
 
 
 ROLE_VARS = "ansible/roles/provisioning_controller_host/vars/main.yml"
+# edge-t's public address, the controller's second hop. Read from the role's vars, its one home.
+EDGET_PUBLIC = str(
+    yaml.safe_load((ROOT / ROLE_VARS).read_text(encoding="utf-8"))[
+        "provisioning_controller_host_edget_address"
+    ]
+)
 CONTROLLER_HOPS = (
     "provisioning_controller_host_edge1_address",
     "provisioning_controller_host_edget_address",
@@ -534,7 +540,7 @@ class Sabotage(unittest.TestCase):
         self._edit(
             f"{OWNER_VARS}/edge1.yml",
             "ci_jump_keys:\n",
-            "ci_jump_keys:\n  - key: ssh-ed25519 AAAA\n    destinations: ['94.130.108.53']\n",
+            f"ci_jump_keys:\n  - key: ssh-ed25519 AAAA\n    destinations: ['{EDGET_PUBLIC}']\n",
         )
         self.assertEqual([], problems(self.root))
 
@@ -549,7 +555,7 @@ class Sabotage(unittest.TestCase):
     def test_removing_the_controller_key_entry_from_edge1_is_red(self) -> None:
         self._edit(
             f"{OWNER_VARS}/edge1.yml",
-            f"  - key: '{CONTROLLER_KEY_PREFIX}'\n    destinations:\n      - '94.130.108.53'\n",
+            f"  - key: '{CONTROLLER_KEY_PREFIX}'\n    destinations:\n      - '{EDGET_PUBLIC}'\n",
             "",
         )
         self._expect("holds 0 entries for the controller key, want 1")
@@ -557,8 +563,8 @@ class Sabotage(unittest.TestCase):
     def test_widening_the_controller_key_entry_on_edge1_is_red(self) -> None:
         self._edit(
             f"{OWNER_VARS}/edge1.yml",
-            "      - '94.130.108.53'\n",
-            "      - '94.130.108.53'\n      - '94.130.108.53'\n",
+            f"      - '{EDGET_PUBLIC}'\n",
+            f"      - '{EDGET_PUBLIC}'\n      - '{EDGET_PUBLIC}'\n",
         )
         self._expect("the controller key's own list is not edge-t's public address")
 
@@ -566,7 +572,7 @@ class Sabotage(unittest.TestCase):
         # edge1's controller key permits only edge-t's public address: the private one is refused.
         self._edit(
             ROLE_VARS,
-            "provisioning_controller_host_edget_address: 94.130.108.53",
+            f"provisioning_controller_host_edget_address: {EDGET_PUBLIC}",
             "provisioning_controller_host_edget_address: 10.20.1.210",
         )
         self._expect("hop 2 is 10.20.1.210, which edge1's controller key does not permit")

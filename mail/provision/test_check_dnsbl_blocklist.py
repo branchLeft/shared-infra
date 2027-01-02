@@ -5,6 +5,7 @@ See test_check_dnsbl_blocklist.comments.md, block 1.
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import logging.handlers
 import os
@@ -366,12 +367,21 @@ class DomainBlocklistTests(unittest.TestCase):
         self.assertEqual(len(results), len(DEFAULT_SENDING_DOMAINS))
 
 
+def _live_zone_a(name: str) -> str:
+    """The public A record of `name` in the live zone file, so the proof follows the zone."""
+    with open(os.path.join(REPO_ROOT, "hetzner", "dns", "zone.json"), encoding="utf-8") as handle:
+        rrsets = json.load(handle)["rrsets"]
+    (record,) = [r for r in rrsets if r["name"] == name and r["type"] == "A"]
+    (value,) = record["values"]
+    return str(value)
+
+
 # Each default sending domain, with the repo file and the exact text that shows
 # mail is sent from or signed with it. A domain is in the default list only if
 # it is here, and each entry must still be found in its file.
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
 SENDING_DOMAIN_PROOFS = {
-    "branchleft.co.uk": ("hetzner/dns/zone.json", "v=spf1 ip4:167.233.252.240"),
+    "branchleft.co.uk": ("hetzner/dns/zone.json", f"v=spf1 ip4:{_live_zone_a('mx1')}"),
     "blog.branchleft.co.uk": ("mail/RUNBOOK-mx1-provision.md", "register blog.branchleft.co.uk"),
     "publicpress.co.uk": ("hetzner/dns/publicpress.co.uk.json", "bl._domainkey"),
     "trypublicpress.co.uk": (
