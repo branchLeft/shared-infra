@@ -132,6 +132,9 @@
           vars:
             control_plane_db_image_needle: PORTAL_MIGRATOR_PASSWORD_FILE
 
+        - name: Take the look login's grants away before the provision
+          ansible.builtin.import_tasks: _look_revoke.yml
+
         - name: Create the portal database, its roles and logins
           ansible.builtin.command:
             argv: >-

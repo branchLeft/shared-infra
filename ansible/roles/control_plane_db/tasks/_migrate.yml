@@ -41,6 +41,9 @@
           vars:
             control_plane_db_image_needle: PORTAL_MIGRATOR_URL_FILE
 
+        - name: Take the look login's grants away before the migration
+          ansible.builtin.import_tasks: _look_revoke.yml
+
         - name: Apply the pending migrations
           ansible.builtin.command:
             argv: >-

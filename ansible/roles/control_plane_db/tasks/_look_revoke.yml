@@ -1,0 +1,10 @@
+---
+# The portal's migration check refuses a login its manifest does not name that holds a grant, and the look
+# login is one. So its three grants are taken away before every run of the image's program that makes that
+# check, whatever the look login's flag says. The next plain apply's look login task grants them again while
+# the flag is on. A run that stops in between leaves the login with no grant. Imported by _deliver.yml,
+# _migrate.yml and _provision.yml.
+
+- name: Revoke the look login's grants before the portal's migration check reads them
+  control_plane_db_look_revoke:
+    container: '{{ control_plane_db_hba_container }}'

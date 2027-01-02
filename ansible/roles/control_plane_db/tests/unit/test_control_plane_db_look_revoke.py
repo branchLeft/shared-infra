@@ -27,7 +27,7 @@ class FakeContainer:
     def __call__(
         self, argv: Sequence[str], stdin: str | None
     ) -> "subprocess.CompletedProcess[str]":
-        if argv[1] == "inspect":
+        if "inspect" in argv:
             return completed("true\n" if self.running else "false\n")
         sql = stdin or ""
         self.statements.append(sql)
@@ -73,6 +73,24 @@ class LookRevokeDecisionTests(unittest.TestCase):
         self.assertEqual(revoke.revoke_actions(fake, "docker", "c", check=False), (False, []))
         self.assertFalse(any(s.startswith("revoke") for s in fake.statements))
 
+    def test_the_first_question_does_not_need_the_portal_database(self) -> None:
+        """A server not yet provisioned has no portal database to connect to."""
+        shells: list[str] = []
+
+        def server_without_portal(
+            argv: Sequence[str], stdin: str | None
+        ) -> "subprocess.CompletedProcess[str]":
+            shells.append(argv[-2])
+            if "--dbname=portal" in argv[-2]:
+                return completed("", returncode=2)
+            return completed("0\n")
+
+        result = revoke.revoke_actions(server_without_portal, "docker", "c", check=False)
+        self.assertEqual(result, (False, []))
+        self.assertEqual(len(shells), 1)
+        self.assertIn("--dbname=postgres ", shells[0])
+        self.assertIn("datname = 'portal'", revoke.ROLE_COUNT_SQL)
+
     def test_a_login_with_none_of_the_three_is_not_changed(self) -> None:
         fake = FakeContainer(login=True, grants=[])
         self.assertEqual(revoke.revoke_actions(fake, "docker", "c", check=False), (False, []))
@@ -105,7 +123,7 @@ class LookRevokeDecisionTests(unittest.TestCase):
 
     def test_a_refused_statement_prints_no_server_text(self) -> None:
         def refuse(argv: Sequence[str], stdin: str | None) -> "subprocess.CompletedProcess[str]":
-            if argv[1] == "inspect":
+            if "inspect" in argv:
                 return completed("true\n")
             return completed("", returncode=3)
 

@@ -1,11 +1,12 @@
 #!/usr/bin/python
-"""Revokes the three grants a failed look login run leaves, while the look login's flag is off.
+"""Revokes the look login's three grants, so the portal's migration check does not meet them.
 
-A look login run that fails after it makes the login and its grants leaves exactly three
-direct grants
+The look login holds exactly three direct grants
 to `look`: CONNECT on the portal database, USAGE on the drizzle schema, and SELECT on the migration
 table. The portal's migration check refuses any login it does not know that holds an extra grant, so
-the next portal migration would stop there. This module removes those three, and nothing else.
+a portal migration would stop there. This module removes those three, and nothing else. The role
+runs it before every migration and provision (the next plain apply grants them again while the
+flag is on), and on every plain apply while the flag is off.
 
 Only direct grants are read and revoked, from the catalogue's access lists. PUBLIC's default
 CONNECT is not a grant to `look`, and is never touched. A login that does not exist is left alone,
@@ -25,13 +26,12 @@ from ansible.module_utils.basic import AnsibleModule
 
 DOCUMENTATION = r"""
 module: control_plane_db_look_revoke
-short_description: Revoke the three direct grants a failed look login run leaves
+short_description: Revoke the look login's three direct grants
 description:
-  - While the look login's flag is off, removes exactly the direct grants a failed look login run
-    leaves to the login `look`: CONNECT on the portal database, USAGE on the drizzle schema and
-    SELECT
-    on the migration table.
-  - Does nothing when the login does not exist, or when the database container is not running.
+  - Removes exactly the three direct grants the look login holds, as the login `look`: CONNECT on
+    the portal database, USAGE on the drizzle schema and SELECT on the migration table.
+  - Does nothing when the login or the portal database does not exist, or when the database
+    container is not running.
   - Never drops the login and never touches any other grant or any PUBLIC privilege.
 options:
   container:
@@ -50,18 +50,33 @@ DATABASE: Final = "portal"
 SCHEMA: Final = "drizzle"
 MIGRATION_TABLE: Final = "__drizzle_migrations"
 LOGIN: Final = "look"
-# The database container's shell, as the look login module runs it: the administrator's password
-# is the
-# container's own, and the search path is pinned to the catalogues.
-CONTAINER_SHELL: Final = (
-    'PGPASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set in the db container}"; '
-    "export PGPASSWORD; "
-    'PGOPTIONS="-c search_path=pg_catalog,pg_temp"; export PGOPTIONS; '
-    f"exec psql --username=postgres --dbname={DATABASE} --no-password --no-psqlrc --quiet "
-    "--set=ON_ERROR_STOP=1 --tuples-only --no-align --field-separator='|'"
+# The database the cluster always has. A server not yet provisioned has no portal database.
+SERVER_DATABASE: Final = "postgres"
+# The shell's `$0`, which names these calls in a process list and in the test's stand-in Docker.
+CALL_NAME: Final = "look-revoke"
+
+
+def container_shell(database: str) -> str:
+    """The database container's shell, as the look login module runs it, on one database.
+
+    The administrator's password is the container's own, and the search path is pinned to the
+    catalogues.
+    """
+    return (
+        'PGPASSWORD="${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is not set in the db container}"; '
+        "export PGPASSWORD; "
+        'PGOPTIONS="-c search_path=pg_catalog,pg_temp"; export PGOPTIONS; '
+        f"exec psql --username=postgres --dbname={database} --no-password --no-psqlrc --quiet "
+        "--set=ON_ERROR_STOP=1 --tuples-only --no-align --field-separator='|'"
+    )
+
+
+# Whether there is anything to revoke from: `1` when the login and the portal database both
+# exist, else `0`.
+ROLE_COUNT_SQL: Final = (
+    f"select count(*) from pg_catalog.pg_roles where rolname = '{LOGIN}' "  # noqa: S608 (constant)
+    f"and exists (select 1 from pg_catalog.pg_database where datname = '{DATABASE}');\n"
 )
-# Whether the login exists: `1` or `0`.
-ROLE_COUNT_SQL: Final = f"select count(*) from pg_catalog.pg_roles where rolname = '{LOGIN}';\n"  # noqa: S608 (constant)
 # The direct grants to the login, read from the access lists of the objects it can name: one row per
 # grant, as the name of the grant. A NULL access list has no rows, so PUBLIC's defaults never
 # appear.
@@ -103,17 +118,22 @@ def run_process(argv: Sequence[str], stdin: str | None) -> subprocess.CompletedP
 
 def is_running(runner: Runner, docker: str, container: str) -> bool:
     """True when the database container is running."""
-    done = runner([docker, "inspect", "--format", "{{.State.Running}}", container], None)
+    done = runner(
+        [docker, "container", "inspect", "--format", "{{.State.Running}}", container], None
+    )
     return done.returncode == 0 and done.stdout.strip() == "true"
 
 
-def query(runner: Runner, docker: str, container: str, sql: str) -> list[list[str]]:
+def query(
+    runner: Runner, docker: str, container: str, sql: str, database: str = DATABASE
+) -> list[list[str]]:
     """Run one SQL text as the administrator in the database container and return its rows.
 
     Raises:
         RevokeError: the database refused the statement (its text is not returned).
     """
-    done = runner([docker, "exec", "-i", container, "sh", "-c", CONTAINER_SHELL], sql)
+    shell = container_shell(database)
+    done = runner([docker, "exec", "-i", container, "sh", "-c", shell, CALL_NAME], sql)
     if done.returncode != 0:
         message = "the database refused a statement; the server's text is not printed"
         raise RevokeError(message)
@@ -135,7 +155,7 @@ def revoke_actions(
     Raises:
         RevokeError: the database refused a statement, or a grant is still present after the revoke.
     """
-    if query(runner, docker, container, ROLE_COUNT_SQL) == [["0"]]:
+    if query(runner, docker, container, ROLE_COUNT_SQL, SERVER_DATABASE) == [["0"]]:
         return False, []
     grants = present_grants(runner, docker, container)
     if not grants or check:

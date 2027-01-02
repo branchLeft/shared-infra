@@ -68,7 +68,8 @@
 # While the look login's flag is off, the three direct grants a failed look login run leaves are revoked
 # before the migrations are delivered: the portal's migration check refuses a login it does not know that
 # holds any grant. The module changes only those three, only when the login exists, and never drops it.
-# Nothing here runs when the flag is on.
+# With the flag on, this task does not run: the revoke then happens only where a migration is about to run
+# (_look_revoke.yml).
 - name: Revoke the look login's leftover grants while its flag is off
   control_plane_db_look_revoke:
     container: '{{ control_plane_db_hba_container }}'
