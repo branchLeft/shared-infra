@@ -14,6 +14,11 @@ following a link, its size and the number of files are capped, and its shape is 
 slug is used. The enrolment program asks the database server whether the slug's database exists
 (`--from-database-server`); the controller's record is not read here.
 
+A request is {"id", "slug"}, or {"id", "slug", "bucket", "folder"} when the controller knows the
+tenant's media. The pair is both or neither. With the pair, the program first records the line
+`slug bucket folder` in the tenant-folders file the media backup reads (once: the same line again
+changes nothing; a different line, or a folder another tenant holds, is refused and nothing runs).
+
 Result files (results/<slug>.json, root-owned, mode 0644):
   {"code": <int>, "id": <request id>, "slug": <slug>, "status": ...,
    "dump"?: ..., "recipient"?: ...}
@@ -23,6 +28,7 @@ Nothing secret is written to a request, a result or a log line: the enrolment pr
 values.
 """
 
+import contextlib
 import json
 import os
 import pwd
@@ -32,7 +38,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final, Protocol
 
 PROGRAM_NAME: Final = "branchleft-enrol-tenant-backup-entry"
@@ -61,6 +67,11 @@ RECIPIENT_PATTERN: Final = re.compile(r"\Aage1[a-z0-9]{58}\Z")
 DUMP_PATTERN: Final = re.compile(r"\A[a-z]+:[A-Za-z0-9/._-]{1,512}\Z")
 RECEIPT_PREFIX: Final = "enrol_tenant_backup: receipt "
 MAX_SLUG_LENGTH: Final = 26
+# The same shapes the media backup's own reader accepts (media_backup_weekly.py: _BUCKET, _FOLDER).
+BUCKET_PATTERN: Final = re.compile(r"\A[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]\Z")
+FOLDER_PATTERN: Final = re.compile(r"\A[A-Za-z0-9_-]{16,128}\Z")
+NO_MEDIA_WORD: Final = "no-media"
+MEDIA_FOLDERS_MAX_BYTES: Final = 64 * 1024
 # At most this many pending requests are started in one run; the rest wait for the next.
 MAX_REQUESTS: Final = 64
 # At most this many names of the requests directory are looked at in one pass, finished or not.
@@ -77,6 +88,9 @@ EXIT_REFUSED: Final = 1
 # `unlisted_escrow`): a failing exit, so the unit shows as failed, and nothing else changes.
 EXIT_UNLISTED_ESCROW: Final = 3
 IDENTITY_DIR: Final = "/etc/branchleft/restore-drill/identities"
+# The tenant-folders file the media backup reads. The same path as media_backup_folders_file in
+# ansible/roles/media_backup/vars/main.yml; a test holds the two equal.
+MEDIA_FOLDERS_FILE: Final = "/etc/branchleft/backup-worker-media-folders"
 TENANTS_FILE: Final = "/etc/branchleft/backup-worker-tenants"
 IDENTITY_NAME: Final = re.compile(r"\A([a-z][a-z0-9-]{0,25})\.key\Z")
 # An identity younger than this may belong to an enrolment that is under way.
@@ -92,6 +106,29 @@ class FatalError(Exception):
 
     def __init__(self, word: str, reason: str | None = None) -> None:
         super().__init__(word if reason is None else f"{word}: {reason}")
+
+
+@dataclass(frozen=True)
+class MediaFolder:
+    """The shared bucket and the opaque folder that hold one tenant's media."""
+
+    bucket: str
+    folder: str
+
+
+@dataclass(frozen=True)
+class Request:
+    slug: str
+    id: str
+    media: MediaFolder | None = None
+
+
+class MediaFolderConflictError(Exception):
+    """The tenant or its folder already has a different line: the owner looks."""
+
+
+class MediaFolderUnavailableError(Exception):
+    """The folders file cannot be read, written or understood now: the next run tries again."""
 
 
 class Runner(Protocol):
@@ -126,6 +163,7 @@ class Paths:
     results: str = RESULTS
     identity_dir: str = IDENTITY_DIR
     tenants_file: str = TENANTS_FILE
+    media_folders: str = MEDIA_FOLDERS_FILE
     script: str = ENROL_SCRIPT
     python: str = PYTHON
     anchor: str = "/"
@@ -198,19 +236,30 @@ def read_capped(path: str, *, limit: int, owner_uids: Sequence[int]) -> bytes | 
         os.close(fd)
 
 
-def parse_request(raw: bytes, name_slug: str) -> str | None:
-    """The request id when the file is exactly {"id", "slug"} for this name's slug; else None."""
+def parse_request(raw: bytes, name_slug: str) -> Request | None:
+    """The request when the file is {"id", "slug"}, or that with both "bucket" and "folder" in
+    their shapes, for this name's slug; else None."""
     try:
         value = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         return None
-    if not isinstance(value, dict) or sorted(value) != ["id", "slug"]:
+    if not isinstance(value, dict) or set(value) not in (
+        {"id", "slug"},
+        {"id", "slug", "bucket", "folder"},
+    ):
         return None
     if value["slug"] != name_slug or not isinstance(value["id"], str):
         return None
     if ID_PATTERN.match(value["id"]) is None:
         return None
-    return value["id"]
+    if "bucket" not in value:
+        return Request(name_slug, value["id"])
+    bucket, folder = value["bucket"], value["folder"]
+    if not isinstance(bucket, str) or BUCKET_PATTERN.match(bucket) is None:
+        return None
+    if not isinstance(folder, str) or FOLDER_PATTERN.match(folder) is None:
+        return None
+    return Request(name_slug, value["id"], MediaFolder(bucket, folder))
 
 
 def read_existing_result(paths: Paths, slug: str) -> dict[str, object] | None:
@@ -229,6 +278,117 @@ def read_existing_result(paths: Paths, slug: str) -> dict[str, object] | None:
     except (UnicodeDecodeError, ValueError):
         return None
     return value if isinstance(value, dict) else None
+
+
+def read_media_folders(paths: Paths) -> tuple[str, os.stat_result]:
+    """The folders file's text and its attributes, read without following a link. Only a root
+    file the service cannot write (no group or other write bit) is read.
+
+    Raises:
+        MediaFolderUnavailableError: when the file is absent, a link, not such a file, too large, or
+            not UTF-8.
+    """
+    try:
+        fd = os.open(
+            paths.media_folders, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC
+        )
+    except OSError:
+        raise MediaFolderUnavailableError("folders-file-absent-or-link") from None
+    try:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_uid not in (ROOT_UID, paths.root_uid)
+            or info.st_mode & 0o022
+            or info.st_size > MEDIA_FOLDERS_MAX_BYTES
+        ):
+            raise MediaFolderUnavailableError("folders-file-shape")
+        raw = os.read(fd, MEDIA_FOLDERS_MAX_BYTES + 1)
+    except OSError:
+        raise MediaFolderUnavailableError("folders-file-read") from None
+    finally:
+        os.close(fd)
+    if len(raw) > MEDIA_FOLDERS_MAX_BYTES:
+        raise MediaFolderUnavailableError("folders-file-too-large")
+    try:
+        return raw.decode("utf-8"), info
+    except UnicodeDecodeError:
+        raise MediaFolderUnavailableError("folders-file-not-utf8") from None
+
+
+def write_media_folders(paths: Paths, text: str, like: os.stat_result) -> None:
+    """Replaces the folders file with `text`, keeping its owner, group and mode: a temporary name
+    beside it, synced, then renamed over it.
+
+    Raises:
+        MediaFolderUnavailableError: when the temporary file cannot be made, synced or renamed.
+    """
+    final = paths.media_folders
+    tmp = os.path.join(os.path.dirname(final), f".{os.path.basename(final)}.tmp")
+    try:
+        try:
+            os.unlink(tmp)
+        except FileNotFoundError:
+            pass
+        fd = os.open(
+            tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600
+        )
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            os.fchown(handle.fileno(), like.st_uid, like.st_gid)
+            os.fchmod(handle.fileno(), stat.S_IMODE(like.st_mode))
+            handle.write(text)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, final)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise MediaFolderUnavailableError("folders-file-write") from None
+
+
+def record_media_folder(paths: Paths, slug: str, media: MediaFolder) -> None:
+    """Adds `slug bucket folder` to the folders file, once. Nothing changes when that exact line is
+    already there. Every other line is kept, and a comment or a blank line too.
+
+    Raises:
+        MediaFolderConflictError: when the tenant has another line (a different folder, or
+            `no-media`), or another tenant holds this folder.
+        MediaFolderUnavailableError: when the file cannot be read, understood or written now.
+    """
+    try:
+        check_chain(
+            os.path.dirname(paths.media_folders),
+            owner_uids=[ROOT_UID, paths.root_uid],
+            word="media-folders-path",
+            anchor=paths.anchor,
+        )
+    except FatalError:
+        raise MediaFolderUnavailableError("folders-path") from None
+    text, info = read_media_folders(paths)
+    lines: dict[str, tuple[str, str, bool]] = {}
+    claimed: dict[tuple[str, str], str] = {}
+    for raw_line in text.split("\n"):
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        fields = line.split()
+        if len(fields) not in (3, 4) or (len(fields) == 4 and fields[3] != NO_MEDIA_WORD):
+            raise MediaFolderUnavailableError("folders-file-malformed")
+        tenant, bucket, folder = fields[0], fields[1], fields[2]
+        if tenant in lines:
+            raise MediaFolderUnavailableError("folders-file-malformed")
+        lines[tenant] = (bucket, folder, len(fields) == 4)
+        claimed.setdefault((bucket, folder), tenant)
+    existing = lines.get(slug)
+    if existing is not None:
+        if existing == (media.bucket, media.folder, False):
+            return
+        raise MediaFolderConflictError("tenant-has-another-line")
+    holder = claimed.get((media.bucket, media.folder))
+    if holder is not None:
+        raise MediaFolderConflictError("folder-held-by-another-tenant")
+    body = text if text == "" or text.endswith("\n") else text + "\n"
+    write_media_folders(paths, f"{body}{slug} {media.bucket} {media.folder}\n", info)
 
 
 def parse_receipt(stdout: str, slug: str) -> Outcome | None:
@@ -407,12 +567,12 @@ def run_requests(
         pending = pending_requests(paths, account, attempted)
         if not pending:
             return
-        for slug, request_id in pending[:MAX_REQUESTS]:
+        for request in pending[:MAX_REQUESTS]:
             if clock() - started + ENROL_TIMEOUT_S > SERVICE_BUDGET_S:
                 log("the run's time is spent; the rest wait for the next run")
                 return
-            attempted.add((slug, request_id))
-            enrol_one(paths, slug, request_id, script=script, runner=runner)
+            attempted.add((request.slug, request.id))
+            enrol_one(paths, request, script=script, runner=runner)
         if len(pending) > MAX_REQUESTS:
             log(
                 f"{len(pending) - MAX_REQUESTS} pending request(s) beyond the cap wait for the "
@@ -468,11 +628,9 @@ def unlisted_escrow(paths: Paths) -> list[str]:
     return found
 
 
-def pending_requests(
-    paths: Paths, account: int, attempted: set[tuple[str, str]]
-) -> list[tuple[str, str]]:
-    """The (slug, request id) of each request that is well formed, has no finished result for its
-    own id, and was not tried in this run. A request that arrived while the run was going is seen
+def pending_requests(paths: Paths, account: int, attempted: set[tuple[str, str]]) -> list[Request]:
+    """Each request that is well formed, has no finished result for its own id, and was not tried
+    in this run. A request that arrived while the run was going is seen
     here on the next look. Names are read in order, and only a bounded number of them."""
     names = sorted(os.listdir(paths.requests))
     if len(names) > MAX_NAMES_SCANNED:
@@ -480,7 +638,7 @@ def pending_requests(
             f"{len(names) - MAX_NAMES_SCANNED} name(s) in the requests directory were not looked at"
         )
         names = names[:MAX_NAMES_SCANNED]
-    found: list[tuple[str, str]] = []
+    found: list[Request] = []
     for name in names:
         match = REQUEST_NAME.match(name)
         if (
@@ -501,34 +659,55 @@ def pending_requests(
             continue
         if raw is None:
             continue
-        request_id = parse_request(raw, slug)
-        if request_id is None:
+        request = parse_request(raw, slug)
+        if request is None:
             log(f"request for {slug} was skipped: its shape is wrong")
             continue
-        if (slug, request_id) in attempted:
+        if (request.slug, request.id) in attempted:
             continue
         existing = read_existing_result(paths, slug)
         if (
             existing is not None
-            and existing.get("id") == request_id
+            and existing.get("id") == request.id
             and existing.get("status") in TERMINAL
         ):
             continue
-        found.append((slug, request_id))
+        found.append(request)
     return found
 
 
 def enrol_one(
     paths: Paths,
-    slug: str,
-    request_id: str,
+    request: Request,
     *,
     script: str,
     runner: Runner,
 ) -> None:
-    """Runs the enrolment once for the slug and writes the one result."""
-    outcome = run_enrolment(paths, slug, request_id, script=script, runner=runner)
-    write_result(paths, slug, request_id, outcome)
+    """Records the request's media folder when it has one, then runs the database enrolment once
+    for the slug, and writes the one result. A media folder that cannot be recorded never stops
+    the database enrolment: a conflict is logged and the result is the enrolment's own; an
+    unavailable folders file is logged and the result is made incomplete, so the next run tries
+    again."""
+    slug = request.slug
+    media_waits = False
+    if request.media is not None:
+        try:
+            record_media_folder(paths, slug, request.media)
+        except MediaFolderConflictError as exc:
+            log(
+                f"request for {slug}: media folder not recorded, database enrolment still run "
+                f"({exc})"
+            )
+        except MediaFolderUnavailableError as exc:
+            media_waits = True
+            log(
+                f"request for {slug}: media folder not recorded, database enrolment still run, "
+                f"request waits ({exc})"
+            )
+    outcome = run_enrolment(paths, slug, request.id, script=script, runner=runner)
+    if media_waits:
+        outcome = replace(outcome, status="incomplete", code=NO_STATUS_CODE)
+    write_result(paths, slug, request.id, outcome)
     log(f"request for {slug}: {outcome.status} (code {outcome.code})")
 
 
