@@ -26,4 +26,8 @@ mail_collector_hosts: []
 mail_collector_smtp_port: 587
 mail_collector_smtp_secure: false
 mail_collector_shim_scheme: http
+# The Sweego complaint path (COLLECTOR_COMPLAINTS_* and the Sweego host). Both unset or empty keep it off;
+# both set turn it on together, and one set alone is refused. The receiver's token is not an input:
+# the owner places it as a file (vars/main.yml names it).
+# No default here: each is a host input, and an absent one leaves it unset (ANS-16).
 mail_collector_shim_port: 8080

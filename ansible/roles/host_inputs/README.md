@@ -61,15 +61,15 @@ starts with a code, so that a test can tell one from another:
 `host_inputs_class_by_host` (in `vars/main.yml`) gives every input of a row one class: `shared`
 (another host needs the same value, typed once per host) or `supplied` (a person or a supplier
 issues it, as before). `tests/unit/test_host_input_classes.py` fails when a key has no class, and
-when the shared keys are not exactly the ends of the shared pairs. Counts today: 8 shared, 48
-supplied (56 keys). Every key has an escrow copy, under the owner's ruling of 18 Dec 2026;
+when the shared keys are not exactly the ends of the shared pairs. Counts today: 8 shared, 50
+supplied (58 keys). Every key has an escrow copy, under the owner's ruling of 18 Dec 2026;
 each key's class says where its value comes from today.
 
 ### Optional inputs
 
 `host_inputs_optional_by_host` (in `vars/main.yml`) names inputs of a host's row that the
 file may leave out. Today that is `ci_jump_user` (edge1 and edget), `ntfy_pager_mx1_token` (edge1),
-`mx1_abuse_page_token` (mx1), `ci_jump_spool_user` (edget), `export_bundler_controller_key` (demo1: ops1's public key, one `ssh-ed25519` line, for the restricted export account), the seven `wedding_website_app1_*` names (app1), the two `provisioning_controller_host_*_jump_user` names (ops1), `control_plane_frontdoor_problem_email` (ops1: the front door's problem-report address, one plain line; unset, no line is written), and nothing else. (dbt1 had two optional registry inputs until 26 Nov 2026; its image is public and pulled with no login, so the inputs and the code that read them are gone.) An
+`mx1_abuse_page_token` (mx1), `ci_jump_spool_user` (edget), `export_bundler_controller_key` (demo1: ops1's public key, one `ssh-ed25519` line, for the restricted export account), the seven `wedding_website_app1_*` names (app1), the two `provisioning_controller_host_*_jump_user` names (ops1), `control_plane_frontdoor_problem_email` (ops1: the front door's problem-report address, one plain line; unset, no line is written), the two `mail_collector_complaints_*` names (ops1: the Sweego complaint path's receiver URL and Sweego host, set together or not at all), and nothing else. (dbt1 had two optional registry inputs until 26 Nov 2026; its image is public and pulled with no login, so the inputs and the code that read them are gone.) An
 absent optional input is not set, which leaves its role's argument unset, and the play goes
 on. A host whose every input in its row is optional (demo1 today, and edget, whose two inputs are
 `ci_jump_user` and `ci_jump_spool_user`) runs without the file at all: no file loads as an empty set of inputs and the
