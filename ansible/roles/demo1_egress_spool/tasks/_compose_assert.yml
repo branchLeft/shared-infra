@@ -10,15 +10,28 @@
 # apply will place: the vendored golden, which _vendored.yml has held to its
 # pinned sha256. An apply reads the host file, which the copy has just made
 # identical to that golden.
-- name: Read the Compose file
+# The vendored golden is a file in the role on the controller, so a plan reads it
+# there (delegated to localhost, as _vendored.yml does). An apply reads the host file.
+- name: Read the vendored Compose file on the controller (plan)
   ansible.builtin.slurp:
-    src: "{{ (demo1_egress_spool_vendored_root ~ '/' ~ demo1_egress_spool_compose_src) if ansible_check_mode else demo1_egress_spool_compose_dest }}"
-  register: demo1_egress_spool_compose_raw
+    src: '{{ demo1_egress_spool_vendored_root }}/{{ demo1_egress_spool_compose_src }}'
+  delegate_to: localhost
+  become: false
+  register: demo1_egress_spool_compose_raw_plan
   no_log: true
+  when: ansible_check_mode
+
+- name: Read the Compose file on the host (apply)
+  ansible.builtin.slurp:
+    src: '{{ demo1_egress_spool_compose_dest }}'
+  register: demo1_egress_spool_compose_raw_apply
+  no_log: true
+  when: not ansible_check_mode
 
 - name: Parse the Compose file
   ansible.builtin.set_fact:
-    demo1_egress_spool_compose_doc: '{{ demo1_egress_spool_compose_raw.content | b64decode | from_yaml }}'
+    demo1_egress_spool_compose_doc: >-
+      {{ ((demo1_egress_spool_compose_raw_plan if ansible_check_mode else demo1_egress_spool_compose_raw_apply).content | b64decode) | from_yaml }}
   no_log: true
 
 # The override is merged over the file read above. Lists such as ports and
