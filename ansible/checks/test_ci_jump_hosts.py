@@ -34,8 +34,9 @@ ROLE_PARTS = ("tasks", "templates", "vars", "defaults", "meta", "library", "hand
 # Tenants private addresses are read from this block of the address plan.
 TENANTS_BLOCK = re.compile(r"export const TENANTS_HOST_IPS = \{(?P<body>.*?)\} as const;", re.S)
 # The tenants addresses held for a host that has a playbook and is not yet in TENANTS_HOST_IPS.
+# Declared typed (`: Readonly<Record<...>> = {...};`, the current form) or `as const`, both read.
 RESERVED_BLOCK = re.compile(
-    r"export const TENANTS_RESERVED_HOST_IPS = \{(?P<body>.*?)\} as const;", re.S
+    r"export const TENANTS_RESERVED_HOST_IPS\b[^=]*=\s*\{(?P<body>.*?)\}\s*(?:as const)?;", re.S
 )
 TENANTS_ENTRY = re.compile(r"(?P<name>\w+):\s*'(?P<ip>\d{1,3}(?:\.\d{1,3}){3})'")
 TENANTS_NEEDED = ("edgeT", "dbT1")
@@ -439,6 +440,40 @@ class RealTree(unittest.TestCase):
         # The control of the secrets pin: the list it walks is not empty.
         self.assertEqual(4, len(ROUTE_SECRETS))
         self.assertEqual([], _secret_findings(ROOT))
+
+
+class ReservedAddressRead(unittest.TestCase):
+    """reserved_host_ips reads the held block whether it is typed or `as const`, and the real plan's
+    block is found, so an unfound declaration can never read as an empty block."""
+
+    def _plan(self, declaration: str) -> Path:
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        (root / ADDRESS_PLAN).parent.mkdir(parents=True)
+        (root / ADDRESS_PLAN).write_text(declaration, encoding="utf-8")
+        return root
+
+    def test_a_reserved_address_in_the_typed_form_is_read(self) -> None:
+        root = self._plan(
+            "export const TENANTS_RESERVED_HOST_IPS: Readonly<Record<string, string>> = {\n"
+            "  reservedT1: '10.20.1.203',\n"
+            "};\n"
+        )
+        self.assertEqual({"reservedT1": "10.20.1.203"}, reserved_host_ips(root))
+
+    def test_a_reserved_address_in_the_as_const_form_is_read(self) -> None:
+        root = self._plan(
+            "export const TENANTS_RESERVED_HOST_IPS = {\n"
+            "  reservedT1: '10.20.1.203',\n"
+            "} as const;\n"
+        )
+        self.assertEqual({"reservedT1": "10.20.1.203"}, reserved_host_ips(root))
+
+    def test_the_held_block_is_found_in_the_real_address_plan(self) -> None:
+        # The control of the control: a declaration the pattern misses reads as empty, silently.
+        text = (ROOT / ADDRESS_PLAN).read_text(encoding="utf-8")
+        self.assertIsNotNone(RESERVED_BLOCK.search(text), "TENANTS_RESERVED_HOST_IPS not found")
 
 
 class Sabotage(unittest.TestCase):

@@ -5,7 +5,7 @@
 # gateway. deploy_tooling (class app, standard variant) installs the deploy wrapper the tenant stack
 # role will use, and the isolation policy, so it follows deploy_verifier.
 # deploy_slot_keys and tenant_onboarding install the programs
-# tenant_entry calls, so both come before it; node_exporter stays last. seed_host_inputs_tool follows
+# tenant_entry calls, so both come before it; slot_image_textfile and then node_exporter follow them, node_exporter last. seed_host_inputs_tool follows
 # the loader and reads nothing the loader reads: it keeps the seeding tool at its one root-only path,
 # so a delivery replaces a stale hand copy.
 - host_inputs
@@ -32,4 +32,8 @@
 - tenant_mail_spool
 # spool_path_account follows the spool. It makes nothing until its key and address are set.
 - spool_path_account
+# slot_image_textfile follows spool_path_account: it reads the pin files deploy_tooling's program writes, and
+# it creates the textfile directory node_exporter writes into, so it comes before the exporter.
+- slot_image_textfile
+# node_exporter is last on this host (test_on_the_other_two_the_exporter_is_last).
 - node_exporter

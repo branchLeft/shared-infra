@@ -172,8 +172,8 @@ def flagged_paths() -> set[str]:
 class ShowSecretsAllowlistTests(unittest.TestCase):
     def test_markdown_outside_runbook_glob_is_scanned(self):
         """Gap 1: a live instruction in a non-RUNBOOK Markdown file must be seen."""
-        with repo_with({"PULUMI-BACKEND-INVENTORY.md": LIVE_LINE + "\n"}):
-            self.assertIn("PULUMI-BACKEND-INVENTORY.md", flagged_paths())
+        with repo_with({"REFERENCE-DOCUMENT.md": LIVE_LINE + "\n"}):
+            self.assertIn("REFERENCE-DOCUMENT.md", flagged_paths())
 
     def test_nested_runbook_is_scanned(self):
         """Gap 2: the RUNBOOK glob is not recursive, so a nested runbook must be seen."""

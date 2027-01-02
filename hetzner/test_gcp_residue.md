@@ -16,8 +16,7 @@ works today.
 
 ## What it does not cover
 
-The history set is named by hand, not scanned: `RUNBOOK-edge-state-move.md`,
-`PULUMI-BACKEND-INVENTORY.md`, and the secrets-provider audit
+The history set is named by hand, not scanned: the secrets-provider audit
 (`scripts/audit-pulumi-secrets.py` and its inventory), which must name
 `gcpkms://` to refuse it. Each is labelled as history or as a guard in its own
 text. A new file that names the retired cloud is not caught until it is added

@@ -26,6 +26,10 @@
     {
       "timer": "branchleft-tenant-mail-reader.timer",
       "service": "branchleft-tenant-mail-reader.service"
+    },
+    {
+      "timer": "branchleft-slot-image-textfile.timer",
+      "service": "branchleft-slot-image-textfile.service"
     }
   ],
   "compose": [
