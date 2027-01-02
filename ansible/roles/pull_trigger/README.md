@@ -471,7 +471,7 @@ point of this source:
   can do that, so the receiver is no proof against such a holder. The closure is a ref the
   host can verify on its own, the signed release tag of `docs/pull-signer-trust.md` (T8, C6,
   C11); until it exists, a floor that sits off `main` is reset by the floor reset in the
-  operator runbook (in `ghost-platform-docs`), which a person runs. A unit test and the push
+  operator runbook (kept privately), which a person runs. A unit test and the push
   scenario show both halves, the refusal and the limit.
 
 The summary line has the same fixed fields as the pull route, with its own prefix and

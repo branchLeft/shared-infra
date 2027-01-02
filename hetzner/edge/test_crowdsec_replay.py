@@ -720,7 +720,7 @@ class GhostAdminIsNotBannedAndProbesAre(unittest.TestCase):
         self.assertEqual(counted, [], "\n".join(series))
 
 
-# --- Failed Ghost admin sign-ins and admin API key failures (workspace#3754) ---
+# --- Failed Ghost admin sign-ins and admin API key failures ---
 
 BRUTE_FORCE_SCENARIO = "branchleft/ghost-admin-login-bruteforce"
 SESSION_PATH = "/ghost/api/admin/session/"

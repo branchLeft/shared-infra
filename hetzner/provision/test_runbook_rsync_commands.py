@@ -271,7 +271,7 @@ class RunbookRsyncCommandTests(unittest.TestCase):
             section,
             "the copy step must say where alertmanager.yml comes from, inside the step itself",
         )
-        # workspace#2536: the role copies and never deletes, so the --delete window (an
+        # The role copies and never deletes, so the --delete window (an
         # un-restarted copy leaving no alertmanager.yml on disk) cannot recur. The guard is the
         # role's invariant now: no deletion, and the restart's ExecStartPre writes the file.
         self.assertIn(

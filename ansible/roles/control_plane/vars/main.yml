@@ -407,7 +407,7 @@ control_plane_registry_docker_config: /etc/branchleft/registry/docker
 # The journey directory and the mail sink read token the apply makes in it (tasks/main.yml). The
 # token is still gated on control_plane_db_identity_journey_user, the owner's variable that is being
 # removed from owner_vars/ops1.yml. Once it is unset, no new token is made; an installed token stays.
-# Its live-journey runner is out of scope of the identity reconciler (ghost-platform-docs 12a).
+# Its live-journey runner is out of scope of the identity reconciler (the private design record 12a).
 control_plane_journey_dir: /var/lib/branchleft/control-plane/journey
 control_plane_journey_sink_token_file: '{{ control_plane_journey_dir }}/mail-sink-token'
 control_plane_journey_sink_token_wanted: '{{ (control_plane_db_identity_journey_user | default(none)) is not none }}'

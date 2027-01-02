@@ -86,7 +86,7 @@ Every input has a default and none is a secret or a path. The five files are at 
 
 The endpoint and region are the media buckets' (`hetzner/mediaBuckets.ts`). The spool is sized to
 the decided per-tenant upload ceiling, 128 MiB
-([`21-storage-decision.md`](https://github.com/branchLeft/ghost-platform-docs/blob/main/21-storage-decision.md),
+(the private storage decision record,
 Decision 1, "Body size"), not to the gateway's code maximum: eight slots of 128 MiB are 1 GiB, on
 the 40 GB local disk of the single CX23 that is this host. Raising a tenant's ceiling above 128 MiB,
 or the slots above 8, is a change that rechecks that figure first (a unit test holds it).

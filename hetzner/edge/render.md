@@ -322,7 +322,7 @@ max-age=31536000, immutable` (Ghost never overwrites an upload: it picks a new n
   still a 403) and the widget files, before `reverse_proxy`. A probe is throttled and seen by
   CrowdSec, and the general throttle counts these requests like any other.
 - **Not here.** Any change to what Ghost writes as `cdnUrl`, and any rewrite of a URL already
-  stored in content: both are `branchLeft/workspace#3868`'s later steps and the second is the
+  stored in content: both are later steps of one earlier change and the second is the
   owner's. The bucket's `Content-Type` is passed on as stored; a resized copy is stored as
   `application/octet-stream` by Ghost's own `saveRaw`, which an `<img>` ignores.
 
@@ -603,7 +603,7 @@ setting.
 listener as its public one. The sign-in service (Zitadel) is the one entry: its
 administration console and its management, administration, system and v2 APIs share a
 listener with its OIDC endpoints and login pages, and only credentials stood between the
-internet and them (branchLeft/workspace#4155, from the code review under #1815). Set, the
+internet and them (from a security code review). Set, the
 edge proxies a request only when its path is listed and answers 404 itself to every other
 path. A deny-list was rejected: the service adds endpoints with its releases, and a path
 nobody listed would be public until someone noticed.
@@ -650,7 +650,7 @@ by hostname alone.
 
 What this does not do: it does not authenticate anything, and the listed paths are the
 service's own login surface, protected by the service and its policy (second factor and
-lockout: branchLeft/workspace#4154). A path an application newly needs is a deliberate
+lockout). A path an application newly needs is a deliberate
 addition to the list in `sites.ts`.
 
 ## `siteBlock`: path route

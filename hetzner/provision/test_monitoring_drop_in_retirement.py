@@ -45,7 +45,7 @@ def files_naming_the_script() -> list[str]:
 
 class ScriptIsRetiredTests(unittest.TestCase):
     def test_the_script_file_is_gone(self):
-        self.assertFalse(SCRIPT.exists(), f"{SCRIPT} must be deleted (workspace#2536)")
+        self.assertFalse(SCRIPT.exists(), f"{SCRIPT} must be deleted")
 
     def test_nothing_in_the_tree_names_the_script(self):
         self.assertEqual(

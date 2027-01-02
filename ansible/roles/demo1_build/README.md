@@ -3,7 +3,7 @@
 This role builds the demo host's slots on demo1: it stages the demo-host
 provisioning programs from `branchLeft/ghost-platform` at a pinned commit,
 installs the three that something else runs, and declares everything the runbook's
-Phase A (`demo1-host-build-and-broker-runbook.md` in ghost-platform-docs, steps
+Phase A (the private demo1 host build and broker runbook, steps
 A-1 to A-12) used to do by hand, as far as it can be done without the owner. It
 reads what the `broker_deploy` role leaves behind and never writes it.
 

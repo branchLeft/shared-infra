@@ -3,7 +3,7 @@
 Stack `branchleft-hetzner-media` (`hetzner/media/Pulumi.yaml`, program `hetzner/media.ts`).
 Creates `branchleft-shared-media-1`, `-2` and `-3` in `nbg1` with versioning, the
 lifecycle rule, a private ACL and the access policy from `hetzner/mediaBuckets.ts`.
-Design: `ghost-platform-docs/21-storage-decision.md`, decision 1. Issue: branchLeft/workspace#1772.
+Design: the private storage decision record, decision 1. Issue: the media buckets work.
 
 ## Who runs `pulumi up`
 
@@ -20,7 +20,7 @@ Do not set the values before the keys exist.
 
 ## Before the first apply
 
-1. The owner has made the six Console projects and keys (ghost-platform-docs page 21,
+1. The owner has made the six Console projects and keys (the private storage decision record, page 21,
    "One Hetzner project per storage key"). Only `branchLeft storage` (`bucket-admin`) and
    the three keys this stack names are needed here: the gateway, the reader and the erasure
    key. The tenant-state and estate-state keys are not part of this stack.

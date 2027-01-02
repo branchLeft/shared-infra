@@ -10,7 +10,7 @@ until a variable turns it on.
 This README is written for a maintainer who is new to the repository. It follows the
 order the standard sets for a role README (ANS-14).
 
-The design is the owner's ruling of 5 October 2026 (page 21 of `ghost-platform-docs`,
+The design is the owner's ruling of 5 October 2026 (page 21 of the private design record,
 decision 5): `ops1` pulls the binary logs every 15 minutes over a TLS account, and the
 database host holds no credential to its own backups and runs no listener for it.
 `db1`'s push pipeline (`db1_backup_timers`, `ship_binlogs.py`) stops at the cut-over;

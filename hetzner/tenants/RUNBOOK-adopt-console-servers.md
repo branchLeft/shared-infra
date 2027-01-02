@@ -725,7 +725,7 @@ the token and the passphrase salt never do (`CLAUDE.md`). Reverting a working-co
 
 ## app-t1
 
-**Status (updated 20 Dec 2026): steps 7 and 8 are done.** Step 7 (remove the leftover public IPv6 address, confirm private-only) was done by the owner on 26 Nov 2026 at 16:36 UTC, answer "0 0", recorded on workspace#3612. Step 8 (move `appt1Adopt` to `stage: converge`) landed as shared-infra PR 1136 (commit 079d8484, 26 Nov 2026 16:53 UTC), and the owner applied it at 21:00 UTC the same day (run 45894666276): the server was updated in place, 16 unchanged, nothing replaced or deleted. The steps below are the record of how it was done; read them as history, not as work still to do.
+**Status (updated 20 Dec 2026): steps 7 and 8 are done.** Step 7 (remove the leftover public IPv6 address, confirm private-only) was done by the owner on 26 Nov 2026 at 16:36 UTC, answer "0 0", recorded on its tracking issue. Step 8 (move `appt1Adopt` to `stage: converge`) landed as shared-infra PR 1136 (commit 079d8484, 26 Nov 2026 16:53 UTC), and the owner applied it at 21:00 UTC the same day (run 45894666276): the server was updated in place, 16 unchanged, nothing replaced or deleted. The steps below are the record of how it was done; read them as history, not as work still to do.
 
 `app-t1` is declared in `hetzner/tenants.ts` behind `appt1Enabled`, which the stack file does
 not set, so a merge of that change plans and creates nothing. Its register address is
@@ -880,8 +880,7 @@ approving the apply`, holds the plan as JSON. Read the `op` and `urn` of each en
    `bootstrap ok`, with the `apt-get` lines having succeeded through the gateway.
 
 6. **Enrol it for the gated Ansible run.** Run the `appt1` host section of
-   [`ansible-enrol-host-for-ci-runbook.md`](https://github.com/branchLeft/ghost-platform-docs/blob/main/ansible-enrol-host-for-ci-runbook.md)
-   in `ghost-platform-docs`, from its Part 0 to its Part 5. It replaces this step's earlier text, which
+   the private ansible enrolment runbook, from its Part 0 to its Part 5. It replaces this step's earlier text, which
    sent you to `RUNBOOK-provision-host.md` sections 5 and 6 and to a first gated run. Do not run
    that runbook's host-provisioning steps (its shared baseline and its app-host isolation steps) on this host: the `appt1` playbook applies
    `host_baseline`, `egress_nat` and `deploy_tooling`, which install the same files, and a hand copy
@@ -1168,8 +1167,7 @@ approving the apply`, holds the plan as JSON. Read the `op` and `urn` of each en
 6. **Enrolment is a separate change, and nothing here waits on it.** The gated Ansible run needs a
    `micros1` playbook, trust file and enrolment rows in `shared-infra`, `10.20.1.202` in
    `ci_jump_destinations` in `ansible/owner_vars/edget.yml`, and a `micros1` section in
-   [`ansible-enrol-host-for-ci-runbook.md`](https://github.com/branchLeft/ghost-platform-docs/blob/main/ansible-enrol-host-for-ci-runbook.md)
-   in `ghost-platform-docs`. The section exists: it is `## Host section: micros1` (Steps M0.1 to M3.3,
+   the private ansible enrolment runbook. The section exists: it is `## Host section: micros1` (Steps M0.1 to M3.3,
    then Parts 0 to 5 of that page). The playbook `ansible/playbooks/micros1.yml`, the trust file
    `ansible/trust/micros1.yml` and the host's role list `ansible/checks/host_roles/micros1.yml`
    also exist. Still missing: `10.20.1.202` in `ci_jump_destinations` in `ansible/owner_vars/edget.yml`

@@ -2,7 +2,7 @@
 
 Deploying Prometheus, Alertmanager, Grafana and their exporters onto `edge1`,
 colocated with the edge stack until TENANT_1
-(`ghost-platform-docs/14-hetzner-migration-programme.md` §3.1), and verifying
+(the private migration programme, section 3.1), and verifying
 the three mitigations that ride with that collocation: cgroup bounds on both
 compose stacks' containers, Grafana bound to the private address only, and a
 heartbeat wired to an external dead-man's switch.
@@ -1191,7 +1191,7 @@ ssh -i ~/.ssh/id_ed25519_hetzner -o ProxyCommand="$JUMP" root@"$HOST_PRIVATE_IP"
 
 Confirm 15d's query returns `1` again.
 
-### 15f. The tenant hosts: db-t1, app-t1 and edge-t (branchLeft/workspace#1810)
+### 15f. The tenant hosts: db-t1, app-t1 and edge-t
 
 The three tenants-project hosts apply the same `node_exporter` role (`ansible/playbooks/dbt1.yml`,
 `appt1.yml`, `edget.yml`) and are in `MONITORED_NODE_HOSTS` as `expectedUp: false`, on the tenants
@@ -1201,7 +1201,7 @@ same rule as every host above. Three things are true of them that are not true o
 **The tenants network is not the estate's network.** A network does not span hcloud projects and the
 tenants project reuses the estate's address range, so `10.20.1.200`, `.201` and `.210` mean nothing
 to the Prometheus on edge1, which reads them through a restricted SSH tunnel to edge-t instead
-(branchLeft/workspace#3922, `ansible/roles/tenant_scrape_tunnel`, `hetzner/monitoring/tenantTunnel.ts`):
+(the tenant scrape tunnel work, `ansible/roles/tenant_scrape_tunnel`, `hetzner/monitoring/tenantTunnel.ts`):
 its scrape fails, quietly, until that tunnel is applied, and no flip below is made before it is in
 place and a query for the host returns `1`. Until then the disk, memory and
 host-down alerts are proven by promtool only (`alert_rules_test.yml` and `alert_rules_memory_test.yml`,
@@ -1273,8 +1273,7 @@ malformed the script prints a `WARNING ... ntfy pager is DISABLED` line naming
 the variable, writes a locked ntfy config (deny-all, no users) and carries on:
 email and the rest of monitoring keep running, and page alerts reach nobody
 until the variables are fixed and the unit restarted. The install and phone
-steps, with the test page and its read-back, are in the ghost-platform-docs
-page `ntfy-pager-install-runbook.md`.
+steps, with the test page and its read-back, are in the private ntfy pager install runbook.
 
 **A report to abuse@ pages the phone through its own grant.** The mail host posts straight to
 the pager, not through Alertmanager. The server config gives the `mx1` machine user one

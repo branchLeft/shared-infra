@@ -108,7 +108,7 @@ tokens would otherwise have had full power over `mx1`. mx1's sending
 reputation is the asset here that is rebuildable in months rather than in an
 afternoon, so it is the one that gets the boundary drawn around it. The
 reasoning, the alternatives and the costs accepted are in
-`ghost-platform-docs` doc 14 §3.4; the seven-project layout is the try-it-now
+the private migration programme, section 3.4; the seven-project layout is the try-it-now
 design's §02.
 
 **What the split costs, recorded so it is not rediscovered as a surprise:**
@@ -575,8 +575,7 @@ final `reject`, pinned by the same test file. The sign-in service runs as its ow
 unprivileged database login and holds no administrator credential: it starts
 from Zitadel's setup phase, and the init phase that needs the administrator is
 a one-off run of `compose.init.yml`, which the unit does not read. The
-delivery procedure is in the private `branchLeft/ghost-platform-docs`
-repository.
+delivery procedure is in the private operator runbooks.
 
 ### Which instances the health-wait contract actually reaches
 

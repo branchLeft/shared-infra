@@ -67,8 +67,8 @@ forever. The membership below is reviewed, not derived, for that reason.
 
 ## The tenant hosts' node targets
 
-`db-t1`, `app-t1` and `edge-t` (the tenants project, branchLeft/workspace#1810) are the last three
-entries of `MONITORED_NODE_HOSTS`, each `expectedUp: true` (flipped by part c of branchLeft/workspace#3922, once the three hosts read as up through the tunnel), at the addresses in `TENANTS_HOST_IPS`
+`db-t1`, `app-t1` and `edge-t` (the tenants project) are the last three
+entries of `MONITORED_NODE_HOSTS`, each `expectedUp: true` (flipped by part c of the tunnel work, once the three hosts read as up through the tunnel), at the addresses in `TENANTS_HOST_IPS`
 (`10.20.1.200`, `.201`, `.210`). The label is what keeps `HostOrServiceDown` and `ServiceFlapping`
 silent for a host that has never answered (now only while it is `false`), and `ExpectedDownTargetAnswering` is the tripwire if one
 starts answering while still labelled `false`: the same arrangement every host above went through.
@@ -87,7 +87,7 @@ rule, a separate file because its evaluation interval is coarser). `tenants.metr
 holds that no firewall of the tenants program opens an exporter's port.
 
 The tenant edge's outside reachability probe is not here: it is route-specific and belongs to
-branchLeft/shared-infra#947 (branchLeft/workspace#1640).
+branchLeft/shared-infra#947.
 
 The `db_t1_replica` job reads db-t1's MySQL exporter, which listens on `127.0.0.1:9104` there, through
 db1's replica tunnel; it has its own host label and is unchanged. The `node` job's `db-t1` row is the
@@ -625,9 +625,9 @@ error rate over at least 20 requests, and 3 deadline hits, are starting values t
 live logs, not the owner's targets.
 
 `StorageGatewaySpoolDiskLow` reads the host's root filesystem (`mountpoint="/"`), because the host has no
-volume (the owner's decision on workspace#1781): the spool is under `/var/lib/storage-gateway` on the same
+volume (the owner's decision on the spool): the spool is under `/var/lib/storage-gateway` on the same
 40 GB disk as the system and the credential store. At the decided default upload ceiling of 128 MiB
-(`ghost-platform-docs` `21-storage-decision.md`, Decision 1, "Body size"), 8 slots spool 1 GiB at most; a
+(the private storage decision record, Decision 1, "Body size"), 8 slots spool 1 GiB at most; a
 tenant ceiling raised above the default multiplies that by 8, so raising one rechecks this disk first. The
 generic `HostDiskSpaceLow` rule warns at 70% on any filesystem, so it warns on this one earlier.
 

@@ -19,7 +19,7 @@ ENV_FILE = "/etc/branchleft/monitoring.env"
 
 # The one hand block left. No role writes STALWART_PROMETHEUS_SECRET, so its block is the
 # only runnable path to that key. The other four (the value block, the copy, the drop-in
-# call and the rollback) retired with the monitoring_stack wiring (workspace#2536).
+# call and the rollback) retired with the monitoring_stack wiring.
 INTERIM = {
     "s3-stalwart-block",
 }

@@ -1145,7 +1145,7 @@
     state: absent
   when: control_plane_provisioning_enabled | ansible.builtin.bool
 
-# The live-journey runner's read token for the test mail sink (ghost-platform-docs 12a, option M1).
+# The live-journey runner's read token for the test mail sink (the private design record 12a, option M1).
 # Nobody types, places or holds it: the apply makes it on the host, once, into the journey directory
 # beside the test user's password, root-only, and the owner copies it from there into the run's
 # environment on one card. A file that holds a value is never rewritten (a new token would turn the

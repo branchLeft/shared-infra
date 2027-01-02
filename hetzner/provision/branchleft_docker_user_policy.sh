@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # App-host DOCKER-USER isolation: container forwarded reach is confined to db1:3306, and the
 # mail spool's drain bridge may open nothing. On ops1 non-gateway sources are refused on the control-plane ports.
-# Run at boot with no arguments. Refuses to run on edge1. Idempotent. Procedures live in ghost-platform-docs.
+# Run at boot with no arguments. Refuses to run on edge1. Idempotent. Procedures live in the private operator runbooks.
 set -euo pipefail
 
 # Overridable for tests; production uses the defaults. db1's and the gateway's addresses

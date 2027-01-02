@@ -12,7 +12,7 @@ The server is a container (Docker) or, with `--pg-bin`, a local cluster from the
 binaries. Both run the same stages. Nothing secret is an argument or is printed; secrets are typed
 at hidden prompts. `--preflight` checks every assumption, prints one line per item, changes nothing.
 
-Copy 1's bucket, endpoint and region are passed as arguments, from ops-docs.
+Copy 1's bucket, endpoint and region are passed as arguments, from the operator's private records.
 Keys must be classic X25519 (`age-keygen -pq=false`).
 """
 

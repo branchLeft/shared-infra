@@ -7,7 +7,7 @@ The text of the long comment blocks in this file, moved here verbatim (CMT-3). T
 ```text
 The estate's three shared media buckets, as data and as pure policy.
 
-The design is `ghost-platform-docs/21-storage-decision.md`, decision 1 ("Buckets")
+The design is the private storage decision record, decision 1 ("Buckets")
 and "One Hetzner project per storage key". The access policy here is the same
 statement set as `ghost-platform/infra/provisioning/scripts/render-shared-media-buckets.py`,
 the renderer that prints it today; this module is its Pulumi-side twin and must
