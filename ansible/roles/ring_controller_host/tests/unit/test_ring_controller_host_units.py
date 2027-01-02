@@ -36,9 +36,9 @@ ONE_BUMP_SECONDS = 3600
 LONGEST_TICK_STEP_SECONDS = 4020
 TICK_TIMEOUT_MARGIN = 1.25
 
-# The names the environment file may hold, exactly. They avoid the words the plan-diff scan reads
-# as a credential, and they are the proposed contract with the controller's entrypoint.
-ENV_ALLOW_LIST = [
+# The names the environment file holds with the bundle digest empty (an inert host). Its file is
+# unchanged from before the bundle-scoped names were added, and a test pins that.
+ENV_BASE_LIST = [
     "RING_CONTROLLER_RECORD_SIGNING_KEY_NAME",
     "RING_CONTROLLER_RECORD_PUBLIC_KEY_FILE",
     "RING_CONTROLLER_STATE_DIR",
@@ -49,6 +49,34 @@ ENV_ALLOW_LIST = [
     "RING_CONTROLLER_LEDGER_S3_ENDPOINT",
     "RING_CONTROLLER_LEDGER_WRITER_KEY_FILE",
 ]
+# The names written only once the bundle digest is set: the release-record reader, the register, the probe reader.
+ENV_BUNDLE_LIST = [
+    "RING_CONTROLLER_RELEASE_RECORD_ENDPOINT",
+    "RING_CONTROLLER_RELEASE_RECORD_BUCKET",
+    "RING_CONTROLLER_RELEASE_RECORD_REGION",
+    "RING_CONTROLLER_RELEASE_RECORD_CREDENTIALS_FILE",
+    "RING_CONTROLLER_RELEASE_RECORD_TRUSTED_KEYS_FILE",
+    "RING_CONTROLLER_REGISTER_FILE",
+    "RING_CONTROLLER_PROBE_PORT",
+    "RING_CONTROLLER_PROBE_HOSTS",
+]
+# Every name the file may hold.
+ENV_ALLOW_LIST = ENV_BASE_LIST + ENV_BUNDLE_LIST
+# A bundle digest and the release-record inputs, for the renders that write the bundle-scoped names.
+BUNDLE_VARIABLES: dict[str, object] = {
+    "ring_controller_host_bundle_sha256": DIGEST,
+    "ring_controller_host_bundle_url": "https://bundles.example.test/ring.tar.gz",
+    "ring_controller_host_release_record_endpoint": "https://store.example.test",
+    "ring_controller_host_release_record_bucket": "ring-records",
+    "ring_controller_host_release_record_region": "eu-west-1",
+    "ring_controller_host_release_record_credentials_file": "/etc/branchleft/ring-controller/reader.cred",
+    "ring_controller_host_release_record_trusted_keys_file": "/etc/branchleft/ring-controller/trusted.pem",
+    "ring_controller_host_register_file": "/var/lib/branchleft/ring-register/register.json",
+    "health_collector_host_hosts": [
+        {"name": "app1", "address": "10.0.0.5"},
+        {"name": "db1", "address": "172.16.3.9"},
+    ],
+}
 # The one input the role used to take that nothing read. The old name is refused, never ignored.
 RETIRED_INPUT = "ring_controller_host_ledger_url"
 RETIRED_INPUT_ENV_NAME = "RING_CONTROLLER_LEDGER_URL"
@@ -125,8 +153,9 @@ def render(text: str, variables: Mapping[str, object] | None = None) -> str:
     """
     merged: dict[str, object] = {**role_defaults(), **role_vars(), **(variables or {})}
     # Ansible text and unit files, never HTML, so there is nothing to escape.
+    # trim_blocks matches Ansible's template engine, so a block tag leaves no blank line behind.
     environment = jinja2.Environment(  # noqa: S701
-        undefined=jinja2.StrictUndefined, keep_trailing_newline=True
+        undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True
     )
     for _ in range(5):
         merged = {key: _render_value(environment, value, merged) for key, value in merged.items()}
@@ -176,13 +205,12 @@ def env_names(text: str) -> list[str]:
     ]
 
 
-def environment_problems(text: str) -> list[str]:
-    """Return what is wrong with an environment file: any name off the list or model-shaped."""
+def environment_problems(text: str, required: list[str] | None = None) -> list[str]:
+    """Return what is wrong with an environment file: any name off the list, a missing required name, or a model-shaped one."""
+    wanted = ENV_BASE_LIST if required is None else required
     problems = [f"name off the allow-list: {n}" for n in env_names(text) if n not in ENV_ALLOW_LIST]
     problems += [f"model-shaped name: {n}" for n in env_names(text) if _model_shaped(n)]
-    problems += [
-        f"allow-list name missing: {n}" for n in ENV_ALLOW_LIST if n not in env_names(text)
-    ]
+    problems += [f"allow-list name missing: {n}" for n in wanted if n not in env_names(text)]
     return problems
 
 
@@ -385,7 +413,7 @@ class EnvironmentFileTests(unittest.TestCase):
         return render(text)
 
     def test_the_rendered_names_equal_the_allow_list_exactly(self) -> None:
-        self.assertEqual(env_names(self.sample(self.template)), ENV_ALLOW_LIST)
+        self.assertEqual(env_names(self.sample(self.template)), ENV_BASE_LIST)
         self.assertEqual(environment_problems(self.sample(self.template)), [])
 
     def test_the_check_can_see_a_model_key_or_a_stray_name_added_to_the_file(self) -> None:
@@ -415,7 +443,7 @@ class EnvironmentFileTests(unittest.TestCase):
             render(self.template, {RETIRED_INPUT: "https://x.test"}),
         ):
             self.assertNotIn(RETIRED_INPUT_ENV_NAME, text)
-            self.assertEqual(env_names(text), ENV_ALLOW_LIST)
+            self.assertEqual(env_names(text), ENV_BASE_LIST)
 
 
 class TaskTests(unittest.TestCase):
@@ -968,7 +996,7 @@ class InterfaceTests(unittest.TestCase):
         self.assertNotIn("default", option)
         self.assertNotIn("required", option)
 
-    def test_the_role_takes_exactly_four_inputs_and_none_of_them_is_a_push_input(self) -> None:
+    def test_the_role_takes_exactly_its_listed_inputs_and_none_of_them_is_a_push_input(self) -> None:
         spec = cast(
             "dict[str, dict[str, dict[str, dict[str, dict[str, object]]]]]",
             load(ROLE / "meta" / "argument_specs.yml"),
@@ -980,6 +1008,12 @@ class InterfaceTests(unittest.TestCase):
                 "ring_controller_host_bundle_url",
                 "ring_controller_host_ledger_endpoint",
                 "ring_controller_host_ledger_writer_key",
+                "ring_controller_host_register_file",
+                "ring_controller_host_release_record_bucket",
+                "ring_controller_host_release_record_credentials_file",
+                "ring_controller_host_release_record_endpoint",
+                "ring_controller_host_release_record_region",
+                "ring_controller_host_release_record_trusted_keys_file",
             ],
         )
 
@@ -1065,3 +1099,91 @@ class InterfaceTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+# The environment template as it was before the bundle-scoped names. With the bundle digest empty the
+# current template must render to exactly this text, so an inert host's file does not change.
+PRE_BUNDLE_ENV_TEMPLATE = """# Public values only, written by the ring_controller_host role. The names are an exact list.
+# A key, a token or a path to an agent program has no place in this file. The record-signing key
+# is not read from a path: the unit gives it to the controller under the name below, in the
+# directory systemd names in CREDENTIALS_DIRECTORY.
+RING_CONTROLLER_RECORD_SIGNING_KEY_NAME={{ ring_controller_host_record_key_id }}
+RING_CONTROLLER_RECORD_PUBLIC_KEY_FILE={{ ring_controller_host_record_public_file }}
+RING_CONTROLLER_STATE_DIR={{ ring_controller_host_state_dir }}
+# The hold sink. The App key is a path, read at filing time under the signing key's permission rules;
+# its contents are never in this file. Empty ids mean the sink cannot file.
+RING_CONTROLLER_HOLD_GAUGE_DIR={{ ring_controller_host_hold_gauge_dir }}
+RING_CONTROLLER_HOLD_APP_ID={{ ring_controller_host_hold_app_id }}
+RING_CONTROLLER_HOLD_APP_INSTALLATION_ID={{ ring_controller_host_hold_installation_id }}
+RING_CONTROLLER_HOLD_APP_KEY_FILE={{ ring_controller_host_hold_app_key_file }}
+# The ledger's publisher. An empty endpoint means no ledger is published. The writer key is a
+# path only, read under the signing key's permission rules; its contents are never in this file.
+RING_CONTROLLER_LEDGER_S3_ENDPOINT={{ ring_controller_host_ledger_endpoint }}
+RING_CONTROLLER_LEDGER_WRITER_KEY_FILE={{ ring_controller_host_ledger_writer_key_file }}
+"""
+
+
+class BundleScopedEnvironmentTests(unittest.TestCase):
+    """The names for the release record, the register and the probe reader are written only with the bundle."""
+
+    def setUp(self) -> None:
+        self.template = ENV_TEMPLATE.read_text(encoding="utf-8")
+
+    def test_with_the_bundle_empty_the_file_is_byte_for_byte_the_pre_bundle_file(self) -> None:
+        self.assertEqual(render(self.template), render(PRE_BUNDLE_ENV_TEMPLATE))
+
+    def test_the_bundle_empty_render_names_the_base_list_and_no_bundle_name(self) -> None:
+        text = render(self.template)
+        self.assertEqual(env_names(text), ENV_BASE_LIST)
+        for name in ENV_BUNDLE_LIST:
+            self.assertNotIn(name, text)
+
+    def test_with_the_bundle_set_the_file_names_every_listed_name_once(self) -> None:
+        text = render(self.template, BUNDLE_VARIABLES)
+        self.assertEqual(env_names(text), ENV_ALLOW_LIST)
+        self.assertEqual(environment_problems(text, ENV_ALLOW_LIST), [])
+
+    def test_the_bundle_set_values_are_the_inputs_and_the_probe_hosts_are_rendered_in_order(self) -> None:
+        lines = {
+            line.split("=", 1)[0]: line.split("=", 1)[1]
+            for line in render(self.template, BUNDLE_VARIABLES).splitlines()
+            if "=" in line and not line.startswith("#")
+        }
+        self.assertEqual(lines["RING_CONTROLLER_RELEASE_RECORD_BUCKET"], "ring-records")
+        self.assertEqual(
+            lines["RING_CONTROLLER_REGISTER_FILE"], "/var/lib/branchleft/ring-register/register.json"
+        )
+        self.assertEqual(lines["RING_CONTROLLER_PROBE_PORT"], "9473")
+        self.assertEqual(lines["RING_CONTROLLER_PROBE_HOSTS"], '"app1=10.0.0.5 db1=172.16.3.9"')
+
+    def test_an_empty_probe_list_renders_an_empty_quoted_value(self) -> None:
+        variables = {**BUNDLE_VARIABLES, "health_collector_host_hosts": []}
+        self.assertIn('RING_CONTROLLER_PROBE_HOSTS=""', render(self.template, variables))
+
+    def test_the_probe_port_is_the_probe_readers_port(self) -> None:
+        reader = cast(
+            "dict[str, object]",
+            load(ROLE.parent / "probe_reader" / "vars" / "main.yml"),
+        )
+        self.assertEqual(role_vars()["ring_controller_host_probe_port"], reader["probe_reader_port"])
+
+    def test_the_bundle_scoped_inputs_are_held_out_of_the_bundle_empty_render_by_a_guard_of_the_template(
+        self,
+    ) -> None:
+        self.assertIn("{% if ring_controller_host_bundle_sha256 | length > 0 %}", self.template)
+        self.assertEqual(self.template.count("{% endif %}"), 1)
+
+    def test_the_release_record_group_is_refused_when_set_in_part(self) -> None:
+        task = next(
+            t
+            for t in tasks()
+            if t.get("name") == "Refuse a release-record group that is set in part"
+        )
+        condition = " ".join(str(c) for c in cast("dict[str, object]", task["ansible.builtin.assert"])["that"])  # type: ignore[index]
+        self.assertIn("| map('length') | select('gt', 0) | list | length) in [0, 5]", condition)
+
+    def test_the_probe_hosts_are_checked_only_when_the_bundle_is_set(self) -> None:
+        task = next(
+            t for t in tasks() if t.get("name") == "Refuse a probe host that is not a lower-case name and a private IPv4 address"
+        )
+        self.assertEqual(task["when"], "ring_controller_host_bundle_sha256 | length > 0")

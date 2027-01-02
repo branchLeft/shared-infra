@@ -32,6 +32,36 @@ argument_specs:
           means the controller publishes no ledger. It is public data. The default is the account's
           Object Storage origin. Publishing also needs the writer key, which the role writes only
           when it is set.
+      ring_controller_host_release_record_endpoint:
+        type: str
+        default: ''
+        description: >-
+          The https origin of the object storage the release records sit in, with no path. Public. Set all five release-record inputs together or none; empty means the controller reads no release record.
+      ring_controller_host_release_record_bucket:
+        type: str
+        default: ''
+        description: >-
+          The release-records bucket name. Public. One of the five release-record inputs, which are set together or not at all.
+      ring_controller_host_release_record_region:
+        type: str
+        default: ''
+        description: >-
+          The region the release-records storage signs for. Public. One of the five release-record inputs, which are set together or not at all.
+      ring_controller_host_release_record_credentials_file:
+        type: str
+        default: ''
+        description: >-
+          Absolute path on the host of the release-records reader credentials file. A path only; the file is not read or made by this role. One of the five release-record inputs.
+      ring_controller_host_release_record_trusted_keys_file:
+        type: str
+        default: ''
+        description: >-
+          Absolute path on the host of the trusted release-record public keys file. A path only, public. One of the five release-record inputs.
+      ring_controller_host_register_file:
+        type: str
+        default: ''
+        description: >-
+          Absolute path on the host of the ring register the provisioning controller exports, which the ring controller reads. Empty until that export exists. A path only.
       ring_controller_host_ledger_writer_key:
         type: str
         no_log: true

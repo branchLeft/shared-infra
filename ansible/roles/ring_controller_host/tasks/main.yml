@@ -83,6 +83,48 @@
     quiet: true
     fail_msg: ring_controller_host_bundle_url is empty while ring_controller_host_bundle_sha256 is set.
 
+# The release-record reader is one group of five public inputs: all set or none. A half-set group is
+# refused; a refusal names the inputs and never a value. Each set input must have its shape.
+- name: Refuse a release-record group that is set in part
+  ansible.builtin.assert:
+    that:
+      - >-
+        ([ring_controller_host_release_record_endpoint, ring_controller_host_release_record_bucket,
+        ring_controller_host_release_record_region, ring_controller_host_release_record_credentials_file,
+        ring_controller_host_release_record_trusted_keys_file] | map('length') | select('gt', 0) | list | length) in [0, 5]
+    quiet: true
+    fail_msg: >-
+      The release-record inputs (ring_controller_host_release_record_endpoint, _bucket, _region,
+      _credentials_file, _trusted_keys_file) are set together or not at all; some are empty. No value is shown.
+
+- name: Refuse a release-record input that is set and is not in its shape
+  ansible.builtin.assert:
+    that:
+      - ring_controller_host_release_record_endpoint | length == 0 or ring_controller_host_release_record_endpoint is match(ring_controller_host_release_record_endpoint_pattern)
+      - ring_controller_host_release_record_bucket | length == 0 or ring_controller_host_release_record_bucket is match(ring_controller_host_release_record_bucket_pattern)
+      - ring_controller_host_release_record_region | length == 0 or ring_controller_host_release_record_region is match(ring_controller_host_release_record_region_pattern)
+      - ring_controller_host_release_record_credentials_file | length == 0 or ring_controller_host_release_record_credentials_file is match(ring_controller_host_absolute_path_pattern)
+      - ring_controller_host_release_record_trusted_keys_file | length == 0 or ring_controller_host_release_record_trusted_keys_file is match(ring_controller_host_absolute_path_pattern)
+      - ring_controller_host_register_file | length == 0 or ring_controller_host_register_file is match(ring_controller_host_absolute_path_pattern)
+    quiet: true
+    fail_msg: >-
+      A release-record input or ring_controller_host_register_file is set and is not in its shape (an https origin,
+      a bucket, a region, or an absolute path). No value is shown.
+
+# The probe hosts are rendered from the owner's health collector list, and only while the bundle digest is
+# set (the environment file names them only then). Each entry's name and private address must be in shape.
+- name: Refuse a probe host that is not a lower-case name and a private IPv4 address
+  ansible.builtin.assert:
+    that:
+      - item.name is match(ring_controller_host_probe_name_pattern)
+      - item.address is match(ring_controller_host_probe_address_pattern)
+    quiet: true
+    fail_msg: A probe host needs a short lower-case name and a private IPv4 address. No value is shown.
+  loop: '{{ health_collector_host_hosts | default([]) }}'
+  loop_control:
+    label: 'probe host'
+  when: ring_controller_host_bundle_sha256 | length > 0
+
 # --- What the role stands on. It asserts these and never makes or changes them.
 - name: Look at the parent directories
   ansible.builtin.stat:
