@@ -53,16 +53,6 @@ LOG_RETENTION_SECONDS = 86400
 MAX_ERROR_STAMPS = 100_000
 # Bunyan (the logger Ghost writes to stdout) names error as 50 and fatal as 60.
 ERROR_LEVEL_MIN = 50
-# json-file rotates only when the active file would pass max-size, so after any rotation a retained
-# rotated file holds about max-size bytes of JSON. A JSON-escaped log line is at most 6 bytes per
-# text byte plus a small wrapper, and the text the API returns is at least a sixth of its file
-# bytes. So a whole log of fewer than max-size / ROTATION_RATIO text bytes has never rotated.
-ROTATION_RATIO = 8
-STAMP_RE = re.compile(
-    r"\A(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})T(?P<clock>[0-9]{2}:[0-9]{2}:[0-9]{2})"
-    r"(?:[.][0-9]{1,9})?Z\Z"
-)
-SIZE_RE = re.compile(r"\A(?P<count>[0-9]{1,9})(?P<unit>[kmgKMG]?)\Z")
 DATABASE_ENV_KEY = "database__client"
 DATABASE_CLIENTS = frozenset({"sqlite3", "mysql", "mysql2"})
 # A snapshot older than this is not read: the reader answers "unavailable", never old facts.
@@ -186,7 +176,6 @@ class LogReading:
     oldest: int | None = None
     errors: tuple[int, ...] = ()
     retained_from: int = 0
-    rotation_free: bool = False
 
     def as_json(self) -> dict[str, object]:
         """Return the snapshot form of this reading: times and a reason, never a line."""
@@ -196,7 +185,6 @@ class LogReading:
             "oldest": self.oldest,
             "errors": list(self.errors),
             "retained_from": self.retained_from,
-            "rotation_free": self.rotation_free,
         }
 
 
@@ -216,9 +204,6 @@ class Site:
     host_port: int
     database_client: str | None = None
     log: LogReading = NOT_COLLECTED
-    # Collector-only, never in the snapshot: the container's creation time and its log size cap.
-    created: int | None = None
-    log_max_bytes: int | None = None
 
     def as_json(self) -> dict[str, object]:
         """Return the snapshot form of this site."""
@@ -390,20 +375,6 @@ def database_client_of(config: dict[str, object]) -> str | None:
     return None
 
 
-def log_max_bytes_of(host_config: object) -> int | None:
-    """Return the json-file max-size of a container's log config, or None when it is not one the
-    reader can bound (another driver, or no size cap)."""
-    if not isinstance(host_config, dict):
-        return None
-    log_config = host_config.get("LogConfig")
-    if not isinstance(log_config, dict) or log_config.get("Type") != "json-file":
-        return None
-    options = log_config.get("Config")
-    if not isinstance(options, dict):
-        return None
-    return size_bytes(options.get("max-size"))
-
-
 def demultiplex(body: bytes) -> bytes:
     """Return the log text from Docker's framed stream: each frame is a stream kind (1 or 2),
     three zero bytes, a big-endian size, then that many bytes.
@@ -456,33 +427,7 @@ def parse_line(raw: bytes) -> tuple[int, int]:
     return when, level
 
 
-def size_bytes(text: object) -> int | None:
-    """Return a json-file max-size such as "10m" in bytes, or None when it is not one."""
-    if not isinstance(text, str):
-        return None
-    match = SIZE_RE.match(text)
-    if match is None:
-        return None
-    scale = {"": 1, "k": 1024, "m": 1024**2, "g": 1024**3}[match.group("unit").lower()]
-    return int(match.group("count")) * scale
-
-
-def stamp_epoch(text: object) -> int | None:
-    """Return the whole seconds of a Docker RFC 3339 timestamp, or None when it is not one."""
-    if not isinstance(text, str):
-        return None
-    match = STAMP_RE.match(text)
-    if match is None:
-        return None
-    return epoch_of(match.group("date"), match.group("clock"))
-
-
-def log_reading(
-    body: bytes,
-    now: int,
-    created: int | None = None,
-    max_bytes: int | None = None,
-) -> LogReading:
+def log_reading(body: bytes, now: int) -> LogReading:
     """Return what the log says: its first line's time and the times of its error-level lines.
 
     Any frame or line that is not in the format read makes the whole reading unavailable: an
@@ -500,9 +445,6 @@ def log_reading(
                 stamps.append(when)
     except RefusedError:
         return LogReading(ok=False, reason="unparsable-format")
-    rotation_free = False
-    if created is not None and max_bytes is not None:
-        rotation_free = len(demultiplex(body)) < max_bytes // ROTATION_RATIO
     retained_from = now - LOG_RETENTION_SECONDS
     kept = sorted(item for item in stamps if item >= retained_from)
     if len(kept) > MAX_ERROR_STAMPS:
@@ -510,22 +452,11 @@ def log_reading(
         retained_from = max(retained_from, kept[cut - 1] + 1)
         kept = kept[cut:]
     return LogReading(
-        ok=True,
-        reason=None,
-        oldest=oldest,
-        errors=tuple(kept),
-        retained_from=retained_from,
-        rotation_free=rotation_free,
+        ok=True, reason=None, oldest=oldest, errors=tuple(kept), retained_from=retained_from
     )
 
 
-def read_log(
-    socket_path: str,
-    container: str,
-    now: int,
-    created: int | None = None,
-    max_bytes: int | None = None,
-) -> LogReading:
+def read_log(socket_path: str, container: str, now: int) -> LogReading:
     """Return the reading of one container's log. A refused read is a reading that is not ok."""
     try:
         body = docker_request(socket_path, logs_path(container), MAX_DOCKER_LOG_BODY)
@@ -533,7 +464,7 @@ def read_log(
         if error.rule is Rule.TOO_LARGE:
             return LogReading(ok=False, reason="log-too-large")
         return LogReading(ok=False, reason="source-unreadable")
-    return log_reading(body, now, created, max_bytes)
+    return log_reading(body, now)
 
 
 def site_from_inspect(document: object) -> Site | None:
@@ -581,8 +512,6 @@ def site_from_inspect(document: object) -> Site | None:
         host_ip=host_ip,
         host_port=host_port,
         database_client=database_client_of(config),
-        created=stamp_epoch(top.get("Created")),
-        log_max_bytes=log_max_bytes_of(top.get("HostConfig")),
     )
 
 
@@ -607,8 +536,7 @@ def collect_sites(socket_path: str, now: int) -> tuple[list[Site], list[str]]:
             refusals.append(f"a container: refused ({error})")
             continue
         if site is not None:
-            log = read_log(socket_path, container, now, site.created, site.log_max_bytes)
-            sites.append(replace_log(site, log))
+            sites.append(replace_log(site, read_log(socket_path, container, now)))
     return sorted(sites, key=lambda item: (item.uid, item.colour)), refusals
 
 
@@ -718,9 +646,6 @@ def parse_log(value: object) -> LogReading:
         raise RefusedError(Rule.SITE_LOG)
     if ok != (reason is None):
         raise RefusedError(Rule.SITE_LOG)
-    rotation_free = entry.get("rotation_free")
-    if not isinstance(rotation_free, bool):
-        raise RefusedError(Rule.SITE_LOG)
     oldest = entry.get("oldest")
     if oldest is not None:
         oldest = as_int(oldest)
@@ -731,7 +656,6 @@ def parse_log(value: object) -> LogReading:
         oldest=oldest if isinstance(oldest, int) else None,
         errors=errors,
         retained_from=as_int(entry.get("retained_from")),
-        rotation_free=rotation_free,
     )
 
 
@@ -864,7 +788,7 @@ def errors_answer(log: LogReading, since: int | None, now: float) -> dict[str, o
         return {"available": False, "reason": log.reason or "not-collected"}
     if log.oldest is None:
         return {"available": False, "reason": "no-log-lines"}
-    if not log.rotation_free and since < log.oldest:
+    if since < log.oldest:
         return {"available": False, "reason": "window-before-log"}
     if since < log.retained_from:
         return {"available": False, "reason": "window-beyond-retention"}

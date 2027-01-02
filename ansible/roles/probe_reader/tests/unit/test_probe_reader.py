@@ -21,7 +21,7 @@ from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
-from typing import Protocol, cast
+from typing import cast
 from unittest import mock
 
 ROLE = Path(__file__).resolve().parents[2]
@@ -62,8 +62,6 @@ def inspect_doc(
     bindings: int = 1,
     running: bool = True,
     env: list[str] | None = None,
-    created: str | None = None,
-    log_config: dict[str, object] | None = None,
 ) -> dict[str, object]:
     config: dict[str, object] = {
         "User": user,
@@ -72,31 +70,15 @@ def inspect_doc(
     }
     if env is not None:
         config["Env"] = env
-    host_config: dict[str, object] = {
-        "PortBindings": {
-            PROG.GHOST_CONTAINER_PORT: [{"HostIp": host_ip, "HostPort": host_port}] * bindings
-        }
-    }
-    if log_config is not None:
-        host_config["LogConfig"] = log_config
-    document: dict[str, object] = {
+    return {
         "Config": config,
-        "HostConfig": host_config,
+        "HostConfig": {
+            "PortBindings": {
+                PROG.GHOST_CONTAINER_PORT: [{"HostIp": host_ip, "HostPort": host_port}] * bindings
+            }
+        },
         "State": {"Running": running, "Restarting": False},
     }
-    if created is not None:
-        document["Created"] = created
-    return document
-
-
-def json_file(max_size: str = "10m") -> dict[str, object]:
-    """The log config the render writes: json-file with a size cap."""
-    return {"Type": "json-file", "Config": {"max-size": max_size, "max-file": "3"}}
-
-
-def iso(when: int) -> str:
-    """A Docker RFC 3339 timestamp with nanoseconds, as inspect's Created gives it."""
-    return datetime.fromtimestamp(when, UTC).strftime("%Y-%m-%dT%H:%M:%S") + ".000000001Z"
 
 
 def frame(*lines: str, kind: int = 1) -> bytes:
@@ -820,89 +802,6 @@ class ReadingSnapshotRefusals(unittest.TestCase):
             PROG.errors_answer(sites[0].log, T0, NOW),
             {"available": False, "reason": "no-log-lines"},
         )
-
-
-class Reading(Protocol):
-    rotation_free: bool
-
-
-class CoverageFromCreation(unittest.TestCase):
-    """A moved site's new container: its log begins later, but nothing was rotated away."""
-
-    def collect(self, doc: dict[str, object], body: bytes) -> Reading:
-        with DockerFixture([{"Id": ID_A}], {ID_A: doc}, {ID_A: body}) as docker:
-            sites, refusals = PROG.collect_sites(docker.path, int(NOW))
-        self.assertEqual(refusals, [])
-        return cast("Reading", sites[0].log)
-
-    def test_a_window_before_a_moved_container_is_counted_from_its_creation(self) -> None:
-        created = T0 - 100
-        doc = inspect_doc(created=iso(created), log_config=json_file("10m"))
-        body = frame(log_line(T0 + 5, 50), log_line(T0 + 20, 30), log_line(T0 + 50, 50))
-        reading = self.collect(doc, body)
-        self.assertTrue(reading.rotation_free)
-        self.assertEqual(
-            PROG.errors_answer(reading, T0 - 50, NOW),
-            {"available": True, "count": 2, "since": T0 - 50},
-        )
-        self.assertEqual(PROG.errors_answer(reading, T0 + 10, NOW)["count"], 1)
-
-    def test_a_rotated_log_still_answers_unavailable_before_its_start(self) -> None:
-        # The cap is 100 bytes, so any real log is far past the one-eighth bound and may have
-        # rotated: the window before its first line is unavailable, never counted.
-        doc = inspect_doc(created=iso(T0 - 100), log_config=json_file("100"))
-        body = frame(log_line(T0 + 5, 50), log_line(T0 + 20, 30))
-        reading = self.collect(doc, body)
-        self.assertFalse(reading.rotation_free)
-        self.assertEqual(
-            PROG.errors_answer(reading, T0 - 50, NOW),
-            {"available": False, "reason": "window-before-log"},
-        )
-
-    def test_without_a_known_creation_or_size_cap_the_window_before_the_log_is_held(self) -> None:
-        body = frame(log_line(T0 + 5, 50))
-        cases = {
-            "no Created": inspect_doc(log_config=json_file("10m")),
-            "no log config": inspect_doc(created=iso(T0 - 100)),
-            "another driver": inspect_doc(
-                created=iso(T0 - 100), log_config={"Type": "journald", "Config": {}}
-            ),
-            "no size cap": inspect_doc(
-                created=iso(T0 - 100),
-                log_config={"Type": "json-file", "Config": {"max-file": "3"}},
-            ),
-            "size not a number": inspect_doc(created=iso(T0 - 100), log_config=json_file("lots")),
-        }
-        for name, doc in cases.items():
-            with self.subTest(name):
-                reading = self.collect(doc, body)
-                self.assertFalse(reading.rotation_free)
-                self.assertEqual(
-                    PROG.errors_answer(reading, T0 - 50, NOW),
-                    {"available": False, "reason": "window-before-log"},
-                )
-
-    def test_the_size_and_time_readers_take_only_their_forms(self) -> None:
-        self.assertEqual(PROG.size_bytes("10m"), 10 * 1024 * 1024)
-        self.assertEqual(PROG.size_bytes("2k"), 2048)
-        self.assertEqual(PROG.size_bytes("1g"), 1024**3)
-        self.assertEqual(PROG.size_bytes("512"), 512)
-        for bad in ("10x", "", "-1m", 10, None, "1e3"):
-            with self.subTest(bad):
-                self.assertIsNone(PROG.size_bytes(bad))
-        self.assertEqual(PROG.stamp_epoch(iso(T0)), T0)
-        self.assertIsNone(PROG.stamp_epoch("yesterday"))
-        self.assertIsNone(PROG.stamp_epoch(None))
-
-    def test_a_snapshot_whose_rotation_flag_is_not_a_boolean_is_unavailable(self) -> None:
-        good = PROG.Site.as_json(site())
-        entry = {**good, "log": {**good["log"], "rotation_free": "yes"}}
-        document = {"schema": PROG.SNAPSHOT_SCHEMA, "collected_at": int(NOW) - 5, "sites": [entry]}
-        with tempfile.TemporaryDirectory() as directory:
-            path = Path(directory) / "snapshot.json"
-            path.write_text(json.dumps(document), encoding="utf-8")
-            with self.assertRaises(PROG.SnapshotUnavailableError):
-                PROG.load_snapshot(path, NOW, 60)
 
 
 class ListenAddress(unittest.TestCase):

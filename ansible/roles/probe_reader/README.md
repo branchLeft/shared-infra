@@ -71,26 +71,18 @@ and must be a whole number; a query with any other parameter is refused with 400
 
 - `{"available": true, "count": N, "since": S}`: the number of error-level lines (bunyan level 50 or
   above, which is what Ghost writes to stdout) at or after `S`, from a log that was read whole and
-  reaches back to `S`. A log that has never rotated (see below) counts from its container's
-  creation, so a `S` before the container existed is answered, with `since` echoed as asked. Only
-  this container's log is counted: errors from an earlier container of the site are not.
+  reaches back to `S`.
 - `{"available": false, "reason": "..."}` with one of: `no-window` (no `since`),
   `window-ahead-of-clock`, `not-collected`, `source-unreadable` (the Docker log could not be
   read), `log-too-large` (over 64 MiB), `unparsable-format` (a frame or line is not in the format
   below, or a line is not a JSON object with a numeric level), `no-log-lines` (an empty log),
-  `window-before-log` (the log's first line is after `S`, and the log may have rotated, or the
-  container's creation or size cap is unknown), `window-beyond-retention` (`S` is before the day the collector keeps).
+  `window-before-log` (the log's first line is after `S`, so the start is rotated out or never
+  there), `window-beyond-retention` (`S` is before the day the collector keeps).
 
 Never `0` for a window the reader could not read.
 
 The render sets `logging__transports` to `["stdout"]` and the container's `json-file` log to
-`max-size: 10m`, `max-file: 3`, so old lines can rotate out. The collector decides whether a log
-has never rotated from inspect's `Created` and `HostConfig.LogConfig`: json-file with a parsable
-`max-size`, and a whole log of fewer than `max-size / 8` text bytes. json-file rotates only when a
-file would pass `max-size`, so a rotated file keeps about that many bytes of JSON. A JSON-escaped line
-is at most six bytes per text byte plus a small wrapper, so the text a rotated file gives the API is
-at least a sixth of its bytes. A log under `max-size / 8` text bytes has therefore not rotated. Such a log covers every window from its container's creation. Any other log covers a
-window only from its first line.
+`max-size: 10m`, `max-file: 3` (so old lines rotate out, and the reader checks the log's first line).
 The render does not name the line format. The reader takes Ghost's stdout line as bunyan JSON with
 a numeric `level` (50 is error), after Docker's timestamp and a space. That is the one assumption
 not shown by the tests against a running Ghost: the first live read on a real host shows it, and
@@ -176,9 +168,7 @@ wiring is a separate change: the host role list is the owner's merge.
 - Do not add a path to the collector's allowed list without a test of the request it sends.
 - The error count must answer a count only when the source was readable and covers the whole
   window asked for. A rotated-out log, an unreadable source and a window earlier than the log
-  begins are `available: false`, never `0`. The one exception is a log proved never to have rotated,
-  which covers from its container's creation; changing the bound (`ROTATION_RATIO`) or the ratio it
-  rests on needs this reasoning re-checked. A new log path or a new reading must keep the log's
+  begins are `available: false`, never `0`. A new log path or a new reading must keep the log's
   text out of the snapshot: only times and a reason are written.
 
 ## Named limits
