@@ -1,4 +1,4 @@
-"""The mail host token may come from the sealed route (workspace#5600).
+"""The mail host token may come from the sealed route.
 
 The role reads /etc/branchleft/sealed/ntfy-pager-mx1-token only when host_age_identity judged it ok in
 this run, and then uses it in place of the typed input. These tests read the real YAML and hold:
