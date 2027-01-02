@@ -1299,6 +1299,10 @@ export function renderAlertRulesWithDeadline(
     '        expr: >-',
     `          (min_over_time(branchleft_media_backup_enabled[${MEDIA_BACKUP_STALE_SECONDS}s]) == 1)`,
     '          and on()',
+    // The switch must have existed at the start of the window: the series is absent while off, so a switch
+    // that first appears inside the window (the first switch-on) is silent until the window has run in full.
+    `          (present_over_time(branchleft_media_backup_enabled[5m] offset ${MEDIA_BACKUP_STALE_SECONDS}s))`,
+    '          and on()',
     `          (absent_over_time(branchleft_media_backup_last_success_timestamp_seconds[${MEDIA_BACKUP_STALE_SECONDS}s])`,
     `          or time() - branchleft_media_backup_last_success_timestamp_seconds > ${MEDIA_BACKUP_STALE_SECONDS})`,
     '        labels:',
@@ -1309,7 +1313,8 @@ export function renderAlertRulesWithDeadline(
     '            branchleft_media_backup_last_success_timestamp_seconds advances only when the',
     '            media backup service exits 0, so a run that a tenant failed (exit 1), a timer that',
     '            never fired, or a run that never started leaves it frozen. The rule holds while the',
-    '            enabled switch has been 1 for the whole window and no success time is in it, or the',
+    '            enabled switch has been 1 for the whole window (it is absent while off, so it must',
+    '            already exist 36h ago) and no success time is in the window, or the',
     '            newest is older than the 129600s bound (36h, 1.5x the nightly cadence the role is',
     '            set to by default). If the role runs on a different calendar, this bound must move',
     '            with it. Warning, never page. Read journalctl -u branchleft-media-backup.service',

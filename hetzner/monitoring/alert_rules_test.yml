@@ -3375,13 +3375,17 @@ tests:
         eval_time: 40h
         exp_samples: []
 
-  # SILENT for the first window after the switch goes on: the zeros before it are still in the window
-  # at 60h. Fires at 70h, once the window is all ones.
+  # SILENT on the first switch-on, as the role writes it: the switch file is absent while off (no series,
+  # '_' in promtool), then 1 from 30h with no success ever. Silent at 31h, five minutes after it first
+  # appears, and silent at 60h, while the switch did not exist 36h earlier.
   - interval: 1h
     input_series:
       - series: 'branchleft_media_backup_enabled{job="node", host="ops1"}'
-        values: '0x30 1x60'
+        values: '_x30 1x60'
     promql_expr_test:
+      - expr: ALERTS{alertname="MediaBackupNoRecentSuccess", alertstate="firing"}
+        eval_time: 31h
+        exp_samples: []
       - expr: ALERTS{alertname="MediaBackupNoRecentSuccess", alertstate="firing"}
         eval_time: 60h
         exp_samples: []
@@ -3390,6 +3394,18 @@ tests:
         exp_samples:
           - labels: 'ALERTS{alertname="MediaBackupNoRecentSuccess", alertstate="firing", severity="warning", job="node", host="ops1"}'
             value: 1
+
+  # SILENT when the switch came on at 30h and a success was recorded at 35h, whatever fires after.
+  - interval: 1h
+    input_series:
+      - series: 'branchleft_media_backup_enabled{job="node", host="ops1"}'
+        values: '_x30 1x60'
+      - series: 'branchleft_media_backup_last_success_timestamp_seconds{job="node", host="ops1"}'
+        values: '_x35 1700000000x30'
+    promql_expr_test:
+      - expr: ALERTS{alertname="MediaBackupNoRecentSuccess", alertstate="firing"}
+        eval_time: 70h
+        exp_samples: []
 
   # ControlPlaneBackupRunFailed: the failure time is written by the unit OnFailure= starts. A
   # failure with no success ever recorded (a crash on the first night) fires.

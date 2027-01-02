@@ -781,6 +781,13 @@
     {
       "host": "ops1",
       "kind": "unit",
+      "name": "branchleft-media-backup-success.service",
+      "reason": "off on ops1: media_backup_enabled is false by default in ansible/roles/media_backup/defaults/main.yml and ops1 does not set it; the role installs this unit only while the switch is on (tasks/main.yml, the install task's when: line). It is started only by branchleft-media-backup.service's OnSuccess=, so it runs only after a run that exits 0",
+      "file": "ansible/roles/media_backup/templates/branchleft-media-backup-success.service.j2"
+    },
+    {
+      "host": "ops1",
+      "kind": "unit",
       "name": "provisioning-controller-failed.service",
       "reason": "the failure unit that a failed provisioning pass starts (OnFailure=) to journal the failure; it runs only when a pass fails, so it reads inactive when none has",
       "file": "ansible/roles/provisioning_controller_host/vars/main.yml"

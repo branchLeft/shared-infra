@@ -170,3 +170,13 @@ against. Deliberately name-only beyond that: a label whose emitted VALUES
 never match a selector's pattern (the `remote_ip`/IPv6 shape) is a live
 failure mode this cannot see, since values are only known at scrape time.
 ```
+
+## Block 17 (above `branchleft_media_backup_enabled:`)
+
+```text
+The weekly media backup's two textfile gauges, written on ops1 by the program the media_backup
+Ansible role installs (ansible/roles/media_backup/files/media_backup_metrics.py): the switch by its
+`switch`, the success time by its `success`, which the service's OnSuccess= starts. The program lives
+outside this directory, so nothing here can scan it; the role's unit tests pin both names to the rule's
+expression in alerts.yml.
+```

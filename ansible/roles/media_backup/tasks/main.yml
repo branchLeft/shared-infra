@@ -412,8 +412,24 @@
     - media_backup_release_stat.stat.exists
     - media_backup_timer_enabled | bool or media_backup_timer_may_disable | bool
 
-# The timer switch the alert rule reads: 1 when the timer is asked on, 0 when it is off. Written on
-# every apply, so it exists before the first run. Changed only by the program's own writer.
+# Read only: whether the host has the timer enabled now. With media_backup_timer_may_disable false the
+# timer above is left as it is, so a timer still on is on whatever the variable says.
+- name: Look at whether the weekly timer is enabled on the host
+  ansible.builtin.command:
+    argv:
+      - systemctl
+      - is-enabled
+      - --quiet
+      - '{{ media_backup_timer_unit }}'
+  register: media_backup_timer_enabled_probe
+  changed_when: false
+  failed_when: false
+  check_mode: false
+  when: media_backup_enabled | bool
+
+# The timer switch the alert rule reads: 1 when the timer is on, whether the variable asks for it or the
+# host still has it enabled, and 0 when it is off. Written on every apply, so it exists before the first
+# run. Changed only by the program's own writer.
 - name: Write the timer switch the alert rule reads
   ansible.builtin.command:
     argv:
@@ -423,7 +439,7 @@
       - --dir
       - '{{ media_backup_metrics_dir }}'
       - --enabled
-      - '{{ "1" if media_backup_timer_enabled | bool else "0" }}'
+      - '{{ "1" if (media_backup_timer_enabled | bool or media_backup_timer_enabled_probe.rc == 0) else "0" }}'
   changed_when: false
   when:
     - media_backup_enabled | bool

@@ -317,6 +317,11 @@ export const EXTERNAL_METRICS: Readonly<Record<string, string>> = {
     "the control_plane_backup Ansible role's program (branchleft_control_plane_backup.py mark-failed), a textfile gauge on ops1",
   control_plane_backup_enabled:
     "the control_plane_backup Ansible role's timer task (tasks/main.yml), a textfile gauge on ops1 written at every apply",
+  // See metricCrosscheck.comments.md, block 17.
+  branchleft_media_backup_enabled:
+    "the media_backup Ansible role's program (media_backup_metrics.py switch), a textfile gauge on ops1 written at every apply while the role is on, removed when it is off",
+  branchleft_media_backup_last_success_timestamp_seconds:
+    "the media_backup Ansible role's program (media_backup_metrics.py success), a textfile gauge on ops1 written by the unit the service starts with OnSuccess=",
   // The erasure count, written on ops1 by the erasure_late_textfile Ansible role's program, and its switch file.
   branchleft_erasure_waiting:
     "the erasure_late_textfile Ansible role's program (branchleft_erasure_late_textfile.py), a textfile gauge on ops1",

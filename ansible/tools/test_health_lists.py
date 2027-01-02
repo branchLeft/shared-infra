@@ -516,6 +516,20 @@ class HealthListsTests(unittest.TestCase):
             self.assertIn(("ops1", name), explained)
             self.assertTrue(explained[("ops1", name)].reason.startswith("off on ops1:"))
 
+    def test_media_backup_success_unit_is_explained_on_ops1_not_listed(self) -> None:
+        # The success unit is installed only while media_backup is switched on, and ops1 is off by
+        # default: it is explained as off, and not listed, so the gate does not read it as red.
+        manifest = health_lists.load_list(health_lists.ROOT, "ops1")
+        listed = {spec.timer for spec in manifest.timers} | set(manifest.units)
+        explained = {
+            (entry.host, entry.name): entry
+            for entry in health_lists.load_explained(health_lists.ROOT)
+        }
+        name = "branchleft-media-backup-success.service"
+        self.assertNotIn(name, listed)
+        self.assertIn(("ops1", name), explained)
+        self.assertTrue(explained[("ops1", name)].reason.startswith("off on ops1:"))
+
     def _units_file(self, entry: Mapping[str, str], host: str = HOST) -> Path:
         path = self.fixture.root / "units.json"
         _write(path, json.dumps({"host": host, "units": [dict(entry, load="loaded")]}))

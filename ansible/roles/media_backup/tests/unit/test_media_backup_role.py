@@ -106,6 +106,17 @@ class GateTests(unittest.TestCase):
         held = "media_backup_timer_enabled | bool or media_backup_timer_may_disable | bool"
         self.assertIn(held, block)
 
+    def test_the_switch_reads_the_host_timer_state_as_well_as_the_variable(self) -> None:
+        # Medium 5: with may_disable false the timer is left running, so the switch must read the
+        # host's state, not only the variable. The probe comes before the switch write, and the write
+        # is 1 when either says on. Sabotage: drop the probe term and this goes red.
+        probe = TASKS.split("- name: Look at whether the weekly timer is enabled on the host")[1]
+        probe, switch = probe.split("- name: Write the timer switch the alert rule reads")
+        self.assertIn("systemctl", probe)
+        self.assertIn("is-enabled", probe)
+        self.assertIn("failed_when: false", probe)
+        self.assertIn("media_backup_timer_enabled | bool or media_backup_timer_enabled_probe.rc == 0", switch)
+
     def test_enabling_is_refused_for_each_file_the_program_needs(self) -> None:
         names = (
             "media_backup_settings_file",
