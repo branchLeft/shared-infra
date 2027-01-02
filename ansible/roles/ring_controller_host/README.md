@@ -106,7 +106,7 @@ value cannot move them.
 | `/etc/branchleft/ring-controller/record-signing`                    | root              | `0700` | Holds the key and nothing else            |
 | `/etc/branchleft/ring-controller/record-signing/record-signing.key` | root              | `0400` | The record-signing private key (Ed25519)  |
 | `/etc/branchleft/ring-controller/record-signing.pub`                | root              | `0444` | The public half, as an SPKI PEM           |
-| `/etc/branchleft/ring-controller/ring-controller.env`               | root              | `0644` | Public values, an exact list of 7 names   |
+| `/etc/branchleft/ring-controller/ring-controller.env`               | root              | `0644` | Public values: 9 names, plus 8 while the bundle digest is set |
 | `/var/lib/branchleft/ring-controller`                               | `ring-controller` | `0700` | State directory                           |
 | `/var/lib/branchleft/ring-controller-exporter`                      | `ring-controller` | `0755` | Hold gauge, read by node_exporter         |
 | `/opt/branchleft/ring-controller`, `releases`                       | root              | `0755` | Base and releases directories             |
@@ -328,6 +328,31 @@ host that verifies a signed record. The role does not place it anywhere else.
 ANS-2 and ANS-9 (a typed module, no shell), ANS-7 (defaults mirror the spec), ANS-10 (check mode),
 ANS-11 (idempotence), ANS-12 (no role imports another), ANS-14 (this README), ANS-15 (a container
 test), ANS-16 (`no_log` and `diff: false` where a key passes) and ANS-17 (the gated pull).
+
+## The release-record reader, the register and the probe reader
+
+Five public inputs name the release-record store the controller reads: `ring_controller_host_release_record_endpoint`,
+`_bucket`, `_region`, `_credentials_file` and `_trusted_keys_file`. They are one group: all five are set or none is, and a
+half-set group stops the run before anything changes (`Refuse a release-record group that is set in part`). Set values
+are checked against their shapes. The credentials file and the trusted keys file are paths only; the role never reads,
+writes or prints either file's content, and no credential is placed by this role.
+
+`ring_controller_host_register_file` is the path of the ring register the provisioning controller exports. It is empty
+until that export exists. The probe reader's port is a constant, `ring_controller_host_probe_port`, held equal to the
+probe reader's own port by a unit test, and is not an input.
+
+Probe hosts are not an input. `RING_CONTROLLER_PROBE_HOSTS` is rendered from the owner's existing `health_collector_host_hosts`
+list, as `name=address` pairs separated by spaces, quoted because the value holds spaces. Each entry's name and private
+address are checked first.
+
+**Inert until the bundle digest is set.** The eight names these inputs feed (`RING_CONTROLLER_RELEASE_RECORD_*`,
+`RING_CONTROLLER_REGISTER_FILE`, `RING_CONTROLLER_PROBE_PORT`, `RING_CONTROLLER_PROBE_HOSTS`) are written to the environment
+file only while `ring_controller_host_bundle_sha256` is set. With the digest empty the file renders byte-for-byte as it did
+before these names were added, so an inert host's file does not change. A unit test holds that.
+
+The `ring_controller_host_register_file` path is written to by the provisioning controller's container, which this role
+does not run. Nothing in this role makes that file or its directory, so the controller reads nothing until a later change
+wires the writer.
 
 ## The ledger's host side
 
