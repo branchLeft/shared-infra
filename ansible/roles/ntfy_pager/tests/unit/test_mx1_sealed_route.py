@@ -31,6 +31,10 @@ def _tasks() -> list[dict]:
     return tasks
 
 
+def _as_list(value: object) -> list:
+    return value if isinstance(value, list) else [value]
+
+
 def _index_of(tasks: list[dict], module: str, attribute: str) -> int:
     for index, task in enumerate(tasks):
         if module in task and attribute in str(task[module]):
@@ -47,14 +51,26 @@ class MailHostTokenSealedRouteTest(unittest.TestCase):
         self.assertIsNotNone(NAME_PATTERN.fullmatch(name), name)
         self.assertEqual(dest, "/etc/branchleft/sealed/" + name)
 
-    def test_sealed_read_only_when_judged_ok(self) -> None:
+    def test_sealed_read_when_the_name_is_listed_not_only_when_judged_ok(self) -> None:
+        # Fails on the previous head, which read only when judged ok in this run: the installed file
+        # is the source in check mode too, and a refused value must not fall back to the typed input.
         tasks = _tasks()
         index = _index_of(tasks, "ansible.builtin.slurp", "ntfy_pager_mx1_sealed_dest")
         self.assertGreaterEqual(index, 0, "no task reads the sealed destination")
         task = tasks[index]
-        self.assertIn("ntfy_pager_mx1_sealed_name in (host_age_identity_sealed_ok", task["when"])
+        guard = "ntfy_pager_mx1_sealed_name in (host_age_identity_sealed | default([])"
+        self.assertTrue(any(guard in str(item) for item in _as_list(task["when"])), task["when"])
+        self.assertNotIn("host_age_identity_sealed_ok", str(task["when"]))
         self.assertTrue(task["no_log"])
         self.assertFalse(task["diff"])
+
+    def test_check_mode_placeholder_is_guarded_and_never_written(self) -> None:
+        # The placeholder exists only so the plan shows the add; it is used only in check mode.
+        tasks = _tasks()
+        index = _index_of(tasks, "ansible.builtin.set_fact", "ntfy_pager_mx1_sealed_read")
+        value = str(tasks[index]["ansible.builtin.set_fact"]["ntfy_pager_mx1_token_value"])
+        self.assertIn("ansible_check_mode", value)
+        self.assertIn("'tk_' ~ ('0' * 29)", value)
 
     def test_sealed_value_sets_the_token_and_is_hidden(self) -> None:
         tasks = _tasks()
