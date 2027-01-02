@@ -160,6 +160,12 @@ UNITS: Final[tuple[str, ...]] = (
     # timers held off until the owner switches them on).
     "branchleft-demo-reaper.service",
     "branchleft-demo-reaper.timer",
+    # ops1: the trial mail passes (control_plane's trial_reminder and trial_ended units). Both
+    # timers are off by default, so they read inactive there by design.
+    "branchleft-trial-reminder.service",
+    "branchleft-trial-reminder.timer",
+    "branchleft-trial-ended.service",
+    "branchleft-trial-ended.timer",
     "branchleft-demo-stop.service",
     "branchleft-demo-stop.timer",
     "warmup-controller.service",

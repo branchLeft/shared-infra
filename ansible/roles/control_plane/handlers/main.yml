@@ -47,3 +47,24 @@
     - control_plane_start_units | ansible.builtin.bool
     - control_plane_stop_timer_enabled | ansible.builtin.bool
     - control_plane_lifecycle_ready | ansible.builtin.bool
+
+# The trial mail timers, as the reaper's: only where meant to run.
+- name: Restart the trial reminder timer
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_trial_reminder_timer_name }}'
+    state: restarted
+  when:
+    - not ansible_check_mode
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_trial_reminder_timer_enabled | ansible.builtin.bool
+    - control_plane_lifecycle_ready | ansible.builtin.bool
+
+- name: Restart the trial ended timer
+  ansible.builtin.systemd_service:
+    name: '{{ control_plane_trial_ended_timer_name }}'
+    state: restarted
+  when:
+    - not ansible_check_mode
+    - control_plane_start_units | ansible.builtin.bool
+    - control_plane_trial_ended_timer_enabled | ansible.builtin.bool
+    - control_plane_lifecycle_ready | ansible.builtin.bool

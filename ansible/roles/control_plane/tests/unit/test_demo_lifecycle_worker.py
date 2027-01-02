@@ -1376,7 +1376,8 @@ class WorkerUnitFileTests(unittest.TestCase):
             and "remote_src" not in _args(task, "copy")
         )
         # The lifecycle pair, and the reaper's and stop worker's pairs copied from it
-        # (test_demo_reaper_units).
+        # (test_demo_reaper_units), and the trial reminder's and trial ended notice's pairs
+        # (test_trial_mail_units).
         self.assertEqual(
             sources,
             sorted(
@@ -1387,6 +1388,10 @@ class WorkerUnitFileTests(unittest.TestCase):
                     "branchleft-demo-reaper.timer",
                     "branchleft-demo-stop.service",
                     "branchleft-demo-stop.timer",
+                    "branchleft-trial-ended.service",
+                    "branchleft-trial-ended.timer",
+                    "branchleft-trial-reminder.service",
+                    "branchleft-trial-reminder.timer",
                 ]
             ),
         )
