@@ -95,6 +95,8 @@ role has four required inputs, which have no default, and one optional input:
 | `ntfy_pager_machine_password_hash` | none, required | The value of `NTFY_MACHINE_PASSWORD_HASH` (`no_log`)                   |
 | `ntfy_pager_mx1_token`             | none, optional | The value of `NTFY_MX1_TOKEN` (`no_log`), or none or empty for no line |
 
+When host_age_identity judged the sealed entry `ntfy-pager-mx1-token` ok in this run (edge1, once the owner seals it), that value is used in place of the input above. Until then the input stays the source. Test: `tests/unit/test_mx1_sealed_route.py`.
+
 `vars/main.yml` holds the constants: the one file the role delivers, the project
 directory it goes into (`ntfy_pager_project_dir`, `/opt/branchleft/monitoring`),
 the four key names, and the path of the pager's secrets file
