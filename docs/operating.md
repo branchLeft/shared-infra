@@ -106,12 +106,10 @@ based on another pull request's branch gets every check except `ci.yml`'s jobs
 
 ## Related documents
 
-- [`RUNBOOK-edge-state-move.md`](../RUNBOOK-edge-state-move.md) — history: one
-  past Pulumi state move and its policy drift incident (appendix A). Nothing
-  in it is actionable any more.
 - [`hetzner/RUNBOOK-existing-stack-migration.md`](../hetzner/RUNBOOK-existing-stack-migration.md)
   — history: the one-way move of every stack in the estate off the retired
   shared KMS secrets provider and off `gs://` state. Every stack in
   `scripts/pulumi-stack-inventory.json` is on the passphrase provider now.
-- `PULUMI-BACKEND-INVENTORY.md` — the state-backend enumeration across the
-  repos that still have Pulumi programs.
+- Two past Pulumi state documents (one state move with its policy drift
+  incident, and the state-backend enumeration) are kept privately. Nothing in
+  them is actionable any more.
