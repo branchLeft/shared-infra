@@ -33,3 +33,6 @@
 # spool_path_account follows the spool. It makes nothing until its key and address are set.
 - spool_path_account
 - node_exporter
+# slot_image_textfile follows node_exporter: it writes the slot digest gauge into node_exporter's
+# textfile directory, and reads the pin files deploy_tooling's program writes, so it stays last.
+- slot_image_textfile
