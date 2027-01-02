@@ -5,7 +5,7 @@
 # gateway. deploy_tooling (class app, standard variant) installs the deploy wrapper the tenant stack
 # role will use, and the isolation policy, so it follows deploy_verifier.
 # deploy_slot_keys and tenant_onboarding install the programs
-# tenant_entry calls, so both come before it; node_exporter stays last. seed_host_inputs_tool follows
+# tenant_entry calls, so both come before it; node_exporter follows them and slot_image_textfile stays last. seed_host_inputs_tool follows
 # the loader and reads nothing the loader reads: it keeps the seeding tool at its one root-only path,
 # so a delivery replaces a stale hand copy.
 - host_inputs
