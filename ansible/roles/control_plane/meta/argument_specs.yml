@@ -59,7 +59,8 @@ argument_specs:
           The sign-in subject of the one owner who may upgrade a trial to Essentials and sign up with no
           trial during the alpha (PORTAL_ALPHA_OWNER_SUBJECT, read by the tenant portal and the front
           door). Written to /etc/branchleft/control-plane/portal-alpha-owner.env on every run; not given
-          or empty: nothing is allowed, which is the default.
+          or empty: this input admits nobody. The sealed owner address, when there is one, admits the
+          person whose verified sign-in address it is (PORTAL_ALPHA_OWNER_ADDRESS).
       control_plane_portal_support_smtp_password:
         type: str
         required: false

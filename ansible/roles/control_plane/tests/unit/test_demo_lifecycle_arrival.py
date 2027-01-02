@@ -34,6 +34,7 @@ WORKER_TASKS = MAIN_TASKS.parent / "_demo_lifecycle_worker.yml"
 REFUSE_SWITCH = "Refuse a trial mail switch that is neither empty nor listed"
 OWNER_REFUSAL = "Refuse an owner address that is set and is not one plain address"
 LIST_TASK = "Write the trial mail list the worker reads, empty unless the switch is listed"
+ENV_WRITE = "Write the stack's interpolation file from whether the provisioning API is enabled"
 ENV_TASK = "Write the demo lifecycle worker's environment file from its three inputs"
 SEALED_RESET = "Set the sealed owner address to empty before the sealed file is read"
 SEALED_READ = "Read the sealed owner address when the sealed file is there"
@@ -65,6 +66,7 @@ HANDLING = {
     SEALED_TAKE,
     OWNER_COPY,
     LIST_TASK,
+    ENV_WRITE,
 }
 
 

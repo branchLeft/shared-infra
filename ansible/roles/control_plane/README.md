@@ -679,6 +679,10 @@ which is the safe state:
    A sealed value that is not one plain address does not stop the play: it is not used, a debug line
    says so, and the value is never printed. Where the sealed address is missing or bad and no input
    is given, the worker stays off.
+   The sealed address, never the input, is also the portal's and the front door's alpha owner address:
+   when it is one plain address the interpolation file carries it as `PORTAL_ALPHA_OWNER_ADDRESS`, so a
+   person whose verified sign-in address it is may upgrade a trial to Essentials and sign up with no
+   trial. It needs no host input. `control_plane_portal_alpha_owner_subject` still admits its subject too.
 2. **The image digest** (`demo_lifecycle_image_digest`). ops1's is in `ansible/owner_vars/ops1.yml`:
    the site image the demo host already holds, which it does not pull.
 3. **A `kind: demo` entry in `mail_collector_hosts`**, the demo host the mail collector drains. ops1's
