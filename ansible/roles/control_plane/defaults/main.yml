@@ -85,3 +85,9 @@ control_plane_lifecycle_own_key_enabled: true
 # after checking that. Defined here and nowhere in vars/ (see control_plane_lifecycle_demo_bindings_enabled).
 control_plane_reaper_timer_enabled: false
 control_plane_stop_timer_enabled: false
+
+# The trial mail timers (dist/lifecycle/reminderMain.js and endedMain.js), on the same gate. The
+# reminder is off: its wording is not yet approved by the owner and its mail path (#5857) is not built.
+# The ended notice is on: it goes only to the addresses the trial mail list names (arrival accounts).
+control_plane_trial_reminder_timer_enabled: false
+control_plane_trial_ended_timer_enabled: true

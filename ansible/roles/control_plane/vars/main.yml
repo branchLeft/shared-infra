@@ -637,6 +637,13 @@ control_plane_reaper_timer_name: branchleft-demo-reaper.timer
 control_plane_stop_service_name: branchleft-demo-stop.service
 control_plane_stop_timer_name: branchleft-demo-stop.timer
 
+# The trial mail workers (one pass each, the reaper pattern): the reminder two days before a trial
+# site is deleted, and the notice once a trial has ended. Each has its own switch in defaults/.
+control_plane_trial_reminder_service_name: branchleft-trial-reminder.service
+control_plane_trial_reminder_timer_name: branchleft-trial-reminder.timer
+control_plane_trial_ended_service_name: branchleft-trial-ended.service
+control_plane_trial_ended_timer_name: branchleft-trial-ended.timer
+
 # ----- The trial mail switch (listed for release 7b) -----
 # Whose trial mail may go to a real prospect address. Constants, not inputs: a change is a reviewed
 # commit. Allowed: '' (nobody) or 'listed' (the addresses on the list below). 'everyone' is refused
