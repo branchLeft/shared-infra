@@ -58,6 +58,18 @@
       address. The broker refuses to start without it; the owner places it as a host input. The value is not shown.
   no_log: true
 
+# The broker matches the trial worker's image against this text exactly, so a half-built reference
+# would pass unnoticed here and refuse every trial later. A digest is not a secret.
+- name: Refuse a sign-in image that is not a whole digest reference
+  ansible.builtin.assert:
+    that:
+      - broker_deploy_break_glass_image is match('^[a-z0-9.-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}\Z')
+    quiet: true
+    fail_msg: >-
+      The site image that carries trial sign-in ({{ broker_deploy_break_glass_image }}) is not a name and a
+      sha256 digest. It is read from demo_lifecycle_image_digest in owner_vars/ops1.yml and from
+      SLOT_IMAGE_NAME in demo1's slot program.
+
 - name: Read the Node binary the host already has
   ansible.builtin.stat:
     path: '{{ broker_deploy_node_dir }}/bin/node'
