@@ -132,6 +132,8 @@ HOSTS: Final[dict[str, tuple[str, ...]]] = {
         "binlog_pull_db_user",
         "binlog_pull_db_ca_pem",
         "control_plane_frontdoor_problem_email",
+        "mail_collector_complaints_url",
+        "mail_collector_complaints_sweego_host",
     ),
     "app1": (
         "website_app1_smtp_host",
@@ -193,6 +195,8 @@ SET_ONLY: Final = frozenset(
         "wedding_website_app1_gate_secret",
         "wedding_website_app1_legacy_auth_secret",
         "control_plane_frontdoor_problem_email",
+        "mail_collector_complaints_url",
+        "mail_collector_complaints_sweego_host",
     }
 )
 
@@ -322,6 +326,10 @@ SOURCES: Final[dict[str, tuple[Source, ...]]] = {
     # The front door's problem-report address: one plain line, typed with --set. Optional; the fill
     # never asks for it.
     "control_plane_frontdoor_problem_email": (Source(TYPED, ""),),
+    # The Sweego complaint path: the receiver's private drain URL and the Sweego relay host, set together
+    # with --set. Optional; the fill never asks for them, and the role refuses one without the other.
+    "mail_collector_complaints_url": (Source(TYPED, ""),),
+    "mail_collector_complaints_sweego_host": (Source(TYPED, ""),),
     # db1's three inputs have no live file: the exporter's password is typed hidden, the tenant
     # slugs and the ops1 address are typed on one line each. Nothing here is read from the host.
     "db1_stack_exporter_password": (Source(TYPED, ""),),

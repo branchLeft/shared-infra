@@ -51,7 +51,7 @@ mail_collector_credentials_mode: '0600'
 # must outlive a restart: the record of submitted messages and the per-message target pins. Both
 # sit under the state directory, which is the one persistent volume; with either unset or elsewhere
 # the collector holds that state in memory only, and a restart forgets it. The tasks refuse a run
-# where either is empty or not under it. Sweego is not configured by this role (see the README).
+# where either is empty or not under it. Sweego is configured by this role only with the complaint inputs (see the README).
 mail_collector_container_descriptor_dir: /descriptors
 mail_collector_container_state_dir: /state
 mail_collector_container_dedupe_file: /state/dedupe.json
@@ -72,6 +72,16 @@ mail_collector_image_pattern: '^ghcr\.io/branchleft/mail-collector@sha256:[0-9a-
 mail_collector_state_path_tail_pattern: '/[A-Za-z0-9][A-Za-z0-9._/-]*\Z'
 mail_collector_smtp_host_pattern: '^[A-Za-z0-9]([A-Za-z0-9.-]{0,251}[A-Za-z0-9])?\Z'
 mail_collector_demo_mail_domain_pattern: '^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?\Z'
+# The complaint path's receiver token: a file in the drain-token folder, which the unit already mounts
+# read-only, so the unit is not changed for it. The owner places it, owned by the collector account and
+# mode 0400, the same way as a drain token; the role checks it and never writes it. The journal of sent
+# ids sits under the persistent state volume.
+mail_collector_complaints_token_file: '{{ mail_collector_drain_token_dir }}/complaints-token'
+mail_collector_container_complaints_token_file: /dt/complaints-token
+mail_collector_container_sent_journal: /state/sent-journal.json
+mail_collector_complaints_token_mode: '0400'
+# The receiver's drain URL: http or https, a plain word, no credentials and no space.
+mail_collector_complaints_url_pattern: '^https?://[A-Za-z0-9][A-Za-z0-9.:/_-]{0,1022}\Z'
 mail_collector_shim_schemes:
   - http
   - https

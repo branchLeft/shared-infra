@@ -78,6 +78,17 @@ never names the value (ANS-16). None is a secret.
 | `mail_collector_shim_scheme` | `http`                                                        | The scheme every host's drain surface is reached on                          |
 | `mail_collector_shim_port`   | `8080`                                                        | The port every host's drain surface is reached on                            |
 | `mail_collector_hosts`       | `[]`                                                          | The hosts the collector drains, one entry each (The drain list)              |
+| `mail_collector_complaints_url` | unset (ops1 host input, optional) | The receiver's private drain URL for the Sweego complaint path; set with the next row, or neither |
+| `mail_collector_complaints_sweego_host` | unset (ops1 host input, optional) | The Sweego relay's host name, beside the URL; a partial set stops the run |
+
+The complaint path is on only when both are set. The role then writes `COLLECTOR_COMPLAINTS_URL`,
+`COLLECTOR_COMPLAINTS_TOKEN_FILE` (`/dt/complaints-token`, the drain-token folder the unit already
+mounts read-only), `COLLECTOR_SENT_JOURNAL_PATH` (under the persistent state volume) and
+`COLLECTOR_SWEEGO_SMTP_HOST` into `collector.env`. Neither set writes none of them. The owner places
+the receiver's token as `/etc/branchleft/mail-collector/drain-tokens/complaints-token`, owned by the
+collector account and mode `0400`, by the sealed-value route; the role checks that file and never writes
+it. It does not set the Sweego credentials, cap or usage files, so the complaint path is not proven
+usable by this role alone.
 
 `mail_collector_demo_mail_domain` is optional and empty by default. It is the platform's shared demo
 mail domain, the one domain a demo host's header From may carry, and the role writes it as
@@ -213,10 +224,10 @@ unit mounts read-write:
 - `COLLECTOR_DEDUPE_STATE_PATH=/state/dedupe.json`, the record of submitted messages;
 - `COLLECTOR_PIN_STATE_DIR=/state/pins`, the per-message target pins.
 
-Sweego is not configured by this role. The collector refuses any Sweego setting unless
-`COLLECTOR_SWEEGO_SMTP_HOST` is also set, and this role never sets that host. So the Sweego usage
-file's path, `COLLECTOR_SWEEGO_USAGE_STATE_PATH`, is not written here. It returns together with the
-host when Sweego is connected.
+Sweego is configured by this role only for the complaint path: the two complaint inputs, set together,
+write `COLLECTOR_SWEEGO_SMTP_HOST` beside the complaint settings (see the interface table). The rest of
+Sweego is not configured here. So the Sweego usage file's path, `COLLECTOR_SWEEGO_USAGE_STATE_PATH`, is
+not written. It returns when Sweego is connected.
 
 On the host these are under `/var/lib/branchleft/mail-collector`. The state directory and the pin directory are the account's, mode `0700`. A task refuses the run,
 before anything changes, if either is empty or is not under `/state`.

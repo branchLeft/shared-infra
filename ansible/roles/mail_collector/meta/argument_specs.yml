@@ -82,6 +82,19 @@ argument_specs:
           - http
           - https
         description: The scheme every host's drain surface is reached on.
+      mail_collector_complaints_url:
+        type: str
+        required: false
+        description: >-
+          The receiver's private drain URL for the Sweego complaint path, http or https with no
+          credentials, or empty. Set together with mail_collector_complaints_sweego_host, or both
+          empty; a partial set stops the run. The receiver's token is a file the owner places.
+      mail_collector_complaints_sweego_host:
+        type: str
+        required: false
+        description: >-
+          The Sweego relay's host name, required beside the complaint URL, or empty. It sets the
+          relay the collector's complaint path reads and does not by itself send through Sweego.
       mail_collector_shim_port:
         type: int
         default: 8080

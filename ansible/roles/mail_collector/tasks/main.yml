@@ -113,6 +113,26 @@
     quiet: true
     fail_msg: mail_collector_smtp_secure must be true or false, and mail_collector_shim_scheme http or https.
 
+# The Sweego complaint path takes two public inputs that are set together or not at all: the
+# receiver's URL and the Sweego host the collector's config reads beside it (a partial set throws).
+# Refused here, before anything changes, and no message names a value (ANS-16).
+- name: Refuse complaint settings given in part
+  ansible.builtin.assert:
+    that:
+      - (mail_collector_complaints_url | default('')) is string
+      - (mail_collector_complaints_sweego_host | default('')) is string
+      - ((mail_collector_complaints_url | default('')) | length == 0) == ((mail_collector_complaints_sweego_host | default('')) | length == 0)
+    quiet: true
+    fail_msg: mail_collector_complaints_url and mail_collector_complaints_sweego_host must both be set, or both empty.
+
+- name: Refuse a complaint URL or Sweego host that is set and malformed
+  ansible.builtin.assert:
+    that:
+      - (mail_collector_complaints_url | default('')) | length == 0 or (mail_collector_complaints_url | default('')) is match(mail_collector_complaints_url_pattern)
+      - (mail_collector_complaints_sweego_host | default('')) | length == 0 or (mail_collector_complaints_sweego_host | default('')) is match(mail_collector_smtp_host_pattern)
+    quiet: true
+    fail_msg: mail_collector_complaints_url must be an http or https URL with no credentials and no space, and mail_collector_complaints_sweego_host a plain host name.
+
 # The two places the collector keeps state across a restart (pins and the record of submitted
 # messages) must each be set and sit under the one persistent volume the unit mounts. Anything
 # else leaves that state in memory, and a restart forgets pins and dedupe without a sign. Refused
@@ -287,6 +307,31 @@
     mail_collector_account_present: '{{ getent_passwd[mail_collector_account] is not none }}'
     mail_collector_uid: "{{ getent_passwd[mail_collector_account][1] if getent_passwd[mail_collector_account] is not none else '' }}"
     mail_collector_gid: "{{ getent_passwd[mail_collector_account][2] if getent_passwd[mail_collector_account] is not none else '' }}"
+
+# The complaint token is a file the owner places, as the drain tokens are. When the complaint path is
+# on, the role requires the file to be there, to be a regular file the collector account owns and to be
+# mode 0400. It never reads the content and never writes the file. Skipped while the account is absent,
+# since no file can be owned by an account that does not exist yet; the next run checks it.
+- name: Look at the complaint token file
+  ansible.builtin.stat:
+    path: '{{ mail_collector_complaints_token_file }}'
+    follow: false
+    get_checksum: false
+    get_mime: false
+    get_attributes: false
+  register: mail_collector_complaints_token_stat
+  when: (mail_collector_complaints_url | default('')) | length > 0 and mail_collector_account_present
+
+- name: Require the complaint token file to be the collector's and closed to everyone else
+  ansible.builtin.assert:
+    that:
+      - mail_collector_complaints_token_stat.stat.exists
+      - mail_collector_complaints_token_stat.stat.isreg
+      - mail_collector_complaints_token_stat.stat.uid | int == mail_collector_uid | int
+      - mail_collector_complaints_token_stat.stat.mode == mail_collector_complaints_token_mode
+    quiet: true
+    fail_msg: The complaint token file is missing, is not a regular file, is not the collector's or is not mode 0400. The owner places it; the role does not write it.
+  when: (mail_collector_complaints_url | default('')) | length > 0 and mail_collector_account_present
 
 # --- Directories. The configuration and descriptor directories are root's and world-readable: they
 # hold public text, and the container's account must be able to read a descriptor. The state

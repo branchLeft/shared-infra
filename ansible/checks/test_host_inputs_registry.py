@@ -371,6 +371,8 @@ class RealTree(unittest.TestCase):
                     "binlog_pull_db_user",
                     "binlog_pull_db_ca_pem",
                     "control_plane_frontdoor_problem_email",
+                    "mail_collector_complaints_url",
+                    "mail_collector_complaints_sweego_host",
                 ],
                 "db1": [
                     "db1_stack_exporter_password",
@@ -435,6 +437,8 @@ class RealTree(unittest.TestCase):
                     "binlog_pull_db_user",
                     "binlog_pull_db_ca_pem",
                     "control_plane_frontdoor_problem_email",
+                    "mail_collector_complaints_url",
+                    "mail_collector_complaints_sweego_host",
                 ],
                 "edget": ["ci_jump_user", "ci_jump_spool_user"],
                 "mx1": ["mx1_abuse_page_token"],
@@ -528,6 +532,7 @@ class Mutations(unittest.TestCase):
             "provisioning_controller_host",
             "ring_controller_host",
             "health_collector_host",
+            "mail_collector",
         ):
             shutil.copytree(real / "roles" / role, self.ansible / "roles" / role, ignore=leave_out)
         (self.ansible / "checks").mkdir()

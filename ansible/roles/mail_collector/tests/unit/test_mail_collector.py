@@ -102,7 +102,19 @@ def render(text: str, variables: Mapping[str, object] | None = None) -> str:
     The role's own variables hold templates of each other, so they are resolved first, a few
     passes deep, and the text is rendered against the resolved values.
     """
-    merged: dict[str, object] = {**role_defaults(), **role_vars(), **(variables or {})}
+    # The complaint inputs are host inputs with no default: an absent one is unset, which the tasks
+    # and the template read as empty (default('')). The harness's own default filter does not, so
+    # the unset case is given here as empty.
+    unset_host_inputs: dict[str, object] = {
+        "mail_collector_complaints_url": "",
+        "mail_collector_complaints_sweego_host": "",
+    }
+    merged: dict[str, object] = {
+        **unset_host_inputs,
+        **role_defaults(),
+        **role_vars(),
+        **(variables or {}),
+    }
     # Ansible text, unit files and environment files, never HTML, so there is nothing to escape.
     environment = jinja2.Environment(  # noqa: S701
         undefined=jinja2.StrictUndefined, keep_trailing_newline=True, trim_blocks=True
@@ -398,7 +410,13 @@ class RenderedFilesTests(unittest.TestCase):
     """The environment files hold public values and exactly the names the collector reads."""
 
     def public(self, **overrides: object) -> dict[str, str]:
-        variables: dict[str, object] = {"mail_collector_smtp_host": "submit.example", **overrides}
+        # The complaint inputs are host inputs with no default: a run without them sets them empty.
+        variables: dict[str, object] = {
+            "mail_collector_smtp_host": "submit.example",
+            "mail_collector_complaints_url": "",
+            "mail_collector_complaints_sweego_host": "",
+            **overrides,
+        }
         text = render(ENV_TEMPLATE.read_text(encoding="utf-8"), variables)
         pairs = [line.split("=", 1) for line in text.splitlines() if line and line[0] != "#"]
         self.assertEqual([name for name, _ in pairs], PUBLIC_NAMES)
@@ -428,8 +446,9 @@ class RenderedFilesTests(unittest.TestCase):
         self.assertEqual(self.public()["COLLECTOR_SMTP_SECURE"], "false")
 
     def test_a_sweego_setting_is_never_written_without_the_sweego_host(self) -> None:
-        # The collector refuses a Sweego setting when COLLECTOR_SWEEGO_SMTP_HOST is not set, and
-        # this role never sets that host. So any rendered COLLECTOR_SWEEGO_ name needs the host too.
+        # The collector refuses a Sweego setting when COLLECTOR_SWEEGO_SMTP_HOST is not set. The
+        # role sets that host only with the complaint inputs, so any rendered COLLECTOR_SWEEGO_ name
+        # needs the host too.
         # Red when a Sweego line is put back into the template without the host.
         text = render(
             ENV_TEMPLATE.read_text(encoding="utf-8"), {"mail_collector_smtp_host": "s.example"}
@@ -551,8 +570,13 @@ class InterfaceTests(unittest.TestCase):
             load(ROLE / "meta" / "argument_specs.yml"),
         )["argument_specs"]["main"]["options"]
         defaults = role_defaults()
-        self.assertEqual(sorted(spec), sorted(defaults))
+        # The two complaint inputs are host inputs: no default, so an absent one stays unset.
+        host_inputs = {"mail_collector_complaints_url", "mail_collector_complaints_sweego_host"}
+        self.assertEqual(sorted(spec), sorted([*defaults, *host_inputs]))
         for name, option in spec.items():
+            if name in host_inputs:
+                self.assertNotIn("default", option, name)
+                continue
             self.assertEqual(option["default"], defaults[name], name)
             self.assertNotIn("no_log", option, name)
 
