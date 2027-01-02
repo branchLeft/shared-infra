@@ -335,6 +335,7 @@ LOOK_SSH_PUBLIC_KEY_PATHS: Final = frozenset(
         "/etc/ssh/ssh_host_ed25519_key.pub",
         "/etc/branchleft/spool-paths/appt1.key.pub",
         "/etc/branchleft/spool-paths/demo1.key.pub",
+        "/etc/branchleft/mail-sending/sites-dkim.pub",
     }
 )
 LOOK_SSH_KEY_TYPES: Final = (

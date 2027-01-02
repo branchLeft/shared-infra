@@ -19,6 +19,7 @@ import re
 import shutil
 import socket
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -423,12 +424,26 @@ class ParseTests(unittest.TestCase):
         self.assertEqual([], [(r.entry, r.why.value) for r in parsed.refusals])
         self.assertGreater(len(parsed.facts), 0)
 
-    def test_every_declared_playbook_exists_and_is_never_the_mail_host(self) -> None:
+    def test_every_declared_playbook_exists_and_the_mail_host_holds_exactly_one_fact(self) -> None:
+        """The mail host may carry one look fact: the public half of its DKIM key, and no other."""
         path = ANSIBLE / "tools" / "look" / "facts.json"
         for fact in trigger.parse_look(path.read_text(encoding="utf-8")).facts:
             with self.subTest(name=fact.name):
                 self.assertTrue((ANSIBLE.parent / fact.playbook).is_file(), fact.playbook)
-                self.assertNotIn("mx1", fact.playbook)
+        declared = json.loads(path.read_text(encoding="utf-8"))["facts"]
+        mail = [entry for entry in declared if entry["playbook"] == "ansible/playbooks/mx1.yml"]
+        self.assertEqual(
+            [
+                {
+                    "issue": 6003,
+                    "name": "mx1-sites-dkim",
+                    "playbook": MAIL_PLAY,
+                    "kind": "ssh_public_key",
+                    "path": "/etc/branchleft/mail-sending/sites-dkim.pub",
+                }
+            ],
+            mail,
+        )
 
     def test_the_seeding_tool_is_looked_at_where_the_bootstrap_installs_it(self) -> None:
         """appt1 and dbt1 each show the digest of the one file their bootstrap installs.
@@ -1320,6 +1335,7 @@ class SshPublicKeyTests(unittest.TestCase):
                     "/etc/ssh/ssh_host_ed25519_key.pub",
                     "/etc/branchleft/spool-paths/appt1.key.pub",
                     "/etc/branchleft/spool-paths/demo1.key.pub",
+                    "/etc/branchleft/mail-sending/sites-dkim.pub",
                 }
             ),
             trigger.LOOK_SSH_PUBLIC_KEY_PATHS,
@@ -1488,8 +1504,9 @@ class SshPublicKeyTests(unittest.TestCase):
                 self.assertEqual("/etc/ssh/ssh_host_ed25519_key.pub", declared[0].path)
         keyed = [f for f in facts if f.kind is trigger.LookKind.SSH_PUBLIC_KEY]
         # The eight host keys, the provisioning controller's key, ops1's broker tunnel key, ops1's
-        # key for a tunnel to a private host, and the spool path key of demo1.
-        self.assertEqual(len(hosts) + 4, len(keyed))
+        # key for a tunnel to a private host, the spool path key of demo1, and the mail host's DKIM
+        # key.
+        self.assertEqual(len(hosts) + 5, len(keyed))
 
 
 UPTIME_FACT = {
@@ -1827,6 +1844,113 @@ class UptimeCoverageTests(UptimeFixtures):
         one = uptime_report()["endpoints"][0]  # type: ignore[index]
         self.write(json.dumps(uptime_report(endpoints=[{**one, "expected_samples": 60}])))
         self.assertIn("result=count-mismatch", self.lines_for(COVERAGE_FACT, self.report)[0])
+
+
+MAIL_DKIM_PATH = "/etc/branchleft/mail-sending/sites-dkim.pub"
+MAIL_PLAY = "ansible/playbooks/mx1.yml"
+MAIL_DKIM_FACT = {
+    "issue": 6003,
+    "name": "mx1-sites-dkim",
+    "playbook": MAIL_PLAY,
+    "kind": "ssh_public_key",
+    "path": MAIL_DKIM_PATH,
+}
+
+
+class MailDkimKeyTests(unittest.TestCase):
+    """The mail host's DKIM public key: its exact path, the key line printed, private keys never."""
+
+    def setUp(self) -> None:
+        """Make a directory and the stand-in systemctl, as the other key tests do."""
+        self.root = Path(tempfile.mkdtemp(prefix="look-mail-dkim")).resolve()
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.roots = (f"{self.root}/",)
+
+    def looker(self) -> trigger.Looker:
+        """Return a looker with the stand-in systemctl; no unit is asked in these tests."""
+        tools = trigger.Tools(systemctl=fake_systemctl(self.bin, "active"))
+        return trigger.Looker(tools, threading.Event(), self.roots, 60.0)
+
+    def test_the_mail_dkim_path_is_accepted_and_its_siblings_are_not(self) -> None:
+        self.assertEqual([], refusals_of(declaration(MAIL_DKIM_FACT)))
+        hostile = [
+            "/etc/branchleft/mail-sending/sites-dkim",
+            "/etc/branchleft/mail-sending/sites-dkim.pem",
+            "/etc/branchleft/mail-sending/sites-dkim.pub.bak",
+            "/etc/branchleft/mail-sending/../sites-dkim.pub",
+            "/etc/branchleft/mail-sending/*",
+            "/etc/branchleft/mail-sending/",
+        ]
+        for path in hostile:
+            with self.subTest(path=path):
+                self.assertEqual(
+                    ["path-not-allowed"],
+                    refusals_of(declaration(with_fact(MAIL_DKIM_FACT, path=path))),
+                )
+
+    def test_an_ssh_rsa_key_prints_its_type_and_key_only(self) -> None:
+        key = self.root / "sites-dkim"
+        subprocess.run(  # noqa: S603 - a fixed ssh-keygen path and fixed arguments
+            [str(SSH_KEYGEN), "-q", "-t", "rsa", "-b", "2048", "-N", "", "-f", str(key)],
+            check=True,
+        )
+        public = Path(f"{key}.pub").read_text(encoding="ascii")
+        fields = public.split()
+        self.assertEqual("ssh-rsa", fields[0])
+        with mock.patch.object(
+            trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(key) + ".pub"})
+        ):
+            fact = with_fact(MAIL_DKIM_FACT, path=str(key) + ".pub")
+            parsed = trigger.parse_look(declaration(fact), self.roots)
+            lines = self.looker().lines(parsed, MAIL_PLAY)
+        self.assertEqual(
+            f"look issue=6003 name=mx1-sites-dkim kind=ssh_public_key result=ssh-rsa {fields[1]}",
+            lines[0],
+        )
+        self.assertNotIn(fields[2], "".join(lines))
+
+    def test_a_private_key_at_the_mail_path_prints_a_word_and_no_key_byte(self) -> None:
+        pem = self.root / "private.pem"
+        subprocess.run(  # noqa: S603 - a fixed openssl command with fixed arguments
+            ["openssl", "genrsa", "-out", str(pem), "2048"],  # noqa: S607 - a test host's openssl
+            check=True,
+            capture_output=True,
+        )
+        openssh = self.root / "private-openssh"
+        subprocess.run(  # noqa: S603 - a fixed ssh-keygen path and fixed arguments
+            [str(SSH_KEYGEN), "-q", "-t", "rsa", "-b", "2048", "-N", "", "-f", str(openssh)],
+            check=True,
+        )
+        for label, source in (("pem", pem), ("openssh", openssh)):
+            with self.subTest(case=label):
+                body = source.read_bytes()
+                target = self.root / f"sites-dkim-{label}.pub"
+                target.write_bytes(body)
+                with mock.patch.object(
+                    trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(target)})
+                ):
+                    fact = with_fact(MAIL_DKIM_FACT, path=str(target))
+                    parsed = trigger.parse_look(declaration(fact), self.roots)
+                    lines = self.looker().lines(parsed, MAIL_PLAY)
+                self.assertEqual(
+                    "look issue=6003 name=mx1-sites-dkim kind=ssh_public_key result=not-ssh-key",
+                    lines[0],
+                )
+                body_lines = [ln for ln in body.decode("ascii").splitlines() if len(ln) > 20]
+                for body_line in body_lines:
+                    self.assertNotIn(body_line, "".join(lines))
+
+    def test_an_absent_mail_key_prints_absent(self) -> None:
+        missing = self.root / "sites-dkim.pub"
+        with mock.patch.object(trigger, "LOOK_SSH_PUBLIC_KEY_PATHS", frozenset({str(missing)})):
+            fact = with_fact(MAIL_DKIM_FACT, path=str(missing))
+            parsed = trigger.parse_look(declaration(fact), self.roots)
+            lines = self.looker().lines(parsed, MAIL_PLAY)
+        self.assertEqual(
+            "look issue=6003 name=mx1-sites-dkim kind=ssh_public_key result=absent", lines[0]
+        )
 
 
 if __name__ == "__main__":
