@@ -1,4 +1,22 @@
 ---
+# The mail host's token may come from the sealed route (host_age_identity, ansible/tools/seal_host_value.py)
+# instead of the host's typed input. It is read only when host_age_identity opened and judged it ok in this
+# run; until the owner seals it and its entry is listed, nothing here runs and the typed input stays the source.
+# The value is read as bytes and never printed: every task that touches it is no_log with diff off.
+- name: Read the mail host token from the sealed route, when it was judged ok in this run
+  ansible.builtin.slurp:
+    src: '{{ ntfy_pager_mx1_sealed_dest }}'
+  register: ntfy_pager_mx1_sealed_read
+  when: ntfy_pager_mx1_sealed_name in (host_age_identity_sealed_ok | default([]))
+  no_log: true
+  diff: false
+
+- name: Use the sealed mail host token in place of the typed input, when it was read
+  ansible.builtin.set_fact:
+    ntfy_pager_mx1_token_value: '{{ ntfy_pager_mx1_sealed_read.content | b64decode }}'
+  when: ntfy_pager_mx1_sealed_read.content is defined
+  no_log: true
+  diff: false
 # Every input is a secret. Each must be a non-empty single line before anything
 # is written, as in monitoring_stack: a blank value would be written as an empty
 # credential, and a value with a newline would write a second line, possibly
