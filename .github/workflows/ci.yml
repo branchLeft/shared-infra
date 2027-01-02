@@ -636,6 +636,7 @@ jobs:
       # The tenant mail DNS publisher (hetzner/dns-entry): the DMARC name, the root-only
       # token and values guards, and the Cloud API request shape have red/green tests here.
       - name: Python unit tests (hetzner/dns-entry)
+        if: steps.proof.outputs.tested != 'true'
         run: python3 -m unittest discover -s hetzner/dns-entry -p 'test_*.py' -v
 
       # Run the checker itself, not only its tests. Its whole subject is the
