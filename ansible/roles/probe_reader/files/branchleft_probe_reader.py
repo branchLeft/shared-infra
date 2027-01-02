@@ -14,17 +14,13 @@ the container runtime and a way to be asked over the network:
 A site is named only by its numeric uid (the container's own user, 30000 to 30999). No name,
 slug or address of a tenant is read from a record or written to a log.
 
-The error count is the number of error-level log lines of a site's Ghost container since a window
-start. The collector reads the container's log from the Docker socket (GET, one fixed path) and
-keeps only the times of error-level lines, never any line's text. The reader answers a count only
-when the log it read covers the whole window; every other case is "available": false with a
-reason, and nothing in this program ever answers a count of 0 it did not read.
+The error count is not built yet. Every site answer says so (errors.available is false and
+there is no count), and nothing in this program ever answers "no errors".
 """
 
 from __future__ import annotations
 
 import argparse
-import calendar
 import contextlib
 import dataclasses
 import enum
@@ -45,16 +41,7 @@ from pathlib import Path
 
 DEFAULT_SOCKET = "/var/run/docker.sock"
 DEFAULT_SNAPSHOT = "/var/lib/branchleft/probe-reader/snapshot.json"
-SNAPSHOT_SCHEMA = 2
-# Error-line times are kept for this long, and no longer: a window that starts before it is
-# unavailable, so the snapshot stays small.
-LOG_RETENTION_SECONDS = 86400
-# A hard cap on the kept error times per site. Dropping one moves the retained start past it.
-MAX_ERROR_STAMPS = 100_000
-# Bunyan (the logger Ghost writes to stdout) names error as 50 and fatal as 60.
-ERROR_LEVEL_MIN = 50
-DATABASE_ENV_KEY = "database__client"
-DATABASE_CLIENTS = frozenset({"sqlite3", "mysql", "mysql2"})
+SNAPSHOT_SCHEMA = 1
 # A snapshot older than this is not read: the reader answers "unavailable", never old facts.
 DEFAULT_MAX_AGE_SECONDS = 60
 # A snapshot dated this far ahead of the clock is a clock fault, not a fresh snapshot.
@@ -82,31 +69,13 @@ LIST_PATH = "/containers/json?filters=" + urllib.parse.quote(
 INSPECT_PATH = re.compile(r"\A/containers/(?P<id>[0-9a-f]{64})/json\Z")
 
 MAX_DOCKER_BODY = 8 * 1024 * 1024
-# A container's whole json-file log (capped by the render at 3 x 10 MiB) is read in one answer.
-MAX_DOCKER_LOG_BODY = 64 * 1024 * 1024
 MAX_GHOST_BODY = 64 * 1024
 GHOST_TIMEOUT_SECONDS = 3.0
 DOCKER_TIMEOUT_SECONDS = 10.0
 
-# The one log read the collector may make: the whole log of a container, stdout and stderr, each
-# line with its Docker timestamp. Exactly this text; no tail, no since, no follow.
-LOGS_PATH = re.compile(
-    r"\A/containers/(?P<id>[0-9a-f]{64})/logs\?stdout=true&stderr=true&timestamps=true\Z"
-)
-LOG_LINE_RE = re.compile(
-    r"\A(?P<date>[0-9]{4}-[0-9]{2}-[0-9]{2})T(?P<clock>[0-9]{2}:[0-9]{2}:[0-9]{2})"
-    r"(?:[.][0-9]{1,9})?Z (?P<text>.*)\Z",
-    re.DOTALL,
-)
-# The reasons a site's errors answer can be unavailable, as the collector writes them.
-LOG_REASONS = frozenset(
-    {
-        "not-collected",
-        "source-unreadable",
-        "log-too-large",
-        "unparsable-format",
-    }
-)
+# What a site answer says about errors until the error count is built. It carries no count and
+# no list, so a reader of it cannot mistake it for "none".
+ERRORS_UNAVAILABLE: dict[str, object] = {"available": False, "reason": "not-built"}
 
 
 class Rule(enum.Enum):
@@ -128,11 +97,6 @@ class Rule(enum.Enum):
     SITE_ADDRESS = "rule: the site's address"
     SITE_UID = "rule: the site's uid"
     SITE_DIGEST = "rule: the site's digest"
-    SITE_DATABASE = "rule: the site's database client"
-    SITE_LOG = "rule: the site's log reading"
-    LOG_FRAME = "rule: a log frame is not a stdout or stderr frame"
-    LOG_LINE = "rule: a log line has no timestamp"
-    LOG_JSON = "rule: a log line is not a JSON object with a numeric level"
 
 
 class RefusedError(ValueError):
@@ -140,7 +104,6 @@ class RefusedError(ValueError):
 
     def __init__(self, rule: Rule) -> None:
         super().__init__(rule.value)
-        self.rule = rule
 
 
 class Unavailable(enum.Enum):
@@ -162,36 +125,6 @@ class SnapshotUnavailableError(Exception):  # noqa: N818 (named for what it says
 
 
 @dataclasses.dataclass(frozen=True)
-class LogReading:
-    """What the collector read of one container's log.
-
-    When ok, oldest is the time of the first line of the log (None for an empty log), errors are
-    the times of its error-level lines that are at or after retained_from, in order, and every
-    error-level line before retained_from has been dropped. When not ok, reason says why and
-    nothing else is trusted.
-    """
-
-    ok: bool
-    reason: str | None
-    oldest: int | None = None
-    errors: tuple[int, ...] = ()
-    retained_from: int = 0
-
-    def as_json(self) -> dict[str, object]:
-        """Return the snapshot form of this reading: times and a reason, never a line."""
-        return {
-            "ok": self.ok,
-            "reason": self.reason,
-            "oldest": self.oldest,
-            "errors": list(self.errors),
-            "retained_from": self.retained_from,
-        }
-
-
-NOT_COLLECTED = LogReading(ok=False, reason="not-collected")
-
-
-@dataclasses.dataclass(frozen=True)
 class Site:
     """One running Ghost container of a site, as the collector read it."""
 
@@ -202,8 +135,6 @@ class Site:
     digest: str | None
     host_ip: str
     host_port: int
-    database_client: str | None = None
-    log: LogReading = NOT_COLLECTED
 
     def as_json(self) -> dict[str, object]:
         """Return the snapshot form of this site."""
@@ -215,8 +146,6 @@ class Site:
             "digest": self.digest,
             "host_ip": self.host_ip,
             "host_port": self.host_port,
-            "database_client": self.database_client,
-            "log": self.log.as_json(),
         }
 
 
@@ -301,170 +230,32 @@ class _UnixConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
-def allowed_path(path: str) -> bool:
-    """Return whether path is one of the three GETs the collector may make.
-
-    Those are the container list, one container's inspection and one container's whole log.
-    Nothing else is allowed, and a path that only starts like one of them is not.
-    """
-    return (
-        path == LIST_PATH
-        or INSPECT_PATH.match(path) is not None
-        or LOGS_PATH.match(path) is not None
-    )
-
-
-def docker_request(socket_path: str, path: str, cap: int) -> bytes:
-    """GET one allowed path from the Docker socket and return the body, read up to cap bytes.
+def docker_get(socket_path: str, path: str) -> object:
+    """GET one of the two allowed paths from the Docker socket and return the parsed JSON.
 
     Raises:
-        RefusedError: the path is not allowed (nothing is sent), the daemon did not answer 200,
-            or the answer is larger than cap.
+        RefusedError: the path is not one of the two allowed, the daemon did not answer 200,
+            or the answer is too large or not JSON.
     """
-    if not allowed_path(path):
+    if path != LIST_PATH and INSPECT_PATH.match(path) is None:
         raise RefusedError(Rule.PATH)
     connection = _UnixConnection(socket_path, DOCKER_TIMEOUT_SECONDS)
     try:
         connection.request("GET", path, headers={"Host": "docker"})
         response = connection.getresponse()
-        body = response.read(cap + 1)
+        body = response.read(MAX_DOCKER_BODY + 1)
     except (OSError, http.client.HTTPException) as error:
         raise RefusedError(Rule.NO_ANSWER) from error
     finally:
         connection.close()
     if response.status != http.client.OK:
         raise RefusedError(Rule.NOT_200)
-    if len(body) > cap:
+    if len(body) > MAX_DOCKER_BODY:
         raise RefusedError(Rule.TOO_LARGE)
-    return body
-
-
-def docker_get(socket_path: str, path: str) -> object:
-    """GET one of the two JSON paths from the Docker socket and return the parsed JSON.
-
-    Raises:
-        RefusedError: the path is not allowed, the daemon did not answer 200, or the answer is
-            too large or not JSON.
-    """
-    body = docker_request(socket_path, path, MAX_DOCKER_BODY)
     try:
         return json.loads(body)
     except ValueError as error:
         raise RefusedError(Rule.NOT_JSON) from error
-
-
-def logs_path(container: str) -> str:
-    """Return the one log path for a container id (a 64-digit hex id, already checked)."""
-    return f"/containers/{container}/logs?stdout=true&stderr=true&timestamps=true"
-
-
-def database_client_of(config: dict[str, object]) -> str | None:
-    """Return the running container's database client, or None.
-
-    Only the one environment entry named database__client is read, and only its value is kept:
-    no other environment entry is looked at, stored or returned.
-    """
-    env = config.get("Env")
-    if not isinstance(env, list):
-        return None
-    prefix = DATABASE_ENV_KEY + "="
-    for entry in env:
-        if isinstance(entry, str) and entry.startswith(prefix):
-            value = entry[len(prefix) :]
-            return value if value in DATABASE_CLIENTS else None
-    return None
-
-
-def demultiplex(body: bytes) -> bytes:
-    """Return the log text from Docker's framed stream: each frame is a stream kind (1 or 2),
-    three zero bytes, a big-endian size, then that many bytes.
-
-    Raises:
-        RefusedError: a frame header is not that shape, or a frame is cut short.
-    """
-    text = bytearray()
-    offset = 0
-    while offset < len(body):
-        if len(body) - offset < 8 or body[offset] not in (1, 2):
-            raise RefusedError(Rule.LOG_FRAME)
-        if body[offset + 1 : offset + 4] != b"\0\0\0":
-            raise RefusedError(Rule.LOG_FRAME)
-        size = int.from_bytes(body[offset + 4 : offset + 8], "big")
-        payload = body[offset + 8 : offset + 8 + size]
-        if len(payload) != size:
-            raise RefusedError(Rule.LOG_FRAME)
-        text += payload
-        offset += 8 + size
-    return bytes(text)
-
-
-def epoch_of(date: str, clock: str) -> int:
-    """Return the whole seconds of a UTC date and clock, as the Docker timestamp gives them."""
-    return calendar.timegm(time.strptime(f"{date} {clock}", "%Y-%m-%d %H:%M:%S"))
-
-
-def parse_line(raw: bytes) -> tuple[int, int]:
-    """Return (the line's time in whole seconds, its numeric level) for one log line.
-
-    Raises:
-        RefusedError: the line has no Docker timestamp, or its text is not a JSON object with a
-            numeric level.
-    """
-    try:
-        line = LOG_LINE_RE.match(raw.decode("utf-8"))
-    except UnicodeDecodeError as error:
-        raise RefusedError(Rule.LOG_LINE) from error
-    if line is None:
-        raise RefusedError(Rule.LOG_LINE)
-    when = epoch_of(line.group("date"), line.group("clock"))
-    try:
-        payload = json.loads(line.group("text"))
-    except ValueError as error:
-        raise RefusedError(Rule.LOG_JSON) from error
-    level = payload.get("level") if isinstance(payload, dict) else None
-    if isinstance(level, bool) or not isinstance(level, int):
-        raise RefusedError(Rule.LOG_JSON)
-    return when, level
-
-
-def log_reading(body: bytes, now: int) -> LogReading:
-    """Return what the log says: its first line's time and the times of its error-level lines.
-
-    Any frame or line that is not in the format read makes the whole reading unavailable: an
-    unknown format is never read as "no errors".
-    """
-    oldest: int | None = None
-    stamps: list[int] = []
-    try:
-        for raw in demultiplex(body).split(b"\n"):
-            if not raw:
-                continue
-            when, level = parse_line(raw)
-            oldest = when if oldest is None else min(oldest, when)
-            if level >= ERROR_LEVEL_MIN:
-                stamps.append(when)
-    except RefusedError:
-        return LogReading(ok=False, reason="unparsable-format")
-    retained_from = now - LOG_RETENTION_SECONDS
-    kept = sorted(item for item in stamps if item >= retained_from)
-    if len(kept) > MAX_ERROR_STAMPS:
-        cut = len(kept) - MAX_ERROR_STAMPS
-        retained_from = max(retained_from, kept[cut - 1] + 1)
-        kept = kept[cut:]
-    return LogReading(
-        ok=True, reason=None, oldest=oldest, errors=tuple(kept), retained_from=retained_from
-    )
-
-
-def read_log(socket_path: str, container: str, now: int) -> LogReading:
-    """Return the reading of one container's log. A refused read is a reading that is not ok."""
-    try:
-        body = docker_request(socket_path, logs_path(container), MAX_DOCKER_LOG_BODY)
-    except RefusedError as error:
-        if error.rule is Rule.TOO_LARGE:
-            return LogReading(ok=False, reason="log-too-large")
-        return LogReading(ok=False, reason="source-unreadable")
-    return log_reading(body, now)
 
 
 def site_from_inspect(document: object) -> Site | None:
@@ -511,14 +302,11 @@ def site_from_inspect(document: object) -> Site | None:
         digest=pinned.group("digest") if pinned else None,
         host_ip=host_ip,
         host_port=host_port,
-        database_client=database_client_of(config),
     )
 
 
-def collect_sites(socket_path: str, now: int) -> tuple[list[Site], list[str]]:
+def collect_sites(socket_path: str) -> tuple[list[Site], list[str]]:
     """Return the sites running on this host, and one refusal line per container refused.
-
-    A site whose log cannot be read is still a site: its log reading says why it is unavailable.
 
     Raises:
         RefusedError: the Docker socket cannot be read, so nothing can be said about any site.
@@ -536,7 +324,7 @@ def collect_sites(socket_path: str, now: int) -> tuple[list[Site], list[str]]:
             refusals.append(f"a container: refused ({error})")
             continue
         if site is not None:
-            sites.append(replace_log(site, read_log(socket_path, container, now)))
+            sites.append(site)
     return sorted(sites, key=lambda item: (item.uid, item.colour)), refusals
 
 
@@ -556,11 +344,6 @@ def write_atomically(path: Path, text: str) -> None:
         raise
 
 
-def replace_log(site: Site, log: LogReading) -> Site:
-    """Return the site with its log reading set."""
-    return dataclasses.replace(site, log=log)
-
-
 def render_snapshot(sites: list[Site], now: int) -> str:
     """Return the snapshot file's text."""
     return json.dumps(
@@ -569,7 +352,7 @@ def render_snapshot(sites: list[Site], now: int) -> str:
             "collected_at": now,
             "sites": [site.as_json() for site in sites],
         },
-        separators=(",", ":"),
+        indent=1,
         sort_keys=True,
     )
 
@@ -580,7 +363,7 @@ def run_collect(socket_path: str, output: Path, now: int) -> int:
     A failed read writes nothing: the old snapshot ages out, and the reader says unavailable.
     """
     try:
-        sites, refusals = collect_sites(socket_path, now)
+        sites, refusals = collect_sites(socket_path)
     except RefusedError as error:
         print(f"collect failed: {error}", file=sys.stderr)
         return 1
@@ -614,9 +397,6 @@ def parse_site(value: object) -> Site:
         not isinstance(digest, str) or re.fullmatch(r"sha256:[0-9a-f]{64}", digest) is None
     ):
         raise RefusedError(Rule.SITE_DIGEST)
-    database = entry.get("database_client")
-    if database is not None and (not isinstance(database, str) or database not in DATABASE_CLIENTS):
-        raise RefusedError(Rule.SITE_DATABASE)
     return Site(
         uid=uid,
         colour=as_str(entry.get("colour")),
@@ -625,37 +405,6 @@ def parse_site(value: object) -> Site:
         digest=digest,
         host_ip=host_ip,
         host_port=host_port,
-        database_client=database,
-        log=parse_log(entry.get("log")),
-    )
-
-
-def parse_log(value: object) -> LogReading:
-    """Return a site's log reading from the snapshot.
-
-    Raises:
-        RefusedError: the reading is not shaped as the collector writes it, or names a reason it
-            does not write.
-    """
-    entry = as_dict(value)
-    ok = entry.get("ok")
-    if not isinstance(ok, bool):
-        raise RefusedError(Rule.SITE_LOG)
-    reason = entry.get("reason")
-    if reason is not None and (not isinstance(reason, str) or reason not in LOG_REASONS):
-        raise RefusedError(Rule.SITE_LOG)
-    if ok != (reason is None):
-        raise RefusedError(Rule.SITE_LOG)
-    oldest = entry.get("oldest")
-    if oldest is not None:
-        oldest = as_int(oldest)
-    errors = tuple(as_int(item) for item in as_list(entry.get("errors")))
-    return LogReading(
-        ok=ok,
-        reason=reason if isinstance(reason, str) else None,
-        oldest=oldest if isinstance(oldest, int) else None,
-        errors=errors,
-        retained_from=as_int(entry.get("retained_from")),
     )
 
 
@@ -734,7 +483,7 @@ def reported_version(fetch: Fetch, site: Site) -> str | None:
 
 
 def read_site(
-    uid: int, sites: list[Site], fetch: Fetch, now: float, since: int | None = None
+    uid: int, sites: list[Site], fetch: Fetch, now: float
 ) -> tuple[int, dict[str, object]]:
     """Return (HTTP status, body) for one site's answer."""
     matching = [site for site in sites if site.uid == uid]
@@ -752,48 +501,22 @@ def read_site(
         "version": reported_version(fetch, site) if healthy else None,
         "digest": site.digest,
         "image": site.image,
-        "databaseClient": site.database_client,
         "observed_at": int(now),
-        "errors": errors_answer(site.log, since, now),
+        "errors": dict(ERRORS_UNAVAILABLE),
     }
 
 
-def parse_since(query: str) -> tuple[bool, int | None]:
-    """Return (valid, since): valid when the query is empty or exactly one since=<seconds>.
-
-    since is None when the query holds no since parameter.
-    """
+def parse_since(query: str) -> bool:
+    """Return whether the query is empty or exactly one since=<seconds> parameter."""
     if not query:
-        return True, None
+        return True
     parsed = urllib.parse.parse_qs(query, keep_blank_values=True, strict_parsing=False)
     values = parsed.get("since", [])
-    if list(parsed) != ["since"] or len(values) != 1:
-        return False, None
-    if re.fullmatch(r"[0-9]{1,12}", values[0]) is None:
-        return False, None
-    return True, int(values[0])
-
-
-def errors_answer(log: LogReading, since: int | None, now: float) -> dict[str, object]:
-    """Return the errors part of a site's answer: a count only when the log covers the window.
-
-    Every other case is available false with the reason. A window that starts before the log
-    begins, or before the retained errors, is never counted as fewer errors.
-    """
-    if since is None:
-        return {"available": False, "reason": "no-window"}
-    if since > now:
-        return {"available": False, "reason": "window-ahead-of-clock"}
-    if not log.ok:
-        return {"available": False, "reason": log.reason or "not-collected"}
-    if log.oldest is None:
-        return {"available": False, "reason": "no-log-lines"}
-    if since < log.oldest:
-        return {"available": False, "reason": "window-before-log"}
-    if since < log.retained_from:
-        return {"available": False, "reason": "window-beyond-retention"}
-    count = sum(1 for item in log.errors if item >= since)
-    return {"available": True, "count": count, "since": since}
+    return (
+        list(parsed) == ["since"]
+        and len(values) == 1
+        and re.fullmatch(r"[0-9]{1,12}", values[0]) is not None
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -830,8 +553,7 @@ def make_handler(config: ReaderConfig) -> type[http.server.BaseHTTPRequestHandle
             if parts.path != STATUS_PATH and site_match is None:
                 self._send(http.HTTPStatus.NOT_FOUND, {"error": "not-found"})
                 return
-            valid, since = parse_since(parts.query)
-            if not valid:
+            if not parse_since(parts.query):
                 self._send(http.HTTPStatus.BAD_REQUEST, {"error": "bad-query"})
                 return
             now = config.clock()
@@ -846,7 +568,7 @@ def make_handler(config: ReaderConfig) -> type[http.server.BaseHTTPRequestHandle
             if site_match is None:
                 self._send(http.HTTPStatus.OK, {"contract": 1, "sites": len(sites)})
                 return
-            status, body = read_site(int(site_match.group("uid")), sites, config.fetch, now, since)
+            status, body = read_site(int(site_match.group("uid")), sites, config.fetch, now)
             self._send(status, body)
 
         def log_message(self, format: str, *args: object) -> None:  # noqa: A002
