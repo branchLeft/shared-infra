@@ -1,0 +1,20 @@
+---
+argument_specs:
+  main:
+    short_description: Send one test message through mx1 every ten minutes and record its arrival, on a timer
+    description: >-
+      Off by default. When enabled, installs a typed program, a service and a ten-minute timer, and a switch
+      file that turns on the Mx1MailProbeNotArrived alert. The program submits one test message through mx1
+      and looks for the earlier ones in a mailbox held outside mx1, then replaces one
+      branchleft_mx1_mail_probe.prom in the node_exporter textfile directory. The config and the two password
+      files are sealed by the owner on the host and are never created by this role. A failed run leaves the
+      files as they were. No value written is a secret. The role records the paths it places, and a release
+      that stops placing one, or a switch off, removes it together with the numbers.
+    author: branchLeft
+    options:
+      mx1_mail_probe_enabled:
+        type: bool
+        default: false
+        description: >-
+          Place the program, its units, the timer and the switch file. Off removes what an earlier run placed,
+          and the numbers.

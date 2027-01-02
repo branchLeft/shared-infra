@@ -1,0 +1,15 @@
+[Unit]
+Description=Send one test message through mx1 and record when earlier ones reach the outside mailbox
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=root
+ExecStart=/usr/local/sbin/branchleft-mx1-mail-probe --config /etc/branchleft/mx1-mail-probe/config.json --state /var/lib/branchleft/mx1-mail-probe/state.json --output /var/lib/branchleft/backup-worker-exporter/branchleft_mx1_mail_probe.prom
+TimeoutStartSec=120
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/branchleft/mx1-mail-probe /var/lib/branchleft/backup-worker-exporter
+PrivateTmp=true

@@ -1,0 +1,12 @@
+---
+galaxy_info:
+  standalone: true
+  author: branchLeft
+  # Molecule derives a fully qualified role name from the namespace, or from
+  # the author when there is none, and refuses an upper-case author.
+  namespace: branchleft
+  description: >-
+    Sends one test message through mx1 every ten minutes and records when it reaches a mailbox held
+    outside mx1, from a root timer, on ops1. Off until the owner seals its inputs.
+  license: PolyForm-Shield-1.0.0
+  min_ansible_version: '2.21.6'

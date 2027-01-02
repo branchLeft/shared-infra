@@ -1,0 +1,41 @@
+---
+# Internal to the role, not part of its interface: role variables outrank every value a caller passes.
+# The output directory is the one node_exporter reads. The unit files in files/ name the same paths;
+# tests/unit holds the unit and the program paths equal to these.
+mx1_mail_probe_dir: /var/lib/branchleft/backup-worker-exporter
+mx1_mail_probe_output: '{{ mx1_mail_probe_dir }}/branchleft_mx1_mail_probe.prom'
+# Present only while enabled. The alert rule is gated on the metric it carries, so a switch off leaves
+# no metric and the rule cannot fire.
+mx1_mail_probe_switch_output: '{{ mx1_mail_probe_dir }}/branchleft_mx1_mail_probe_switch.prom'
+mx1_mail_probe_program: /usr/local/sbin/branchleft-mx1-mail-probe
+# Operator-sealed inputs: the role creates the directories only, never these files.
+mx1_mail_probe_config_dir: /etc/branchleft/mx1-mail-probe
+mx1_mail_probe_state_dir: /var/lib/branchleft/mx1-mail-probe
+
+mx1_mail_probe_owner: mx1_mail_probe
+mx1_mail_probe_unit_dir: /etc/systemd/system
+mx1_mail_probe_service: branchleft-mx1-mail-probe.service
+mx1_mail_probe_timer: branchleft-mx1-mail-probe.timer
+mx1_mail_probe_unit_names:
+  - '{{ mx1_mail_probe_service }}'
+  - '{{ mx1_mail_probe_timer }}'
+# Both directories are shared with other roles, so each is a root only for names with this prefix.
+mx1_mail_probe_roots:
+  - path: /usr/local/sbin
+    name_prefixes: [branchleft-mx1-mail-probe]
+  - path: /etc/systemd/system
+    name_prefixes: [branchleft-mx1-mail-probe]
+  - path: '{{ mx1_mail_probe_dir }}'
+    name_prefixes: [branchleft_mx1_mail_probe_switch]
+# Every path the role places, when enabled.
+mx1_mail_probe_declared:
+  - path: '{{ mx1_mail_probe_program }}'
+    kind: file
+  - path: '{{ mx1_mail_probe_unit_dir }}/{{ mx1_mail_probe_service }}'
+    kind: unit
+  - path: '{{ mx1_mail_probe_unit_dir }}/{{ mx1_mail_probe_timer }}'
+    kind: unit
+  - path: '{{ mx1_mail_probe_switch_output }}'
+    kind: file
+# The list the tasks act on: the declared list when enabled, and nothing when off.
+mx1_mail_probe_declared_now: '{{ mx1_mail_probe_declared if (mx1_mail_probe_enabled | ansible.builtin.bool) else [] }}'

@@ -1,0 +1,10 @@
+[Unit]
+Description=Send the mx1 test message every 10 minutes
+
+[Timer]
+OnActiveSec=60s
+OnUnitActiveSec=10min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

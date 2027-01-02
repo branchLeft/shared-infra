@@ -752,6 +752,22 @@ groups:
             page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service and
             systemctl list-timers branchleft-erasure-late-textfile.timer.
 
+      - alert: Mx1MailProbeNotArrived
+        expr: >-
+          ((time() - branchleft_mx1_mail_probe_last_arrival_timestamp_seconds{host="ops1"} > 1800)
+          or absent(branchleft_mx1_mail_probe_last_arrival_timestamp_seconds{host="ops1"}))
+          and on() (branchleft_mx1_mail_probe_switch{host="ops1"} == 1)
+        for: 0s
+        labels:
+          severity: page
+        annotations:
+          summary: "A test message sent through mx1 has not reached the outside mailbox for 30 minutes."
+          description: >-
+            No test message sent through mx1 has reached the outside mailbox for 30 minutes.
+            branchleft_mx1_mail_probe_last_arrival_timestamp_seconds holds the Unix time of the
+            last one seen there; it is absent if none has arrived. On ops1, read journalctl -u
+            branchleft-mx1-mail-probe.service, and check mx1 accepts submission on port 587.
+
       - alert: BinlogPullGap
         expr: >-
           binlog_pull_gap_logs{host="ops1"} > 0 or binlog_pull_unshipped_logs{host="ops1"} > 0

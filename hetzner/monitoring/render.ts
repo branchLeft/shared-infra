@@ -151,6 +151,9 @@ export const ERASURE_LATE_SECONDS = 1814400;
 export const ERASURE_WAITING_STALE_SECONDS = 1800;
 // A restart of ops1 or of the monitoring makes the series absent at once, although the last read is fresh.
 export const ERASURE_WAITING_STALE_FOR = '10m';
+// The mx1 mail probe (ansible/roles/mx1_mail_probe) sends one test message through mx1 every ten minutes and
+// records when it reaches a mailbox held outside mx1. Thirty minutes with none arriving is a page.
+export const MX1_MAIL_PROBE_NOT_ARRIVED_SECONDS = 1800;
 /** See render.comments.md, block 13. */
 export const BINLOG_PULL_STALE_SECONDS = 3600;
 export const BINLOG_PULL_GAP_FOR = '30m';
@@ -1341,6 +1344,24 @@ export function renderAlertRulesWithDeadline(
     '            count of erasures still to carry out is then unknown, not zero. Warning, never',
     '            page. On ops1, read journalctl -u branchleft-erasure-late-textfile.service and',
     '            systemctl list-timers branchleft-erasure-late-textfile.timer.',
+    '',
+    // The mx1 mail probe. Gated on its switch metric, which the role writes only while it is on, so with the
+    // switch off nothing here can fire. A page: no test message has arrived for thirty minutes, or none ever has.
+    '      - alert: Mx1MailProbeNotArrived',
+    '        expr: >-',
+    `          ((time() - branchleft_mx1_mail_probe_last_arrival_timestamp_seconds{${OPS1_SERIES}} > ${MX1_MAIL_PROBE_NOT_ARRIVED_SECONDS})`,
+    `          or absent(branchleft_mx1_mail_probe_last_arrival_timestamp_seconds{${OPS1_SERIES}}))`,
+    `          and on() (branchleft_mx1_mail_probe_switch{${OPS1_SERIES}} == 1)`,
+    '        for: 0s',
+    '        labels:',
+    '          severity: page',
+    '        annotations:',
+    '          summary: "A test message sent through mx1 has not reached the outside mailbox for 30 minutes."',
+    '          description: >-',
+    '            No test message sent through mx1 has reached the outside mailbox for 30 minutes.',
+    '            branchleft_mx1_mail_probe_last_arrival_timestamp_seconds holds the Unix time of the',
+    '            last one seen there; it is absent if none has arrived. On ops1, read journalctl -u',
+    '            branchleft-mx1-mail-probe.service, and check mx1 accepts submission on port 587.',
     '',
     // See render.comments.md, block 39.
     '      - alert: BinlogPullGap',

@@ -1,0 +1,6 @@
+---
+# The one input. Off by default: with it off the role places nothing, removes what an earlier release
+# placed (the owned_paths record), and removes the numbers and the switch file. It is switched on only
+# after the owner has sealed the probe config and the two password files on the host (the owner's
+# route, never created by this role), so the probe never runs half-configured.
+mx1_mail_probe_enabled: false

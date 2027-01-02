@@ -5361,3 +5361,49 @@ tests:
       - expr: ALERTS{alertname="SiteMailKeysNotRegistered", alertstate="firing"}
         eval_time: 15m
         exp_samples: []
+  # The mx1 mail probe (render.ts, Mx1MailProbeNotArrived). It pages when no test message has arrived for
+  # thirty minutes, and only while its switch metric reads 1, so a switch off can fire nothing. The arrival
+  # gauge is stamped at 0s, so its age at test time t is t; the rule passes 1800s at 1800s and fires after.
+  # Silent at 1500s (under thirty minutes), fires at 1900s with severity page. With the switch off (no
+  # switch series) it stays silent at 1900s. With no arrival series at all and the switch on, it fires.
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_mx1_mail_probe_last_arrival_timestamp_seconds{host="ops1"}'
+        values: '0x40'
+      - series: 'branchleft_mx1_mail_probe_switch{host="ops1"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 1500s
+        alertname: Mx1MailProbeNotArrived
+        exp_alerts: []
+      - eval_time: 1900s
+        alertname: Mx1MailProbeNotArrived
+        exp_alerts:
+          - exp_labels:
+              host: ops1
+              severity: page
+            exp_annotations:
+              summary: "A test message sent through mx1 has not reached the outside mailbox for 30 minutes."
+              description: "No test message sent through mx1 has reached the outside mailbox for 30 minutes. branchleft_mx1_mail_probe_last_arrival_timestamp_seconds holds the Unix time of the last one seen there; it is absent if none has arrived. On ops1, read journalctl -u branchleft-mx1-mail-probe.service, and check mx1 accepts submission on port 587."
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_mx1_mail_probe_last_arrival_timestamp_seconds{host="ops1"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 1900s
+        alertname: Mx1MailProbeNotArrived
+        exp_alerts: []
+  - interval: 1m
+    input_series:
+      - series: 'branchleft_mx1_mail_probe_switch{host="ops1"}'
+        values: '1x40'
+    alert_rule_test:
+      - eval_time: 60s
+        alertname: Mx1MailProbeNotArrived
+        exp_alerts:
+          - exp_labels:
+              host: ops1
+              severity: page
+            exp_annotations:
+              summary: "A test message sent through mx1 has not reached the outside mailbox for 30 minutes."
+              description: "No test message sent through mx1 has reached the outside mailbox for 30 minutes. branchleft_mx1_mail_probe_last_arrival_timestamp_seconds holds the Unix time of the last one seen there; it is absent if none has arrived. On ops1, read journalctl -u branchleft-mx1-mail-probe.service, and check mx1 accepts submission on port 587."
