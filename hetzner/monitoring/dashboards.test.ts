@@ -19,6 +19,7 @@ import {
 import {
   EXTERNAL_METRICS,
   emittedMetricsUnder,
+  extractQueriedMetrics,
   findUncoveredMetricNames,
   findUnemittedLabelKeys,
 } from './metricCrosscheck';
@@ -286,5 +287,60 @@ describe('the mail queue page reads no reading, not zero, when mx1 or a counter 
     for (const panel of countPanels) {
       expect(panel.description ?? '', panel.title).toMatch(/restart of mx1 can hide/);
     }
+  });
+});
+
+/**
+ * The counters each count panel of the mail queue page sums. `delivery_completed`
+ * is also the `or ... * 0` term that keeps a counter never raised at zero, so
+ * it is allowed in every panel. Read the same way alerts.yml and lane_metrics.py read them.
+ */
+const COUNTERS_BY_PANEL: Readonly<Record<string, readonly string[]>> = {
+  'Delivered, last 24 hours': ['delivery_completed'],
+  'Delivered, last 7 days': ['delivery_completed'],
+  'Put off, last 24 hours': ['delivery_dsn_temp_fail', 'queue_rescheduled'],
+  'Put off, last 7 days': ['delivery_dsn_temp_fail', 'queue_rescheduled'],
+  'Refused, last 24 hours': ['delivery_dsn_perm_fail', 'delivery_rcpt_to_rejected'],
+  'Refused, last 7 days': ['delivery_dsn_perm_fail', 'delivery_rcpt_to_rejected'],
+};
+
+describe('the mail queue count panels sum the counters their label names', () => {
+  const mail = readDashboards().get('mail-queue.json') as Dashboard;
+  const panels = allPanels(mail);
+  const alertsText = readFileSync(join(__dirname, 'stack', 'prometheus', 'alerts.yml'), 'utf8');
+  const laneText = readFileSync(
+    join(__dirname, '..', '..', 'mail', 'provision', 'lane_metrics.py'),
+    'utf8'
+  );
+
+  const metricsOf = (title: string): string[] => {
+    const matches = panels.filter((p) => p.title === title);
+    expect(matches.length, title).toBe(1);
+    const exprs = (matches[0].targets ?? []).map((t) => t.expr ?? '');
+    const names = exprs.flatMap((expr) => extractQueriedMetrics(expr).map((m) => m.name));
+    return [...new Set(names)].filter((name) => name !== 'up').sort();
+  };
+
+  for (const [title, counters] of Object.entries(COUNTERS_BY_PANEL)) {
+    it(`"${title}" reads ${counters.join(' and ')}, and no other counter`, () => {
+      const expected = [...new Set([...counters, 'delivery_completed'])].sort();
+      expect(metricsOf(title)).toEqual(expected);
+    });
+  }
+
+  it('each counter a count panel sums is one the alert rules or lane_metrics.py read', () => {
+    const counters = new Set(Object.values(COUNTERS_BY_PANEL).flat());
+    for (const counter of counters) {
+      const word = new RegExp(`\\b${counter}\\b`);
+      expect(word.test(alertsText) || word.test(laneText), counter).toBe(true);
+    }
+  });
+
+  it('says on the page what it cannot show: accepted mail, the oldest wait, and log-in mail apart from newsletters', () => {
+    const note = panels.find((p) => p.title === 'Not measured on this page');
+    const content = note?.options?.content ?? '';
+    expect(content).toMatch(/accepted/);
+    expect(content).toMatch(/oldest message still waiting/);
+    expect(content).toMatch(/log-in mail apart from newsletters/);
   });
 });
