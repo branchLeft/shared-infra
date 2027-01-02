@@ -51,6 +51,10 @@ OWNER_DIGEST_KEY: Final = "demo1_gate_image_digest:"
 OWNER_DIGEST_WORD: Final = re.compile(r"(?<!\w)demo1_gate_image_digest(?!\w)")
 OWNER_DIGEST_LINE: Final = re.compile(r"demo1_gate_image_digest: '(?:sha256:[0-9a-f]{64})?'\Z")
 VARS_RELATIVE: Final = "vars/main.yml"
+# The carried-images list the demo gate's digest must agree with (test_demo_images_listed).
+# It sits beside the owner values: ansible/images/ next to ansible/owner_vars/.
+CARRIED_RELATIVE: Final = ("images", "carried_images.json")
+CARRIED_NAME: Final = "demo-gate"
 VARS_SOURCE_KEY: Final = "demo1_gate_source_sha:"
 VARS_SOURCE_LINE: Final = re.compile(r"demo1_gate_source_sha: [0-9a-f]{40}\Z")
 VARS_HASH_LINE: Final = re.compile(r"    sha256: [0-9a-f]{64}\Z")
@@ -463,6 +467,29 @@ def apply(changes: list[Change]) -> None:
         raise RefusedError("write_failed") from error
 
 
+def set_carried_digest(text: str, digest_hex: str) -> str:
+    """Return the carried-images list with the demo gate's digest set, in the same layout.
+
+    Raises:
+        RefusedError: `carried_list_unreadable` if the text is not JSON, `carried_list_layout` if
+        re-serialising it would change any byte but the digest, `carried_list_entry_shape` unless
+        exactly one entry is the demo gate's.
+    """
+    try:
+        document = json.loads(text)
+    except ValueError:
+        raise RefusedError("carried_list_unreadable") from None
+    rendered = json.dumps(document, indent=2) + "\n"
+    if rendered != text:
+        raise RefusedError("carried_list_layout")
+    entries = [e for e in as_object(document).get("images", []) if isinstance(e, dict)]
+    matching = [e for e in entries if e.get("name") == CARRIED_NAME]
+    if len(matching) != 1:
+        raise RefusedError("carried_list_entry_shape")
+    matching[0]["digest"] = f"sha256:{digest_hex}"
+    return json.dumps(document, indent=2) + "\n"
+
+
 def carry(
     role: Path,
     owner_vars: Path,
@@ -493,9 +520,13 @@ def carry(
     vars_original = read_under(role, VARS_RELATIVE, "vars", MAX_TEXT)
     owner_new = set_owner_digest(decode(owner_original, "owner_vars"), digest_hex)
     vars_new = set_vars_pins(decode(vars_original, "vars"), commit, pins)
+    carried = owner_vars.parent.parent.joinpath(*CARRIED_RELATIVE)
+    carried_original = read_under(carried.parent, carried.name, "carried", MAX_TEXT)
+    carried_new = set_carried_digest(decode(carried_original, "carried"), digest_hex)
     changes = [
         Change(owner_vars, owner_original, owner_new.encode("utf-8")),
         Change(role / VARS_RELATIVE, vars_original, vars_new.encode("utf-8")),
+        Change(carried, carried_original, carried_new.encode("utf-8")),
     ]
     for name, content in contents.items():
         relative = f"{VENDORED_RELATIVE}/{name}"

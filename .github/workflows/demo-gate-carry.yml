@@ -49,13 +49,20 @@ jobs:
         with:
           persist-credentials: false
 
-      # The newest image is the one the demo gate's `latest` tag points at on main.
+      # The newest image is the one built by the newest successful demo gate image run on
+      # ghost-platform main, tagged with the commit that built it. There is no `latest` tag.
       - name: Find the newest image digest and the pinned one
         id: pick
         run: |
           set -o pipefail
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          DIGEST="$(docker buildx imagetools inspect ghcr.io/branchleft/demo-gate:latest --format '{{.Manifest.Digest}}')"
+          SHA="$(gh run list --repo branchLeft/ghost-platform --workflow demo-gate-image.yml \
+            --branch main --status success --limit 1 --json headSha --jq '.[0].headSha')"
+          if ! printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::could not read the newest successful demo gate image run's commit"
+            exit 1
+          fi
+          DIGEST="$(docker buildx imagetools inspect "ghcr.io/branchleft/demo-gate:${SHA}" --format '{{.Manifest.Digest}}')"
           PINNED="$(sed -n "s/^demo1_gate_image_digest: '\(.*\)'$/\1/p" ansible/owner_vars/demo1.yml)"
           if ! printf '%s' "$DIGEST" | grep -qE '^sha256:[0-9a-f]{64}$'; then
             echo "::error::could not read the newest image digest"

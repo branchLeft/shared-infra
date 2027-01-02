@@ -1,9 +1,9 @@
 #!/usr/bin/python3 -I
-"""Collect the demo gate carry's five files, then push them as one API commit and open a pull request.
+"""Collect the demo gate carry's six files, then push them as one API commit and open a pull request.
 
 Two subcommands, run by `.github/workflows/demo-gate-carry.yml`:
 
-    collect --out DIR   copy the five files the carry may change into DIR, with a manifest.
+    collect --out DIR   copy the six files the carry may change into DIR, with a manifest.
                         Refuses unless the files differ from HEAD and nothing else changed.
     push --from DIR --repo OWNER/NAME --base-sha SHA --branch BRANCH --title TITLE --body-file FILE
                         create the blobs, one tree on the base tree, one commit with no author and
@@ -30,6 +30,7 @@ REPO_ROOT: Final = ANSIBLE_DIR.parent
 # The only paths the carry may change, relative to the repository root.
 ALLOWED_PATHS: Final = (
     "ansible/owner_vars/demo1.yml",
+    "ansible/images/carried_images.json",
     "ansible/roles/demo1_gate/vars/main.yml",
     "ansible/roles/demo1_gate/files/ghost-platform/demo-host/provision/demo_gate.py",
     "ansible/roles/demo1_gate/files/ghost-platform/demo-host/provision/branchleft-demo-gate.service",
@@ -37,6 +38,8 @@ ALLOWED_PATHS: Final = (
 )
 MANIFEST: Final = "manifest.json"
 GIT: Final = "/usr/bin/git"
+# The attested source checkout the workflow makes at the repository root; never carried.
+SOURCE_CHECKOUT: Final = "ghost-platform"
 
 
 class Refused(Exception):
@@ -55,11 +58,17 @@ def run(args: list[str], stdin: str | None = None) -> str:
 
 def changed_paths() -> list[str]:
     """Return the allowed paths that differ from HEAD; refuse if any other path changed."""
-    out = run([GIT, "status", "--porcelain", "--untracked-files=all"])
+    # The ghost-platform checkout the workflow makes beside the repository is not the carry's.
+    out = run(
+        [
+            GIT, "status", "--porcelain", "--untracked-files=all", "--",
+            ".", f":(exclude){SOURCE_CHECKOUT}",
+        ]
+    )
     changed = sorted({line[3:] for line in out.splitlines() if line.strip()})
     outside = [p for p in changed if p not in ALLOWED_PATHS]
     if outside:
-        raise Refused("carry changed a path outside the allowed five")
+        raise Refused("carry changed a path outside the allowed six")
     return [p for p in ALLOWED_PATHS if p in changed]
 
 
@@ -95,7 +104,7 @@ def push(
     manifest = json.loads((from_dir / MANIFEST).read_text())
     files: list[dict[str, str]] = manifest["files"]
     if any(f["path"] not in ALLOWED_PATHS for f in files):
-        raise Refused("manifest names a path outside the allowed five")
+        raise Refused("manifest names a path outside the allowed six")
     tree_entries: list[dict[str, str]] = []
     for entry in files:
         rel = entry["path"]
