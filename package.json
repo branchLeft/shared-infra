@@ -1,7 +1,7 @@
 {
   "name": "branchleft-shared-infra",
   "private": true,
-  "version": "0.1.0",
+  "version": "0.1.1",
   "license": "SEE LICENSE IN LICENSE",
   "packageManager": "pnpm@11.17.0",
   "prettier": "@branchleft/prettier-config",
