@@ -87,8 +87,7 @@ control_plane_reaper_timer_enabled: false
 control_plane_stop_timer_enabled: false
 
 # The trial mail timers (dist/lifecycle/reminderMain.js and endedMain.js), on the same gate. Both are off,
-# by the owner's ruling (workspace#6325). The reminder's wording is not yet approved and its mail path (#5857)
-# is not built. The ended notice would tell a listed address its trial site is being deleted, while the
+# by the owner's ruling. The reminder's wording is not yet approved and its mail path is not built. The ended notice would tell a listed address its trial site is being deleted, while the
 # reaper, also off, deletes nothing: it stays held until the owner decides otherwise.
 control_plane_trial_reminder_timer_enabled: false
 control_plane_trial_ended_timer_enabled: false
