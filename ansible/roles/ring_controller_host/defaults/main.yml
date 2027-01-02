@@ -10,3 +10,14 @@ ring_controller_host_bundle_url: ''
 # empty. Empty means the controller publishes no ledger. It is public data. The default is the account's
 # Object Storage origin (README, "The ledger's host side"). Publishing still waits for the writer key.
 ring_controller_host_ledger_endpoint: 'https://nbg1.your-objectstorage.com'
+# The release-record reader and the ring register. Public values, empty by default. The five
+# release-record inputs are one group: all five are set or none is (tasks/main.yml). They are
+# written to the environment file only while the bundle digest is set (templates/ring-controller.env.j2).
+ring_controller_host_release_record_endpoint: ''
+ring_controller_host_release_record_bucket: ''
+ring_controller_host_release_record_region: ''
+ring_controller_host_release_record_credentials_file: ''
+ring_controller_host_release_record_trusted_keys_file: ''
+# The register the provisioning controller writes and the ring controller reads. Empty until the
+# provisioning side writes one (the README, "The release-record reader, the register and the probe reader").
+ring_controller_host_register_file: ''
