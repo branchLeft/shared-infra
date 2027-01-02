@@ -1,0 +1,84 @@
+name: Export bundler dist rebuild
+
+# Rebuilds the export-bundler's dist/ from the ghost-platform commit it is pinned
+# to (ansible/roles/export_bundler/defaults/main.yml) and fails on any byte
+# difference from the vendored copy the role ships. Until now nothing rebuilt
+# those files in CI; a bump was checked by hand on a workstation only.
+# See scripts/export_bundler_dist_check.py and ansible/roles/export_bundler/README.md.
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  rebuild:
+    name: Rebuild dist and compare with the vendored copy
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout shared-infra
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read the pinned ghost-platform commit
+        id: pin
+        run: echo "sha=$(python3 -I scripts/export_bundler_dist_check.py pin ansible/roles/export_bundler/defaults/main.yml)" >> "$GITHUB_OUTPUT"
+
+      # ghost-platform is public, so no token is needed to read the pinned commit.
+      - name: Checkout ghost-platform at the pinned commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: branchLeft/ghost-platform
+          ref: ${{ steps.pin.outputs.sha }}
+          path: ghost-platform
+          persist-credentials: false
+
+      - name: Read the Node version the pinned commit names
+        id: node
+        working-directory: ghost-platform/services/export-bundler
+        run: echo "version=$(cat .nvmrc)" >> "$GITHUB_OUTPUT"
+
+      # @branchleft/tsconfig is a dev dependency from GitHub Packages, which
+      # answers 401 without a token; the run's own GITHUB_TOKEN with packages:
+      # read is the pattern ghost-platform's repo-tooling-ci.yml uses.
+      - name: Set up Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          registry-url: https://npm.pkg.github.com
+
+      - name: Install pnpm the package manager the pinned package names
+        working-directory: ghost-platform/services/export-bundler
+        run: |
+          set -euo pipefail
+          pm=$(python3 -I -c 'import json,sys; print(json.load(open("package.json"))["packageManager"])')
+          corepack enable
+          corepack prepare "$pm" --activate
+          pnpm --version
+
+      - name: Install, build and typecheck at the pinned commit
+        working-directory: ghost-platform/services/export-bundler
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm run build
+          pnpm run typecheck
+
+      - name: Compare the rebuilt dist with the vendored copy
+        run: |
+          python3 -I scripts/export_bundler_dist_check.py compare \
+            ghost-platform/services/export-bundler/dist \
+            ansible/roles/export_bundler/files/ghost-platform/services/export-bundler/dist
