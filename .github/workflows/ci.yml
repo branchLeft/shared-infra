@@ -106,7 +106,7 @@ jobs:
 
       - name: Setup Node
         if: steps.proof.outputs.tested != 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -164,7 +164,7 @@ jobs:
 
       - name: Setup Node
         if: steps.skip.outputs.run != 'false'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: mail/.nvmrc
           cache: pnpm
@@ -308,7 +308,7 @@ jobs:
 
       - name: Setup Node
         if: steps.proof.outputs.tested != 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -399,7 +399,7 @@ jobs:
 
       - name: Setup Node
         if: steps.proof.outputs.tested != 'true'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner-host/.nvmrc
           cache: pnpm
@@ -459,7 +459,7 @@ jobs:
 
       - name: Setup Node
         if: steps.skip.outputs.run != 'false'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: ovh/copy2/.nvmrc
           cache: pnpm
@@ -724,7 +724,7 @@ jobs:
       # The Node version of hetzner, whose lock pins the SDK and the compiler this job uses.
       - name: Setup Node
         if: steps.skip.outputs.run != 'false'
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
 
@@ -751,7 +751,7 @@ jobs:
 
       - name: Upload the recorded previews
         if: always() && steps.skip.outputs.run != 'false'
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: pulumi-real-preview
           path: ${{ runner.temp }}/pulumi-real-preview-record
@@ -1196,7 +1196,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: mail/.nvmrc
           cache: pnpm
@@ -1301,7 +1301,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -1393,7 +1393,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: mail/.nvmrc
           cache: pnpm
@@ -1606,7 +1606,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -1698,7 +1698,7 @@ jobs:
       - name: Decide whether the plan could cost money
         id: spend
         continue-on-error: true
-        uses: branchLeft/github-workflows/.github/actions/spend-gate@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/spend-gate@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           preview-json: preview.json
           working-directory: hetzner
@@ -1743,7 +1743,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -1857,7 +1857,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -1930,7 +1930,7 @@ jobs:
       - name: Decide whether the plan could cost money
         id: spend
         continue-on-error: true
-        uses: branchLeft/github-workflows/.github/actions/spend-gate@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/spend-gate@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           preview-json: preview.json
           working-directory: hetzner
@@ -2110,7 +2110,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -2203,7 +2203,7 @@ jobs:
       - name: Decide whether the plan could cost money
         id: spend
         continue-on-error: true
-        uses: branchLeft/github-workflows/.github/actions/spend-gate@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/spend-gate@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           preview-json: preview.json
           working-directory: hetzner/estate
@@ -2244,7 +2244,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -2360,7 +2360,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -2428,7 +2428,7 @@ jobs:
       - name: Decide whether the plan could cost money
         id: spend
         continue-on-error: true
-        uses: branchLeft/github-workflows/.github/actions/spend-gate@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/spend-gate@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           preview-json: preview.json
           working-directory: hetzner/estate
@@ -2597,7 +2597,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -2695,7 +2695,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -2792,7 +2792,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -3019,7 +3019,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -3116,7 +3116,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -3235,7 +3235,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -3466,7 +3466,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -3625,7 +3625,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -3741,7 +3741,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -4087,7 +4087,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -4215,7 +4215,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@809172b1979e60311c2c1ebf79ee25344acdb1b0 # v2.2.0
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -4321,7 +4321,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -4715,7 +4715,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm
@@ -4841,7 +4841,7 @@ jobs:
       - name: Decide whether the plan changes anything
         id: noop
         if: always()
-        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/plan-has-changes@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           preview-json: preview.json
           plan-file: preview-plan.json
@@ -4952,7 +4952,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner/.nvmrc
           cache: pnpm

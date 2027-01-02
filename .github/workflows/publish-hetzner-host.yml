@@ -66,7 +66,7 @@ jobs:
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
 
       - name: Setup Node
-        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: hetzner-host/.nvmrc
           registry-url: https://npm.pkg.github.com
@@ -150,7 +150,7 @@ jobs:
       # A composite action's steps start in the workspace root, not in this
       # job's default working directory, so the tarball path carries it.
       - name: Attest the tarball
-        uses: branchLeft/github-workflows/.github/actions/attest-npm-tarball@97d842affb6ca6a556cc727d1a56dcac15db76af # v1.3.4
+        uses: branchLeft/github-workflows/.github/actions/attest-npm-tarball@4bbbbeeada6e53a61c1893d0e366891140eca0ac # v2.9.0
         with:
           tarball: hetzner-host/hetzner-host.tgz
           repo: branchLeft/shared-infra
