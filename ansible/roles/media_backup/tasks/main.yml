@@ -76,6 +76,14 @@
     - not (media_backup_enabled | bool)
     - item.stat.exists
 
+# Switched off after on, the timer switch is removed so the alert rule sees no enabled media backup.
+# A host that never had the file changes nothing.
+- name: Remove the timer switch the alert rule reads while the switch is off
+  ansible.builtin.file:
+    path: '{{ media_backup_metrics_dir }}/media_backup_enabled.prom'
+    state: absent
+  when: not (media_backup_enabled | bool)
+
 # The service account is the nightly worker's. This role does not make it: the
 # files below name it as a group, so it must exist before they are written.
 - name: Look for the service account
@@ -169,6 +177,37 @@
   ansible.builtin.template:
     src: branchleft-media-backup.timer.j2
     dest: '{{ media_backup_unit_dir }}/{{ media_backup_timer_unit }}'
+    owner: root
+    group: root
+    mode: '0644'
+  notify: Reload systemd manager
+  when: media_backup_enabled | bool
+
+# The metrics program and the unit that records a success. The service starts the unit with OnSuccess=,
+# so only a run that exits 0 writes the success time. node_exporter reads the textfile directory, which
+# backup_worker makes too; the same owner and mode.
+- name: Make sure the textfile directory the exporter reads exists
+  ansible.builtin.file:
+    path: '{{ media_backup_metrics_dir }}'
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  when: media_backup_enabled | bool
+
+- name: Install the metrics program the units run
+  ansible.builtin.copy:
+    src: media_backup_metrics.py
+    dest: '{{ media_backup_metrics_program }}'
+    owner: root
+    group: root
+    mode: '0644'
+  when: media_backup_enabled | bool
+
+- name: Install the unit that records a successful run
+  ansible.builtin.template:
+    src: branchleft-media-backup-success.service.j2
+    dest: '{{ media_backup_unit_dir }}/{{ media_backup_success_unit }}'
     owner: root
     group: root
     mode: '0644'
@@ -372,3 +411,20 @@
     - media_backup_enabled | bool
     - media_backup_release_stat.stat.exists
     - media_backup_timer_enabled | bool or media_backup_timer_may_disable | bool
+
+# The timer switch the alert rule reads: 1 when the timer is asked on, 0 when it is off. Written on
+# every apply, so it exists before the first run. Changed only by the program's own writer.
+- name: Write the timer switch the alert rule reads
+  ansible.builtin.command:
+    argv:
+      - /usr/bin/python3
+      - '{{ media_backup_metrics_program }}'
+      - switch
+      - --dir
+      - '{{ media_backup_metrics_dir }}'
+      - --enabled
+      - '{{ "1" if media_backup_timer_enabled | bool else "0" }}'
+  changed_when: false
+  when:
+    - media_backup_enabled | bool
+    - not ansible_check_mode
