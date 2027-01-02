@@ -3,18 +3,36 @@
 # instead of the host's typed input. It is read only when host_age_identity opened and judged it ok in this
 # run; until the owner seals it and its entry is listed, nothing here runs and the typed input stays the source.
 # The value is read as bytes and never printed: every task that touches it is no_log with diff off.
-- name: Read the mail host token from the sealed route, when it was judged ok in this run
-  ansible.builtin.slurp:
-    src: '{{ ntfy_pager_mx1_sealed_dest }}'
-  register: ntfy_pager_mx1_sealed_read
-  when: ntfy_pager_mx1_sealed_name in (host_age_identity_sealed_ok | default([]))
+# When the owner has sealed the name, the installed file is the source, and the typed input is never used for it.
+# The installed file is read in check mode too: it is what the last apply wrote, and a refused new value leaves
+# that older good file in place (host_age_identity). In check mode, a listed token not yet installed stands in as a
+# placeholder of the token's form, so the plan shows the line's add; the placeholder is never written.
+- name: Look at the installed mail host token file, when the owner has sealed the name
+  ansible.builtin.stat:
+    path: '{{ ntfy_pager_mx1_sealed_dest }}'
+    get_checksum: false
+  register: ntfy_pager_mx1_sealed_stat
+  when: ntfy_pager_mx1_sealed_name in (host_age_identity_sealed | default([]) | map(attribute='name') | list)
   no_log: true
   diff: false
 
-- name: Use the sealed mail host token in place of the typed input, when it was read
+- name: Read the installed mail host token file, when it is there
+  ansible.builtin.slurp:
+    src: '{{ ntfy_pager_mx1_sealed_dest }}'
+  register: ntfy_pager_mx1_sealed_read
+  when:
+    - ntfy_pager_mx1_sealed_name in (host_age_identity_sealed | default([]) | map(attribute='name') | list)
+    - ntfy_pager_mx1_sealed_stat.stat.exists | default(false)
+  no_log: true
+  diff: false
+
+- name: Use the sealed mail host token in place of the typed input, from the installed file or a check-mode placeholder
   ansible.builtin.set_fact:
-    ntfy_pager_mx1_token_value: '{{ ntfy_pager_mx1_sealed_read.content | b64decode }}'
-  when: ntfy_pager_mx1_sealed_read.content is defined
+    ntfy_pager_mx1_token_value: >-
+      {{ ntfy_pager_mx1_sealed_read.content | b64decode
+         if ntfy_pager_mx1_sealed_read.content is defined
+         else ('tk_' ~ ('0' * 29) if ansible_check_mode else '') }}
+  when: ntfy_pager_mx1_sealed_name in (host_age_identity_sealed | default([]) | map(attribute='name') | list)
   no_log: true
   diff: false
 # Every input is a secret. Each must be a non-empty single line before anything
